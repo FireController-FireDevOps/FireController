@@ -77,14 +77,8 @@ Import client and CLI groups passed normal checks in 0.163 and 5.124 seconds and
 
 ## Packaged proof
 
-Clean combined checkpoint `b0dfcf40b7e54340e4fd201022eb83a73b596f38` passed five actual packaged `fc`/`fcd` groups in 0.776 seconds: invalid inputs before credential/network access, unchanged preview, lost-output apply recovery, content/destination conflicts, and shared receipts/history across advancement and restart. Twenty-two CLI calls made thirty-eight loopback HTTP requests, including identity handshakes. Preview preserved all fifty-one table values. An apply committed before stdout failed; exact retry retained one snapshot, event and receipt. Original source identities, historical times, decisions, counts and snapshot continuation stayed intact. Native evidence and native execution attempts remained empty.
-
-The largest measured CLI call was 8.580 ms; outputs remained at most 1841 bytes. These are small local fixture measurements. All 525 tracked source/assets files and both clean-VCS application binaries stayed unchanged. Owned processes/listeners stopped; private failed and successful fixture state remains offline for inspection. No external provider or executable call occurred. Setup used sixteen authenticated in-process handler calls and two controlled repository lookups, separately accounted from runtime traffic. The first attempt stopped on a fixture assumption about the established CLI error envelope; its script/results were preserved, and only that decoder was corrected before the passing run. No source, assertion or deadline was relaxed.
-
-This fixture contained imported history rather than raw provider captures; it establishes no capture-file migration, general provider collector, historical jobs/messages importer, project map, browser/remote behavior or operational cutover. The repository-wide check/build at the same combined checkpoint passed separately, as recorded below.
+See the historical [proof record](records/review-import.md#packaged-proof).
 
 ## Full integration proof
 
-Clean combined checkpoint `b0dfcf40b7e54340e4fd201022eb83a73b596f38` passed `make check build`: 189 browser tests, all Go race tests and vet, documentation/link checks, embedded asset regeneration and all three application binaries. Backup/execution/runtime race packages passed in 279.760/350.861/145.874 seconds. These complete-suite durations are separate from the measured agent command latency above. Regenerated browser assets left Git unchanged.
-
-The full-build `fc` and `fcd` hashes exactly matched the independently built packaged-import products. The full-build `fcmcp` also matched a separate clean build of the same source; the import scenario itself exercised `fc` and `fcd`, not MCP. All source and tracked assets stayed clean through comparison. Later documentation and MCP inventory-check changes have their focused checks; they do not change this runtime checkpoint or expand its proof into provider collection, maps or cutover.
+See the historical [proof record](records/review-import.md#full-integration-proof).

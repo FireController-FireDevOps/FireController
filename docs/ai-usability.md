@@ -50,3 +50,7 @@ A bounded Linux/WSL check used actual packaged `fc` and `fcd`, 32 explicitly bou
 | Stream delivery from sender invocation, 32 observed deliveries | 22.3 ms | 34.9 ms | 45.6 ms |
 
 CLI timings include subprocess startup, profile validation and the API identity handshake. Stream timing starts at sender invocation rather than the precise commit. The burst took 0.447 seconds; it does not establish sustained throughput, saturation, remote latency or model-visible delivery. Provider workers were disabled, with two controlled setup repository lookups and zero provider calls during the workload. Review interference, actual model sessions/token cost, browser behavior and multi-replica operation were not measured by this check.
+
+## Historical proof records
+
+See the [historical proof records](records/ai-usability.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.

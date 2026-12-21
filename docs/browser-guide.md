@@ -62,27 +62,15 @@ A direct `go build ./cmd/fcd` or `go install` can compile without Node, but a bi
 
 ## Proof and limits
 
-At the original packaged-browser checkpoint identified by the source and binary hashes below, `make check build` passed: TypeScript, nineteen browser tests, Go race tests/vet, nineteen documentation checker tests and asset generation. The nineteen-browser-test count belongs to that historical checkpoint, rather than the current expanded suite. Go handler tests cover canonical routes, MIME/cache headers, HEAD, unsupported methods, traversal, safe errors and restricted embedded files. Browser tests cover bounded scoped API responses, incremental SSE parsing, cancellation/replay/authorization failures, and event refresh while the first read is pending.
-
-Seven actual packaged-service Chromium groups passed on Linux/WSL. They exercised connection/authentication, explicit job/conversation reads, live incoming messages, worker/project switches with held old responses, a committed reply arriving during the first conversation read, real service stop/restart and resumed delivery, and 390-pixel phone/deep-link layouts. The delayed first response could not swallow or overwrite the reply; a fresh read displayed it without another event. Desktop and phone screenshots were visually inspected after correcting headline spacing and attribution layout.
-
-The run observed 46 browser requests, 40 API requests and six stream attachments across intentional selections and restart. There were zero browser mutations, JavaScript/CSP errors or horizontal overflow. A settled connection made zero JSON requests during a 16.2-second idle window and kept one active stream. Credentials stayed out of browser storage and URLs; synthetic HTML-like bodies remained literal text. Browser reads used read-only grants, with durable message/seen/ack state checked around intentional fixture mutations. Setup alone used public GitHub repository verification; no direct provider-call counter was measured, so the no-provider-work boundary also relies on the inspected local read handlers.
-
-The complete 79-file Go/module/browser/config/lock/generated-asset manifest was unchanged before/after this run: SHA-256 `ca9360ee46f1f23be8df1072b7c91f5c2282be9b2aba9f18c35df6e6c2af0075`. The binary hash was `e93015a74d894d5b836331c3e2aaa85513ade64bddca448f45a92ec79c108b05`. This identifies tested source bytes rather than implying proof for later edits. The run used Playwright 1.64.1 with an available Chromium 153.0.8010.12 headless shell; that cached browser differs from the driver's preferred revision. Disposable state and owned processes were removed.
-
-The original browser checks above do not establish remote TLS deployment, session persistence, a public projection, native platform browser coverage, accessibility conformance or fleet throughput. Subsequent remote deployment proof is recorded in [hosting](hosting.md#executed-deployment-proof). Independent tab bindings do not synchronize worker selection across tabs. Credentials remain private connection material; the browser session does not install credentials in the operating system.
+See the historical [proof record](records/browser-guide.md#proof-and-limits).
 
 ## Checkpoint browser proof
 
-The checkpoint addition passed the full repository checks/build, including twenty-five browser tests, and reproduced its embedded assets. Four actual browser groups then passed against the packaged service with isolated state: explicit no-checkpoint state; an older captured revision beside the unchanged current brief; exact content/evidence/attribution and escaped HTML-like evidence; lazy archive loading with actual 20+1 cursor pages; a separate fixture append followed by manual refresh; and 390px latest/archive layouts. Six screenshots were inspected. Seventeen browser GETs produced zero browser mutations, external requests, page/CSP errors, credential persistence or horizontal overflow. Archive requests remained absent until opened and stopped while closed. Independent database counts matched the single intended fixture append, with current jobs/history/messages unchanged.
-
-The 90-file Go/browser/config/embedded-asset digest was `0816a5eca380d82f9e77d25a4716464cb2d2536829d0dd20a9b1ca97556bd407`; the 71-file Go/module digest was `68910c9b52247f7aa590ee8bd1ec87b35762dfd95e8ce13bfe51c161d52b886a`. These and the actual service executable hash remained unchanged throughout; disposable service/browser/state were cleaned. The held-latest cross-read revision race was not run in this pass, so it does not establish an atomic combined job/checkpoint snapshot. Existing platform, model-host and fleet limitations still apply.
+See the historical [proof record](records/browser-guide.md#checkpoint-browser-proof).
 
 ## Review browser proof
 
-The native review addition passed the integrated build with thirty-two browser tests and three actual browser groups, including explicit empty state, retained merged queue history, lazy PR/run/finding detail, source limits, unknown attempt duration, historical snapshot links, safe literal HTML and 390px layouts. The [review workspace](review-workspace.md#validation-status) records exact tested manifests, request counts and limits. This historical review-browser checkpoint predates the [project-metadata feed](project-presentation.md). That historical checkpoint used explicit stored-review refresh; the current project feed updates affected active views as described above.
-
-The subsequent channel-history correction replaces the mixed last-three summary with compact Hosted/CLI rows and all retained rounds in chronological order; manual/subagent evidence stays separate. It reads native summaries only for nonempty histories. Packaged API/browser checks passed again; the [workspace proof](review-workspace.md#agent-reads-and-restored-review-history) records the source/binary digests and limits.
+See the historical [proof record](records/browser-guide.md#review-browser-proof).
 
 ## Browser coordination views
 
@@ -96,11 +84,7 @@ These focused checks do not by themselves establish packaged React lifecycle beh
 
 ## Captured-comparison browser proof
 
-Clean checkpoint `041de12166cac06d55092a09eacd2194f117780d` passed actual packaged-service Chromium checks at 1440px and 390px in 7.307 seconds. Native run details made no assessment request until explicitly opened; manual refresh updated only open assessments, closing suppressed further reads, and reopening fetched current policy. A completed but unfinalized hosted capture showed held; explicit fixture decisions, finalization and fix proofs produced sufficient coverage. Pausing execution preserved that credit, while additionally requiring CLI showed held with the missing channel. Imported history exposed no native assessment control. The panel retained the captured comparison boundary without claiming current source, CI or merge readiness.
-
-Closing an assessment with its actual HTTP response held produced `net::ERR_ABORTED`; the late response could not restore the result. All browser read groups preserved logical SQLite contents and provider-call counts. The run observed 110 browser requests, including 12 explicit assessment GETs; browser writes were limited to two session creations and two disconnections. Finding controls and policy changes ran separately through fixture clients. Ten screenshots were inspected with no JavaScript/CSP or HTTP errors, horizontal overflow, interpreted source markup or credential persistence. Original captures, current PR metadata and imported merged history remained intact.
-
-All 283 source/assets/documentation manifest entries and the packaged client/service executable hashes remained unchanged; the tested `fcd` SHA-256 was `ca4b67b9f9c8625e7c8ebd546aff3675d73388850d2b1fed4b554b51b0f83dc7`. Disposable processes and state were removed. Controlled TLS provider responses and local Git objects supplied setup evidence, with no live external provider calls. This establishes the embedded panel's local desktop and phone-width behavior, not physical-phone coverage, live account/quota behavior, remote deployment, fleet throughput or operational cutover. The short interaction windows do not independently establish long-duration polling behavior.
+See the historical [proof record](records/browser-guide.md#captured-comparison-browser-proof).
 
 ## Explicit changes and uncertain results
 
