@@ -25,6 +25,24 @@ NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
 HEALTH_SOURCE = "9530c8a8660be56a5dbcae0952c4b053b430e352"
 
 
+class LocalImageStore(unittest.TestCase):
+    def test_classic_store_is_refused_before_anything_is_created(self):
+        digest = "sha256:" + "a" * 64
+
+        def run_command(args, **kwargs):
+            if "archive" in args:
+                Path(args[args.index("--output") + 1]).touch()
+            if "--metadata-file" in args:
+                Path(args[args.index("--metadata-file") + 1]).write_text(
+                    json.dumps({"containerimage.digest": digest, "containerimage.config.digest": digest}))
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, "run", side_effect=run_command), \
+                patch.object(deploy, "out") as docker, contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "containerd image store"):
+            deploy.build(SimpleNamespace(managed_coderabbit_cli=False), NEW, Path(directory))
+        docker.assert_not_called()
+
+
 class DropIns(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

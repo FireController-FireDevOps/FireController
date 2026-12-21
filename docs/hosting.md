@@ -85,6 +85,8 @@ By default a deploy [requests cooperative backup cancellation](backups.md#coordi
 
 `clients` takes `root` (default `~/.local/lib/firecontroller`; the refresh runs only when `<root>/current` is a link), `launcher_dirs` (default `~/.local/bin` and `~/.config/firecontroller`), `keep` (client releases kept, default 3; a release any launcher still names is never removed) and `skills`, a list of `{client, scope_root, managed}` scopes for `package-clients.py install-skills` (default: the Claude Code links under `~/.claude/skills` when present). For example, a Windows Codex app reached from WSL adds `{"client": "codex-legacy", "scope_root": "/mnt/c/Users/<name>"}`. `plugin` (`{"branch": "plugin", "remote": "origin"}`) checks the [skills plugin](plugin.md) for changes and updates this machine's plugin installs after the rollout is verified. Deploy builds the local clients and wake helper alongside the server image under the workstation lock, then activates them after verification. With the plugin installed, drop the matching `skills` scopes.
 
+The local Docker must use the containerd image store, the default since Docker 29. The classic store gives a build no digest the server would recognise, and the deploy refuses it.
+
 The SSH push is the current transport. Building the image in CI and having the server pull it from a registry is planned separately.
 
 ### Interrupted backup, restore test and deploy work

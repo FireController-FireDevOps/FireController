@@ -384,7 +384,13 @@ def build(a, source, tmp):
              "--metadata-file", str(metadata), "-t", tag, "--label", "org.opencontainers.image.revision=" + source,
              "--label", "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController", "-"],
             stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
-    digest = json.loads(metadata.read_text()).get("containerimage.digest", "")
+    built = json.loads(metadata.read_text())
+    digest = built.get("containerimage.digest", "")
+    if digest and digest == built.get("containerimage.config.digest"):
+        # The classic store reports its local image ID here. The server would
+        # give the same image another digest, so the release could not be pinned.
+        raise SystemExit("this Docker uses the classic image store, which gives a build no image digest; "
+                         "turn on the containerd image store")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise SystemExit("build did not report an immutable image digest")
     image = "localhost/firecontroller@" + digest

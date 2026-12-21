@@ -80,6 +80,12 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
                 self.calls[1].assert_called_once_with(observed["source"], image)
                 self.calls[2].assert_called_once_with()
                 self.assertEqual(self.record(), expected)
+                # A newer release then starts from whichever one settled; the
+                # interrupted release's build is never needed again.
+                self.begin(observed, image, self.c, self.ic)
+                self.assertEqual(self.record()["pending"]["candidate"], self.c)
+                self.assertEqual(self.settle(self.c, self.ic), "candidate")
+                self.assertEqual(self.record()["current"], self.c)
 
     def test_unready_or_unknown_controller_keeps_the_hold(self):
         original = self.record()
@@ -90,6 +96,9 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
         for recover in (False, True):
             with self.assertRaisesRegex(host.DeployError, "neither release"):
                 self.settle(self.c, self.ic, recover=recover)
+        # Until then no newer release can replace the record.
+        with self.assertRaises(host.DeployError):
+            self.begin(self.b, self.ib, self.c, self.ic)
         self.assertEqual(self.record(), original)
 
     def test_crashloop_replacement_settles_to_whichever_release_is_live(self):
