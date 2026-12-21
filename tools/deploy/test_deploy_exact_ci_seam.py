@@ -1,5 +1,5 @@
 import ast
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -92,6 +92,76 @@ class DeployCiSeamTest(unittest.TestCase):
                     temporary.assert_not_called()
                 run.assert_not_called()
                 phase.assert_not_called()
+
+
+    def test_already_live_selection_checks_receipts_and_recovers_outside_lock(self):
+        path = Path(__file__).with_name("deploy.py")
+        fn = next(node for node in ast.parse(path.read_text()).body
+                  if isinstance(node, ast.FunctionDef) and node.name == "run_pinned")
+        code = compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec")
+        proposed, live = "a" * 40, "b" * 40
+        for ci_selects_live in (False, True):
+            for complete in (False, True):
+                with self.subTest(ci_selects_live=ci_selects_live, complete=complete):
+                    lock_held = False
+                    options = SimpleNamespace(dry_run=False)
+                    queued = Mock()
+                    args = []
+
+                    @contextmanager
+                    def held(_):
+                        nonlocal lock_held
+                        lock_held = True
+                        try:
+                            yield
+                        finally:
+                            lock_held = False
+
+                    def receipt(settings, source):
+                        self.assertTrue(lock_held)
+                        self.assertIs(settings, options)
+                        self.assertEqual(source, live)
+                        return complete
+
+                    def recover(settings, source, argv, enqueue):
+                        self.assertFalse(lock_held)
+                        self.assertIs(settings, options)
+                        self.assertEqual(source, live)
+                        self.assertIs(argv, args)
+                        self.assertIs(enqueue, queued)
+                        return 29
+
+                    verify = Mock(return_value=live)
+                    deploy_worktree, deploy_phase = Mock(), Mock()
+                    inspect_receipts, postflight = Mock(side_effect=receipt), Mock(side_effect=recover)
+                    scope = dict(
+                        may_skip_rollout=lambda _: True,
+                        develop_after_wait=Mock(side_effect=[proposed, proposed if ci_selects_live else live]),
+                        read_live_source=lambda _: live,
+                        already_live=lambda candidate, running: candidate == running,
+                        tempfile=SimpleNamespace(TemporaryDirectory=lambda **_: nullcontext("/mock-work")),
+                        Path=MagicMock(),
+                        local_machine_lock=lambda: SimpleNamespace(held=held),
+                        require_develop_ci=verify,
+                        postflight_complete=inspect_receipts,
+                        run_postflight=postflight,
+                        run=deploy_worktree,
+                        run_phase=deploy_phase,
+                    )
+                    exec(code, scope)
+                    self.assertEqual(scope["run_pinned"](options, proposed, args, queued), 0 if complete else 29)
+                    inspect_receipts.assert_called_once_with(options, live)
+                    queued.assert_called_once_with()
+                    if ci_selects_live:
+                        verify.assert_called_once_with(proposed)
+                    else:
+                        verify.assert_not_called()
+                    if complete:
+                        postflight.assert_not_called()
+                    else:
+                        postflight.assert_called_once_with(options, live, args, queued)
+                    deploy_worktree.assert_not_called()
+                    deploy_phase.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
+import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import struct
@@ -134,6 +136,56 @@ class GenerationPackageTests(unittest.TestCase):
             self.assemble()
         self.assertEqual(self.output.read_bytes(), b'previous generation')
         self.assertEqual(self.output.stat().st_ino, original.st_ino)
+
+    def test_post_link_failure_reports_recovery_and_preserves_output(self):
+        real_open, real_fsync = os.open, os.fsync
+        for failure in ("open", "fsync"):
+            with self.subTest(failure=failure):
+                output = self.root / f'{failure}.tar'
+
+                def open_path(path, flags, *args, **kwargs):
+                    if failure == "open" and flags & os.O_DIRECTORY and Path(path) == self.root:
+                        raise OSError("internal directory-open failure")
+                    return real_open(path, flags, *args, **kwargs)
+
+                def sync(descriptor):
+                    if failure == "fsync" and stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                        raise OSError("internal directory-sync failure")
+                    return real_fsync(descriptor)
+
+                with (patch.object(generation_package.os, 'open', side_effect=open_path),
+                      patch.object(generation_package.os, 'fsync', side_effect=sync),
+                      self.assertRaises(generation_package.PublicationUncertain) as raised):
+                    self.assemble(output)
+                recovery = raised.exception.recovery
+                self.assertEqual(recovery['status'], 'publication_uncertain')
+                self.assert_receipt(recovery, output)
+                self.assertNotIn('payload_verified', recovery)
+                self.assertFalse(list(self.root.glob(f'.{output.name}.*')))
+                original = output.stat()
+                verified = generation_package.verify(
+                    output, recovery['package_sha256'], recovery['source'], recovery['image'])
+                self.assertTrue(verified['payload_verified'])
+                with self.assertRaises(generation_package.Invalid) as collision:
+                    self.assemble(output)
+                self.assertNotIsInstance(collision.exception, generation_package.PublicationUncertain)
+                self.assertEqual(output.stat().st_ino, original.st_ino)
+
+    def test_assemble_cli_reports_publication_uncertainty_without_success(self):
+        uncertain = generation_package.PublicationUncertain(
+            {"source": SOURCE, "image": IMAGE, "package_sha256": "d" * 64})
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.object(generation_package, 'assemble', side_effect=uncertain),
+              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr),
+              self.assertRaises(SystemExit) as stopped):
+            generation_package.main([
+                'assemble', '--source', SOURCE, '--image', IMAGE, '--repository', str(self.root),
+                '--fcd-sha256', '0' * 64, '--rclone', str(self.rclone),
+                '--rclone-sha256', '1' * 64, '--output', str(self.output),
+            ])
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertEqual(json.loads(stderr.getvalue()), uncertain.recovery)
 
     def test_failed_assembly_does_not_publish_a_file(self):
         with self.assertRaises(generation_package.Invalid):
