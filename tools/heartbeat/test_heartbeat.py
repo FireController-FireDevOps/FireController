@@ -292,6 +292,33 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "linked.json"]),
                          ["destination 1: unreadable mirror", "destination 2: unreadable mirror"])
 
+    def test_readiness_retries_one_timeout_within_the_remaining_window(self):
+        for responses, window, expected_timeouts, expected in (
+            ([None, True], 25, [10, 10], True),
+            ([None, None], 45, [10, 10], False),
+            ([None], 7, [7], False),
+        ):
+            with self.subTest(responses=responses, window=window):
+                elapsed = 0
+                outcomes = iter(responses)
+
+                def probe(url, timeout):
+                    nonlocal elapsed
+                    outcome = next(outcomes)
+                    elapsed += timeout if outcome is None else 1
+                    return outcome
+
+                def sleep(duration):
+                    nonlocal elapsed
+                    elapsed += duration
+
+                with patch.object(heartbeat.time, "monotonic", side_effect=lambda: elapsed), patch.object(
+                    heartbeat.time, "sleep", side_effect=sleep
+                ), patch.object(heartbeat, "ready_attempt", side_effect=probe) as attempt:
+                    self.assertIs(heartbeat.ready("https://example.invalid/readyz", 10, window, 2), expected)
+                self.assertEqual([c.args[1] for c in attempt.call_args_list], expected_timeouts)
+                self.assertLessEqual(elapsed, window)
+
     def test_bounded_attempt_rejects_late_success_even_if_result_is_already_set(self):
         def synchronous_thread(*, target, daemon):
             self.assertTrue(daemon)
@@ -342,6 +369,14 @@ class HeartbeatTests(unittest.TestCase):
         release = threading.Event()
         exited = threading.Event()
         server = Server()
+        workers = []
+        real_thread = threading.Thread
+
+        def record_thread(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            workers.append(worker)
+            return worker
+
         with open(self.config, "w") as f:
             json.dump({"reachability_ping_url": server.url + "/r",
                        "backup_ping_url": server.url + "/b", **expectations("s3.json")}, f)
@@ -357,7 +392,7 @@ class HeartbeatTests(unittest.TestCase):
         stdout = io.StringIO()
         with redirect_stdout(stdout), patch.object(heartbeat, "ready", return_value=True), patch.object(
             heartbeat.PING_OPENER, "open", side_effect=send
-        ) as opener:
+        ) as opener, patch.object(heartbeat.threading, "Thread", side_effect=record_thread):
             try:
                 self.assertEqual(heartbeat.main(
                     ["--config", self.config, "--health", self.health, "--readyz", server.url + "/readyz",
@@ -366,7 +401,10 @@ class HeartbeatTests(unittest.TestCase):
                 self.assertEqual([record.args[0].selector for record in opener.call_args_list], ["/r", "/b"])
             finally:
                 release.set()
-                self.assertTrue(exited.wait(timeout=2))
+                for worker in workers:
+                    worker.join(timeout=2)
+                self.assertFalse(any(worker.is_alive() for worker in workers))
+                self.assertTrue(exited.is_set())
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["reachability"], {"ok": True, "sent": False})
         self.assertEqual(report["backup"], {"ok": True, "problems": [], "sent": True})
