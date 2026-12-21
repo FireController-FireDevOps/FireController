@@ -179,7 +179,20 @@ function ProjectEditorial() {
     void refreshEditorialFirstPage(client, queryKey, signal).catch((error) => {
       if (!signal.aborted) fail(error);
     });
-  }, [client, fail, query.fetchStatus, queryKey, restartCursor, session, terminalCachedQueryError, terminalInitialError]);
+  }, [
+    client,
+    fail,
+    query.fetchStatus,
+    queryKey,
+    restartCursor,
+    session,
+    terminalCachedQueryError,
+    terminalInitialError,
+  ]);
+  // Keep the existing workspace teardown effect, but do not render a
+  // cached private view once its read has been classified terminal.
+  if (terminalCachedQueryError) return null;
+  const refreshFailed = query.isRefetchError && !query.isFetchNextPageError && !query.isFetching;
   return (
     <>
       {entries.length > 1 && (
@@ -205,18 +218,14 @@ function ProjectEditorial() {
           ))}
         </nav>
       )}
-      {entries.length > 0 &&
-        stale && (
-          <p className="notice" role="alert">
-            Project content could not be refreshed. The entries below may be out
-            of date.
-          </p>
-        )}
-      <ReadState
-        error={entries.length ? undefined : query.error}
-        loading={query.isPending}
-        empty={false}
-      >
+      {entries.length > 0 && stale && (
+        <p className="notice" role={refreshFailed ? 'alert' : 'status'}>
+          {refreshFailed
+            ? 'Project content could not be refreshed. The entries below may be out of date.'
+            : 'Showing previously loaded Project content.'}
+        </p>
+      )}
+      <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
         {entries.length ? (
           <div className="project-editorial-body" data-browser-window-unsafe={(query.data?.pages.length ?? 0) > 1}>
             {entries.map((entry) => (

@@ -165,11 +165,14 @@ try {
   checkpoint = 'mounted-editorial-overlap';
   const overlapLoadMore = page.getByRole('button',{name:'Load more Project content',exact:true});
   await overlapLoadMore.click();
+  // Overlap discards the suspect suffix and restarts once at the first page.
+  await expect.poll(() => [...editorialCursors],{timeout:5000}).toEqual([null,'discarded-next',null]);
   await expect(overlapLoadMore).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Retry refreshing Project content',exact:true})).toHaveCount(0);
   await expect(entries).toHaveCount(3);
   await expect(entries.locator('h3').first()).toHaveText('Project intent');
   await expect(page.getByRole('heading',{name:'Moved duplicate',exact:true})).toHaveCount(0);
-  expect(editorialCursors).toEqual([null,'discarded-next']);
+  expect(editorialCursors).toEqual([null,'discarded-next',null]);
   await page.unroute(editorialURL);
   checkpoint = 'closed-catalogue';
   await page.locator('.editorial-catalogue > summary').click();
@@ -211,7 +214,8 @@ try {
     await create({kind:'section',title:'Reinvalidated with sibling held',position:40});
     await expect.poll(() => catalogueStarted,{timeout:5000}).toBe(true);
     await expect(loadMore).toHaveCount(0);
-    await expect(page.getByText('Project content could not be refreshed. The entries below may be out of date.',{exact:true})).toBeVisible();
+    await expect(page.getByRole('status').filter({hasText:'Showing previously loaded Project content.'})).toBeVisible();
+    await expect(page.getByText('Project content could not be refreshed. The entries below may be out of date.',{exact:true})).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Retry refreshing Project content',exact:true})).toBeVisible();
     expect(eventCursors).toEqual([null,'failed-continuation']);
   } finally {
@@ -221,6 +225,7 @@ try {
   const retryRefresh = page.getByRole('button',{name:'Retry refreshing Project content',exact:true});
   await expect.poll(() => eventCursors.length).toBe(3);
   await expect(retryRefresh).toBeEnabled();
+  await expect(page.getByRole('alert').filter({hasText:'Project content could not be refreshed. The entries below may be out of date.'})).toBeVisible();
   await expect(entries).toHaveCount(4);
   expect(eventCursors).toEqual([null,'failed-continuation',null]);
   await retryRefresh.click();

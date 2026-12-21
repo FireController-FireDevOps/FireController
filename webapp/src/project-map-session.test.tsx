@@ -24,16 +24,40 @@ vi.mock('./browser-session', async (original) => ({
   terminalBrowserSession: fixture.isTerminal,
 }));
 
-function cachedEditorialError(kind: 'refresh' | 'next' | 'initial', terminal: boolean, moved = false) {
+function cachedEditorialError(kind: 'refresh' | 'next' | 'initial' | 'pending', terminal: boolean, moved = false) {
   const error = new ApiError('synthetic_read_error', 'Synthetic read error');
   const fail = vi.fn();
   fixture.effects.length = 0;
   fixture.isTerminal.mockReset().mockImplementation((candidate) => candidate === error && terminal);
   fixture.select.mockReturnValueOnce({
-    data: kind === 'initial' ? undefined : { pages: [{ items: [{
-      id: 'section_one', title: 'Cached overview', kind: 'section', phases: [], links: [],
-    }] }, ...(moved ? [{ items: [], restartCursor: 'next-page' }] : [])] },
-    error,
+    data:
+      kind === 'initial'
+        ? undefined
+        : {
+            pages: [
+              {
+                items: [
+                  {
+                    id: 'section_one',
+                    title: 'Cached overview',
+                    kind: 'section',
+                    phases: [],
+                    links: [],
+                  },
+                  {
+                    id: 'section_two',
+                    title: 'Cached second section',
+                    kind: 'section',
+                    phases: [],
+                    links: [],
+                  },
+                ],
+              },
+              ...(moved ? [{ items: [], restartCursor: 'next-page' }] : []),
+            ],
+          },
+    error: kind === 'pending' ? undefined : error,
+    isFetching: kind === 'pending',
     hasNextPage: moved,
     isPending: false,
     isLoadingError: kind === 'initial',
@@ -60,6 +84,14 @@ function cachedEditorialError(kind: 'refresh' | 'next' | 'initial', terminal: bo
 }
 
 describe('cached editorial read errors', () => {
+  it('keeps stale content neutral while a bounded refresh is pending', () => {
+    const { html, fail } = cachedEditorialError('pending', false, true);
+    expect(html).toContain('Cached overview');
+    expect(html).toContain('Showing previously loaded Project content.');
+    expect(html).not.toContain('Project content could not be refreshed.');
+    expect(fail).not.toHaveBeenCalled();
+  });
+
   it('drops an overlapping cursor suffix and retains the original prefix', () => {
     cachedEditorialError('next', false);
     const options = fixture.select.mock.calls.at(-1)?.[0];
@@ -95,13 +127,15 @@ describe('cached editorial read errors', () => {
   });
 
   it.each(['refresh', 'next'] as const)('forwards the original terminal %s error', (kind) => {
-    const { error, fail } = cachedEditorialError(kind, true);
+    const { html, error, fail } = cachedEditorialError(kind, true);
+    expect(html).not.toMatch(/Cached overview|Cached second section|Project sections/);
     expect(fail).toHaveBeenCalledExactlyOnceWith(error);
   });
 
   it('preserves cached content on a nonterminal refresh error', () => {
     const { html, fail } = cachedEditorialError('refresh', false);
     expect(html).toContain('Cached overview');
+    expect(html).toContain('Project content could not be refreshed.');
     expect(fail).not.toHaveBeenCalled();
   });
 });
