@@ -1,4 +1,4 @@
-// Design rule "labels never wrap" (docs/design-rules.md): every review pill
+// Design rule "labels never wrap" (docs/design-rules/gui.md): every review pill
 // status label must fit on one line at the narrowest pill width. Renders the
 // built CSS (make build) in Chromium with the shipped Inter face, so the
 // result does not depend on the fonts installed on the machine.
