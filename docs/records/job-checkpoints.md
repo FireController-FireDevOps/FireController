@@ -4,4 +4,4 @@ Executed proof, QA and validation records moved out of the [Job Progress History
 
 ## Proof and limits
 
-Earlier checkpoint-only proof belongs to its pinned historical source, including `1b824d31` and the packaged checks described in repository history. Those results do not prove the unified model. Current migration, default-read, atomic-update, client/browser and installed proof are tracked at the job-state owner.
+Earlier checkpoint-only proof belongs to its pinned historical source, including `1b824d31` and the packaged checks described in repository history. Those results do not prove the unified model. The [current job-progress contract](../job-progress.md#current-compatibility) describes the supported replacement. This checkpoint record does not identify a source revision or evidence record for unified-model migration, default reads, atomic updates, client/browser behavior or installed qualification.

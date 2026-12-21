@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The API, typed client, CLI, MCP and backup integration implement the contract below. Focused backend, client, adapter and backup tests pass, including race checks. Full combined validation and six actual packaged groups pass at the checkpoint recorded below. Read-only [browser coordination views](browser-coordination.md) expose explicit note lists, current bodies and selected history; that owner records their separate proof. [Job resume context](job-context.md) explicitly includes selected pending previews under its separate completeness and proof boundary. Existing jobs, updates, checklists, checkpoints, primary focus and worker pause remain independent.
+The API, typed client, CLI, MCP and backup integration implement the contract below. The [historical proof record](records/notes.md#executed-proof-and-limits) documents the original validation checkpoints. Read-only [browser coordination views](browser-coordination.md) expose explicit note lists, current bodies and selected history; that owner records their separate proof. [Job resume context](job-context.md) explicitly includes selected pending previews under its separate completeness and proof boundary. Existing jobs, updates, checklists, checkpoints, primary focus and worker pause remain independent.
 
 ## Scope and state
 
@@ -52,6 +52,8 @@ MCP tools are `note_create`, `note_update`, `note_read`, `note_list`, `note_hist
 Required proof covers the supported worker/job target combinations with or without a phase, refusal of phase-only creation, retained phase-only reads and replay, invalid/foreign targets, assignment-independent scope, default pending selection and AND filters, explicit assignment expansion after reassignment, safe previews, guarded body/scope/status corrections, dismissal reasons and reopening, immutable earlier states, no-op, concurrent/stale writes, changed-key conflicts and original-key replay after later edits/restart. Authorization, revocation, project isolation, cursor binding, overflow and transactional failures must preserve unrelated jobs, messages, focus, pause and review state. Backup inspection and inactive restore preserve current notes and every retained revision and reject malformed schemas before writes. Actual CLI and official-SDK MCP calls exercise the API before provider review, including lost committed responses and large escaped text. Browser presentation and combined resume context have separate executed proof under [browser coordination](browser-coordination.md) and [job resume context](job-context.md); host wakeup is outside this notes checkpoint.
 
 ## Executed proof and limits
+
+This historical summary belongs to the original notes checkpoints, not the current release. The packaged scope combinations below predate the current [worker/job target requirement](#scope-and-state). See the [notes proof record](records/notes.md#executed-proof-and-limits).
 
 Clean checkpoint `34a7f66ab62d7936b3dc85c4fc1bd16cdf312fc9` passed full `make check build`: 182 browser tests, all Go race tests, vet, formatting/documentation checks and 19 link-checker tests, generated assets and all three release binaries. Focused tests additionally cover missing/null response fields, legal large escaped pages, immutable history, revision races, transactional failures and strict backup schema/content inspection.
 

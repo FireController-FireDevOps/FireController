@@ -18,7 +18,7 @@ import {
   restoreReviewQueueScroll,
   saveReviewQueuePage,
   scheduleReviewQueueScroll,
-  withPredecessorSignOutGuard,
+  withBrowserSessionCleanupGuard,
 } from './App';
 
 describe('health poll session ownership', () => {
@@ -431,7 +431,7 @@ describe('review queue scroll restoration', () => {
   });
 });
 
-it.each([false, true])('keeps reload parked until predecessor sign-out settles (failure=%s)', async (fails) => {
+it.each([false, true])('keeps reload parked until document-owned session cleanup settles (failure=%s)', async (fails) => {
   const root = { visibilityState: 'visible', querySelector: () => null, activeElement: null } as unknown as Document;
   const target = new EventTarget();
   const safety = vi.fn();
@@ -445,7 +445,7 @@ it.each([false, true])('keeps reload parked until predecessor sign-out settles (
   });
   try {
     expect(browserUpdateSafe(root)).toBe(true);
-    const settled = withPredecessorSignOutGuard(async () => {
+    const settled = withBrowserSessionCleanupGuard(async () => {
       expect(browserUpdateSafe(root)).toBe(false);
       await logout;
     });
@@ -463,6 +463,39 @@ it.each([false, true])('keeps reload parked until predecessor sign-out settles (
     expect(browserUpdateSafe(root)).toBe(true);
     expect(safety).toHaveBeenCalledOnce();
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps reload parked when canceled-switch and connection-clear cleanup overlap', async () => {
+  const root = { visibilityState: 'visible', querySelector: () => null, activeElement: null } as unknown as Document;
+  const target = new EventTarget();
+  const observedSafety: boolean[] = [];
+  target.addEventListener('firecontroller:browser-update-safety', () => {
+    observedSafety.push(browserUpdateSafe(root));
+  });
+  vi.stubGlobal('window', target);
+  let finishSwitch!: () => void;
+  let finishClear!: () => void;
+  const switchCleanup = new Promise<void>(resolve => { finishSwitch = resolve; });
+  const clearCleanup = new Promise<void>(resolve => { finishClear = resolve; });
+  const canceledSwitch = withBrowserSessionCleanupGuard(() => switchCleanup);
+  const clearedConnection = withBrowserSessionCleanupGuard(() => clearCleanup);
+  try {
+    expect(browserUpdateSafe(root)).toBe(false);
+    finishSwitch();
+    await canceledSwitch;
+    expect(browserUpdateSafe(root)).toBe(false);
+    expect(observedSafety).toEqual([false]);
+
+    finishClear();
+    await clearedConnection;
+    expect(browserUpdateSafe(root)).toBe(true);
+    expect(observedSafety).toEqual([false, true]);
+  } finally {
+    finishSwitch();
+    finishClear();
+    await Promise.all([canceledSwitch, clearedConnection]);
     vi.unstubAllGlobals();
   }
 });
