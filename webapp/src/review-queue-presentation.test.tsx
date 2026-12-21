@@ -1622,7 +1622,7 @@ describe('queue card strip and lane labels', () => {
     ).toBe('Too many files');
     expect(
       notScheduledReason('hosted', { ...held, channel: 'hosted', reason: 'source_stale' }, [], head).description,
-    ).toContain('stopped (Source stale) before');
+    ).toContain('stopped (Source stale) without a finished review');
     // An older commit's quota stop is not a reason for this commit.
     expect(notScheduledReason('cli', { ...held, head_sha: 'b'.repeat(40) }, reviewed, head).text).toBe(
       'Reviewed this commit',
