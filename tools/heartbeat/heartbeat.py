@@ -45,6 +45,8 @@ def backup_problems(health_dir, now):
         try:
             with open(path, encoding="utf-8") as f:
                 mirror = json.load(f)
+            if not isinstance(mirror, dict):
+                raise ValueError("backup mirror must be a JSON object")
             label = str(mirror.get("label") or name)[:40]
             if (now - parse_time(mirror["observed_at"])).total_seconds() > MIRROR_STALE_SECONDS:
                 problems.append(label + ": health mirror stale")

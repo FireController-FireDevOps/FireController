@@ -6,7 +6,7 @@ import sys
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import sqlite_storage as inventory
 
@@ -31,6 +31,30 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn('secret-row-value', str(report))
         self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), self.before)
         self.assertEqual(sorted(Path(self.temp.name).iterdir()), before_files)
+
+    def test_unknown_dbstat_page_type_refuses_complete_report(self):
+        connection = Mock()
+        connect = sqlite3.connect
+
+        def execute(sql, _params=()):
+            if "FROM dbstat" not in sql:
+                return Mock(fetchone=lambda: (4096,))
+            # Exercise the real aggregation expression against only synthetic
+            # dbstat metadata, not against modified SQLite file pages.
+            expression = sql.split("MAX(CASE", 1)[1].split("FROM dbstat", 1)[0].strip()
+            with connect(":memory:") as db:
+                unknown = db.execute(
+                    "SELECT MAX(CASE " + expression
+                    + " FROM (SELECT 'leaf' AS pagetype UNION ALL SELECT 'unknown') AS d"
+                ).fetchone()[0]
+            return Mock(fetchall=lambda: [("retained", 2, 8192, 10, 20, "retained", "table", unknown)])
+
+        connection.execute.side_effect = execute
+        with patch.object(inventory, "identity", return_value=(1, 2, 8192, 3, 4)), \
+                patch.object(inventory.sqlite3, "connect", return_value=connection):
+            with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                inventory.inspect(self.path)
+        connection.close.assert_called_once_with()
 
     def test_sidecars_refuse_without_removal(self):
         for suffix in ('-wal', '-shm', '-journal'):

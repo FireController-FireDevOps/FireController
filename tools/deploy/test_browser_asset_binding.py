@@ -13,6 +13,20 @@ class BrowserBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(Refuse, "source binding differs"):verify_live(binding,"b"*40,html,data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset paths differ from qualified source"):verify_live(binding,"a"*40,html.replace(b"new.js",b"old.js"),data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset bytes differ from qualified source"):verify_live(binding,"a"*40,html,lambda p:b"wrong")
+    def test_live_refuses_base_elements_before_fetching_assets(self):
+        html = b'<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">'
+        data = {"/assets/app.js": b"js", "/assets/app.css": b"css"}
+        revision = "a" * 40
+        binding = {"source": revision, "assets": {path: hashlib.sha256(body).hexdigest() for path, body in data.items()}}
+        self.assertEqual(verify_live(binding, revision, html, data.__getitem__), sorted(data))
+
+        def unexpected_fetch(path):
+            self.fail("asset fetch occurred before rejecting unsupported HTML")
+
+        for base in (b'<base href="/">', b'<BASE>'):
+            with self.subTest(base=base), self.assertRaisesRegex(Refuse, "base elements are not supported"):
+                verify_live(binding, revision, base + html, unexpected_fetch)
+
     def test_unsafe_missing_duplicate_refused(self):
         for html, reason in [(b'', 'missing executable or style asset'),
                              (b'<script src="https://other/a.js"></script>', 'unexpected executable/style asset path'),

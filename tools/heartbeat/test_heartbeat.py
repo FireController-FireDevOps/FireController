@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import call, patch
 
 import heartbeat
 
@@ -83,6 +84,30 @@ class HeartbeatTests(unittest.TestCase):
         pings = dict(server.pings)
         self.assertIn("/r/fail", pings)
         self.assertEqual(pings["/b/fail"], "Google Drive: health mirror stale\nS3: newest upload 200 min old")
+
+    def test_non_object_mirror_sends_one_backup_failure_and_checks_other_files(self):
+        config_urls = {
+            "reachability_ping_url": "https://example.invalid/r",
+            "backup_ping_url": "https://example.invalid/b",
+        }
+        with open(self.config, "w") as f:
+            json.dump(config_urls, f)
+        argv = ["--config", self.config, "--health", self.health,
+                "--readyz", "https://example.invalid/readyz"]
+        self.write("z-healthy.json", mirror(1, 60))
+        self.write("z-stale.json", mirror(30, 10, label="Second destination"))
+        for value in (None, [], "invalid", 7, True):
+            with self.subTest(value=value):
+                self.write("malformed.json", value)
+                with patch.object(heartbeat, "ready", return_value=True), patch.object(
+                    heartbeat, "ping", return_value=True
+                ) as ping:
+                    self.assertEqual(heartbeat.main(argv, now=NOW), 0)
+                self.assertEqual(ping.call_args_list, [
+                    call(config_urls["reachability_ping_url"], True, "readyz ok", 10),
+                    call(config_urls["backup_ping_url"], False,
+                         "malformed: unreadable mirror\nSecond destination: health mirror stale", 10),
+                ])
 
     def test_brief_readyz_gap_is_retried_not_reported(self):
         # A deploy's pod swap: /readyz fails briefly, then answers again.

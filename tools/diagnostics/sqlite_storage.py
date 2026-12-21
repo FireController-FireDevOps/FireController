@@ -39,11 +39,14 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         free = connection.execute('PRAGMA freelist_count').fetchone()[0]
         rows = connection.execute('''SELECT d.name, COUNT(*), SUM(d.pgsize), SUM(d.payload), SUM(d.unused),
             CASE WHEN d.name='sqlite_schema' THEN 'sqlite_schema' ELSE s.tbl_name END,
-            CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END
+            CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END,
+            MAX(CASE WHEN d.pagetype IN ('internal','leaf','overflow') THEN 0 ELSE 1 END)
             FROM dbstat('main') AS d LEFT JOIN sqlite_schema AS s ON s.name=d.name AND s.type IN ('table','index')
             GROUP BY d.name ORDER BY d.name LIMIT ?''', (max_objects + 1,)).fetchall()
         if len(rows) > max_objects:
             raise Refuse('snapshot object budget exceeded')
+        if any(row[7] != 0 for row in rows):
+            raise Refuse('snapshot page accounting is unqualified')
         if time.monotonic() - started >= timeout:
             raise Refuse('snapshot inspection deadline exceeded')
         if identity(path) != before:

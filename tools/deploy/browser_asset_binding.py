@@ -12,6 +12,8 @@ class _Assets(HTMLParser):
         super().__init__()
         self.paths = []
     def handle_starttag(self, tag, attrs):
+        if tag == "base":
+            raise Refuse("base elements are not supported in qualified browser HTML")
         a = dict(attrs)
         value = a.get("src") if tag == "script" else a.get("href") if tag == "link" and a.get("rel") == "stylesheet" else None
         if value is not None:
