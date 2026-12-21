@@ -46,14 +46,17 @@ Draft PRs are separately ineligible for dispatch. [Explicit CLI requests can wai
 
 The provider-free [lane diagnostic](review-lane-diagnostics.md) explains each configured PR against retained source and local target obligations, with explicit unknowns and parent source blockers. It does not establish fresh admission or trigger work.
 
-Read the current scheduling revision before changing settings. Keep the exact request and key after an uncertain mutation outcome; replaying the same key cannot enable or pause twice.
+Use the revision returned by each read for the matching write, and the revision returned by a successful pause for the subsequent resume. Project scheduling and PR scheduling have independent revisions. On a revision conflict, reread the matching state and confirm the write is still wanted before making a new request. After an uncertain outcome, replay the exact request and key instead of changing the revision or key.
 
 ```sh
 fc reviews scheduling
-fc settings set settings.review.automatic_hosted on --project --expect-revision 0 --key retained-enable-key
+# Set SCHEDULING_REVISION to the revision returned by the project read.
+fc settings set settings.review.automatic_hosted on --project --expect-revision "$SCHEDULING_REVISION" --key retained-enable-key
 fc reviews scheduling read --pr 123
-fc reviews scheduling pause --pr 123 --reason 'Preparing fixes' --expect-revision 0 --key retained-pause-key
-fc reviews scheduling resume --pr 123 --expect-revision 1 --key retained-resume-key
+# Set PR_REVISION to the revision returned by this PR read.
+fc reviews scheduling pause --pr 123 --reason 'Preparing fixes' --expect-revision "$PR_REVISION" --key retained-pause-key
+# Set PAUSED_PR_REVISION to the revision returned by the successful pause, not an increment of PR_REVISION.
+fc reviews scheduling resume --pr 123 --expect-revision "$PAUSED_PR_REVISION" --key retained-resume-key
 ```
 
 Normal `reviews execution` / `review_execution_read` output composes execution with this scheduling read, including its independent revision, automatic setting and authorizing worker. The authorizer is permission attribution, not lane ownership. Use [quiet review activity watch](review-operations.md#quiet-review-activity-watch) to discover automatic requests and subsequent native operation changes without manufacturing inbox messages.
