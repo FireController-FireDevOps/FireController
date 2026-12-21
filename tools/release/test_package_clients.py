@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,17 @@ from urllib.parse import unquote, urlsplit
 spec = importlib.util.spec_from_file_location("package_clients", Path(__file__).with_name("package-clients.py"))
 clients = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(clients)
+
+
+def temporary_git_env():
+    env = clients.git_repository_env()
+    for key in tuple(env):
+        if key in ("GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR") or key.startswith(
+                ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            env.pop(key)
+    # The temporary fixture needs no installed configuration, hooks or templates.
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return env
 
 
 class InstalledGuidanceTests(unittest.TestCase):
@@ -89,7 +101,7 @@ class InstalledGuidanceTests(unittest.TestCase):
 
     def test_real_release_archive_temp_install_link_closure_and_custom_metadata(self):
         root = Path(__file__).resolve().parents[2]
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()
         check_output = subprocess.check_output
 
         def build_metadata(command, **kwargs):
@@ -237,22 +249,23 @@ class OfflinePluginOutputTests(unittest.TestCase):
             root = Path(temporary)
             source = root / "source"
             shallow = root / "shallow"
-            subprocess.run(["git", "init", "-q", source], check=True)
+            env = temporary_git_env()
+            subprocess.run(["git", "init", "-q", "--template=", source], check=True, env=env)
             for message in ("first", "second"):
                 subprocess.run(
                     ["git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                      "-c", "commit.gpgsign=false",
                      "commit", "-qm", message, "--allow-empty"],
-                    check=True,
+                    check=True, env=env,
                 )
-            subprocess.run(["git", "clone", "-q", "--depth=1", source.as_uri(), shallow], check=True)
-            revision = subprocess.check_output(["git", "-C", shallow, "rev-parse", "HEAD"], text=True).strip()
+            subprocess.run(["git", "clone", "-q", "--depth=1", source.as_uri(), shallow], check=True, env=env)
+            revision = subprocess.check_output(["git", "-C", shallow, "rev-parse", "HEAD"], text=True, env=env).strip()
             with self.assertRaisesRegex(ValueError, "requires a complete, non-shallow Git checkout"):
                 clients.plugin_files(revision, root=shallow)
 
     def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             output = Path(tmp) / "marketplace"
             clients.build_plugin(revision, output)
@@ -263,7 +276,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 self.assertTrue((output / path).is_file(), path)
             packaged_readme = output / "README.md"
             self.assertIn("/blob/" + revision + "/docs/plugin.md", packaged_readme.read_text())
-            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=root)
+            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=root, env=clients.git_repository_env())
             self.assertEqual((output / "plugins/firecontroller/NOTICE").read_bytes(), original_notice)
             marker = output / "unrelated.txt"
             marker.write_text("keep this")
@@ -552,6 +565,28 @@ class ArtifactLeaseTests(unittest.TestCase):
             self.assertEqual(options, {"pass_fds":(file.fileno(),)})
             child = subprocess.run([sys.executable, "-c", "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD']))"], **options)
             self.assertEqual(child.returncode,0)
+
+    def test_git_environment_does_not_retarget_checkout_or_fixture(self):
+        keys = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE",
+                "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE")
+        environment = dict.fromkeys(keys, "synthetic")
+        environment.update(FC_ARTIFACT_LEASE_FD="7", PATH="/inert/bin", GIT_CONFIG_COUNT="1",
+                           GIT_CONFIG_KEY_0="core.test", GIT_CONFIG_VALUE_0="inert")
+        with patch.dict(os.environ, environment, clear=True):
+            regular = clients.git_repository_env()
+            temporary = temporary_git_env()
+            self.assertEqual(dict(os.environ), environment)
+        for result in (regular, temporary):
+            self.assertTrue(result.keys().isdisjoint(keys))
+            self.assertEqual(result["FC_ARTIFACT_LEASE_FD"], "7")
+            self.assertEqual(result["PATH"], "/inert/bin")
+        self.assertEqual(regular["GIT_CONFIG_COUNT"], "1")
+        self.assertNotIn("GIT_CONFIG_COUNT", temporary)
+        self.assertNotIn("GIT_CONFIG_KEY_0", temporary)
+        self.assertNotIn("GIT_CONFIG_VALUE_0", temporary)
+        self.assertEqual(temporary["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(temporary["GIT_CONFIG_NOSYSTEM"], "1")
 
     def test_all_direct_subprocess_sites_preserve_lease(self):
         import ast
