@@ -421,7 +421,7 @@ func pushBatch(ctx context.Context, b BatchConfig, configs []Config, transports 
 
 // offsiteStarvationBound is how old a destination's last verified copy may get
 // before a deploy-cancelled destination earns one uninterrupted retry. Below it,
-// deploys always cancel: the next hourly batch retries soon enough.
+// deploys always cancel: the batch launcher starts again after each one.
 const offsiteStarvationBound = 6 * time.Hour
 
 var batchNow = time.Now

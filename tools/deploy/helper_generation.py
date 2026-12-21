@@ -664,14 +664,14 @@ def launch(role, selector, releases, encoded_argv, *, report_deploy_cancel=False
 
 
 def launch_batch(selector, releases, encoded_argv):
-    status = launch("batch", selector, releases, encoded_argv, report_deploy_cancel=True)
-    if status != BATCH_DEPLOY_RETRY_EXIT:
-        return status if status >= 0 else 128 - status
-    # The first attempt has exited and released both leases. A concurrent
-    # rollout can finish before the retry acquires custody and reads its source.
-    print(f"offsite batch cancelled by deploy; retrying after {BATCH_DEPLOY_RETRY_DELAY} seconds", flush=True)
-    time.sleep(BATCH_DEPLOY_RETRY_DELAY)
-    return launch("batch", selector, releases, encoded_argv)
+    # Several deploys can land within one batch, so every cancelled attempt
+    # starts again rather than leaving the copies to the next hourly run. Each
+    # attempt has exited and released both leases, so the rollout finishes
+    # before the next one acquires custody and reads its source.
+    while (status := launch("batch", selector, releases, encoded_argv, report_deploy_cancel=True)) == BATCH_DEPLOY_RETRY_EXIT:
+        print(f"offsite batch cancelled by deploy; retrying after {BATCH_DEPLOY_RETRY_DELAY} seconds", flush=True)
+        time.sleep(BATCH_DEPLOY_RETRY_DELAY)
+    return status if status >= 0 else 128 - status
 
 
 def timed_command(duration, argv):

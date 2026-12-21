@@ -575,14 +575,22 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
             lease_fd = g.acquire_generation_exclusive(self.selector)
             os.close(lease_fd)
 
-    def test_batch_retry_releases_custody_and_reselects_the_helper(self):
-        old, new = self._prepare_process_generations()
-        binary = self.releases / OLD / "fcd"
-        binary.chmod(0o755)
-        with binary.open("a") as script:
-            script.write("sys.exit(75 if os.environ.get('FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL') == '1' else 3)\n")
-        binary.chmod(0o555)
-        old["sha256"] = g.sha256(binary)
+    def test_batch_retries_after_every_deploy_that_cancels_it(self):
+        self._prepare_process_generations()
+        attempts = self.root / "attempts"
+        generations = {}
+        # Both releases report a deploy cancellation; NEW completes on its second attempt.
+        for source, finished_at in ((OLD, 99), (NEW, 3)):
+            binary = self.releases / source / "fcd"
+            binary.chmod(0o755)
+            binary.write_text("#!" + sys.executable + "\nimport os, sys\n"
+                              "assert os.environ['FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL'] == '1'\n"
+                              f"with open({str(attempts)!r}, 'a+') as f:\n"
+                              f"    f.write({source!r} + '\\n'); f.seek(0); count = len(f.readlines())\n"
+                              f"sys.exit(0 if count >= {finished_at} else 75)\n")
+            binary.chmod(0o555)
+            generations[source] = {"source": source, "sha256": g.sha256(binary)}
+        old, new = generations[OLD], generations[NEW]
         g.write_record(self.selector, old, None)
 
         def deploy_during_retry_delay(seconds):
@@ -591,18 +599,12 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 g.write_record(self.selector, new, old)
 
-        # Exercise the actual child and its timeout wrapper before intercepting
-        # exec on the second attempt.
         with patch.dict(os.environ, {"FC_OFFSITE_BATCH_ACTIVE_TIMEOUT": "75m"}), \
                 patch.object(g.time, "sleep", side_effect=deploy_during_retry_delay) as delay, \
-                patch.object(g.os, "execv", side_effect=RuntimeError("exec intercepted")) as execute, \
                 contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(RuntimeError, "exec intercepted"):
-                g.launch_batch(self.selector, self.releases, self._launch_command()[-1])
-        delay.assert_called_once()
-        self.assertEqual(execute.call_args.args[1][-5:], [
-            str(self.releases / NEW / "fcd"), "backup-push-batch", "--config", str(self.root / "private-batch.json"), "--verbose",
-        ])
+            self.assertEqual(g.launch_batch(self.selector, self.releases, self._launch_command()[-1]), 0)
+        self.assertEqual(delay.call_count, 2)
+        self.assertEqual(attempts.read_text().split(), [OLD, NEW, NEW])
 
     def test_pending_rollout_holds_new_launches_until_the_next_deploy_settles_it(self):
         old, new = self._prepare_process_generations()
