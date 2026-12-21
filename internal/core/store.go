@@ -54,6 +54,7 @@ type Store struct {
 	principalWaiters map[string]int
 	workerContact    workerContactState
 	readerPool       readerPoolReport
+	changes          changeWatch
 	dataDir          string
 	hostWakeStream   atomic.Pointer[HostWakeStreamFunc]
 
@@ -64,7 +65,7 @@ func (s *Store) InstanceID() string { return s.instanceID }
 func (s *Store) DB() *sql.DB        { return s.db }
 func (s *Store) Close() error {
 	s.closeWorkerContact()
-	return errors.Join(s.db.Close(), s.writer.Close())
+	return errors.Join(s.changes.close(), s.db.Close(), s.writer.Close())
 }
 
 func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, error) {
@@ -127,6 +128,12 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 	s.db.SetMaxOpenConns(ReaderPoolSize)
 	// Keep warm connections: the default of two idle would reopen the rest.
 	s.db.SetMaxIdleConns(ReaderPoolSize)
+	s.changes.db, err = sql.Open("sqlite", u.String())
+	if err != nil {
+		_ = s.Close()
+		return nil, Fail("storage_unavailable", "The database could not be opened.", 500)
+	}
+	s.changes.db.SetMaxOpenConns(1)
 	if err = s.db.PingContext(ctx); err != nil {
 		_ = s.Close()
 		return nil, storageError(err)

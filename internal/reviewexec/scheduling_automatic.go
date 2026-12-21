@@ -711,8 +711,9 @@ func hostedLaneFreeRunSQL(o string) string {
 // any Hosted request of the project (two ? parameters: project, now). The
 // limit belongs to the account, not the PR: without this floor each other PR
 // in the queue asked again and was told to wait (FireMUD 11 Dec 2026: two to
-// four wasted query pairs after every review).
-const hostedCooldownFloorSQL = `SELECT EXISTS(SELECT 1 FROM review_operations o JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.project_id=? AND o.channel='hosted' AND o.state='queued' AND w.retry_not_before<>'' AND julianday(w.retry_not_before)>julianday(?))`
+// four wasted query pairs after every review). It starts from the waits still
+// ahead of now, not from every operation of the project.
+const hostedCooldownFloorSQL = `SELECT EXISTS(SELECT 1 FROM review_operation_waits w INDEXED BY review_waits_live_retry CROSS JOIN review_operations o ON o.id=w.operation_id WHERE o.project_id=?1 AND o.channel='hosted' AND o.state='queued' AND w.retry_not_before<>'' AND rtrim(w.retry_not_before,'Z')>rtrim(?2,'Z'))`
 
 func (e *Engine) coordinateAutomaticHosted(ctx context.Context, readers map[string]TargetReader) (bool, error) {
 	e.automaticMu.Lock()

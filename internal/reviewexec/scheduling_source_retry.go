@@ -51,7 +51,10 @@ func (e *Engine) automaticSourceRetryCandidate(ctx context.Context, tx *sql.Tx, 
 		channelBasis = cliBasis
 	}
 	var id string
-	err = tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id WHERE s.project_id=? AND s.channel=? AND s.state='held' AND s.operation_id IS NULL AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ? AND ? AND (a.basis_sha256=? OR a.settled_basis_sha256=?) ORDER BY s.created_at DESC,s.id LIMIT 1`, project, channel, channelBasis, current.Revision, basis, basis).Scan(&id)
+	err = tx.QueryRowContext(ctx, `WITH matching AS (
+		SELECT selection_id,scheduling_revision FROM review_automatic_selections WHERE project_id=?1 AND basis_sha256=?5
+		UNION SELECT selection_id,scheduling_revision FROM review_automatic_selections INDEXED BY review_automatic_selections_settled WHERE project_id=?1 AND settled_basis_sha256=?5)
+		SELECT s.id FROM matching a CROSS JOIN review_selections s ON s.id=a.selection_id WHERE s.project_id=?1 AND s.channel=?2 AND s.state='held' AND s.operation_id IS NULL AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ?3 AND ?4 ORDER BY s.created_at DESC,s.id LIMIT 1`, project, channel, channelBasis, current.Revision, basis).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

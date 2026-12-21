@@ -170,6 +170,7 @@ type lifecycleSchedule struct {
 	claim                        chan struct{}
 	mu                           sync.Mutex
 	lanes                        [2]lifecycleLaneSchedule
+	stored                       [2]*lifecycleStored // guarded by claim
 	due                          map[lifecycleKey]lifecycleDue
 	ciPushes                     map[ciPushKey]time.Time
 	ciTimingSamples              []ciTimingSample
@@ -404,35 +405,11 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			return target, err
 		}
 	}
-	type project struct {
-		id, repositoryName   string
-		revision, repository int64
-		config               Configuration
-		invalid              bool
-	}
-	var projects []project
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT p.id,c.revision,c.body_json,p.github_repository_id,p.repository FROM projects p JOIN review_execution_config c ON c.project_id=p.id AND c.revision=(SELECT MAX(current.revision) FROM review_execution_config current WHERE current.project_id=p.id) ORDER BY (p.id<=?),p.id LIMIT 64`, last)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var p project
-			var body any
-			if err = rows.Scan(&p.id, &p.revision, &body, &p.repository, &p.repositoryName); err != nil {
-				return err
-			}
-			p.config, err = readLifecycleConfigurationBody(ctx, tx, p.id, body)
-			p.invalid = err != nil
-			projects = append(projects, p)
-		}
-		return rows.Err()
-	})
+	stored, err := e.lifecycleClaims(ctx, s, lane, last)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range projects {
+	for _, p := range stored.projects {
 		if owner != nil && p.id != owner.project {
 			continue
 		}
@@ -467,42 +444,11 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 		if busy {
 			continue
 		}
-		var numbers []int64
-		blockerOnly := map[int64]bool{}
-		applicable := map[int64]bool{}
-		err = e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, `WITH queued AS (
-	SELECT c.number,q.key FROM json_each(?2) q JOIN review_current_pulls c ON c.project_id=?1 AND c.number=q.value
-	WHERE NOT EXISTS (SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number)
-), waiting AS (
-	SELECT b.target_pull AS number,max(b.kind=?5) AS usable FROM job_typed_blockers b
-	JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
-	WHERE ?3 AND b.project_id=?1 AND b.target_repository=?4 AND b.kind IN ('pr_merged','ci') AND j.status<>'completed'
-	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id)
-	GROUP BY b.target_pull
-)
-SELECT number,0 AS standalone,key,1 AS usable FROM queued
-UNION ALL SELECT number,1,number,usable FROM waiting WHERE number NOT IN (SELECT number FROM queued)
-ORDER BY standalone,key`, p.id, encoded(p.config.Queue), e.pullBlockerObserver != nil, p.repository, lifecycleBlockerKind(lane))
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var n, order int64
-				var standalone, usable bool
-				if err = rows.Scan(&n, &standalone, &order, &usable); err != nil {
-					return err
-				}
-				numbers = append(numbers, n)
-				blockerOnly[n] = standalone
-				applicable[n] = usable
-			}
-			return rows.Err()
-		})
+		pulls, err := e.lifecyclePulls(ctx, stored, p, lane)
 		if err != nil {
 			return nil, err
 		}
+		numbers, blockerOnly, applicable := pulls.numbers, pulls.blockerOnly, pulls.applicable
 		s.mu.Lock()
 		// Preserve hint generations while either lane still owns a project claim.
 		if !s.lanes[lifecycleMetadata].projects[p.id] && !s.lanes[lifecycleEnrichment].projects[p.id] {

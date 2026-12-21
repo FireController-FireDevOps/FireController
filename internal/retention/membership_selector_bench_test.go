@@ -2,6 +2,7 @@ package retention
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -126,7 +127,7 @@ func TestMembershipDeleteBatchUsesSnapshotIndexWithoutSorting(t *testing.T) {
 	if _, err := db.Exec("ALTER TABLE fixture_members RENAME TO " + ident(table)); err != nil {
 		t.Fatal(err)
 	}
-	statement := deleteHistoryBatchSQL(table, where)
+	statement := selectHistoryRowsSQL(table, where)
 	plan, err := db.Query("EXPLAIN QUERY PLAN "+statement, project, floor)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +150,7 @@ func TestMembershipDeleteBatchUsesSnapshotIndexWithoutSorting(t *testing.T) {
 	}
 	text := strings.ToUpper(strings.Join(details, " "))
 	if !strings.Contains(text, "FIXTURE_MEMBERS_SNAPSHOT_END") || strings.Contains(text, "TEMP B-TREE FOR ORDER BY") {
-		t.Fatalf("actual delete must seek the existing end index without a sort: %v", details)
+		t.Fatalf("actual selection must seek the existing end index without a sort: %v", details)
 	}
 
 	eligible := "SELECT rowid,end_revision FROM " + ident(table) + " WHERE " + where + " ORDER BY end_revision,rowid"
@@ -160,12 +161,22 @@ func TestMembershipDeleteBatchUsesSnapshotIndexWithoutSorting(t *testing.T) {
 	survivors := "SELECT rowid,COALESCE(end_revision,0) FROM " + ident(table) +
 		" WHERE project_id<>? OR end_revision IS NULL OR end_revision>? ORDER BY rowid"
 	before := readFixtureMemberships(t, db, survivors, project, floor)
+	kept := before[0].id
 	for len(initial) > 0 {
-		res, err := db.Exec(statement, project, floor)
+		want := min(len(initial), BatchRows)
+		var ids []int64
+		for _, row := range initial[:want] {
+			ids = append(ids, row.id)
+		}
+		// A row that is no longer eligible must survive being listed.
+		keys, err := json.Marshal(append(ids, kept))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := min(len(initial), BatchRows)
+		res, err := db.Exec(deleteHistoryRowsSQL(table, where), string(keys), project, floor)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if count, err := res.RowsAffected(); err != nil || count != int64(want) {
 			t.Fatalf("delete did not stop at its row budget: count=%d want=%d err=%v", count, want, err)
 		}

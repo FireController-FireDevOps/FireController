@@ -57,14 +57,10 @@ func PruneHeldSelections(ctx context.Context, store *core.Store, cutoff time.Tim
 			return total, err
 		}
 		var batch SelectionPruneReport
-		var last string
+		var last, newest string
 		var seen int
 		run := func(ctx context.Context, tx *sql.Tx) error {
 			batch, last, seen = SelectionPruneReport{}, "", 0
-			newest, err := newestChannelSelections(ctx, tx)
-			if err != nil {
-				return err
-			}
 			rows, err := tx.QueryContext(ctx, prunableHeldSelections, after, at, newest, selectionPruneBatch)
 			if err != nil {
 				return err
@@ -113,7 +109,24 @@ func PruneHeldSelections(ctx context.Context, store *core.Store, cutoff time.Tim
 			}
 			return nil
 		}
-		var err error
+		// Find the next eligible selection on a reader first, so an idle pass
+		// over every selection never holds the single writer.
+		eligible := true
+		err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			if newest, err = newestChannelSelections(ctx, tx); err != nil {
+				return err
+			}
+			var id, project string
+			err = tx.QueryRowContext(ctx, prunableHeldSelections, after, at, newest, 1).Scan(&id, &project)
+			if errors.Is(err, sql.ErrNoRows) {
+				eligible, err = false, nil
+			}
+			return err
+		})
+		if err != nil || !eligible {
+			return total, err
+		}
 		if dryRun {
 			err = readTx(ctx, store, run)
 		} else {

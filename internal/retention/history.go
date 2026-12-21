@@ -320,19 +320,23 @@ func projectFloor(ctx context.Context, p *pass, project string, cutoff time.Time
 	// The retained representation already has a committed immutable snapshot
 	// at each candidate horizon. Do not write a replacement revision that
 	// would change the observable archive at F.
+	// Finding the horizon reads many snapshots; only its record needs the writer.
 	var floor int64
-	err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := p.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		floor, err = readProjectFloor(ctx, tx, project, cutoff)
-		if err != nil || floor == 0 {
-			return err
-		}
+		return err
+	})
+	if err != nil || floor == 0 {
+		return 0, err
+	}
+	err = p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var persisted int64
-		if err = tx.QueryRowContext(ctx, `SELECT s.revision FROM review_snapshots s JOIN review_workspace w USING(project_id)
+		if err := tx.QueryRowContext(ctx, `SELECT s.revision FROM review_snapshots s JOIN review_workspace w USING(project_id)
  WHERE s.project_id=? AND s.revision=? AND s.revision<=w.revision`, project, floor).Scan(&persisted); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value`, core.ReviewHistoryFloorPrefix+project, strconv.FormatInt(persisted, 10))
+		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value`, core.ReviewHistoryFloorPrefix+project, strconv.FormatInt(persisted, 10))
 		return err
 	})
 	return floor, err

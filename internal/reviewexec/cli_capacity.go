@@ -220,9 +220,9 @@ func cliAdmittedSince(ctx context.Context, q EvidenceQuery, provider, account, e
 	// for it across process exit and settlement unless bounded journal
 	// evidence places completion strictly before the observation.
 	cutoff := at.UTC().Format(time.RFC3339Nano)
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_transitions t
-		JOIN review_execution_attempts a ON a.id=t.attempt_id JOIN review_operations o ON o.id=a.operation_id
-		WHERE t.reason='admitted' AND o.channel='cli' AND a.provider=? AND a.account=? AND a.id<>?
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_transitions t INDEXED BY review_transitions_admitted
+		CROSS JOIN review_execution_attempts a ON a.id=t.attempt_id CROSS JOIN review_operations o ON o.id=a.operation_id
+		WHERE t.reason='admitted' AND rtrim(t.created_at,'Z')>=rtrim(?,'Z') AND o.channel='cli' AND a.provider=? AND a.account=? AND a.id<>?
 		AND (julianday(t.created_at)>=julianday(?) OR (
 			julianday(t.created_at)>julianday(?)
 			AND NOT EXISTS (SELECT 1 FROM review_execution_reservations r
@@ -232,7 +232,7 @@ func cliAdmittedSince(ctx context.Context, q EvidenceQuery, provider, account, e
 				WHERE completed.attempt_id=a.id AND completed.revision=a.revision AND completed.revision>t.revision
 				AND completed.state=a.state AND completed.state IN ('completed','failed','cancelled','rate_limited')
 				AND julianday(completed.created_at)>=julianday(t.created_at) AND julianday(completed.created_at)<julianday(?))
-		))`, provider, account, except, cutoff, at.Add(-cliAdmissionMargin).UTC().Format(time.RFC3339Nano), cutoff, cutoff).Scan(&count)
+		))`, at.Add(-cliAdmissionMargin-time.Second).UTC().Format(time.RFC3339Nano), provider, account, except, cutoff, at.Add(-cliAdmissionMargin).UTC().Format(time.RFC3339Nano), cutoff, cutoff).Scan(&count)
 	return count, err
 }
 

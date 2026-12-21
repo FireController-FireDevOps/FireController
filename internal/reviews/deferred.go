@@ -79,12 +79,16 @@ const deferredEpochSQL = `coalesce(unixepoch(substr(sort_at,1,19)||'Z') -
  (3600*cast(substr(sort_at,-5,2) AS INTEGER)+60*cast(substr(sort_at,-2) AS INTEGER)), -9223372036854775808)`
 const deferredFractionSQL = `cast(substr(substr(sort_at,21,max(0,length(sort_at)-20-` + deferredTimeZoneLengthSQL + `))||'000000000',1,9) AS INTEGER)`
 
+// deferredPageSQL reads the decisions once for both the page and the total,
+// which each of its rows carries.
 func deferredPageSQL(source string) string {
-	return `WITH padded AS (
+	return `WITH decisions AS MATERIALIZED (` + source + `
+), padded AS (
  SELECT decisions.*, CASE WHEN substr(decided_at,13,1)=':' THEN substr(decided_at,1,11)||'0'||substr(decided_at,12) ELSE decided_at END AS sort_at
- FROM (` + source + `) decisions
-), normalized AS (SELECT padded.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM padded)
-SELECT pull_number,run_id,source,source_run_id,channel,position,source_finding_id,title,severity,reason,actor,decided_at,route_id,target
+ FROM decisions
+), normalized AS (SELECT padded.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM padded
+)
+SELECT (SELECT count(*) FROM decisions),pull_number,run_id,source,source_run_id,channel,position,source_finding_id,title,severity,reason,actor,decided_at,route_id,target
 FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4,?5) AND (run_id,position)>(?6,?7)
 ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8`
 }
@@ -148,9 +152,6 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 		if entries {
 			query = fmt.Sprintf(deferredFindingsSQL, deferredRouteEntriesSQL)
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+query+`)`, scope.ProjectID, pull).Scan(&out.Total); err != nil {
-			return err
-		}
 		rows, err := tx.QueryContext(ctx, deferredPageSQL(query), scope.ProjectID, pull, after != "",
 			afterEpoch, afterFraction, afterRun, afterPosition, limit+1)
 		if err != nil {
@@ -159,7 +160,7 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 		defer rows.Close()
 		for rows.Next() {
 			var item DeferredFinding
-			if err := rows.Scan(&item.PullNumber, &item.RunID, &item.Source, &item.SourceRunID, &item.Channel, &item.Finding, &item.SourceFindingID, &item.Title, &item.Severity, &item.Reason, &item.Actor, &item.DecidedAt, &item.RouteID, &item.TargetPullNumber); err != nil {
+			if err := rows.Scan(&out.Total, &item.PullNumber, &item.RunID, &item.Source, &item.SourceRunID, &item.Channel, &item.Finding, &item.SourceFindingID, &item.Title, &item.Severity, &item.Reason, &item.Actor, &item.DecidedAt, &item.RouteID, &item.TargetPullNumber); err != nil {
 				return err
 			}
 			// DecidedAt is the projected source or receiving decision. The extra
@@ -169,7 +170,11 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 			}
 			out.Items = append(out.Items, item)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil || after == "" || len(out.Items) != 0 {
+			return err
+		}
+		// Only a page past the end has no row to carry a nonzero total.
+		return tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+query+`)`, scope.ProjectID, pull).Scan(&out.Total)
 	})
 	if err != nil {
 		return DeferredFindings{ProjectID: scope.ProjectID, PullNumber: pull, Items: []DeferredFinding{}}, err

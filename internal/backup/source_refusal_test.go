@@ -41,7 +41,7 @@ func sourceRefusalBackup(t *testing.T, reason string, value reviewexec.SourceRef
 		t.Fatal(err)
 	}
 	var indexVersion string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution_indexes'`).Scan(&indexVersion); err != nil || indexVersion != "6" {
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution_indexes'`).Scan(&indexVersion); err != nil || indexVersion != "7" {
 		t.Fatal("fixture must exercise current execution indexes", indexVersion, err)
 	}
 	before := backupRows(t, f.store.DB())
@@ -62,7 +62,7 @@ func sourceRefusalBackup(t *testing.T, reason string, value reviewexec.SourceRef
 	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:review_source_refusals'`).Scan(&version); err != nil || version != "4" {
 		t.Fatal("format gate was lost", version, err)
 	}
-	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution_indexes'`).Scan(&indexVersion); err != nil || indexVersion != "6" {
+	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution_indexes'`).Scan(&indexVersion); err != nil || indexVersion != "7" {
 		t.Fatal("backup lost current execution indexes", indexVersion, err)
 	}
 	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {

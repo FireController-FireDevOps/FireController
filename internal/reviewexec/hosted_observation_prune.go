@@ -205,7 +205,20 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 			}
 			return nil
 		}
-		var err error
+		// Find the next eligible attempt on a reader first, so an idle pass
+		// over every attempt never holds the single writer.
+		eligible := true
+		err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var id, project string
+			err := tx.QueryRowContext(ctx, prunableHostedAttempts, after, at, at, 1).Scan(&id, &project)
+			if errors.Is(err, sql.ErrNoRows) {
+				eligible, err = false, nil
+			}
+			return err
+		})
+		if err != nil || !eligible {
+			return total, err
+		}
 		if dryRun {
 			err = readTx(ctx, store, run)
 		} else {

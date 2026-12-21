@@ -1088,6 +1088,9 @@ var baselineSchema = []string{
 	`CREATE INDEX review_attempts_operation ON review_execution_attempts(operation_id,id)`,
 	reviewCLIPreflightObservedIndexSQL,
 	reviewFindingDeferredIndexSQL,
+	eventsProjectResourceIndexSQL,
+	reviewTransitionsAdmittedIndexSQL,
+	reviewHostedPreflightChatCooldownIndexSQL,
 	`CREATE UNIQUE INDEX review_attempts_live_operation ON review_execution_attempts(operation_id) WHERE state IN ('preparing','posting','active','uncertain')`,
 	`CREATE INDEX review_reservations_hosted_live ON review_execution_reservations(provider,account,repository_id) WHERE action_class='hosted'`,
 	`CREATE INDEX review_reservations_cli_live ON review_execution_reservations(provider,account) WHERE action_class='cli' AND execution_ended_at=''`,
@@ -1317,7 +1320,7 @@ var baselineDomainVersions = map[string]int{
 	"review_comparison":                 2,
 	"review_evidence":                   6,
 	"review_execution":                  13,
-	"review_execution_indexes":          6,
+	"review_execution_indexes":          7,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
 	"review_hosted_continuations":       1,
@@ -1382,19 +1385,26 @@ const ReviewSourceRetryDueSQL = `julianday(substr(retry_not_before,1,23))`
 // disposition IN term to use it.
 const reviewFindingDeferredIndexSQL = `CREATE INDEX review_finding_versions_deferred ON review_finding_versions(project_id,pull_number) WHERE disposition IN ('deferred','routed')`
 
-// FindingDeferredStep upgrades review_execution_indexes v4 to v5 by adding
-// that index. Remove it after it is live.
-var FindingDeferredStep = []string{reviewFindingDeferredIndexSQL}
+// eventsProjectResourceIndexSQL finds one resource's events without reading
+// every event of its project (35 s cold on 360k events, 21 Dec 2026).
+const eventsProjectResourceIndexSQL = `CREATE INDEX events_project_resource ON events(project_id,resource_id,revision)`
 
-// VersionStableTimeIndexesStep upgrades review_execution_indexes v5 to v6 by
-// rebuilding both time indexes on millisecond-truncated times. Remove it after
-// it is live.
-var VersionStableTimeIndexesStep = []string{
-	`DROP INDEX review_cli_preflight_observed`,
-	reviewCLIPreflightObservedIndexSQL,
-	`DROP INDEX review_source_retries_due`,
-	reviewSourceRetriesDueIndexSQL,
-}
+// reviewTransitionsAdmittedIndexSQL orders admissions by time so allowance
+// accounting reads only the newest few, not the whole transition journal.
+const reviewTransitionsAdmittedIndexSQL = `CREATE INDEX review_transitions_admitted ON review_execution_transitions(rtrim(created_at,'Z'),attempt_id) WHERE reason='admitted'`
+
+// reviewHostedPreflightChatCooldownIndexSQL keeps the few records that report
+// a CodeRabbit chat cooldown, so finding them parses no other record.
+const reviewHostedPreflightChatCooldownIndexSQL = `CREATE INDEX review_hosted_preflight_chat_cooldown ON review_hosted_preflight(attempt_id) WHERE ` + ReviewHostedPreflightReasonSQL + `='provider_chat_cooldown_observed'`
+
+// ReviewHostedPreflightReasonSQL is the recorded observation reason, in the
+// column form queries must repeat, with the reason as a literal, to use the
+// index.
+const ReviewHostedPreflightReasonSQL = `CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.input.observation.Reason') END`
+
+// PlanningIndexesStep upgrades review_execution_indexes v6 to v7 by adding
+// those three indexes. Remove it after it is live.
+var PlanningIndexesStep = []string{eventsProjectResourceIndexSQL, reviewTransitionsAdmittedIndexSQL, reviewHostedPreflightChatCooldownIndexSQL}
 
 // RouteEntriesStep upgrades review_route_policy v2 to v3 by adding route
 // entries. Remove it after it is live.

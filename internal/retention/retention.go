@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 	DefaultReviewInternals = 90 * 24 * time.Hour
 	LastPassKey            = "retention:last_pass"
 	BatchRows              = 500
+	selectRows             = 20 * BatchRows
 	batchYield             = 10 * time.Millisecond
 )
 
@@ -234,16 +236,22 @@ type pass struct {
 
 func ident(s string) string { return "\"" + strings.ReplaceAll(s, "\"", "\"\"") + "\"" }
 
-func deleteHistoryBatchSQL(table, where string) string {
+// selectHistoryRowsSQL lists eligible rows for the batches of one read.
+func selectHistoryRowsSQL(table, where string) string {
 	order := "rowid"
 	if membershipTable(table) {
 		// The snapshot_end index already stores the project’s closed
-		// memberships in end_revision,rowid order. Stop at the batch limit
-		// without sorting every eligible row while holding the writer.
+		// memberships in end_revision,rowid order. Stop at the limit
+		// without sorting every eligible row.
 		order = "end_revision,rowid"
 	}
-	return "DELETE FROM " + ident(table) + " WHERE rowid IN (SELECT rowid FROM " + ident(table) +
-		" WHERE " + where + " ORDER BY " + order + " LIMIT " + fmt.Sprint(BatchRows) + ")"
+	return "SELECT rowid FROM " + ident(table) + " WHERE " + where + " ORDER BY " + order + " LIMIT " + fmt.Sprint(selectRows)
+}
+
+// deleteHistoryRowsSQL deletes the listed rows that are still eligible.
+// NOT INDEXED keeps the outer lookup on the listed row ids.
+func deleteHistoryRowsSQL(table, where string) string {
+	return "DELETE FROM " + ident(table) + " NOT INDEXED WHERE rowid IN (SELECT value FROM json_each(?)) AND (" + where + ")"
 }
 
 func (p *pass) delete(ctx context.Context, table, where string, args ...any) error {
@@ -255,36 +263,59 @@ func (p *pass) delete(ctx context.Context, table, where string, args ...any) err
 		}
 		return err
 	}
-	return p.batches(ctx, func(ctx context.Context, tx *sql.Tx) (int64, error) {
-		res, err := tx.ExecContext(ctx, deleteHistoryBatchSQL(table, where), args...)
-		if err != nil {
-			return 0, err
-		}
-		return res.RowsAffected()
-	}, table)
-}
-
-func (p *pass) batches(ctx context.Context, run func(context.Context, *sql.Tx) (int64, error), table string) error {
+	// Finding eligible rows can read a whole table from disk. Do that on a
+	// reader; the single writer only takes each short batch of deletes.
 	for {
-		var n int64
-		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			n, err = run(ctx, tx)
-			return err
-		})
+		rows, err := p.eligible(ctx, table, where, args)
 		if err != nil {
 			return err
 		}
-		if table != "" {
+		for batch := range slices.Chunk(rows, BatchRows) {
+			keys, err := json.Marshal(batch)
+			if err != nil {
+				return err
+			}
+			var n int64
+			err = p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				res, err := tx.ExecContext(ctx, deleteHistoryRowsSQL(table, where), append([]any{string(keys)}, args...)...)
+				if err != nil {
+					return err
+				}
+				n, err = res.RowsAffected()
+				return err
+			})
+			if err != nil {
+				return err
+			}
 			p.deleted[table] += n
+			if err = wait(ctx, p.yield); err != nil {
+				return err
+			}
 		}
-		if n < BatchRows {
+		if len(rows) < selectRows {
 			return nil
 		}
-		if err = wait(ctx, p.yield); err != nil {
+	}
+}
+
+func (p *pass) eligible(ctx context.Context, table, where string, args []any) ([]int64, error) {
+	var out []int64
+	err := p.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, selectHistoryRowsSQL(table, where), args...)
+		if err != nil {
 			return err
 		}
-	}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err = rows.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 func wait(ctx context.Context, d time.Duration) error {
