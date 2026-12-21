@@ -29,7 +29,7 @@ The matching `review_evidence_read` takes only `evidence_id` and returns the ful
 
 For exact argument schemas, prefer discovered MCP tools or local operation help. Matching-release [execution](../../docs/review-execution.md), [evidence controls](../../docs/review-controls.md), [round controls](../../docs/review-round-controls.md) and [Subagent reviews](../../docs/subagent-reviews.md) own the contracts. Do not load all of them for an ordinary operation. Reuse relevant guidance already in context; reread only when missing or when the selected operation needs another reference.
 
-Ordinary explicit PR work automatically follows review-ready and PR merge/close inbox notices. Use a review-ready notice’s original evidence handle (the listed `attention.evidence_id`, never an ID copied from a cut preview) to inspect the result; it does not mean adjudication or fixes are complete. Deliberate follow/unfollow controls are not exposed by the matching release; see [PR inbox notifications](../../docs/review-notifications.md). Notifications grant no ownership or permission to merge.
+Ordinary enrollment does not automatically follow a PR. Do not wait for a review-ready inbox notice in this checkout. Read the original operation for the evidence handle, then inspect retained evidence, adjudication and fixes explicitly. Deliberate follow/unfollow controls are not exposed by the matching release; see [PR inbox notifications](../../docs/review-notifications.md). Notifications grant no ownership or permission to merge.
 
 ## Fixing related findings
 

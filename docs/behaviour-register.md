@@ -200,7 +200,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### Reports clear on read and questions stay open until resolved
 
-- **Rule.** A recipient's [worker report](local-api.md#durable-messages) clears when read. Questions remain pending until the recipient answers in the thread or closes them as obsolete with a reason. Bulk receipt operations skip open questions. The inbox and wake summaries count open questions separately.
+- **Rule (historical donor).** A recipient's [worker report](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/local-api.md#durable-messages) clears when the bound recipient opens it with write access. Questions remain pending until the recipient answers in the thread or closes them as obsolete with a reason. Bulk receipt operations skip open questions. The inbox and wake summaries count open questions separately. In this checkout, [durable message reads](local-api.md#durable-messages) leave seen and acknowledgment state unchanged. Use the explicit receipt action for the state you intend to change.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMessageKindLifecycle` and `TestMCPMessageKindRoundTrip`.
 
