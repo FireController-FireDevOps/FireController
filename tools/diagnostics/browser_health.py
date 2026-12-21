@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 QUEUE_LIMIT = 20
 FINITE_TIMEOUT = 5
 STREAM_TIMEOUT = 25
+STREAM_LIMIT = 25
 MAX_EVENT_LINE = 1 << 20
 MAX_STREAM_BYTES = 4 << 20
 
@@ -99,13 +100,37 @@ def pull_numbers(payload, project, field, limit):
     return sorted(numbers)
 
 
+def stream_items(raw, frame_id):
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        cursor = frame_id.decode("ascii")
+    except (ValueError, RecursionError):
+        raise Refuse("invalid_stream_event") from None
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if (not isinstance(items, list) or len(items) > STREAM_LIMIT
+            or not re.fullmatch(r"[A-Za-z0-9_.=-]{1,4096}", cursor)
+            or payload.get("event_cursor") != cursor or type(payload.get("has_more")) is not bool
+            or payload["has_more"] and not items):
+        raise Refuse("invalid_stream_event")
+    for item in items:
+        if (not isinstance(item, dict)
+                or not isinstance(item.get("event_type"), str) or not item["event_type"]
+                or not isinstance(item.get("resource_id"), str) or not item["resource_id"]
+                or type(item.get("revision")) is not int
+                or not isinstance(item.get("event_cursor"), str)
+                or not re.fullmatch(r"[A-Za-z0-9_.=-]{1,4096}", item["event_cursor"])):
+            raise Refuse("invalid_stream_event")
+    return items
+
+
 def read_heartbeat(response):
     if response.headers.get_content_type() != "text/event-stream":
         raise Refuse("unexpected_content_type")
     total = 0
     first_line = b""
     frame_lines = 0
-    event_data = False
+    frame_id = b""
+    event_data = bytearray()
     initial_event = False
     while total < MAX_STREAM_BYTES:
         line = response.readline(MAX_EVENT_LINE + 1)
@@ -120,15 +145,25 @@ def read_heartbeat(response):
         if not line:
             if initial_event and frame_lines == 1 and first_line == b": keepalive":
                 return
-            initial_event = initial_event or first_line == b"event: project-events" and event_data
+            if first_line == b"event: project-events":
+                # A busy stream can be delivering pages without ever idling.
+                if stream_items(event_data, frame_id):
+                    return
+                initial_event = True
             first_line = b""
             frame_lines = 0
-            event_data = False
+            frame_id = b""
+            event_data.clear()
         else:
             if frame_lines == 0:
                 first_line = line
             frame_lines += 1
-            event_data = event_data or line.startswith(b"data:")
+            if line.startswith(b"id:"):
+                frame_id = line[3:].removeprefix(b" ")
+            elif line.startswith(b"data:"):
+                if event_data:
+                    event_data.extend(b"\n")
+                event_data.extend(line[5:].removeprefix(b" "))
     raise Refuse("stream_response_too_large")
 
 
@@ -213,10 +248,10 @@ def probe(origin, instance, project, token, *, opener=None):
         else:
             stages.append(dict(stage="round_progress", status="skipped", reason="empty_active_queue"))
         cursor = read("presentation", f"{prefix}/presentation", event_cursor, auth)
-        query = urlencode(dict(cursor=cursor, limit=25))
+        query = urlencode(dict(cursor=cursor, limit=STREAM_LIMIT))
         read("event_heartbeat", f"{prefix}/project-events/stream?{query}", read_heartbeat,
              auth, timeout=STREAM_TIMEOUT)
-    except (Refuse, HTTPError, TimeoutError, URLError, OSError, http.client.HTTPException) as error:
+    except (Refuse, HTTPError, TimeoutError, URLError, OSError, UnicodeError, http.client.HTTPException) as error:
         if isinstance(error, HTTPError):
             status = error.code
             error.close()
