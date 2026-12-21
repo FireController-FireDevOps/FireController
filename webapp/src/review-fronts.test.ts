@@ -186,6 +186,35 @@ describe('current review position badges', () => {
     const more = lane({ used: 3, pending_execution: 0, pending_adjudication: 1 });
     expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, more)).toMatchObject({ waitingOn: 2 });
   });
+  it.each([false, true])(
+    'keeps position without guessing execution when the pending breakdown is absent (closed=%s)',
+    (closed) => {
+      const v = value();
+      const lane = (pull_number: number, extra: Partial<ReviewRoundProgress> = {}) => ({
+        pull_number,
+        channels: [{ ...control('hosted', closed), used: 4, pending: 1, ...extra }],
+      });
+      expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, lane(4))).toMatchObject({
+        text: 'Queue position',
+        waitingOn: 2,
+        description: expect.stringContaining('may still need to run'),
+      });
+      expect(reviewChannelPosition(pull(2), snapshot, 'hosted', v, lane(2))).toMatchObject({
+        text: 'Queue position',
+        checkedAt: time,
+      });
+      expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, lane(4, { pending: 0, used: 5 }))).toBeUndefined();
+      expect(
+        reviewChannelPosition(
+          pull(4),
+          snapshot,
+          'hosted',
+          v,
+          lane(4, { pending_execution: 0, pending_adjudication: 1 }),
+        ),
+      ).toBeUndefined();
+    },
+  );
   it('shows an unlisted reason from an exact current source check', () => {
     const v = value();
     v.channels = [{ ...front('cli', 3), state: 'held', reason: 'future_scheduler_stop' }];
@@ -428,7 +457,6 @@ describe('independent queued priority during source failure', () => {
     expect(reviewQueueBadges(pull(2), snapshot, changed)).toEqual([]);
     expect(reviewQueueBadges(pull(3), snapshot, changed)).toEqual([]);
   });
-
 });
 
 it.each(['hosted', 'cli'] as const)(

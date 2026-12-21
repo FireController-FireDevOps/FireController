@@ -472,6 +472,17 @@ export function ReviewRoundHistory({
         failed={!!query.error}
         channelTotals={channelTotals}
       />
+      {!query.data && (query.isError || (query.isFetched && query.isFetching)) && (
+        <button
+          type="button"
+          onClick={() => {
+            void query.refetch();
+          }}
+          disabled={query.isFetching}
+        >
+          Retry round history
+        </button>
+      )}
       <ReviewArchiveMore
         busy={archive.busy}
         error={archive.error}

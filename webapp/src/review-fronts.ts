@@ -114,9 +114,10 @@ const firstInLineUnchecked =
 // already pending and none of those is still waiting to run: rounds used up, or
 // the last round taken by a finished review awaiting adjudication (#144 Hosted
 // showed "Queued" beside "No further reviews", 12 Dec 2026). A pending request
-// still to run keeps its place.
+// still to run keeps its place. If the execution breakdown is unavailable,
+// a positive aggregate does not prove that every pending review has run.
 function noReviewToQueue(rounds?: ReviewRoundProgress): boolean {
-  return !!rounds && !roundProgressHasMore(rounds) && !((rounds.pending_execution ?? 0) > 0);
+  return !!rounds && !roundProgressHasMore(rounds) && (rounds.pending_execution ?? rounds.pending) === 0;
 }
 
 function cliAccountPosition(front: ReviewFrontChannel, now: number): ReviewChannelPosition {
@@ -189,10 +190,23 @@ export function reviewChannelPosition(
   }
   const front = fronts.channels.find((item) => item.channel === channel);
   if (!front) return undefined;
-  const rounds =
-    progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
   // A lane with no rounds left waits on nobody; its findings show on its cards.
-  if (noReviewToQueue(rounds)) return undefined;
+  if (noReviewToQueue(lane)) return undefined;
+  const pendingBreakdownUnknown =
+    lane && lane.pending > 0 && lane.pending_execution === undefined && !roundProgressHasMore(lane);
+  const withQueuePlace = (position: ReviewChannelPosition): ReviewChannelPosition =>
+    pendingBreakdownUnknown
+      ? {
+          ...position,
+          text: 'Queue position',
+          description:
+            'Review order is known, but the pending review may still need to run or may already need a decision.',
+        }
+      : position;
+  const accountPosition = () => {
+    const position = cliAccountPosition(front, now);
+    return position.text === 'Queued' ? withQueuePlace(position) : position;
+  };
   if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
     return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
   if (
@@ -206,17 +220,17 @@ export function reviewChannelPosition(
       return { text: 'Paused', description: 'First in line. New reviews wait until scheduling resumes.' };
     if (front.state === 'held' && front.reason === 'restore_recovery_held')
       return { text: 'Held', description: 'Restored review work still needs operator reconciliation.' };
-    if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
+    if (channel === 'cli' && front.account_wait) return accountPosition();
     if (front.state === 'unknown')
       return {
         text: 'Source unverified',
         description: 'First in line. Check the current head and base in Review history.',
       };
-    return { text: 'Queue position', description: firstInLineUnchecked };
+    return withQueuePlace({ text: 'Queue position', description: firstInLineUnchecked });
   }
   // The shared CLI account's quota wait or full slots stop every CLI start, so
   // every CLI lane still owing reviews names it, as Hosted lanes name theirs.
-  if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
+  if (channel === 'cli' && front.account_wait) return accountPosition();
   if (front.pull_number !== pull.number) {
     const priority = front.queued_priority;
     const ahead = priority ? fronts.queue.indexOf(priority.pull_number) : -1;
@@ -229,20 +243,20 @@ export function reviewChannelPosition(
     if (front.pull_number && lead >= 0 && lead < here) {
       if (front.selection === 'manual' || front.selection === 'retained') return undefined;
       if (front.state === 'held' && front.reason === 'local_queue_position')
-        return {
+        return withQueuePlace({
           text: 'Queued',
           waitingOn: front.pull_number,
           description: `#${front.pull_number} is earlier in queue order. FireController has not finished checking its source on GitHub, so the next review is not confirmed.`,
-        };
+        });
       if (front.state !== 'ready') return undefined;
       const name = channel === 'cli' ? 'CLI' : 'Hosted';
-      return {
+      return withQueuePlace({
         text: 'Queued',
         waitingOn: front.pull_number,
         description: `${name} reviews take the first PR in queue order that is ready for one, starting from the top. #${front.pull_number} is ready and takes the next ${name} review before this PR.`,
-      };
+      });
     }
-    return { text: 'Queued', description: 'An earlier PR goes first in queue order.' };
+    return withQueuePlace({ text: 'Queued', description: 'An earlier PR goes first in queue order.' });
   }
   if (front.head_sha !== pull.head_sha || front.base_sha !== pull.base_sha || front.base_ref !== pull.base_ref)
     return undefined;
@@ -265,21 +279,17 @@ export function reviewChannelPosition(
         ...checked,
       };
     if (front.selection === 'manual')
-      return {
+      return withQueuePlace({
         text: 'Ready to request',
         description: 'Checks pass. Automatic reviews are off for this lane, so request a review to start it.',
         ...checked,
-      };
-    return { text: 'Up next', ...checked };
+      });
+    return withQueuePlace({ text: 'Up next', ...checked });
   }
   if (front.state === 'held' && ['reviews_paused', 'local_queue_position'].includes(front.reason ?? ''))
-    return {
-      text: 'Queue position',
-      description:
-        front.reason === 'reviews_paused'
-          ? 'First in line. New reviews wait until scheduling resumes.'
-          : firstInLineUnchecked,
-    };
+    return front.reason === 'reviews_paused'
+      ? { text: 'Queue position', description: 'First in line. New reviews wait until scheduling resumes.' }
+      : withQueuePlace({ text: 'Queue position', description: firstInLineUnchecked });
   return undefined;
 }
 
