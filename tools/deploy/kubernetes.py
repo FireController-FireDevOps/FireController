@@ -80,7 +80,7 @@ def wait_for_drain(read_status, timeout, sleep=time.sleep, clock=time.monotonic)
     while True:
         try:
             status = read_status()
-        except ConnectionError:
+        except (OperatorUnavailable, ConnectionError):
             remaining = deadline - clock()
             if remaining <= 0:
                 raise RuntimeError("controller did not reconfirm its deployment drain within the verification window") from None
