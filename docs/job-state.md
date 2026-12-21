@@ -23,7 +23,7 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 | Kind | Add fields | Clear condition |
 | --- | --- | --- |
 | `job` | `job_id` | The same-project prerequisite completes. A completed prerequisite and dependency cycles are refused. |
-| `person` | `worker_id`, `text` | The named project worker or a project writer records their answer in a clear request. |
+| `person` | `worker_id`, `text` | A project writer records the named worker's answer in a clear request. A named worker without project write access sends their answer to a writer. |
 | `text` | `text` | A project writer clears it by ID. |
 
 Only the three kinds above can be added. GitHub `ci` and `pr_merged` waits are unavailable in this checkout. Use a person or text blocker when a job needs a recorded wait for an external check or merge; clear it explicitly after verification. [GitHub observation](github-observation.md) is separate from creating job blockers.

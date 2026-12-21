@@ -21,7 +21,7 @@ Use this worker's supplied bound launcher or MCP connection. A successful connec
 
 Respect human work and review pauses. In the CLI use `jobs primary` or `jobs assigned` to select work and `jobs read JOB_ID --include-blockers` to resume with typed waits. Explicit all-status selection includes completed history. Discover worker reminders with `notes list` or `note_list`.
 
-Start each chat with `doctor` to verify instance, project and worker. For a remote connection, if `connector_projects` lists several worker IDs for a project, pass the worker designated for this chat as `as_worker`. Keep standing instructions in an existing human-approved reference and job-specific directions in the current brief.
+Start each chat with `doctor` to verify instance, project and worker. For a remote connector, pass the worker designated for this chat as `as_worker` on every write, even when only one worker is eligible. A read may omit `as_worker` only when the selected project has exactly one eligible worker. Keep standing instructions in an existing human-approved reference and job-specific directions in the current brief.
 
 Leave any launcher-established claim in place. For new enrollment follow the matching-release worker-wake guide: only the designated existing Codex chat may claim its location through `worker_wake_location_claim`, using an explicitly worker-bound connector and its own hostname and thread ID. An instance administrator must independently approve the exact claim before wake delivery. Do not claim from Claude Code or a short-lived chat.
 

@@ -8,7 +8,7 @@ Read when creating, substantially rewriting or cleaning up a job. Routine update
 - **Brief:** scope, constraints and completion criteria. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and human authority explicitly.
 - **Progress summary:** current position, not a cumulative log of commands, reviews or test runs.
 - **Next:** the immediate useful action, or the action after a named dependency/resumption. Refer to an existing checklist step instead of copying the plan.
-- **Blocker:** `progress.blocker` explains what prevents progress. It does not create a typed wait, change job status, or notify anyone. Add a typed blocker for a real dependency that should stop active work, and clear it when resolved. Leave the progress text empty when nothing blocks the job.
+- **Blocker:** `progress.blocker` explains what prevents progress. It does not create a typed wait, change job status, or notify anyone. Add a typed blocker for a real dependency that should stop active work. Clear resolved person or text blockers; completion satisfies a job blocker automatically. Keep the job blocker while the dependency still applies, so reopening the prerequisite blocks this job again. Leave the progress text empty when nothing blocks the job.
 - **Evidence:** pointers to native findings, changes, tests or documents supporting the record. Keep exact technical recovery information with the work that needs it.
 - **Checklist, optional:** distinct unfinished steps worth checking off. It is not another copy of the brief.
 - **Attached note, optional:** a distinct unresolved reminder or source record. Resolve a reminder when handled; substantial separate work becomes another job. Do not move every technical paragraph into notes merely to make the card shorter.
@@ -23,7 +23,7 @@ For a paused job:
 
 - **Progress:** Work paused after local checks completed. Unpublished changes are saved.
 - **Next:** When resumed, publish the prepared changes and continue outstanding review fixes.
-- **Blocker:** Waiting for your instruction to resume. This is progress text; when an answer is a prerequisite to otherwise active work, also record a typed person blocker and send the question explicitly.
+- **Blocker:** Waiting for your instruction to resume. This is progress text; when an answer is a prerequisite to otherwise active work, record a typed wait. Use a person blocker when the responsible human has an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
 
 The full job can retain a short, clearly labelled resume section identifying saved changes and remaining validation. Review findings and their exact decisions/fix proof remain in native review records rather than a duplicated review inventory in the brief.
 
