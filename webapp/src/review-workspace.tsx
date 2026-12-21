@@ -422,8 +422,8 @@ function partialCLIResult(run: ReviewRunSummary): boolean {
 }
 function visibleReviewCounts(run: ReviewRunSummary) {
   const settled = run.finalized || (partialCLIResult(run) && run.retained_undecided === 0);
-  // Show the current accepted count: a finding accepted at capture and later
-  // rejected no longer counts. The capture-time count stays in the details.
+  // Prefer the current accepted count when supplied. Timeline rows without
+  // current counts fall back to the captured count, labeled below.
   return {
     accepted: settled ? (run.current_accepted ?? run.accepted) : ('?' as const),
     routed: settled ? (run.current_routed ?? run.routed) : ('?' as const),
@@ -3146,6 +3146,7 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
       </span>
     );
   }
+  const captured = run.current_accepted === undefined ? <small className="review-count-was"> (captured)</small> : null;
   const counts = run.current_accepted_severity?.complete ? run.current_accepted_severity : run.accepted_severity;
   if (!counts?.complete)
     return (
@@ -3154,11 +3155,13 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
         title="Accepted severity breakdown unavailable for this retained record"
       >
         Accepted: <strong>{run.accepted}</strong>
+        {captured}
       </span>
     );
   return (
     <span className="review-count review-count-accepted" title={`${run.accepted} accepted · Major / Minor / Trivial`}>
       Accepted: <AcceptedSplit counts={counts} />
+      {captured}
     </span>
   );
 }

@@ -41,7 +41,7 @@ function visibleWithDisclosure(html: string, expanded?: string): string {
   }
   return visible;
 }
-function renderFinding(value: ReviewFinding, repository = 'example/project'): string {
+function renderFinding(value: ReviewFinding, repository = 'example/project', originalSource?: object): string {
   const session = { project: { repository } } as Session;
   return renderToStaticMarkup(
     <WorkspaceContext.Provider
@@ -54,7 +54,7 @@ function renderFinding(value: ReviewFinding, repository = 'example/project'): st
         selectWorker: () => {},
       }}
     >
-      <CompactReviewFinding finding={value} />
+      <CompactReviewFinding finding={value} originalSource={originalSource} />
     </WorkspaceContext.Provider>,
   );
 }
@@ -73,6 +73,26 @@ describe('compact review finding', () => {
     expect(visibleWithDisclosure(html, 'Full finding detail')).toContain(
       '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">**Notes**\n\nSize &lt; limit &amp; ready.</pre>',
     );
+  });
+
+  it.each([false, true])('keeps retained rationale and decision links passive for receiving view: %s', (receiving) => {
+    const providerURL = 'https://example.invalid/provider-notes';
+    const operatorURL = 'https://example.invalid/operator-notes';
+    const value = {
+      ...finding,
+      detail: `Read [provider notes](${providerURL}) for the full explanation.`,
+      decision_reason: `See [operator notes](${operatorURL}).`,
+    };
+    const html = renderFinding(value, 'example/project', receiving ? { detail: value.detail } : undefined);
+    const detail = visibleWithDisclosure(html, 'Full finding detail');
+    expect(initial(html)).toContain('provider notes');
+    expect(initial(html)).not.toContain(`href="${providerURL}"`);
+    expect(detail).toContain('provider notes');
+    expect(html).not.toContain(`href="${providerURL}"`);
+    expect(initial(html)).toContain('operator notes');
+    expect(visibleWithDisclosure(html, 'Decision and fix details')).toContain('operator notes');
+    expect(html).not.toContain(`href="${operatorURL}"`);
+    expect(html).toContain(`href="https://github.com/example/project/commit/${'a'.repeat(40)}"`);
   });
 
   it('keeps a literal compact decision out of the editorial parser', () => {
