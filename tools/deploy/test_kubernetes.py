@@ -45,6 +45,13 @@ class RetentionArgumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             deployment.retention_args("--data-dir=/data", "dry-run")
 
+    def test_retention_changes_refuse_an_argument_terminator(self):
+        current = ["--"]
+        self.assertIs(deployment.retention_args(current, None), current)
+        for mode in ("dry-run", "enabled"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "argument terminator"):
+                deployment.retention_args(current, mode)
+
 
 class BackupBudgetArgumentTests(unittest.TestCase):
     def test_sets_one_budget_and_preserves_unrelated_args(self):
@@ -59,6 +66,12 @@ class BackupBudgetArgumentTests(unittest.TestCase):
                 deployment.backup_max_bytes_args(now, bad)
         with self.assertRaises(ValueError):
             deployment.backup_max_bytes_args(["--backup-max-bytes"], 5)
+
+    def test_budget_changes_refuse_an_argument_terminator(self):
+        current = ["--"]
+        self.assertIs(deployment.backup_max_bytes_args(current, None), current)
+        with self.assertRaisesRegex(ValueError, "argument terminator"):
+            deployment.backup_max_bytes_args(current, 5)
 
 
 class InstanceHealthArgumentTests(unittest.TestCase):
@@ -337,7 +350,7 @@ class RolloutSequenceTests(unittest.TestCase):
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
-                 target_lock=True, running_image="old", running_lock=True):
+                 target_lock=True, running_image="old", running_lock=True, recovery_failure=False):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -374,14 +387,28 @@ class RolloutSequenceTests(unittest.TestCase):
                 if method == "DELETE": state["draining"] = False
                 return io.BytesIO(json.dumps(state).encode())
 
-        class Follower:
-            def communicate(self, timeout=None):
-                return 'noise\n2026/12/19 12:53:01 INFO daemon_shutdown {"total_ms":1200,"phases_ms":{"http":3}}\n', None
+        follower = mock.Mock(spec=subprocess.Popen)
+        follower.stdout = mock.Mock()
+        follower.poll.return_value = None
+
+        def collect_logs(*, timeout):
+            self.assertEqual(timeout, 10)
+            follower.poll.return_value = 0
+            return 'noise\n2026/12/19 12:53:01 INFO daemon_shutdown {"total_ms":1200,"phases_ms":{"http":3}}\n', None
+
+        follower.communicate.side_effect = collect_logs
 
         def follow(command, **kwargs):
             self.assertEqual(command[command.index("-n") + 2:][:2], ["logs", "-f"])
             self.assertEqual(kwargs.get("pass_fds", ()), artifact_fds)
-            return Follower()
+            return follower
+
+        real_wait_for_recovery = deployment.wait_for_recovery
+
+        def recover(*args):
+            if recovery_failure:
+                raise RuntimeError("fixture API recovery failed")
+            return real_wait_for_recovery(*args)
 
         def run(command, **kwargs):
             nonlocal current
@@ -454,12 +481,15 @@ class RolloutSequenceTests(unittest.TestCase):
                   mock.patch.dict(os.environ, lease_environment or {}, clear=True),
                   mock.patch.object(deployment.subprocess, "run", side_effect=run),
                   mock.patch.object(deployment.subprocess, "Popen", side_effect=follow),
+                  mock.patch.object(deployment, "wait_for_recovery", side_effect=recover),
                   mock.patch.object(deployment.urllib.request, "build_opener", return_value=Opener()),
                   contextlib.redirect_stdout(output)):
                 if invalid_strategy:
                     with self.assertRaises(SystemExit): deployment.main()
                 elif invalid_args:
                     with self.assertRaises(ValueError): deployment.main()
+                elif recovery_failure:
+                    with self.assertRaisesRegex(RuntimeError, "fixture API recovery failed"): deployment.main()
                 elif preflight_failure or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
                 else:
@@ -470,6 +500,15 @@ class RolloutSequenceTests(unittest.TestCase):
                     self.assertEqual(result["rollout"], "handover" if beside else "recreate")
                     self.assertEqual(result["daemon_lock"], target_lock)
                     self.assertEqual([event["total_ms"] for event in result["old_daemon_shutdown"]], [1200])
+        if replace_failure or recovery_failure:
+            follower.communicate.assert_not_called()
+            follower.kill.assert_called_once_with()
+            follower.wait.assert_called_once_with(timeout=10)
+            follower.stdout.close.assert_called_once_with()
+        elif output.getvalue():
+            follower.kill.assert_not_called()
+            follower.wait.assert_called_once_with(timeout=10)
+            follower.stdout.close.assert_called_once_with()
         return actions, http
 
     def test_first_lock_image_rolls_by_recreate_then_enables_handover(self):
@@ -572,6 +611,9 @@ class RolloutSequenceTests(unittest.TestCase):
         self.assertTrue(any(action[0] == "delete" for action in actions))
         self.assertFalse(any(action[0] == "replace" for action in actions))
 
+    def test_failed_api_recovery_releases_log_follower(self):
+        self.exercise(recovery_failure=True)
+
     def test_uncertain_replacement_does_not_reopen_old_admission(self):
         _, http = self.exercise(replace_failure=True)
         self.assertNotIn(("DELETE", "deployment-drain"), http)
@@ -611,10 +653,6 @@ class RolloutSequenceTests(unittest.TestCase):
                     read.assert_not_called()
                     run.assert_not_called()
                     opener.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ArtifactLeaseTests(unittest.TestCase):
@@ -662,3 +700,7 @@ class ArtifactLeaseTests(unittest.TestCase):
                 deployment.main()
             run.assert_not_called()
             output.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

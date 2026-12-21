@@ -105,6 +105,8 @@ def execute(config, lock_path, results):
             a = configuration(config, started)
             if results == a.root or a.root in results.parents:
                 raise Refuse("result directory must be outside enrolled root")
+            if results == a.manifest or results in a.manifest.parents:
+                raise Refuse("collector manifest must be outside result directory")
             validate_result_store(results)
             safe_to_save = True
             detail = collect_locked(a, lock)

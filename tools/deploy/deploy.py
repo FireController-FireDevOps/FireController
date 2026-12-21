@@ -181,6 +181,7 @@ def deploy_queue(a):
 
 def may_skip_rollout(a):
     return not (a.dry_run or a.recover_crashloop or a.confirm_prior_outcome
+                or a.managed_coderabbit_cli
                 or a.retention_mode is not None or a.backup_max_bytes is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
                 or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
