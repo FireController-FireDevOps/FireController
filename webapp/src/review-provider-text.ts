@@ -66,7 +66,8 @@ function outline(text: string, htmlBlocks = false): Outline {
         root = false;
         break;
     }
-    if ('children' in node) for (const child of (node as Parents).children) visit(child, root, inList || node.type === 'listItem');
+    if ('children' in node)
+      for (const child of (node as Parents).children) visit(child, root, inList || node.type === 'listItem');
   };
   visit(parse(text, htmlBlocks ? undefined : { extensions: [{ disable: { null: ['htmlFlow'] } }] }), true, false);
   return result;
@@ -238,17 +239,19 @@ class Edits {
 const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
 
 function htmlCodeValue(body: string, references: Map<string, string>): string {
-  return body.replace(htmlCodeReference, (reference) => {
-    const cached = references.get(reference);
-    if (cached !== undefined) return cached;
-    // Sentinel letters make this one unambiguous Markdown text node. Decode
-    // only complete references, never Markdown escapes or the original body.
-    const paragraph = parse('x' + reference + 'x').children[0];
-    const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
-    const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
-    references.set(reference, decoded);
-    return decoded;
-  }).replace(/[\r\n]/gu, ' ');
+  return body
+    .replace(htmlCodeReference, (reference) => {
+      const cached = references.get(reference);
+      if (cached !== undefined) return cached;
+      // Sentinel letters make this one unambiguous Markdown text node. Decode
+      // only complete references, never Markdown escapes or the original body.
+      const paragraph = parse('x' + reference + 'x').children[0];
+      const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+      const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
+      references.set(reference, decoded);
+      return decoded;
+    })
+    .replace(/[\r\n]/gu, ' ');
 }
 
 function codeSpan(value: string): string {
@@ -270,8 +273,8 @@ function emphasisDelimiter(core: string, before: string, after: string, width: n
   const closes = !punctuation(last) || whitespace(outerRight) || punctuation(outerRight);
   if (!opens || !closes) return '';
   // Keep underscores for ordinary emphasis, but use asterisks within a word.
-  if (width === 1 && !/[\w\p{L}\p{N}]/u.test(outerLeft) && !/[\w\p{L}\p{N}]/u.test(outerRight) &&
-      !core.includes('_')) return '_';
+  if (width === 1 && !/[\w\p{L}\p{N}]/u.test(outerLeft) && !/[\w\p{L}\p{N}]/u.test(outerRight) && !core.includes('_'))
+    return '_';
   if (!core.includes('*') && outerLeft !== '*' && outerRight !== '*') {
     return '*'.repeat(width);
   }
@@ -390,9 +393,9 @@ function cleanHTML(text: string, compact: boolean): string {
   for (const [index, { name, closing }] of tags.entries()) {
     const scope = scopes[index];
     let stacks = byScope.get(scope);
-    if (!stacks) byScope.set(scope, stacks = new Map());
+    if (!stacks) byScope.set(scope, (stacks = new Map()));
     let stack = stacks.get(name);
-    if (!stack) stacks.set(name, stack = []);
+    if (!stack) stacks.set(name, (stack = []));
     if (!closing) stack.push(index);
     else {
       const opener = stack.pop();
@@ -448,8 +451,14 @@ function cleanHTML(text: string, compact: boolean): string {
       const tag = tags[i];
       if (tag.closing || tag.name !== 'details' || edits.covers(tag.start)) continue;
       const label = tags[i + 1];
-      if (!label || label.name !== 'summary' || label.closing || scopes[i] !== scopes[i + 1] ||
-          !between.test(mask.slice(tag.end, label.start))) continue;
+      if (
+        !label ||
+        label.name !== 'summary' ||
+        label.closing ||
+        scopes[i] !== scopes[i + 1] ||
+        !between.test(mask.slice(tag.end, label.start))
+      )
+        continue;
       const labelCloseIndex = closers.get(i + 1);
       // Inspect only the immediate label, never re-read a nested disclosure.
       if (labelCloseIndex === undefined || nextLabelBoundary[i + 1] !== labelCloseIndex) continue;
@@ -478,11 +487,22 @@ function cleanHTML(text: string, compact: boolean): string {
   }
   const inlineTags = new Set<number>();
   const emphasisRuns: {
-    open: ProviderTag; close: ProviderTag; body: string; width: number; scope: Container | undefined;
+    open: ProviderTag;
+    close: ProviderTag;
+    body: string;
+    width: number;
+    scope: Container | undefined;
   }[] = [];
   for (const [index, tag] of tags.entries()) {
-    if (edits.covers(tag.start) || tag.closing || closers.get(index) !== index + 1 ||
-        edits.covers(tags[index + 1].start) || text.slice(tag.start, tag.end).endsWith('/>')) continue;
+    if (
+      edits.covers(tag.start) ||
+      tag.closing ||
+      closers.get(index) !== index + 1 ||
+      !tags[index + 1] ||
+      edits.covers(tags[index + 1].start) ||
+      text.slice(tag.start, tag.end).endsWith('/>')
+    )
+      continue;
     const close = tags[index + 1];
     const body = text.slice(tag.end, close.start);
     // Keep only recognized, adjacent code pairs; a literal comparison `<` is not a tag.
@@ -512,7 +532,9 @@ function cleanHTML(text: string, compact: boolean): string {
     }
     const body = group.map((run) => run.body).join('');
     const core = body.trim();
-    const before = /^\s/u.test(body) ? ' ' : Array.from(text.slice(Math.max(0, first.open.start - 2), first.open.start)).at(-1) || '';
+    const before = /^\s/u.test(body)
+      ? ' '
+      : Array.from(text.slice(Math.max(0, first.open.start - 2), first.open.start)).at(-1) || '';
     const after = /\s$/u.test(body) ? ' ' : Array.from(text.slice(last.close.end, last.close.end + 2))[0] || '';
     const delimiter = core ? emphasisDelimiter(core, before, after, first.width) : '';
     const textRuns = delimiter ? group.filter((run) => run.body.trim()) : [];
@@ -790,8 +812,9 @@ export interface ReviewProviderText {
   literal?: true;
 }
 
-// A display budget, not a retained-evidence limit. Keep this independent of
-// the provider's ingestion limits so formatting work per finding stays bounded.
+// A display budget in UTF-16 code units, not bytes, and not a retained-evidence
+// limit. Keep this independent of the provider's ingestion limits so
+// formatting work per finding stays bounded.
 const providerDisplayLimit = 32 * 1024;
 
 function displayExcerpt(value: string): string {
@@ -956,7 +979,11 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   const truncated = detail.length > providerDisplayLimit;
   const plain = truncated ? displayExcerpt(detail) : detail;
   // Outside the display's parser budget: show the bounded text as it is.
-  const raw: ReviewProviderText = { literal: true, rationale: plain, full: truncated ? plain + '\n\n[Display text truncated.]' : plain };
+  const raw: ReviewProviderText = {
+    literal: true,
+    rationale: plain,
+    full: truncated ? plain + '\n\n[Display text truncated.]' : plain,
+  };
   try {
     const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
     const boundedTitle = title.slice(0, providerDisplayLimit);

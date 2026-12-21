@@ -151,8 +151,8 @@ describe('retained CLI full-capacity estimate', () => {
     expect(html).toContain('aria-describedby=');
     expect(html).toContain('tabindex="0"');
     expect(html).toContain('hidden="" role="tooltip"');
-    // The earlier scheduled recheck stays distinct from the provider's full-capacity estimate.
-    expect(html).toMatch(/<span[^>]+review-quota-label[^>]+>Quota wait · in 15m<\/span>/u);
+    // CodeRabbit's full-capacity estimate (45m) beats the earlier recheck (15m).
+    expect(html).toMatch(/<span[^>]+review-quota-label[^>]+>Quota wait · in 45m<\/span>/u);
     expect(html).not.toContain('<button');
     expect(html).toContain('>in 45m</time>');
     expect(html).toContain('>in 15m</time>');

@@ -24,16 +24,6 @@ export interface ReviewAttemptStatus {
   activity?: { startedAt: string; explanation: string; stage?: string; evidence?: ReviewActivityEvidence };
 }
 
-// The status selector already decides which active, stopped or queued state
-// has precedence. A retained wait fills the lane slot only if it left it empty.
-export function visibleReviewOperationWait(
-  status: ReviewAttemptStatus | undefined,
-  wait: ReviewRoundProgress['wait'],
-  historical: boolean,
-): ReviewRoundProgress['wait'] {
-  return !historical && !status ? wait : undefined;
-}
-
 // Use the same 45-minute window as the local lane policy for the display
 // only. Age is not evidence of external termination or available capacity.
 const hostedResultDiagnosticAfter = 45 * 60 * 1000;
@@ -539,3 +529,14 @@ const exhaustedRounds: ReviewAttemptStatus = {
   text: 'Cap reached',
   description: 'Rounds used up (your limit). Set more rounds to continue.',
 };
+
+export function visibleReviewOperationWait(
+  status: ReviewAttemptStatus | undefined,
+  wait: ReviewRoundProgress['wait'],
+  historical: boolean,
+): ReviewRoundProgress['wait'] {
+  return !historical && !status ? wait : undefined;
+}
+
+// Use the same 45-minute window as the local lane policy for the display
+// only. Age is not evidence of external termination or available capacity.
