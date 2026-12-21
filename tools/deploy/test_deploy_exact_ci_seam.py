@@ -164,5 +164,40 @@ class DeployCiSeamTest(unittest.TestCase):
                     deploy_phase.assert_not_called()
 
 
+class GoSDKLookupTest(unittest.TestCase):
+    def test_prefers_explicit_path_then_PATH_then_supports_both_sdk_layouts(self):
+        path = Path(__file__).with_name("deploy.py")
+        fn = next(node for node in ast.parse(path.read_text()).body
+                  if isinstance(node, ast.FunctionDef) and node.name == "find_go")
+        code = compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec")
+        with TemporaryDirectory() as work:
+            home = Path(work)
+            direct = home / "sdk/go1.27.0/bin/go"
+            nested = home / "sdk/go1.26.0/go/bin/go"
+            nested_same_version = home / "sdk/go1.27.0/go/bin/go"
+            for binary in (direct, nested):
+                binary.parent.mkdir(parents=True)
+                binary.touch()
+            which = Mock(return_value="/synthetic/path/go")
+            home_path = Mock(return_value=home)
+            scope = dict(shutil=SimpleNamespace(which=which), Path=SimpleNamespace(home=home_path))
+            exec(code, scope)
+            find_go = scope["find_go"]
+
+            self.assertEqual(find_go({"go": "/synthetic/explicit/go"}), "/synthetic/explicit/go")
+            which.assert_not_called()
+            self.assertEqual(find_go(), "/synthetic/path/go")
+            which.assert_called_once_with("go")
+            home_path.assert_not_called()
+            which.return_value = None
+            self.assertEqual(find_go(), str(direct))
+            nested_same_version.parent.mkdir(parents=True)
+            nested_same_version.touch()
+            self.assertEqual(find_go(), str(nested_same_version))
+            direct.unlink()
+            nested_same_version.unlink()
+            self.assertEqual(find_go(), str(nested))
+
+
 if __name__ == "__main__":
     unittest.main()

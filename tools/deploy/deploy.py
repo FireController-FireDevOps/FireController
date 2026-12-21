@@ -587,8 +587,12 @@ def find_go(settings=None):
     found = shutil.which("go")
     if found:
         return found
-    sdks = sorted(Path.home().glob("sdk/go*/go/bin/go"))
-    return str(sdks[-1]) if sdks else None
+    for sdk in sorted(Path.home().glob("sdk/go*"), reverse=True):
+        # Tarballs extract into go/; golang.org/dl installs into the SDK root.
+        for candidate in (sdk / "go/bin/go", sdk / "bin/go"):
+            if candidate.is_file():
+                return str(candidate)
+    return None
 
 
 def prepare_wake_helper(tmp, settings):

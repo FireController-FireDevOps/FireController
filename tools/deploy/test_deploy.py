@@ -919,6 +919,32 @@ class ReviewCatalogCheck(unittest.TestCase):
                 mounts[1].update(mountPath=mount_path, subPath=subpath)
                 self.assertEqual(h.host_review_catalog(deployment), Path(expected))
 
+    def test_deepest_mount_selects_the_visible_catalog_in_either_order(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                deployment = self.deployment(["--review-catalog", "/data/catalog.json"])
+                mounts = deployment["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+                mounts[1].update(mountPath="/data/catalog.json", subPath="current.json")
+                if reverse:
+                    mounts.reverse()
+                self.assertEqual(h.host_review_catalog(deployment), Path("/host/operator/current.json"))
+
+    def test_unsupported_deepest_mount_does_not_fall_back_to_host_parent(self):
+        for mount_fields, error in (
+            ({"subPathExpr": "catalog"}, "subPathExpr"),
+            ({"subPath": "/configs"}, "invalid static subPath"),
+            ({}, "not on a hostPath volume"),
+        ):
+            with self.subTest(mount_fields=mount_fields):
+                deployment = self.deployment(["--review-catalog", "/data/configs/catalog.json"])
+                spec = deployment["spec"]["template"]["spec"]
+                mounts = spec["containers"][0]["volumeMounts"]
+                mounts[1].update(mountPath="/data/configs", **mount_fields)
+                if not mount_fields:
+                    spec["volumes"][1] = {"name": "op", "configMap": {"name": "fixture"}}
+                with self.assertRaisesRegex(h.DeployError, error):
+                    h.host_review_catalog(deployment)
+
     def test_catalog_refuses_to_guess_unsupported_mount_subpaths(self):
         for mount_fields in ({"subPathExpr": "catalog"}, {"subPath": "/configs"}, {"subPath": 1}):
             with self.subTest(mount_fields=mount_fields):

@@ -350,7 +350,8 @@ class RolloutSequenceTests(unittest.TestCase):
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
-                 target_lock=True, running_image="old", running_lock=True, recovery_failure=False):
+                 target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
+                 running_identity=True):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -368,7 +369,8 @@ class RolloutSequenceTests(unittest.TestCase):
             current = copy.deepcopy(original)
         actions, http = [], []
         checks = {}
-        beside = strategy == deployment.HANDOVER_STRATEGY and target_lock and (running_lock or running_image == image)
+        running_digest = "registry.example.invalid/fixture/controller@sha256:" + "b" * 64
+        beside = strategy == deployment.HANDOVER_STRATEGY and target_lock and running_lock and running_identity
         state = {"draining": False, "active_dispatches": 1 if forced else 0}
 
         class Opener:
@@ -419,7 +421,7 @@ class RolloutSequenceTests(unittest.TestCase):
             if args[:2] == ["get", "deployment"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps(current))
             if args[:2] == ["get", "pods"]:
-                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"metadata": {"name": "old-pod"}, "spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running"}}]}))
+                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"metadata": {"name": "old-pod"}, "spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running", "containerStatuses": [{"name": "controller", "state": {"running": {}}, "imageID": "docker-pullable://" + running_digest}] if running_identity else []}}]}))
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
@@ -429,7 +431,7 @@ class RolloutSequenceTests(unittest.TestCase):
                 self.assertNotIn("volumes", pod["spec"])
                 self.assertNotIn("env", pod["spec"]["containers"][0])
                 self.assertFalse(pod["spec"]["automountServiceAccountToken"])
-                self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_image))
+                self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_digest))
                 self.assertIn("/fcd " + deployment.DAEMON_LOCK_CAPABILITY, pod["spec"]["containers"][0]["command"][-1])
                 checks[pod["metadata"]["name"]] = pod["spec"]["containers"][0]["image"]
                 return subprocess.CompletedProcess(command, int(preflight_failure), "")
@@ -530,6 +532,11 @@ class RolloutSequenceTests(unittest.TestCase):
     def test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first(self):
         actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, target_lock=False)
         self.assertFalse(any(action[0] == "patch" for action in actions), "rolling strategy restored for a lockless image")
+
+    def test_rolling_strategy_without_a_pullable_identity_uses_recreate(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, running_identity=False)
+        self.assertEqual(sum(action[0] == "create" for action in actions), 1)
+        self.assertEqual(sum(action[0] == "patch" for action in actions), 1)
 
     def test_running_image_without_the_lock_is_never_run_beside(self):
         actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, running_lock=False)
