@@ -76,11 +76,11 @@ it('keeps the desktop editorial body in one column without changing the detail g
   expect(editorialCSS).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));');
 });
 
-it('routes a terminal next-page result to the existing reconnect handler', () => {
+it('hides cached rows immediately and routes a terminal next-page result to the existing reconnect handler', () => {
   const error = new ApiError('unauthorized', 'Reconnect');
   const { html, fail } = pageWithError(error);
   expect(fail).toHaveBeenCalledExactlyOnceWith(error);
-  expect(html).toContain('Release overview');
+  expect(html).not.toContain('Release overview');
   expect(html).not.toContain('More Project content could not be loaded');
 });
 
