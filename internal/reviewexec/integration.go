@@ -310,7 +310,7 @@ func integrationBlocked(now time.Time, enabled func(string) bool) []BlockedPull 
 			if len(tip) > 12 {
 				tip = tip[:12]
 			}
-			text = fmt.Sprintf("Integration blocked by conflict: FireController tried to merge this PR's head into the integration branch at %s and it conflicts in %s. Merge the head into that branch yourself, resolve the conflict and push; nothing was pushed for you.", tip, strings.Join(record.outcome.Conflicts, ", "))
+			text = fmt.Sprintf("Integration blocked by conflict: FireController tried to merge this PR's head into the integration branch at %s and it conflicts in %s. Merge the head into that branch yourself, resolve the conflict and push; nothing was pushed for you. Push nothing more to this PR until the branch has its head: each new head conflicts again.", tip, strings.Join(record.outcome.Conflicts, ", "))
 		case record.outcome.Outcome == "failed" && now.Sub(record.failingSince) >= integrationFailingFor:
 			text = "Integration blocked: FireController could not merge this PR's head into the integration branch for an hour (see the controller log). Merge it in yourself and push."
 		default:

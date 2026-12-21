@@ -706,6 +706,19 @@ func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, er
 			detail = "No review owner is assigned to this PR. " + detail
 		}
 		f.problems = append(f.problems, observation{kind: "review_blocked", subject: fmt.Sprintf("%s #%d %s %s", p.ProjectID, p.PullNumber, p.Head[:12], p.Reason), severity: "warning", detail: detail, project: p.ProjectID, recipient: owner})
+
+		if p.Reason == "integration_blocked" && p.Recipient != "" {
+			// The integrator resolves it, but the PR's owner keeps pushing
+			// to the branch, so it hears too (21 Dec 2026: #220's owner never
+			// did and pushed four conflicting heads).
+			prOwner, err := reviews.FollowerNoticeRecipient(ctx, tx, p.ProjectID, p.PullNumber, false)
+			if err != nil {
+				return f, err
+			}
+			if prOwner != "" && prOwner != owner {
+				f.problems = append(f.problems, observation{kind: "review_blocked", subject: fmt.Sprintf("%s #%d %s %s owner", p.ProjectID, p.PullNumber, p.Head[:12], p.Reason), severity: "warning", detail: detail, project: p.ProjectID, recipient: prOwner})
+			}
+		}
 	}
 	return f, nil
 }
