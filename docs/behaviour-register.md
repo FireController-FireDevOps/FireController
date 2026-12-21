@@ -198,7 +198,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### Reports clear on read and questions stay open until resolved
 
-- **Rule.** A recipient's [worker report](local-api.md#durable-messages) clears when read. Questions remain pending until the recipient answers in the thread or closes them as obsolete with a reason. Bulk receipt operations skip open questions. The inbox and wake summaries count open questions separately.
+- **Rule.** A [worker report](local-api.md#durable-messages) leaves the pending inbox when the bound recipient with project write access opens its full message or conversation page, marks it seen, or acknowledges it. A preview, a sender read, or a read-only credential does not clear it. Questions remain pending until the recipient answers in the thread or closes them as obsolete with a reason. Bulk receipt operations skip open questions. The inbox and wake summaries count open questions separately.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMessageKindLifecycle` and `TestMCPMessageKindRoundTrip`.
 

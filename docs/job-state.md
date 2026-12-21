@@ -23,7 +23,7 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 | `job` | `job_id` | The same-project prerequisite completes. A completed prerequisite and dependency cycles are refused. |
 | `pr_merged` | `pull_number` | GitHub confirms a merge in the project's bound repository. A closed, unmerged PR leaves the wait open for an explicit decision. |
 | `ci` | `pull_number` | The PR's current comparison passes the verified required gate for the repository's final branch. A push moves the comparison. Closed and merged PRs also end this wait, with the outcome recorded when passing CI was unproven. |
-| `person` | `worker_id`, `text` | The named project worker or a project writer records their answer in a clear request. |
+| `person` | `worker_id`, `text` | A project writer records the named worker's answer in a clear request. A named worker without project write access sends their answer to a project writer. |
 | `text` | `text` | A project writer clears it by ID. |
 
 GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.

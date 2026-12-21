@@ -106,6 +106,8 @@ The ordinary install merges package files into the two selected skill directorie
 
 For managed releases, activate the verified client generation through the existing `current` pointer first. Pass that path with `--managed-current` to verify the selected generation against the bundle and install links to its two skill directories. Existing links to the same `current` path are kept. A link pointing directly at a sibling immutable release is replaced only when its source manifest identifies that generation. The installer refuses other links and occupied directories. These operations leave the generation directories and pointer intact. Creating a link requires the local host to already permit it.
 
+In default copy mode, apply replaces checked files individually, not as one bundle. Apply only one verified bundle at a time to a given scope. If apply stops partway through, stop consuming guidance from that scope until a complete apply of the intended verified bundle succeeds without another writer.
+
 Managed installation updates each eligible skill link separately. If apply stops partway through, retain the previous verified generation, verify that `current` selects the intended revision, and rerun the same install before retiring the previous generation. If verification fails, stop rather than forcing the remaining links.
 
 Check other enabled skill scopes for duplicate FireController names, including `.agents/skills` and `.codex/skills` on a Codex installation. Select the root the intended session actually loads. Preserve any custom resources before retiring a confirmed superseded entry. Host-specific instructions can refer to the skills by name.
