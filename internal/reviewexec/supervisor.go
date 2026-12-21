@@ -420,7 +420,7 @@ func preparationReason(err error) string {
 				return reason
 			case "target_merged", "target_closed", "target_superseded", "pull_draft", "provider_activity_rate_limited", "provider_activity_unauthorized", "provider_activity_not_found", "provider_activity_response_invalid", "provider_activity_unavailable", "provider_activity_ambiguous", "provider_activity_state_unknown", "provider_activity_observation_invalid":
 				return reason
-			case "routed_findings_pending", "source_obligations_pending", "repository_changed", "allowance_exhausted", "allowance_unavailable", "allowance_command_not_started", "allowance_timeout", "allowance_command_failed", "allowance_response_unproven", "allowance_provider_lookup_failed", "target_already_covered", "predecessor_identity_changed", "predecessor_unavailable", "predecessor_unfinished", "predecessor_parent_moved", "execution_binding_changed", "preparation_duplicate", "source_changed", "hosted_continuation_changed", "target_changed", "parent_moved", "parent_unavailable", "parent_identity_changed", "default_base_changed", "source_unavailable", "source_fetch_timeout", "workspace_unavailable", "workspace_changed", "comparison_unavailable", "project_file_limit", "provider_activity_unproven", "provider_review_active", "provider_actor_unproven", "hosted_allowance_unproven", "hosted_chat_cooldown", "hosted_allowance_reply_pending", "hosted_allowance_cooldown", "standing_baseline_unproven", hostedCaptureAttentionHold:
+			case "routed_findings_pending", "source_obligations_pending", "repository_changed", "allowance_exhausted", "allowance_unavailable", "allowance_command_not_started", "allowance_timeout", "allowance_command_failed", "allowance_response_unproven", "allowance_provider_lookup_failed", "target_already_covered", "predecessor_identity_changed", "predecessor_unavailable", "predecessor_unfinished", "predecessor_parent_moved", "execution_binding_changed", "preparation_duplicate", "source_changed", "hosted_continuation_changed", "hosted_continuation_superseded", "target_changed", "parent_moved", "parent_unavailable", "parent_identity_changed", "default_base_changed", "source_unavailable", "source_fetch_timeout", "workspace_unavailable", "workspace_changed", "comparison_unavailable", "project_file_limit", "provider_activity_unproven", "provider_review_active", "provider_actor_unproven", "hosted_allowance_unproven", "hosted_chat_cooldown", "hosted_allowance_reply_pending", "hosted_allowance_cooldown", "standing_baseline_unproven", hostedCaptureAttentionHold:
 				return reason
 			}
 		}
@@ -727,11 +727,8 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if errors.As(err, &refusal) && refusal.Code == "external_hosted_pending" {
 				return e.finishPreparation(a, "held", refusal.Code)
 			}
-			if errors.As(err, &refusal) && refusal.Code == "review_held" {
-				reason := preparationReason(err)
-				if reason == "source_obligations_pending" || reason == "repository_changed" {
-					return e.finishPreparation(a, "held", reason)
-				}
+			if reason := postPreparationHoldReason(o.Channel, err); reason != "" {
+				return e.finishPreparation(a, "held", reason)
 			}
 			if errors.As(err, &refusal) && roundControlRefusal(refusal.Code) {
 				return e.finishPreparation(a, "held", refusal.Code)
@@ -1038,4 +1035,17 @@ func (e *Engine) pendingCandidates(ctx context.Context) ([]pendingCandidateID, e
 		ids = append(ids, candidate.pendingCandidateID)
 	}
 	return ids, nil
+}
+
+func postPreparationHoldReason(channel string, err error) string {
+	var refusal *core.Error
+	if !errors.As(err, &refusal) || refusal.Code != "review_held" {
+		return ""
+	}
+	reason := preparationReason(err)
+	if reason == "source_obligations_pending" || reason == "repository_changed" ||
+		(channel == "hosted" && reason == "hosted_continuation_superseded") {
+		return reason
+	}
+	return ""
 }

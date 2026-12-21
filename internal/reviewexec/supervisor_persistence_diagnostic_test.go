@@ -283,3 +283,25 @@ func TestSupervisorOutcomeDiagnosticsPreserveGuardedCAS(t *testing.T) {
 		t.Fatal(string(data))
 	}
 }
+
+func TestSupervisorRetainsHostedContinuationSupersessionReason(t *testing.T) {
+	const reason = "hosted_continuation_superseded"
+	typed := sourceHold(reason)
+	for _, tc := range []struct {
+		name, channel, want string
+		err                 error
+	}{
+		{"hosted typed", "hosted", reason, typed},
+		{"cli typed", "cli", "", typed},
+		{"untyped", "hosted", "", errors.New(reason)},
+		{"other typed", "hosted", "", &core.Error{Code: "other", Details: map[string]string{"reason": reason}}},
+		{"existing pending", "cli", "source_obligations_pending", sourceHold("source_obligations_pending")},
+		{"existing repository change", "hosted", "repository_changed", sourceHold("repository_changed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := postPreparationHoldReason(tc.channel, tc.err); got != tc.want {
+				t.Fatalf("held reason %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
