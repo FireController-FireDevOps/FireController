@@ -129,6 +129,18 @@ raise AssertionError('FIFO was not refused')
                     self.execute()
                 collect.assert_not_called()
 
+    def test_missing_headroom_result_field_saves_refused(self):
+        for key in ("free_bytes", "headroom_alert"):
+            with self.subTest(key=key):
+                detail = self.detail()
+                del detail[key]
+                with patch.object(schedule, "collect_locked", return_value=detail), self.assertRaises(KeyError):
+                    self.execute()
+                result = json.loads((self.results / "latest.json").read_text())
+                self.assertEqual(result["state"], "refused")
+                self.assertIn("finished_at", result)
+                self.assertNotIn(key, result)
+
     def test_unavailable_headroom_records_refusal_without_inventing_a_measurement(self):
         detail = self.detail()
         del detail["free_bytes"], detail["headroom_alert"]

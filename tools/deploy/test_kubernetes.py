@@ -224,7 +224,10 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 if not dry_run and result == 0:
                     operations.extend(["refresh_local_clients", "refresh_wake_helper", "publish_plugin"])
                 self.assertEqual([call[0] for call in stages.mock_calls], operations)
-                lock.assert_not_called()
+                if not dry_run and result == 0:
+                    lock.return_value.held.assert_called_once_with("deploy.py local postflight " + revision)
+                else:
+                    lock.assert_not_called()
                 commands = [call.args[0] for call in wrapper_run.call_args_list]
                 if dry_run:
                     self.assertTrue(all(command[0] != "ssh" for command in commands))
@@ -502,6 +505,11 @@ class RolloutSequenceTests(unittest.TestCase):
                     self.assertEqual(result["drain_deadline_reached"], forced)
                     self.assertEqual(result["rollout"], "handover" if beside else "recreate")
                     self.assertEqual(result["daemon_lock"], target_lock)
+                    if strategy == deployment.HANDOVER_STRATEGY and not beside:
+                        image_kind = "running" if target_lock else "target"
+                        self.assertEqual(result["recreate_reason"], image_kind + " image without the daemon lock")
+                    else:
+                        self.assertNotIn("recreate_reason", result)
                     self.assertEqual([event["total_ms"] for event in result["old_daemon_shutdown"]], [1200])
         if replace_failure or recovery_failure:
             follower.communicate.assert_not_called()

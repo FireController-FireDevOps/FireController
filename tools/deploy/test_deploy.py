@@ -1313,7 +1313,7 @@ class Postflight(unittest.TestCase):
 
     def test_receipts_record_only_finished_parts(self):
         source = "b" * 40
-        with tempfile.TemporaryDirectory() as state:
+        with tempfile.TemporaryDirectory() as state, patch.object(deploy, "local_machine_lock") as machine:
             a = self.options(state)
             receipt = deploy.machine_postflight_receipt(a)
             with patch.object(deploy, "install_restore_proof", side_effect=subprocess.CalledProcessError(1, "ssh")), \
@@ -1330,6 +1330,11 @@ class Postflight(unittest.TestCase):
                     patch.object(deploy, "refresh_local_clients", return_value=True), \
                     patch.object(deploy, "refresh_wake_helper", return_value=True):
                 self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 0)
+                machine.return_value.held.assert_called_with("deploy.py local postflight " + source)
+                machine.reset_mock()
+                self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x",
+                                                   machine_lock_held=True), 0)
+                machine.assert_not_called()
             with patch.object(deploy, "out", return_value=source + "\n"):
                 self.assertTrue(deploy.postflight_complete(a, source))
             with patch.object(deploy, "out", return_value="c" * 40):

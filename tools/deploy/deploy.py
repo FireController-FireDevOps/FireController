@@ -148,7 +148,8 @@ def main(argv=None):
         # The release is already live; finish only its unrecorded follow-ups.
         prepare_local_clients(pinned, tmp, a.settings_values)
         prepare_wake_helper(tmp, a.settings_values)
-        return postflight(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)])
+        return postflight(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)],
+                          machine_lock_held=True)
     raise SystemExit("invalid pinned deploy phase")
 
 
@@ -525,7 +526,7 @@ def run_postflight(a, live, args, ensure_queued):
                 subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)], stdout=subprocess.DEVNULL)
 
 
-def postflight(a, source, tmp, git, remote=None):
+def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
     """Install the host units and refresh this machine for the live source.
 
     Each part records its own receipt only once it finished, so a retry of the
@@ -536,17 +537,22 @@ def postflight(a, source, tmp, git, remote=None):
         if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
             raise SystemExit("host did not return the expected postflight staging directory")
     install_restore_proof(git, source, tmp, a.ssh, a.host, remote, a.data_root, settings_url(a))
-    clients = refresh_local_clients(source, tmp, a.settings_values)
-    wake = refresh_wake_helper(source, tmp, a.settings_values)
-    if not (clients and wake):
-        print("this machine's postflight is incomplete; rerun deploy.py to retry it", flush=True)
-        return 1
-    receipt = machine_postflight_receipt(a)
-    receipt.parent.mkdir(parents=True, exist_ok=True)
-    temporary = receipt.with_name(receipt.name + ".tmp")
-    temporary.write_text(json.dumps({"host": a.host, "source": source}))
-    os.replace(temporary, receipt)
-    return 0
+    # Recovery's pinned parent already holds the workstation lock. Normal
+    # host postflight acquires it only for local activation and settlement.
+    machine = (contextlib.nullcontext() if machine_lock_held else
+               local_machine_lock().held("deploy.py local postflight " + source))
+    with machine:
+        clients = refresh_local_clients(source, tmp, a.settings_values)
+        wake = refresh_wake_helper(source, tmp, a.settings_values)
+        if not (clients and wake):
+            print("this machine's postflight is incomplete; rerun deploy.py to retry it", flush=True)
+            return 1
+        receipt = machine_postflight_receipt(a)
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        temporary = receipt.with_name(receipt.name + ".tmp")
+        temporary.write_text(json.dumps({"host": a.host, "source": source}))
+        os.replace(temporary, receipt)
+        return 0
 
 
 def send_release(command, files):

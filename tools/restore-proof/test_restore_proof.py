@@ -59,7 +59,9 @@ def option(name):
     return pathlib.Path(sys.argv[sys.argv.index(name) + 1])
 
 def checkpoint(name):
-    (root / name).write_text(SOURCE)
+    pending = root / (name + "-pending")
+    pending.write_text(SOURCE)
+    pending.replace(root / name)
     while not (root / (name + "-continue")).exists():
         time.sleep(0.01)
 

@@ -532,6 +532,8 @@ def parse_systemd_argv(command):
     if any(ord(character) < 0x20 or ord(character) == 0x7f for character in command):
         raise GenerationError("ExecStart contains a control character")
     argv = command.split(" ")
+    if ";" in argv:
+        raise GenerationError("ExecStart command separators are unsupported")
     if any(not value for value in argv):
         raise GenerationError("ExecStart must use single literal spaces between arguments")
     return _check_argv(argv)
