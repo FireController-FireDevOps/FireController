@@ -68,7 +68,7 @@ class InstalledGuidanceTests(unittest.TestCase):
 
         def build_metadata(command, **kwargs):
             if command[:3] == ["go", "version", "-m"]:
-                return "vcs.revision=" + revision + "\nvcs.modified=false\n"
+                return "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tvcs.revision=" + revision + "\n\tbuild\tvcs.modified=false\n"
             return check_output(command, **kwargs)
 
         with tempfile.TemporaryDirectory(prefix="fc guidance with spaces ") as temporary:
@@ -136,6 +136,32 @@ class InstalledGuidanceTests(unittest.TestCase):
         # Generated documentation differs only in link destinations.
         normalize = lambda body: re.sub(r"(?<=\]\()[^\s)]+", "LINK", body)
         self.assertEqual(normalize(scheduling.read_text()), normalize((package / "docs/review-scheduling.md").read_text()))
+
+
+class BundleTargetTests(unittest.TestCase):
+    def test_non_native_targets_are_read_as_go_build_settings(self):
+        for target in (("darwin", "arm64"), ("windows", "amd64"), ("linux", "arm64")):
+            with self.subTest(target=target):
+                self.assertEqual(clients.build_target(
+                    'fixture: go1.27.5\n\tbuild\t-ldflags="-s -w"\n'
+                    f"\tbuild\tGOOS={target[0]}\n\tbuild\tGOARCH={target[1]}\n"), target)
+
+    def test_inaccurate_target_never_reaches_archive_or_output_creation(self):
+        revision = "a" * 40
+        for settings in (
+            "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=arm64\n",
+            "\tbuild\tGOOS=windows\n\tbuild\tGOARCH=amd64\n",
+            "\tpath\tGOOS=linux\n\tmod\tGOARCH=amd64\n",
+            "\tbuild\tGOOS=linux\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n",
+        ):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as temp:
+                destination = Path(temp) / "out"
+                metadata = f"\tbuild\tvcs.revision={revision}\n\tbuild\tvcs.modified=false\n" + settings
+                with patch.object(clients.subprocess, "check_output", side_effect=[revision, metadata]) as run:
+                    with self.assertRaisesRegex(ValueError, "build target"):
+                        clients.package(Path(temp) / "bin", "linux-amd64", destination, revision)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse(destination.exists())
 
 
 class OfflinePluginOutputTests(unittest.TestCase):
