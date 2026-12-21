@@ -413,13 +413,19 @@ def plugin_files(revision, *, root=None, published_source=None):
 
     Returns {relative path: bytes}. The skills are the same release-matched,
     self-contained copies the client bundle installs, so their doc links work
-    without the repository. The version counts commits so every new revision
-    is a newer version for hosts that compare versions.
+    without the repository. Complete history keeps the commit count stable
+    for a revision and increasing along its descendants.
     """
     root = Path(root or Path(__file__).resolve().parents[2])
     label = published_source or revision
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (revision, label)):
         raise ValueError("revision must be a full Git commit")
+    shallow = subprocess.check_output(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=root, text=True, **artifact_lease_options(),
+    ).strip()
+    if shallow != "false":
+        raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
     public = subprocess.check_output(["git", "archive", revision, "LICENSE", "docs", "skills"], cwd=root, **artifact_lease_options())
     count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, **artifact_lease_options()).strip()

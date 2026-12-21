@@ -33,6 +33,7 @@ class InstalledGuidanceTests(unittest.TestCase):
             "skills/firecontroller-reviews/SKILL.md": b"[schedule](../../docs/review-scheduling.md#control) [ops](references/operations.md)\n",
             "skills/firecontroller-reviews/references/operations.md": ("[current](" + clients.REPOSITORY + "/blob/main/docs/review-scheduling.md#control) [old](" + historical + ")\n").encode(),
             "docs/review-scheduling.md": b"# Control\n[details](more.md) [worker](../skills/firecontroller-use/SKILL.md) [source](../internal/example.go)\n",
+            "docs/plugin.md": b"# Plugin\n",
             "docs/more.md": b"# Details\n[json](source-inventory.json)\n",
             "docs/source-inventory.json": b"{}\n",
         }
@@ -43,6 +44,8 @@ class InstalledGuidanceTests(unittest.TestCase):
         installed = generated["skills/firecontroller-use/SKILL.md"]
         self.assertEqual(installed.split(opening)[1].split(closing)[0], usage_skill.split(opening)[1].split(closing)[0])
         self.assertIn(b"../firecontroller-reviews/SKILL.md", installed)
+        self.assertIn(b"references/docs/plugin.md", installed)
+        self.assertEqual(generated["skills/firecontroller-use/references/docs/plugin.md"], b"# Plugin\n")
         self.assertIn(b"references/docs/review-scheduling.md#control", generated["skills/firecontroller-reviews/SKILL.md"])
         operations = generated["skills/firecontroller-reviews/references/operations.md"].decode()
         self.assertIn("docs/review-scheduling.md#control", operations)
@@ -206,6 +209,23 @@ class BundleTargetTests(unittest.TestCase):
 
 
 class OfflinePluginOutputTests(unittest.TestCase):
+    def test_plugin_rejects_a_locally_shallow_checkout_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            shallow = root / "shallow"
+            subprocess.run(["git", "init", "-q", source], check=True)
+            for message in ("first", "second"):
+                subprocess.run(
+                    ["git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                     "commit", "-qm", message, "--allow-empty"],
+                    check=True,
+                )
+            subprocess.run(["git", "clone", "-q", "--depth=1", source.as_uri(), shallow], check=True)
+            revision = subprocess.check_output(["git", "-C", shallow, "rev-parse", "HEAD"], text=True).strip()
+            with self.assertRaisesRegex(ValueError, "requires a complete, non-shallow Git checkout"):
+                clients.plugin_files(revision, root=shallow)
+
     def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -404,7 +424,7 @@ class ArtifactLeaseTests(unittest.TestCase):
         import ast
         tree=ast.parse(Path(clients.__file__).read_text())
         calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),5)
+        self.assertEqual(len(calls),6)
         for call in calls:
             self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
 
