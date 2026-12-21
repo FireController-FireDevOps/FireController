@@ -39,6 +39,37 @@ def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
     return process
 
 
+def fixture_start_permitted(registered, finished, *, monotonic=time.monotonic, sleep=time.sleep):
+    """Wait briefly for fixture registration without starting the leaf."""
+    deadline = monotonic() + 2
+    while monotonic() < deadline:
+        if finished():
+            return False
+        if registered():
+            return True
+        sleep(.01)
+    return False
+
+
+class FixtureStartupRegistrationTests(unittest.TestCase):
+    def test_leaf_requires_registered_start_and_no_early_finish(self):
+        for registration, finished, ticks, allowed, sleeps in (
+            ((False, True), (False, False), (0, 0, 1), True, 1),
+            ((True,), (True,), (0, 0), False, 0),
+            ((False,), (False,), (0, 0, 2), False, 1),
+        ):
+            with self.subTest(allowed=allowed, finished=finished, ticks=ticks):
+                register = Mock(side_effect=registration)
+                finish = Mock(side_effect=finished)
+                pause = Mock()
+                self.assertIs(fixture_start_permitted(
+                    register, finish, monotonic=Mock(side_effect=ticks), sleep=pause,
+                ), allowed)
+                self.assertEqual(pause.call_count, sleeps)
+                if finished == (True,):
+                    register.assert_not_called()
+
+
 class FixtureMarkerPublicationTests(unittest.TestCase):
     def test_marker_failure_retires_only_the_owned_unreaped_fixture_child(self):
         for method, already_gone in (("write_text", False), ("replace", True)):
@@ -246,9 +277,14 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             "ready=Path('ready'); tmp=ready.with_suffix('.tmp'); "
             "tmp.write_text(json.dumps([s.st_dev,s.st_ino])); tmp.replace(ready); "
             "exec('for _ in range(1000):\\n if Path(\"finish\").exists(): break\\n time.sleep(.01)\\nelse: raise RuntimeError(\"import timed out\")'); Path('finish-ack').touch()")
+        # Registration authorizes launch only; the leaf still publishes separate readiness.
         middle = ("import os,sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
             "from pathlib import Path; "
+            "from test_artifact_unenrolled import fixture_start_permitted; "
+            "registered=Path("+repr(str(leader))+").exists; "
+            "finished=Path('finish').exists; "
+            "fixture_start_permitted(registered,finished) or sys.exit('fixture startup registration was not acknowledged'); "
             "worker=subprocess.Popen([sys.executable,'-c',"+repr(leaf)+"],**lease_subprocess_options(required=True,expected_mode='WRITE')); "
             "os.close(int(os.environ['FC_ARTIFACT_LEASE_FD'])); Path('middle-closed').touch(); "
             "status=worker.wait(timeout=12); "

@@ -16,6 +16,7 @@ from artifact_test_fixtures import captured_report, temporary_root
 import artifact_operation as operation
 import artifact_retention as retention
 import artifact_schedule as schedule
+import artifact_inspect as inspector
 from artifact_retention import Refuse
 
 
@@ -97,6 +98,40 @@ class OperationTests(unittest.TestCase):
                                 self.assertIn(name, str(refused.exception))
                         mutation.assert_not_called()
                         launch.assert_not_called()
+
+    def test_inspector_refusal_does_not_write_to_unproven_report_stream(self):
+        args = ["artifact_inspect", "--lock-file", "lease", "--config", "config"]
+        with (captured_report() as report, patch.object(sys, "argv", args),
+              patch.object(sys, "stderr", io.StringIO()) as diagnostic,
+              patch.object(inspector, "inspect") as inspect):
+            report_fd = report.fileno()
+            self.assertNotIn(report_fd, (0, 1, 2))
+
+            def flags(fd, _):
+                if fd in (0, report_fd):
+                    raise OSError("fixture descriptor unavailable")
+                return os.O_WRONLY
+
+            with patch.object(fcntl, "fcntl", side_effect=flags), self.assertRaises(SystemExit) as caught:
+                inspector.main()
+            self.assertEqual(caught.exception.code, 1)
+            report.seek(0)
+            self.assertEqual(report.read(), "")
+        self.assertIn("readable stdin required", diagnostic.getvalue())
+        inspect.assert_not_called()
+
+    def test_inspector_with_valid_standard_descriptors_reaches_inspection(self):
+        args = ["artifact_inspect", "--lock-file", "lease", "--config", "config"]
+        result = {"headroom_alert": False}
+        with (captured_report() as report, patch.object(sys, "argv", args),
+              patch.object(sys, "stderr", io.StringIO()) as diagnostic,
+              patch.object(fcntl, "fcntl", side_effect=lambda fd, _: os.O_RDONLY if fd == 0 else os.O_WRONLY),
+              patch.object(inspector, "inspect", return_value=result) as inspect):
+            inspector.main()
+            report.seek(0)
+            self.assertEqual(json.load(report), result)
+        self.assertEqual(diagnostic.getvalue(), "")
+        inspect.assert_called_once_with(Path("config"), Path("lease"))
 
     def test_schedule_refusal_does_not_write_to_unproven_report_stream(self):
         args = ["artifact_schedule", "--lock-file", "lease", "--config", "config"]
