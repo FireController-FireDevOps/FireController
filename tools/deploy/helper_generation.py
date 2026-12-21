@@ -751,8 +751,10 @@ def referenced_sources(text, launcher, selector, releases):
     return {source for value in template for source in RELEASE_REFERENCE.findall(value)}
 
 
-def rollback_previous(selector, releases, phase_lock):
-    """Select the exact previous fcd under generation-then-phase custody."""
+def rollback_previous(selector, releases, phase_lock, *, expected_current, expected_previous):
+    """Select a witnessed previous fcd without turning a stale retry into a toggle."""
+    expected_current = _generation(expected_current, "expected current")
+    expected_previous = _generation(expected_previous, "expected previous")
     lock_path = Path(phase_lock)
     phase_info = _phase_lock_info(lock_path)
     lease_fd = acquire_generation_exclusive(selector, phase_info.st_gid)
@@ -764,7 +766,9 @@ def rollback_previous(selector, releases, phase_lock):
                 raise GenerationError("reconcile the pending controller rollout before selecting another generation")
             if record["previous"] is None:
                 raise GenerationError("there is no retained previous helper generation")
-            write_record(selector, record["previous"], record["current"])
+            if record["current"] != expected_current or record["previous"] != expected_previous:
+                raise GenerationError("helper selection changed; re-read and reconcile it before selecting again")
+            write_record(selector, expected_previous, expected_current)
     finally:
         os.close(lease_fd)
     return record["previous"]
@@ -783,10 +787,18 @@ def main(argv=None):
     proof_parser.add_argument("--releases", required=True, type=Path)
     proof_parser.add_argument("script")
     proof_parser.add_argument("proof_args", nargs=argparse.REMAINDER)
-    rollback_parser = commands.add_parser("select-previous")
+    rollback_parser = commands.add_parser(
+        "select-previous",
+        description="Select the witnessed previous helper only if both generations still match. "
+        "After an uncertain result, inspect the selector; do not reverse the expected pair to retry.",
+    )
     rollback_parser.add_argument("--selector", required=True, type=Path)
     rollback_parser.add_argument("--releases", required=True, type=Path)
     rollback_parser.add_argument("--phase-lock", required=True, type=Path)
+    rollback_parser.add_argument("--expected-current-source", required=True)
+    rollback_parser.add_argument("--expected-current-sha256", required=True)
+    rollback_parser.add_argument("--expected-previous-source", required=True)
+    rollback_parser.add_argument("--expected-previous-sha256", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "launch":
@@ -796,7 +808,11 @@ def main(argv=None):
         elif args.command == "restore-proof":
             launch_restore_proof(args.selector, args.releases, args.script, args.proof_args)
         else:
-            selected = rollback_previous(args.selector, args.releases, args.phase_lock)
+            selected = rollback_previous(
+                args.selector, args.releases, args.phase_lock,
+                expected_current={"source": args.expected_current_source, "sha256": args.expected_current_sha256},
+                expected_previous={"source": args.expected_previous_source, "sha256": args.expected_previous_sha256},
+            )
             print(json.dumps({"source": selected["source"], "sha256": selected["sha256"]}, sort_keys=True))
         return 0
     except (GenerationError, OSError) as error:

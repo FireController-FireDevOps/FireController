@@ -319,7 +319,19 @@ class DropIns(unittest.TestCase):
         with patch.object(h.subprocess, "run"):
             self._install(reload=True)
         self._activate()
-        selected = g.rollback_previous(self.selector, self.releases, self.phase_lock)
+        old = {"source": OLD, "sha256": self.old_sha}
+        new = {"source": NEW, "sha256": self.new_sha}
+        request = {"expected_current": new, "expected_previous": old}
+        with patch.object(g, "write_record") as write:
+            with self.assertRaisesRegex(g.GenerationError, "selection changed"):
+                g.rollback_previous(self.selector, self.releases, self.phase_lock,
+                                    expected_current=new, expected_previous={**old, "sha256": self.new_sha})
+            write.assert_not_called()
+        selected = g.rollback_previous(self.selector, self.releases, self.phase_lock, **request)
+        with patch.object(g, "write_record") as write:
+            with self.assertRaisesRegex(g.GenerationError, "selection changed"):
+                g.rollback_previous(self.selector, self.releases, self.phase_lock, **request)
+            write.assert_not_called()
         self.assertEqual(selected, {"source": OLD, "sha256": self.old_sha})
         record = self._record()
         self.assertEqual(record["current"], {"source": OLD, "sha256": self.old_sha})
@@ -645,7 +657,8 @@ import json, sys
 from pathlib import Path
 import helper_generation as generation
 
-selector, releases, phase_lock, waiting = map(Path, sys.argv[1:])
+selector, releases, phase_lock, waiting = map(Path, sys.argv[1:5])
+old, new = map(json.loads, sys.argv[5:])
 acquire = generation.acquire_generation_exclusive
 
 def observe_exclusive_attempt(*args):
@@ -653,7 +666,8 @@ def observe_exclusive_attempt(*args):
     return acquire(*args)
 
 generation.acquire_generation_exclusive = observe_exclusive_attempt
-print(json.dumps(generation.rollback_previous(selector, releases, phase_lock)))
+print(json.dumps(generation.rollback_previous(selector, releases, phase_lock,
+    expected_current=new, expected_previous=old)))
 """
 
         def reap(child):
@@ -668,7 +682,7 @@ print(json.dumps(generation.rollback_previous(selector, releases, phase_lock)))
             self._wait_for_file(started, process)
             worker = subprocess.Popen(
                 [sys.executable, "-c", rollback_probe, str(self.selector), str(self.releases),
-                 str(self.phase_lock), str(waiting)],
+                 str(self.phase_lock), str(waiting), json.dumps(old), json.dumps(new)],
                 cwd=Path(g.__file__).resolve().parent,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
