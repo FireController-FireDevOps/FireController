@@ -243,6 +243,27 @@ class BundleTargetTests(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
 
+class AccountArchivePublicationTests(unittest.TestCase):
+    def test_write_failure_leaves_no_output_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root, "base.json")
+            base.write_text('{"name":"fixture","version":"1.0.0"}')
+            output = Path(root, "update.tar.gz")
+            files = {"source.json": b'{"version":"0.1.1"}'}
+            with patch.object(clients, "plugin_files", return_value=files), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(tarfile.TarFile, "addfile", side_effect=OSError("fixture write failure")):
+                    with self.assertRaisesRegex(OSError, "fixture write failure"):
+                        clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(list(Path(root).iterdir()), [base])
+                clients.account_plugin_archive("a" * 40, base, output)
+                completed = output.read_bytes()
+                with self.assertRaises(FileExistsError):
+                    clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(output.read_bytes(), completed)
+            with tarfile.open(output, "r:gz") as archive:
+                self.assertIn("plugin.json", archive.getnames())
+
+
 class OfflinePluginOutputTests(unittest.TestCase):
     def test_plugin_rejects_a_locally_shallow_checkout_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
