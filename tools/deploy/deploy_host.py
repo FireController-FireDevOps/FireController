@@ -257,28 +257,49 @@ def _verify_helper_unit(unit, expected_argv, require_inactive):
 
 
 def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
-    """Online-backup the live database into root/<label>/ and keep the newest `keep` snapshots."""
+    """Publish a complete online backup before considering retention."""
     root.mkdir(mode=0o700, exist_ok=True)
     target_dir = root / label
-    target_dir.mkdir(mode=0o700)
-    target = target_dir / "firecontroller.sqlite"
-    src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
-    dst = sqlite3.connect(str(target))
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
-    os.chmod(target, 0o600)
+    if target_dir.exists() or target_dir.is_symlink():
+        raise FileExistsError(target_dir)
+    with tempfile.TemporaryDirectory(prefix=".snapshot-incomplete-", dir=root) as work:
+        staging = Path(work)
+        target = staging / "firecontroller.sqlite"
+        src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            dst = sqlite3.connect(str(target))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.chmod(target, 0o600)
+        _fsync_path(target)
+        marker = staging / ".snapshot-complete"
+        marker.touch(mode=0o600, exist_ok=False)
+        _fsync_path(marker)
+        _fsync_path(staging, directory=True)
+        staging.rename(target_dir)
+        _fsync_path(root, directory=True)
     prune_snapshots(root, keep)
-    return target
+    return target_dir / "firecontroller.sqlite"
 
 
 def prune_snapshots(root, keep):
-    dirs = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
+    # Untagged legacy directories and incomplete staging dirs have no completion
+    # evidence. Neither counts toward retention or becomes eligible for deletion.
+    dirs = []
+    for path in root.iterdir():
+        if (path.is_symlink() or not path.is_dir()
+                or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", path.name)):
+            continue
+        marker, database = path / ".snapshot-complete", path / "firecontroller.sqlite"
+        if not marker.is_symlink() and marker.is_file() and not database.is_symlink() and database.is_file():
+            dirs.append(path)
+    dirs.sort(key=lambda path: path.name)
     for old in dirs[:-keep] if keep > 0 else dirs:
         shutil.rmtree(old)
-
 
 # The controller pod starts with fcd's default per-domain schema deadline
 # (core.DefaultSchemaMigrationTimeout). Rehearse with the same deadline, so a
