@@ -20,7 +20,7 @@ A passed message adds GitHub's merge state from the same read: mergeable, still 
 
 ## One owner per notice
 
-Ordinary PR notices target one worker. The merge fan-out and the later donor’s targeted route notices can reach additional distinct recipients as described above. If the project's `review-queue-owner` [role](project-roles.md) has an active holder, that worker gets it even if they muted the PR. That role-based route takes precedence over the per-PR following preference. Otherwise it goes to the PR's review owner: the live follower (`auto` or `follow`, not retired) whose explicit review work or deliberate follow is most recent. Each explicit action refreshes that follower's time, so ownership moves to whoever last worked the PR. Other followers get nothing, which keeps one event to one message and one wake. A review notice with neither goes to the `contact` role holder unless that worker muted the PR. A close for an unowned PR stays quiet. A merge can still notify a proven direct child's owner or the opt-in [contact feed](project-roles.md#contact-feed). An explicit request's stop notice still goes to its requester.
+Ordinary PR notices target one worker. The following role and follower selection describes the historical donor; this checkout does not expose the role/feed setup. The merge fan-out and the later donor’s targeted route notices can reach additional distinct recipients as described above. If the project's `review-queue-owner` [role](project-roles.md) has an active holder, that worker gets it even if they muted the PR. That role-based route takes precedence over the per-PR following preference. Otherwise it goes to the PR's review owner: the live follower (`auto` or `follow`, not retired) whose explicit review work or deliberate follow is most recent. Each explicit action refreshes that follower's time, so ownership moves to whoever last worked the PR. Other followers get nothing, which keeps one event to one message and one wake. A review notice with neither goes to the `contact` role holder unless that worker muted the PR. A close for an unowned PR stays quiet. A merge can still notify a proven direct child's owner or the opt-in [contact feed](project-roles.md#contact-feed). An explicit request's stop notice still goes to its requester.
 
 A generic Hosted stop for an operation whose recipient already got that operation's capture notice is not sent at all: the capture notice already asks for the action.
 
@@ -68,22 +68,12 @@ Backup inspection validates the attention projection's Controller-only ownership
 
 ## Optional preference controls
 
-No subscription step is needed for ordinary explicit work. For deliberate changes, use the revision returned by `following` for the first write. To reverse that change, use the revision returned by the successful `unfollow` write. Substitute the returned revision for each placeholder; do not assume either number.
-
-```sh
-fc reviews following 42
-fc reviews unfollow 42 --expect-revision REVISION_FROM_READ --key mute-pr-42
-fc reviews follow 42 --expect-revision REVISION_FROM_UNFOLLOW --key follow-pr-42
-```
-
-`GET /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` requires read authority and a bound `X-FC-Worker`. It returns `project_id`, `pull_number`, `worker_id`, `mode`, `revision` and `tracked`. Absent preferences use mode `none` and revision zero; stored modes are `auto`, `follow` and `muted`. `tracked` reports current enrolled scope, independently of the preference.
-
-`PUT` on the same route requires write authority, an explicit idempotency key and `{expected_revision,following}`. It changes only the bound worker; `following:false` can mute future participation in an untracked PR, while `following:true` requires current observation enrollment. Revision conflicts do not overwrite another edit. Retain the exact key, arguments and binding after an unknown result. MCP exposes `review_following_read` and `review_following_update` with the same semantics and no per-call worker/project selector.
+No subscription step is needed for ordinary explicit work. The matching CLI does not accept `following`, `unfollow` or `follow`, and this release does not ship the donor preference API or corresponding MCP tools. Existing retained preferences and automatic attribution do not imply that workers can edit them. For a different installed release, use only the preference controls it advertises.
 
 ## Storage and proof
 
 Current preferences use the separate `review_notifications` schema domain, without changing the immutable review-history version or rerunning its backfill. Backup inspection validates preference ownership, modes, revisions and timestamps; restore retains preferences. The source-status publication and inbox publisher own transition and per-recipient replay deduplication in the same transaction.
 
-Focused tests cover verified transitions, unchanged/stale observations, initial terminal baselines, reopening, concurrent publication, muted/retired/uninvolved workers, atomic failure/retry, acting-worker following, automatic-authorizer exclusion, one-time manual seeding, revision/key/worker isolation and CLI/MCP controls. These local tests do not establish installed rollout, real GitHub delivery latency or idle-chat wakeup.
+Focused tests cover verified transitions, unchanged/stale observations, initial terminal baselines, reopening, concurrent publication, muted/retired/uninvolved workers, atomic failure/retry, acting-worker following, automatic-authorizer exclusion, one-time manual seeding, revision/key/worker isolation and the historical donor’s CLI/MCP controls. These local tests do not establish installed rollout, real GitHub delivery latency or idle-chat wakeup.
 
 Completion-notice tests exercise CLI and Hosted transitions, original provider/repository attribution despite current metadata changes, safe GitHub link construction, old-format notice preservation, retained CLI recovery across restart, exact replay, message-failure rollback, original-requester following, automatic participant routing, explicit mute/retirement, paginated same-project delivery, historical-import silence and standalone journals. They use authenticated local request paths and synthetic captures, without provider calls or installed-host qualification.

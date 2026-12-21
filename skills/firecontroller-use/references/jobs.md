@@ -31,7 +31,7 @@ The full job can retain a short, clearly labelled resume section identifying sav
 
 A current job must be usable without retrieving an old job revision for missing standing instructions. Bring still-relevant scope, constraints and unresolved obligations into the current brief, checklist or attached record; use an existing authoritative document for genuinely separate maintained detail. Do not hide the current task behind “read revision X.”
 
-Use `jobs revision JOB_ID REVISION` / `job_revision_read` only for explicit historical comparison or provenance; `jobs history` / `job_history` discovers unknown revisions. Historical evidence does not revive superseded instructions or approval gates. Replace outdated current progress and brief text: automatic history preserves prior versions. Do not turn job history into a document store or a substitute for the current working record.
+Use `jobs history JOB_ID --revision N` or `job_history` with `job_id` and `revision` for exact historical comparison. To discover revisions, page job history with the returned cursor and no revision selector. Historical evidence does not revive superseded instructions or approvals. Update the current brief and progress; history retains earlier versions.
 
 ## Fold in new directions, don't append them
 
@@ -40,7 +40,7 @@ When the human changes how a job is done, edit the brief so it reads as the curr
 Put each direction where it belongs:
 
 - A rule for how this job is always done: the brief.
-- A rule for how this worker works on every job: the worker's role brief (`worker_role_replace`), not each job.
+- A rule for how this worker works on every job: the existing human-approved standing reference, not each job.
 - A one-off for one PR, finding or deadline (an extra round, an over-cap exception, a split): the job or note that owns that piece of work, resolved when used.
 
 ## Spawn a job for new work
@@ -51,6 +51,6 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 `job_update` takes a partial `progress` object with optional `summary`, `next`, `blocker` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/blocker/evidence. Use current revisions and retain the exact request/key if its result is unknown.
 
-For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
+For one completion or reopen, read the full ordered checklist with `jobs checklist JOB_ID` or `job_checklist_read`; it includes completed item IDs. CLI: `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY`. MCP: `job_checklist_replace` with the current `expected_job_revision` and checklist `expected_revision`, explicit `idempotency_key`, and the full ordered `items` array. Preserve each item’s ID and text, changing only the selected completion state. Checklist edits do not advance the job revision.
 
 Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Progress is not a live ticker: several updates an hour mean it is being used as a log. Complete a job when its outcome is achieved and record useful evidence and any actual unproven boundary. A worker's optional primary focus and pause remain separate from job status.

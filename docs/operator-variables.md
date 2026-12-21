@@ -2,6 +2,8 @@
 
 > Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
 
+**Availability in this checkout:** The daemon does not register the generic `/vars` routes. The matching CLI does not expose `vars`, and the MCP adapter exposes no `var_read`. Retained storage and backup validation do not make those interfaces available. The model, API and client examples below are historical donor reference only; they are not instructions for this release.
+
 Operator variables are short opaque strings that an administrator sets for agents to read, such as a provider mode. FireController stores, resolves and returns them. It never interprets a value or acts on one; the meaning belongs to whoever reads it.
 
 ## Model

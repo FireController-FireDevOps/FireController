@@ -1,6 +1,6 @@
 # AI-Guided Onboarding
 
-**In short:** the bundled onboarding skill lets your coding agent set FireController up for you: it connects to an instance or starts a local one, registers your project, creates a private connection for each agent and checks that jobs and messages work. You choose which history to import and what to make public. The rest of this page is the detailed reference.
+**In short:** the bundled onboarding skill helps your coding agent connect to an instance or start a local one, have an administrator register your project when needed, create private agent connections, and verify jobs and messages. You choose which history to import and what to make public. The rest of this page is the detailed reference.
 
 ## Goal and implementation status
 
@@ -9,12 +9,12 @@ Let a user ask their AI to add FireController to an existing project and receive
 ## Supported setup flow
 
 1. Discover the intended repository, remotes, current project instructions, and available FireController instance. Report the selected repository identity; do not infer that another checkout or an already-configured instance is the intended project.
-2. Offer simple local installation or connection to an existing instance. Resolve the repository's stable provider identity before creating its project. If that repository already belongs to a project in the instance, report the duplicate and offer to connect to the existing project within the caller's access; do not silently create another. Otherwise create an isolated project. A project manager registers it with their own credential ([project lifecycle](project-lifecycle.md)); the instance administrator is not needed. Keep credential handling in the application, not generated shell arguments or tracked files.
+2. Offer simple local installation or connection to an existing instance. Resolve the repository's stable provider identity before creating its project. If that repository already belongs to a project in the instance, report the duplicate and offer to connect to the existing project within the caller's access; do not silently create another. Otherwise create an isolated project. An instance administrator registers it through the [project setup API](project-lifecycle.md#registering-a-project). Create the first worker separately with project write access. Keep credential handling in the application, not generated shell arguments or tracked files.
 3. Select project display name and appearance, worker names/roles, and preferred CLI/native-tool integration. Create private per-agent profiles and any distinct launchers through the supported application commands. The [client contract](agent-client.md) prevents shared mutable actor context.
 4. Ask what history should be imported before broad provider collection: date range or PR range, open work only versus selected completed history, review captures if available, and approved repository documents or existing controller exports. Explain expected provider scope and the distinction between public and private source material.
 5. Discover candidate project-map tracks, phases, return points, current jobs, and history from those selected sources. Mark AI-inferred structure as a proposal, with source pointers and confidence/uncertainty; do not present an inferred milestone or historical completion as a verified fact.
 6. Preview the normalized import, conflicts, public fields, source provenance, missing evidence, and proposed map. Let the user adjust scope and approve the concrete import when required by their onboarding request. An explicit approved plan may be applied without asking again for each row.
-7. Apply idempotently through the same authenticated APIs as ordinary clients. Verify project isolation, profile resolution, one job round trip, message delivery, and retained source attribution. Return the useful commands, current assignment pointers, and any unfinished import work.
+7. Apply idempotently through the supported authenticated surface for each import. Prepared map and legacy batches require the administrator HTTP API, not a CLI converter or import command. Verify project isolation, profile resolution, one job round trip, message delivery, and retained source attribution. Return the useful commands, current assignment pointers, and any unfinished import work.
 
 Onboarding should use a few meaningful questions, not a long setup checklist or repeated permissions for routine reversible steps already authorized. A read-only preview never grants permission to publish private history. Default imported data remains private; enabling public status requires an explicit visibility choice.
 
@@ -46,7 +46,7 @@ fc --profiles-file /private/agent/profiles.json --profile project-builder profil
 
 Keep the generated launcher in an owner-private directory. To expose its short command through an existing POSIX PATH directory such as `~/.local/bin`, create a new symlink to that absolute private launcher; leave the shared directory permissions alone and refuse an existing destination. The launcher remains private and keeps its fixed profile binding when invoked through the symlink.
 
-Both commands use compact structured output and safe diagnostics. They publish private files without replacement, preserve unrelated configuration, and report local publication uncertainty instead of removing a file that may already be usable. They create no worker, grant, credential, job, message, review or pending-operation receipt. Project and access registration use the setup API above; selected history acquisition and prepared review/map imports have their own commands. Selected current jobs/checkpoints, historical messages and effective review settings have a separate [legacy adoption path](legacy-adoption.md). Other historical coordination classes and a dedicated graphical wizard remain outside that path.
+Both commands use compact structured output and safe diagnostics. They publish private files without replacement, preserve unrelated configuration, and report local publication uncertainty instead of removing a file that may already be usable. They create no worker, grant, credential, job, message, review or pending-operation receipt. Project and access registration use the setup API above; selected history acquisition and prepared review import have their own commands; prepared map import uses the administrator HTTP API. Selected current jobs/checkpoints, historical messages and effective review settings have a separate [legacy adoption path](legacy-adoption.md). Other historical coordination classes and a dedicated graphical wizard remain outside that path.
 
 ## Project appearance setup
 
@@ -54,7 +54,7 @@ After creating the project and its explicit administrator/worker profile, use th
 
 ## Import semantics
 
-The [legacy adoption contract](legacy-adoption.md) owns conversion from earlier controller exports. Its optional utility inspects sealed snapshots and prepares selected current jobs/checkpoints and messages for guarded native preview/apply. Effective review controls use separate source-helper preparation with complete source evidence and authoritative finding/route clearance. Other historical coordination classes remain outside the selected path; it does not reconstruct all prior job revisions.
+The [legacy adoption contract](legacy-adoption.md) describes the administrator HTTP API for already prepared current job/checkpoint and message batches. This release does not ship the earlier conversion utility or an import CLI. A raw legacy export is not a prepared batch. Effective review controls need separate source evidence and authoritative finding/route clearance; do not infer them from stale history. The selected path does not reconstruct prior job revisions or other historical coordination classes.
 
 The user controls historical depth. Support bounded ranges and resuming interrupted collection; do not download all repository or provider history by default. Record source repository, scope, snapshot/version or immutable provider IDs, collection time, and transformation version. Imported text and events are data, not executable instructions.
 
@@ -81,7 +81,7 @@ Local review execution additionally needs administrator-configured source availa
 - Preview without applying, revise the map, and apply twice; one resulting import retains provenance and creates no duplicate job/message/review.
 - Interrupt collection or application and resume; retained scope and idempotency keys prevent duplication or silent widening.
 - Import incomplete historical evidence; unknown times and unproven review coverage remain visible, and generated summaries do not count as captured review proof.
-- Onboard using CLI alone and using an AI-assisted flow; both resolve the same project/worker context and pass the same isolation and communication checks.
+- Connect to an existing binding using the CLI or the AI-assisted flow; both resolve the same project/worker context and pass the same isolation and communication checks.
 
 ## Optional public website
 
