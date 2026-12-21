@@ -156,8 +156,9 @@ def package(binary_dir, platform, destination, revision):
         "platform": platform,
         "binary_sha256": {name: hashlib.sha256(body).hexdigest() for name, body in binaries.items()},
     }
-    # Stage in the destination filesystem so linking the complete archive
-    # publishes one name atomically and cannot replace an existing artifact.
+    # Stage both files in the destination filesystem. The archive is the
+    # completion marker; its checksum is already available when it appears.
+    checksum_path = archive.with_name(archive.name + ".sha256")
     with tempfile.TemporaryDirectory(prefix=".fc-client-", dir=destination) as temporary:
         staged = Path(temporary) / archive.name
         with tarfile.open(staged, "x:gz") as out:
@@ -184,8 +185,21 @@ def package(binary_dir, platform, destination, revision):
                     info.size = len(body)
                     out.addfile(info, io.BytesIO(body))
         checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
-        os.link(staged, archive)
-    archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n")
+        staged_checksum = Path(temporary) / checksum_path.name
+        staged_checksum.write_text(checksum + "  " + archive.name + "\n", encoding="ascii")
+        if os.path.lexists(archive):
+            raise FileExistsError(archive)
+        os.link(staged_checksum, checksum_path)
+        try:
+            os.link(staged, archive)
+        except BaseException:
+            # Do not remove another operation's file if this name changed.
+            try:
+                if os.path.samestat(staged_checksum.stat(), checksum_path.lstat()):
+                    checksum_path.unlink()
+            except FileNotFoundError:
+                pass
+            raise
     print(archive)
 
 
@@ -291,6 +305,21 @@ def existing_managed_link(entry, current):
     )
 
 
+def installed_manifest_matches(text, skill):
+    header = re.match(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|$)", text, re.M | re.S)
+    if header is None:
+        return False
+    # Read only the single top-level identity field. The operational names are
+    # plain ASCII slugs, so their literal YAML scalar forms need no dependency
+    # or evaluation of tags, aliases, or the rest of the manifest.
+    values = re.findall(r"(?m)^name[ \t]*:([^\r\n]*)$", header[1])
+    if len(values) != 1:
+        return False
+    spellings = "|".join(re.escape(value) for value in (skill, f'"{skill}"', f"'{skill}'"))
+    return re.fullmatch(r"[ \t]+(?:" + spellings + r")(?:[ \t]+#.*)?[ \t]*", values[0]) is not None
+
+
+
 def install_skills(archive, checksum, revision, client, scope_root, *, managed_current=None, apply=False):
     files = release_skill_files(archive, checksum, revision)
     root = Path(scope_root).resolve(strict=True)
@@ -331,8 +360,7 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
         manifest = entry / "SKILL.md"
         has_installed_manifest = path_kind(manifest) == "file"
         if has_installed_manifest:
-            header = re.match(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|$)", manifest.read_text(encoding="utf-8"), re.M | re.S)
-            if header is None or not re.search(r"(?m)^name:[ \t]*" + re.escape(skill) + r"[ \t]*$", header[1]):
+            if not installed_manifest_matches(manifest.read_text(encoding="utf-8"), skill):
                 raise ValueError("skill manifest belongs to a different skill: " + str(manifest))
         for relative, body in files.items():
             if relative.parts[0] != skill:
