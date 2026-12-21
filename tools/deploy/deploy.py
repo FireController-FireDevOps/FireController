@@ -489,7 +489,7 @@ HOST_POSTFLIGHT = "operator-health-tools/postflight-source"
 def machine_postflight_receipt(a):
     """This machine's record of the last source whose local follow-ups finished for this host."""
     name = re.sub(r"[^A-Za-z0-9._-]", "_", a.host)
-    return Path(a.settings_values.get("state_dir", str(Path.home() / ".local/state/firecontroller"))).expanduser() / "deploy-postflight" / (name + ".json")
+    return Path.home() / ".local/state/firecontroller" / "deploy-postflight" / (name + ".json")
 
 
 def postflight_complete(a, source):

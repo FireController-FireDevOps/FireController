@@ -166,6 +166,27 @@ describe('current review position badges', () => {
     v.channels[0].selection = 'automatic';
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 3 });
   });
+  it.each(['hosted', 'cli'] as const)('keeps %s row closure unknown for unclassified pending work', (channel) => {
+    const closed = { ...control(channel, true), pending: 1 };
+    const badges = (patch: Partial<ReviewRoundProgress> = {}, incoming_routes_pending?: number) =>
+      reviewQueueBadges(
+        pull(4),
+        snapshot,
+        value(),
+        { pull_number: 4, channels: [{ ...closed, ...patch }], incoming_routes_pending },
+        [channel],
+      );
+    expect(badges()).toMatchObject([{ kind: 'unknown', text: 'Review status unknown' }]);
+    expect(badges({ pending: 0 })).toMatchObject([{ kind: 'closed', text: 'Review closed' }]);
+    expect(badges({ pending_execution: 1, pending_adjudication: 0 })).toMatchObject([
+      { kind: 'queued', text: 'Review running' },
+    ]);
+    expect(badges({ pending_execution: 0, pending_adjudication: 1 })).toMatchObject([
+      { kind: 'queued', text: 'Review queue' },
+    ]);
+    expect(badges({ fixes_pending: true })).toMatchObject([{ kind: 'queued', text: 'Review queue' }]);
+    expect(badges({}, 1)).toMatchObject([{ kind: 'incoming' }]);
+  });
   it('gives no queue place when pending work already takes the last round', () => {
     // #144 Hosted (12 Dec 2026): 4 of 5 used, the 5th awaiting adjudication,
     // showed "Queued" beside "No more after this".
@@ -194,15 +215,19 @@ describe('current review position badges', () => {
         pull_number,
         channels: [{ ...control('hosted', closed), used: 4, pending: 1, ...extra }],
       });
-      expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, lane(4))).toMatchObject({
-        text: 'Queue position',
-        waitingOn: 2,
-        description: expect.stringContaining('may still need to run'),
-      });
-      expect(reviewChannelPosition(pull(2), snapshot, 'hosted', v, lane(2))).toMatchObject({
-        text: 'Queue position',
-        checkedAt: time,
-      });
+      const later = reviewChannelPosition(pull(4), snapshot, 'hosted', v, lane(4));
+      const frontPosition = reviewChannelPosition(pull(2), snapshot, 'hosted', v, lane(2));
+      if (closed) {
+        expect(later).toBeUndefined();
+        expect(frontPosition).toBeUndefined();
+      } else {
+        expect(later).toMatchObject({
+          text: 'Queue position',
+          waitingOn: 2,
+          description: expect.stringContaining('may still need to run'),
+        });
+        expect(frontPosition).toMatchObject({ text: 'Queue position', checkedAt: time });
+      }
       expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, lane(4, { pending: 0, used: 5 }))).toBeUndefined();
       expect(
         reviewChannelPosition(

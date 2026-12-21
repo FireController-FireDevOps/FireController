@@ -1316,9 +1316,9 @@ class DeployQueue(unittest.TestCase):
 class Postflight(unittest.TestCase):
     """A ready image is not proof that host units and this machine's follow-ups finished."""
 
-    def options(self, state):
+    def options(self):
         return SimpleNamespace(host="root@host", ssh=["ssh", "root@host"], data_root="/data", remote_root="/deploy",
-                               settings_values={"state_dir": str(state)})
+                               settings_values={})
 
     def test_already_live_source_without_receipts_runs_only_postflight(self):
         source = "a" * 40
@@ -1342,8 +1342,9 @@ class Postflight(unittest.TestCase):
 
     def test_receipts_record_only_finished_parts(self):
         source = "b" * 40
-        with tempfile.TemporaryDirectory() as state, patch.object(deploy, "local_machine_lock") as machine:
-            a = self.options(state)
+        with tempfile.TemporaryDirectory() as state, patch.object(deploy, "local_machine_lock") as machine, \
+                patch.object(deploy.Path, "home", return_value=Path(state)):
+            a = self.options()
             receipt = deploy.machine_postflight_receipt(a)
             with patch.object(deploy, "install_restore_proof", side_effect=subprocess.CalledProcessError(1, "ssh")), \
                     self.assertRaises(subprocess.CalledProcessError):
