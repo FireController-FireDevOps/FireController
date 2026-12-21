@@ -156,30 +156,35 @@ def package(binary_dir, platform, destination, revision):
         "platform": platform,
         "binary_sha256": {name: hashlib.sha256(body).hexdigest() for name, body in binaries.items()},
     }
-    with tarfile.open(archive, "x:gz") as out:
-        for name, body in binaries.items():
-            info = tarfile.TarInfo("bin/" + name)
-            info.mode, info.size = 0o755, len(body)
-            out.addfile(info, io.BytesIO(body))
-        body = (json.dumps(metadata, indent=2) + "\n").encode()
-        info = tarfile.TarInfo("source.json")
-        info.mode, info.size = 0o644, len(body)
-        out.addfile(info, io.BytesIO(body))
-        with tarfile.open(fileobj=io.BytesIO(public)) as source:
-            files = {}
-            for info in source:
-                if not (info.isdir() or info.isfile()):
-                    raise ValueError("public guidance contains a non-regular member")
-                if info.isfile():
-                    files[info.name] = source.extractfile(info).read()
-            generated = installed_skill_guidance(files, revision)
-            for name, body in generated.items():
-                info = source.getmember(name) if name in files else tarfile.TarInfo(name)
-                if name not in files:
-                    info.mode = 0o644
-                info.size = len(body)
+    # Stage in the destination filesystem so linking the complete archive
+    # publishes one name atomically and cannot replace an existing artifact.
+    with tempfile.TemporaryDirectory(prefix=".fc-client-", dir=destination) as temporary:
+        staged = Path(temporary) / archive.name
+        with tarfile.open(staged, "x:gz") as out:
+            for name, body in binaries.items():
+                info = tarfile.TarInfo("bin/" + name)
+                info.mode, info.size = 0o755, len(body)
                 out.addfile(info, io.BytesIO(body))
-    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            body = (json.dumps(metadata, indent=2) + "\n").encode()
+            info = tarfile.TarInfo("source.json")
+            info.mode, info.size = 0o644, len(body)
+            out.addfile(info, io.BytesIO(body))
+            with tarfile.open(fileobj=io.BytesIO(public)) as source:
+                files = {}
+                for info in source:
+                    if not (info.isdir() or info.isfile()):
+                        raise ValueError("public guidance contains a non-regular member")
+                    if info.isfile():
+                        files[info.name] = source.extractfile(info).read()
+                generated = installed_skill_guidance(files, revision)
+                for name, body in generated.items():
+                    info = source.getmember(name) if name in files else tarfile.TarInfo(name)
+                    if name not in files:
+                        info.mode = 0o644
+                    info.size = len(body)
+                    out.addfile(info, io.BytesIO(body))
+        checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
+        os.link(staged, archive)
     archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n")
     print(archive)
 

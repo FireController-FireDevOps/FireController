@@ -56,7 +56,7 @@ GitHub keeps a repository's ID across a transfer to another owner or a rename, a
 
 `POST /api/v1/projects/{project_id}/archive` and `/restore` with `{}` toggle a `project_archives` row. While archived:
 
-- Every write to the project, through any credential, returns `409 project_archived`. Reads keep working.
+- Ordinary writes to the project return `409 project_archived` regardless of credential. An authorized project manager can still call `/restore`. Reads keep working.
 - Project lists hide it unless `include_archived=true`; project reads show `archived_at`.
 - A credential that manages only archived projects cannot register new projects.
 - It keeps its repository, data, grants and workers, so restore is exact.

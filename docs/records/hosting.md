@@ -4,7 +4,7 @@ Executed proof, QA and validation records moved out of the [Hosting and HTTPS](.
 
 ## Executed deployment proof
 
-The sections below are historical deployment checkpoints pinned to the source and conditions tested. Statements that the predecessor remained primary describe those checkpoints; current working authority is recorded in [development runtime (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/delivery.md#development-runtime).
+The sections below are historical deployment checkpoints pinned to the source and conditions tested. Statements that the predecessor remained primary describe those checkpoints; the [donor’s development runtime record (historical)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/delivery.md#development-runtime) records authority at that donor revision only, not current authority for this checkout.
 
 The original single-server deployment used source `648c363a34ea52ffa36573260802602f2adf8745` and packaged `fcd` SHA-256 `c7cf7b8f18174108d154e4c5d5dde0154fa477a2fc05efa436a28464d98ee3a7`. Existing ingress and cert-manager passed publicly trusted HTTPS checks with that service and embedded browser. This build preceded persistent browser sessions; the following original deployment checks do not establish the cookie flow. Desktop and 390px browser checks exercised project connection, retained merged/open review history, real run details, workers/jobs and read-only Refresh. They observed no browser writes, credential persistence, JavaScript/CSP errors or overflow. A viewport check is not proof from a physical phone.
 
