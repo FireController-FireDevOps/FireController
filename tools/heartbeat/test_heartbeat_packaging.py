@@ -1,0 +1,51 @@
+import datetime
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import call, patch
+
+import heartbeat
+
+
+class HeartbeatPackagingTests(unittest.TestCase):
+    def test_unit_uses_read_only_namespace_allowlist(self):
+        unit = Path(__file__).with_name("firecontroller-heartbeat.service").read_text()
+        settings = {}
+        for line in unit.splitlines():
+            if "=" in line and not line.startswith("#"):
+                name, value = line.split("=", 1)
+                settings.setdefault(name, []).append(value)
+        root = "/var/lib/firecontroller"
+        config = f"{root}/operator-heartbeat/heartbeats.json"
+        script = f"{root}/operator-health-tools/heartbeat.py"
+        health = f"{root}/operator-health"
+        self.assertEqual(settings["TemporaryFileSystem"], [root + ":ro"])
+        self.assertEqual(settings["BindReadOnlyPaths"], [config, script, f"-{health}:{health}:norbind"])
+        self.assertEqual(settings["ConditionPathExists"], [config])
+        self.assertEqual(settings["ProtectSystem"], ["strict"])
+        self.assertNotIn("BindPaths", settings)
+        self.assertNotIn("ReadWritePaths", settings)
+        self.assertNotIn("ExecStartPre", settings)
+
+    def test_missing_mirror_directory_preserves_reachability(self):
+        reach = "https://example.invalid/reachability"
+        backup = "https://example.invalid/backup"
+        with tempfile.TemporaryDirectory() as work:
+            config = Path(work, "heartbeats.json")
+            health = Path(work, "not-provisioned")
+            for backup_url in ("", backup):
+                with self.subTest(backup_configured=bool(backup_url)):
+                    config.write_text(json.dumps({"reachability_ping_url": reach, "backup_ping_url": backup_url}))
+                    with patch.object(heartbeat, "ready", return_value=True), patch.object(
+                        heartbeat, "ping", return_value=True
+                    ) as ping:
+                        self.assertEqual(heartbeat.main(
+                            ["--config", str(config), "--health", str(health), "--readyz", "https://example.invalid/readyz"],
+                            now=datetime.datetime(2026, 12, 6, tzinfo=datetime.timezone.utc),
+                        ), 0)
+                    expected = [call(reach, True, "readyz ok", 10)]
+                    if backup_url:
+                        expected.append(call(backup, False, "no offsite mirrors", 10))
+                    self.assertEqual(ping.call_args_list, expected)
+                    self.assertFalse(health.exists())

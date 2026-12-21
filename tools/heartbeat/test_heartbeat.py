@@ -1,10 +1,14 @@
 import datetime
-import http.server
+import http.client
+import io
 import json
 import os
 import tempfile
-import threading
 import unittest
+import urllib.error
+from contextlib import nullcontext, redirect_stdout
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 import heartbeat
 
@@ -17,34 +21,21 @@ def mirror(observed_min_ago, snapshot_min_ago, max_age=10800, label="S3"):
 
 
 class Server:
-    """Answers /readyz with a chosen status and records ping paths and bodies."""
+    """Mock urllib transport and record ping paths and bodies without sockets."""
+
+    url = "https://example.invalid"
 
     def __init__(self, ready_status=200):
         self.pings = []
-        statuses = list(ready_status) if isinstance(ready_status, list) else [ready_status]
-        outer = self
+        self.statuses = list(ready_status) if isinstance(ready_status, list) else [ready_status]
 
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(statuses.pop(0) if len(statuses) > 1 else statuses[0])
-                self.end_headers()
+    def ready(self, url, timeout):
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return nullcontext(SimpleNamespace(status=status))
 
-            def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-                outer.pings.append((self.path, body))
-                self.send_response(200)
-                self.end_headers()
-
-            def log_message(self, *args):
-                pass
-
-        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-
-    def close(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
+    def ping(self, request, timeout):
+        self.pings.append((request.selector, request.data.decode()))
+        return nullcontext(SimpleNamespace(status=200))
 
 
 class HeartbeatTests(unittest.TestCase):
@@ -64,13 +55,15 @@ class HeartbeatTests(unittest.TestCase):
     def run_once(self, server, retry=0):
         with open(self.config, "w") as f:
             json.dump({"reachability_ping_url": server.url + "/r", "backup_ping_url": server.url + "/b"}, f)
-        return heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", server.url + "/readyz", "--timeout", "5", "--ready-retry-seconds", str(retry), "--ready-retry-interval", "0.05"], now=NOW)
+        with patch.object(heartbeat.READY_OPENER, "open", side_effect=server.ready), patch.object(
+            heartbeat.PING_OPENER, "open", side_effect=server.ping
+        ):
+            return heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", server.url + "/readyz", "--timeout", "5", "--ready-retry-seconds", str(retry), "--ready-retry-interval", "0.05"], now=NOW)
 
     def test_healthy_sends_success_pings(self):
         self.write("s3.json", mirror(1, 60))
         self.write("restore-proof.json", {"state": "failed"})  # owned by instance health, ignored here
         server = Server()
-        self.addCleanup(server.close)
         self.assertEqual(self.run_once(server), 0)
         self.assertEqual(sorted(p for p, _ in server.pings), ["/b", "/r"])
 
@@ -78,20 +71,165 @@ class HeartbeatTests(unittest.TestCase):
         self.write("s3.json", mirror(1, 200))
         self.write("google.json", mirror(30, 10, label="Google Drive"))
         server = Server(ready_status=503)
-        self.addCleanup(server.close)
         self.assertEqual(self.run_once(server), 0)
         pings = dict(server.pings)
         self.assertIn("/r/fail", pings)
         self.assertEqual(pings["/b/fail"], "Google Drive: health mirror stale\nS3: newest upload 200 min old")
 
+    def test_non_object_mirror_sends_one_backup_failure_and_checks_other_files(self):
+        config_urls = {
+            "reachability_ping_url": "https://example.invalid/r",
+            "backup_ping_url": "https://example.invalid/b",
+        }
+        with open(self.config, "w") as f:
+            json.dump(config_urls, f)
+        argv = ["--config", self.config, "--health", self.health,
+                "--readyz", "https://example.invalid/readyz"]
+        self.write("z-healthy.json", mirror(1, 60))
+        self.write("z-stale.json", mirror(30, 10, label="Second destination"))
+        for value in (None, [], "invalid", 7, True):
+            with self.subTest(value=value):
+                self.write("malformed.json", value)
+                with patch.object(heartbeat, "ready", return_value=True), patch.object(
+                    heartbeat, "ping", return_value=True
+                ) as ping:
+                    self.assertEqual(heartbeat.main(argv, now=NOW), 0)
+                self.assertEqual(ping.call_args_list, [
+                    call(config_urls["reachability_ping_url"], True, "readyz ok", 10),
+                    call(config_urls["backup_ping_url"], False,
+                         "malformed: unreadable mirror\nSecond destination: health mirror stale", 10),
+                ])
+
     def test_brief_readyz_gap_is_retried_not_reported(self):
         # A deploy's pod swap: /readyz fails briefly, then answers again.
         self.write("s3.json", mirror(1, 60))
         server = Server(ready_status=[503, 503, 200])
-        self.addCleanup(server.close)
         self.assertEqual(self.run_once(server, retry=1), 0)
         self.assertIn("/r", dict(server.pings))
         self.assertNotIn("/r/fail", dict(server.pings))
+
+    def test_http_response_exceptions_are_failed_checks(self):
+        with patch.object(heartbeat.READY_OPENER, "open", side_effect=http.client.HTTPException):
+            self.assertFalse(heartbeat.ready_once("https://example.invalid/readyz", 1))
+        with patch.object(heartbeat.PING_OPENER, "open", side_effect=http.client.HTTPException) as send:
+            self.assertFalse(heartbeat.ping("https://example.invalid/ping", True, "ok", 1))
+        self.assertEqual(send.call_count, 2)
+
+    def test_invalid_ping_does_not_stop_other_check_or_print_its_value(self):
+        invalid = "https://example.invalid:bad/redacted-endpoint"
+        with open(self.config, "w") as f:
+            json.dump({"reachability_ping_url": invalid,
+                       "backup_ping_url": "https://example.invalid/b"}, f)
+        self.write("s3.json", mirror(1, 60))
+        report = io.StringIO()
+        with patch.object(heartbeat, "ready", return_value=True), patch.object(
+            heartbeat.PING_OPENER, "open", return_value=nullcontext()
+        ) as send, redirect_stdout(report):
+            self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health,
+                                             "--readyz", "https://example.invalid/readyz"], now=NOW), 1)
+        self.assertNotIn(invalid, report.getvalue())
+        self.assertEqual(json.loads(report.getvalue()), {
+            "reachability": {"ok": True, "sent": False},
+            "backup": {"ok": True, "sent": True, "problems": []},
+        })
+        self.assertEqual(send.call_args.args[0].full_url, "https://example.invalid/b")
+        send.assert_called_once()
+
+    def test_ping_request_construction_error_is_handled(self):
+        with patch.object(heartbeat.urllib.request, "Request", side_effect=ValueError), patch.object(
+            heartbeat.PING_OPENER, "open"
+        ) as send:
+            self.assertFalse(heartbeat.ping("https://example.invalid/ping", True, "ok", 1))
+        send.assert_not_called()
+
+    def test_only_https_ping_requests_are_opened_and_redirects_are_refused(self):
+        with patch.object(heartbeat.PING_OPENER, "open", return_value=nullcontext()) as send:
+            self.assertFalse(heartbeat.ping("http://example.invalid/ping", True, "ok", 1))
+            send.assert_not_called()
+            self.assertTrue(heartbeat.ping("https://example.invalid/ping?mode=status", False, "down", 1))
+        self.assertEqual(send.call_args.args[0].full_url, "https://example.invalid/ping/fail?mode=status")
+        self.assertIsNone(heartbeat.NoRedirect().redirect_request(
+            None, None, 302, "", {}, "http://example.invalid/other"
+        ))
+
+    def test_readiness_requires_direct_200(self):
+        endpoint = "https://example.invalid/readyz"
+        self.assertTrue(any(isinstance(handler, heartbeat.NoRedirect)
+                            for handler in heartbeat.READY_OPENER.handlers))
+        moved = urllib.error.HTTPError(endpoint, 302, "Found", {}, None)
+        with patch.object(heartbeat.READY_OPENER, "open", side_effect=moved) as check:
+            self.assertFalse(heartbeat.ready_once(endpoint, 1))
+        check.assert_called_once_with(endpoint, timeout=1)
+
+    def test_backup_freshness_uses_clock_after_readiness_unless_injected(self):
+        # Fourteen minutes old when readiness starts; stale by the time it completes.
+        self.write("s3.json", mirror(14, 60))
+        server = Server()
+        advanced = NOW + datetime.timedelta(minutes=2)
+        for injected_now, expected_path in ((None, "/b/fail"), (NOW, "/b")):
+            with self.subTest(injected_now=injected_now):
+                server.pings.clear()
+                with open(self.config, "w") as f:
+                    json.dump({"reachability_ping_url": server.url + "/r",
+                               "backup_ping_url": server.url + "/b"}, f)
+                with patch.object(heartbeat.datetime, "datetime", wraps=datetime.datetime) as clock:
+                    def extended_readiness(*args):
+                        clock.now.return_value = advanced
+                        return True
+
+                    clock.now.return_value = NOW
+                    with patch.object(heartbeat, "ready", side_effect=extended_readiness), patch.object(
+                        heartbeat.PING_OPENER, "open", side_effect=server.ping
+                    ):
+                        self.assertEqual(heartbeat.main([
+                            "--config", self.config, "--health", self.health,
+                            "--readyz", server.url + "/readyz",
+                        ], now=injected_now), 0)
+                    if injected_now is None:
+                        clock.now.assert_called_once_with(datetime.timezone.utc)
+                    else:
+                        clock.now.assert_not_called()
+                self.assertEqual([path for path, _ in server.pings], ["/r", expected_path])
+
+    def test_readiness_tries_once_more_when_interval_exceeds_remaining_window(self):
+        elapsed = 0
+        endpoint = "https://example.invalid/readyz"
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        with patch.object(heartbeat.time, "monotonic", side_effect=lambda: elapsed), patch.object(
+            heartbeat.time, "sleep", side_effect=sleep
+        ) as timer, patch.object(heartbeat, "ready_once", side_effect=[False, True]) as probe:
+            self.assertTrue(heartbeat.ready(endpoint, timeout=10, retry_seconds=4, interval=15))
+        timer.assert_called_once_with(2)
+        self.assertEqual(probe.call_args_list, [call(endpoint, 4), call(endpoint, 2)])
+
+    def test_readiness_rejects_late_success_and_does_not_probe_after_oversleep(self):
+        endpoint = "https://example.invalid/readyz"
+        for arrivals, responses, expected_calls in (
+            ([0, 0, 0, 2, 5], [False, True], [call(endpoint, 4), call(endpoint, 2)]),
+            ([0, 0, 0, 4], [False], [call(endpoint, 4)]),
+        ):
+            with self.subTest(arrivals=arrivals):
+                with patch.object(heartbeat.time, "monotonic", side_effect=arrivals), patch.object(
+                    heartbeat.time, "sleep"
+                ) as timer, patch.object(heartbeat, "ready_once", side_effect=responses) as probe:
+                    self.assertFalse(heartbeat.ready(endpoint, 10, 4, 15))
+                self.assertEqual(probe.call_args_list, expected_calls)
+                timer.assert_called_once_with(2)
+
+    def test_zero_retry_window_probes_immediately_once_with_original_timeout(self):
+        endpoint = "https://example.invalid/readyz"
+        for status in (False, True):
+            with self.subTest(status=status):
+                with patch.object(heartbeat.time, "sleep") as timer, patch.object(
+                    heartbeat, "ready_once", return_value=status
+                ) as probe:
+                    self.assertEqual(heartbeat.ready(endpoint, 10, 0, 15), status)
+                probe.assert_called_once_with(endpoint, 10)
+                timer.assert_not_called()
 
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)
