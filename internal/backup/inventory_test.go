@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -923,6 +924,37 @@ func TestJobsWorkerStatusIndexSignedLayout(t *testing.T) {
 		damaged := restoreBundle(t, f)
 		mutateBundleSQL(t, damaged.Path, change)
 		_, err := Inspect(t.Context(), damaged.Path)
+		backupCode(t, err, "backup_invalid")
+	}
+}
+
+func TestInventoryBoundsRetainedHostedReplyCheckCounts(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE review_hosted_reply_waits (checks INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO review_hosted_reply_waits VALUES (0), (5)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHostedReplyCheckCounts(ctx, db); err != nil {
+		t.Fatalf("ordinary retained checks: %v", err)
+	}
+	for _, bad := range []any{int64(-1), int64(math.MaxInt64), "not a count", nil} {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO review_hosted_reply_waits VALUES (?)`, bad); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		err = validateHostedReplyCheckCounts(ctx, tx)
+		_ = tx.Rollback()
 		backupCode(t, err, "backup_invalid")
 	}
 }

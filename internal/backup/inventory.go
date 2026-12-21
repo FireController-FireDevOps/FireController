@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -665,6 +666,9 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		}
 		return invalid()
 	}
+	if err := validateHostedReplyCheckCounts(ctx, tx); err != nil {
+		return err
+	}
 	if err := reviewexec.ValidateHostedContinuationsSnapshot(ctx, tx); err != nil {
 		return classifySnapshotCheck(ctx)
 	}
@@ -946,6 +950,19 @@ func prunedHostedObservations(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
 LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedObservationPruneValidSQL+`,0))`).Scan(&bad); err != nil {
+		return classifySnapshotCheck(ctx)
+	}
+	if bad {
+		return invalid()
+	}
+	return nil
+}
+
+// A retained counter must be an integer with room for the next recheck.
+func validateHostedReplyCheckCounts(ctx context.Context, db sqlReader) error {
+	var bad bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_reply_waits
+WHERE typeof(checks) <> 'integer' OR checks < 0 OR checks >= ?)`, int64(math.MaxInt64)).Scan(&bad); err != nil {
 		return classifySnapshotCheck(ctx)
 	}
 	if bad {

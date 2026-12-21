@@ -344,6 +344,24 @@ func TestRemoteConnectorSDKSelectsEitherBoundWorker(t *testing.T) {
 		!slices.Equal(discovered[second], []string{secondWorker}) {
 		t.Fatalf("unexpected project/worker discovery: %+v", catalog)
 	}
+	omitted, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "context", Arguments: map[string]any{"project": f.project},
+	})
+	if err != nil || omitted == nil {
+		t.Fatalf("omitted worker selector did not return a tool result: %v", err)
+	}
+	errorResult(t, omitted, "invalid_arguments")
+	diagnostic, err := json.Marshal(omitted.StructuredContent)
+	if err != nil || !strings.Contains(string(diagnostic), "This connection may act as several workers in this project") {
+		t.Fatalf("expected a worker-selection diagnostic, got %s (marshal error: %v)", diagnostic, err)
+	}
+
+	var singleton profile.Context
+	decodeResult(t, call(t, session, "context", map[string]any{"project": second}), &singleton)
+	if singleton.ProjectID != second || singleton.WorkerID != secondWorker {
+		t.Fatal("omitted HTTP worker selector did not reach the singleton identity")
+	}
+
 	for _, worker := range workers {
 		var identity profile.Context
 		decodeResult(t, call(t, session, "context", map[string]any{"project": f.project, "as_worker": worker}), &identity)

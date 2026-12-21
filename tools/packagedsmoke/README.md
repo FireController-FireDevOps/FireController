@@ -2,6 +2,14 @@
 
 Run `make check build` followed by `make smoke`. The smoke target executes the existing `bin/fc`, `bin/fcd` and `bin/fcmcp`; it never builds or changes those binaries. CI runs it after the ordinary checks and build. The default Linux targets run eight workloads across package startup and bounded replay, remote MCP setup, uncertain recovery, the embedded and public browsers, and concurrent browser session failure. Feature-specific cases can be run directly with `go test -tags=packaged_smoke ./tools/packagedsmoke -run '^TestName$' -count=1`. Offsite recovery has a separate target. Missing binaries fail explicitly. The `packaged_smoke` build tag excludes this process-level check from ordinary `go test ./...`; formatting still includes the file.
 
+Hosted submitted-source retention is an on-demand exception that lives in `./internal/backup`. On Linux, run it from the repository root after `make build`, using the prebuilt `bin/fc` and `bin/fcd`:
+
+```sh
+FC_SMOKE_BIN_DIR="$PWD/bin" go test -tags=packaged_smoke ./internal/backup -run '^TestPackagedHostedSubmittedSourceRetention$' -count=1 -timeout=60s
+```
+
+This synthetic fixture checks the packaged evidence read before and after a daemon restart, then backup inspection and inactive restore into a disposable directory. It does not contact a real provider or establish live or offsite recovery proof.
+
 Each case runs in its own Go test process with a 45-second context and five-second command/readiness/shutdown bounds inside that process’s 60-second timeout. The canonical target and native CI run the coordination and upgrade cases separately, so an earlier case cannot consume a later case’s cleanup budget. The coordination case verifies actual daemon bootstrap/health and private credentials, actual CLI profile creation/doctor/job mutation/exact replay/read, official Go MCP SDK initialization/discovery/read, cancellation of an established quiet stream with concurrent reads and same-session reuse, and daemon restart retaining identity/state/receipts. It checks only the tools needed by the workload, rather than duplicating the tool catalog or a fixed discovery count.
 
 A stopped fixture is provisioned using four authenticated handler calls and one synthetic repository resolver. This trusted setup is separate from the actual executable proof; it does not claim real GitHub repository verification. No SQL manufactures domain state or receipts. Fixture profiles, credentials and databases are private disposable test data. Child environments contain no installed credentials or provider catalog. Unexpected HTTP uses a local denial proxy; there is no provider, Git or review workload. The check does not claim a hostile-network sandbox.
