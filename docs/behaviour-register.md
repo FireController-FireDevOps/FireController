@@ -2,13 +2,13 @@
 
 > Reference material from the donor branch. It is not an availability or qualification claim for this release. Use the connected instance's registered APIs and the current operator runbook for actionable commands.
 
-**In short:** behaviours Ben decided, each pinned to the test that protects it. A change that breaks or removes one of these tests, or the behaviour it pins, needs Ben's OK first. Name the entry when asking.
+**In short:** this donor register records behaviours Ben decided and their intended test coverage. Its separate approval convention is historical; [design changes go through pull-request review](decisions.md), and existing authorization requirements still apply. Unlinked test pins are historical references until verified, not evidence of tests in this checkout or of a current execution.
 
 This is a lighter cousin of FireMUD's ADRs: one short entry per decided behaviour, no review metadata. [Design decisions](decisions.md) records architecture; this page records product behaviour that agents have broken or removed before. The owning design document still holds the full contract.
 
 ## How to add an entry
 
-Add an entry when Ben decides how something should behave. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with Ben's OK, and say which commit replaced it.
+Add an entry when Ben decides how something should behave. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. When retiring an entry through the applicable review process, say which commit replaced it.
 
 ## Entries
 
@@ -118,9 +118,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch`.
 
-### B16 Full race runs on the front of each stack, protected PRs and every push
+### B16 Full race is the default at the front and on protected branches
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. Qualifying documentation-only pushes can skip race and native smoke; qualifying documentation-only middle-stack PRs can also skip packaged qualification and Windows smoke. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 Ben approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -269,14 +269,14 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Rule:** a schema step adds schema and a pending marker only. Filling derived data for existing rows runs after the daemon serves, in short resumable batches that share the writer with live traffic, and readers fall back to the source rows for keys not yet covered. Startup refuses a pending backfill the binary does not know.
 - **Why:** a migration that walked all review history took ~9 minutes on 4 Dec 2026, overran the pod's 30 s per-domain startup deadline and caused an outage that rollback could not fix.
 - **Origin:** this change (19 Dec 2026), job_771d4e59.
-- **Pinned by:** `internal/core/backfill_test.go`: `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; `cmd/fcd/migrate_test.go`: `TestMigrateRefusesUnknownPendingBackfill`.
+- **Pinned by (historical donor):** [`internal/core/backfill_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/core/backfill_test.go): `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; [`cmd/fcd/migrate_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/migrate_test.go): `TestMigrateRefusesUnknownPendingBackfill`.
 
 ### B34 Lock-capable deploys hand over without a gap
 
 - **Rule:** when both images support the daemon lock, a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests reaching the successor are held for up to 30 s. If still waiting, they receive a retryable 503 with `Retry-After: 1`. Only one daemon ever has the database open ([zero-gap handover (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`, which stops the old instance before starting its replacement and can temporarily refuse requests. A schema change whose rehearsed migration exceeds 5 s is refused unless the operator accepts the pause.
 - **Why:** the 19 Dec 2026 deploy of 8da92daf had a 13 s gap of 502 and 503 responses while the old pod stopped and the new one started.
 - **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
-- **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; `tools/deploy/test_deploy.py`: `test_slow_schema_change_refuses_before_helpers_or_rollout`; `cmd/fcd/handover_test.go`: `TestSchemaChangeValidatesSourceAfterServing`.
+- **Pinned by (historical donor):** [`cmd/fcd/handover_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/handover_test.go): `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; [`tools/deploy/test_kubernetes.py`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/deploy/test_kubernetes.py): `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; [`tools/deploy/test_deploy.py`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/deploy/test_deploy.py): `test_slow_schema_change_refuses_before_helpers_or_rollout`; [`cmd/fcd/handover_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/handover_test.go): `TestSchemaChangeValidatesSourceAfterServing`.
 
 ### B35 Routing a finding out of a PR releases that PR's merge gate
 
@@ -337,4 +337,4 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 - **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
 - **Origin.** Ben, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
-- **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesLeadEveryStackWithoutPriority`.
+- **Pinned by (historical donor).** [`internal/reviews/queue_topology_components_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/reviews/queue_topology_components_test.go): `TestTopologySinglesLeadEveryStackWithoutPriority`.

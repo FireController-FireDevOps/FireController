@@ -311,26 +311,31 @@ def run_pinned(a, head, args, ensure_queued):
         tmp = Path(work) / "build"
         tmp.mkdir(mode=0o700)  # generation_package.py refuses a group- or world-readable output parent
         added = False
+        recover_live = None
         try:
             with local_machine_lock().held("deploy.py " + " ".join(args)):
                 source = develop_after_wait(head)
-                if already_live(source, live):
-                    ensure_queued()
-                    print(source, "already live at", live, flush=True)
-                    return 0
-                if not a.dry_run:
+                live_selected = already_live(source, live)
+                if not live_selected and not a.dry_run:
                     source = require_develop_ci(source)
-                    if already_live(source, live):
-                        ensure_queued()
+                    live_selected = already_live(source, live)
+                if live_selected:
+                    ensure_queued()
+                    if postflight_complete(a, live):
                         print(source, "already live at", live, flush=True)
                         return 0
-                run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), source])
-                added = True
-                print("deploying", source, "from a pinned worktree; later changes to this checkout do not affect it", flush=True)
-                (tmp / "local-settings.json").write_text(json.dumps(a.settings_values))
-                pinned_env = {PINNED_ENV: source, WORK_ENV: str(tmp)}
-                command = [sys.executable, str(tree / "tools" / "deploy" / "deploy.py"), *args]
-                code = run_phase(command, pinned_env, "build")
+                    recover_live = live
+                else:
+                    run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), source])
+                    added = True
+                    print("deploying", source, "from a pinned worktree; later changes to this checkout do not affect it", flush=True)
+                    (tmp / "local-settings.json").write_text(json.dumps(a.settings_values))
+                    pinned_env = {PINNED_ENV: source, WORK_ENV: str(tmp)}
+                    command = [sys.executable, str(tree / "tools" / "deploy" / "deploy.py"), *args]
+                    code = run_phase(command, pinned_env, "build")
+            if recover_live is not None:
+                # The postflight path acquires its own workstation lock.
+                return run_postflight(a, recover_live, args, ensure_queued)
             if code or a.dry_run:
                 return code
             ensure_queued()

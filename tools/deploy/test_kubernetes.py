@@ -458,6 +458,7 @@ class RolloutSequenceTests(unittest.TestCase):
                     expected_args = deployment.retention_args(expected_args, retention_mode)
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0].get("args", []), expected_args)
                 current = changed
+                current["metadata"]["resourceVersion"] = "8"
                 if observed_args is not None:
                     current["spec"]["template"]["spec"]["containers"][0]["args"] = observed_args
                 state["draining"] = False
@@ -515,7 +516,7 @@ class RolloutSequenceTests(unittest.TestCase):
         actions, _ = self.exercise()
         patches = [action for action in actions if action[0] == "patch"]
         self.assertEqual(len(patches), 1)
-        self.assertEqual(json.loads(patches[0][patches[0].index("-p") + 1]), {"spec": {"strategy": deployment.HANDOVER_STRATEGY}})
+        self.assertEqual(json.loads(patches[0][patches[0].index("-p") + 1]), {"metadata": {"resourceVersion": "8"}, "spec": {"strategy": deployment.HANDOVER_STRATEGY}})
         replace = next(i for i, action in enumerate(actions) if action[0] == "replace")
         rollout = next(i for i, action in enumerate(actions) if action[0] == "rollout")
         self.assertLess(rollout, actions.index(patches[0]), "strategy changed before the lock-taking image was verified")

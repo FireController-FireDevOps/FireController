@@ -2,7 +2,9 @@
 
 > Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
 
-Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and contact notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
+**Availability in this checkout:** There is no generic typed-settings HTTP registry, `fc settings` command, MCP `setting_set`, or matching generic Settings-page control. Registry examples below are historical donor reference, including dispatch holds; do not use them to change this release. Use installed feature-specific controls where available: `review_policy_read` / `review_policy_configure` for review requirements and new-PR sizing, `review_execution_read` / `review_execution_configure` for authorized execution configuration, and the existing [Health settings](instance-health.md) for health configuration. These controls are not substitutes for an unshipped dispatch hold.
+
+In the donor design, every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and contact notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |

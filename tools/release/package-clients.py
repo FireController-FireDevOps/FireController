@@ -93,12 +93,29 @@ def installed_skill_guidance(files, revision, *, published_source=None):
             changed = link(raw[1:-1] if angled else raw)
             return match.group(1) + ("<" + changed + ">" if angled else changed)
 
-        text = body.decode("utf-8")
-        # Public guidance uses ordinary inline links and reference definitions;
-        # leave labels, headings, prose and fragments untouched.
-        text = re.sub(r"(\]\(\s*)(<[^>\n]+>|[^\s)]+)", replace, text)
-        text = re.sub(r"(?m)^(\s{0,3}\[[^]\n]+\]:\s*)(<[^>\n]+>|\S+)", replace, text)
-        return text.encode("utf-8")
+        def rewrite_prose(lines):
+            text = "".join(lines)
+            # Footnote markers are labels, not link reference definitions.
+            text = re.sub(r"(\]\(\s*)(<[^>\n]+>|[^\s)]+)", replace, text)
+            return re.sub(r"(?m)^(\s{0,3}\[(?!\^)[^]\n]+\]:\s*)(<[^>\n]+>|\S+)", replace, text)
+
+        result, prose, fence = [], [], None
+        for line in body.decode("utf-8").splitlines(keepends=True):
+            match = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line.rstrip("\r\n"))
+            if fence is not None:
+                result.append(line)
+                if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                        and not match[2].strip(" \t")):
+                    fence = None
+            elif match and (match[1][0] != "`" or "`" not in match[2]):
+                result.append(rewrite_prose(prose))
+                prose.clear()
+                fence = match[1]
+                result.append(line)
+            else:
+                prose.append(line)
+        result.append(rewrite_prose(prose))
+        return "".join(result).encode("utf-8")
 
     for skill in skills:
         for source, body in files.items():
@@ -427,7 +444,7 @@ def plugin_files(revision, *, root=None, published_source=None):
     if shallow != "false":
         raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "docs", "skills"], cwd=root, **artifact_lease_options())
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, **artifact_lease_options())
     count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, **artifact_lease_options()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
@@ -445,6 +462,7 @@ def plugin_files(revision, *, root=None, published_source=None):
         if plugin + "skills/" + skill + "/SKILL.md" not in result:
             raise ValueError("plugin skill is missing: " + skill)
     result[plugin + "LICENSE"] = files["LICENSE"]
+    result[plugin + "NOTICE"] = files["NOTICE"]
     version = "0.1." + count
     description = "Skills for working with a FireController instance: jobs, messages, notes and PR reviews."
     author = {"name": "FireController", "url": REPOSITORY}
