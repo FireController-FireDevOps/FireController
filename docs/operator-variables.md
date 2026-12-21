@@ -1,5 +1,7 @@
 # Operator Variables
 
+> Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
+
 Operator variables are short opaque strings that an administrator sets for agents to read, such as a provider mode. FireController stores, resolves and returns them. It never interprets a value or acts on one; the meaning belongs to whoever reads it.
 
 ## Model
@@ -33,7 +35,7 @@ A revision conflict returns `409 operator_variable_revision_conflict` with `curr
 - MCP: `var_read` with an optional `key`. Without a key it returns the effective list; with one it returns the single-key detail. There is no MCP write.
 - `doctor` (CLI and MCP) includes `operator_variables`, a map of effective key to value, so a session start sees them without another call. The field is absent when the service cannot provide it.
 
-Names beginning with `settings.` are reserved for typed settings, including [automatic restacking](review-source.md#auto-restack) and [routine wake intervals](worker-wake.md#routine-wake-interval). Their values are available through the [typed settings API](settings.md).
+Names beginning with `settings.` are reserved for typed settings, including [automatic restacking (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#auto-restack) and [routine wake intervals (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval). Their values are available through the [typed settings API](settings.md).
 
 ## Backups
 

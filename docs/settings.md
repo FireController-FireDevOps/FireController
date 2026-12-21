@@ -1,11 +1,13 @@
 # Operator settings
 
+> Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
+
 Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and contact notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |
-| `settings.review.auto_restack` | `on`, `off` | `off` | instance, project | `off` stops new automatic branch pushes. See [auto-restack](review-source.md#auto-restack). |
-| `settings.review.integration_branch` | a branch name, or empty | empty | project | While auto-restack is on, merges every queued PR head the named branch lacks into it. See [integration branch](review-source.md#integration-branch). |
+| `settings.review.auto_restack` | `on`, `off` | `off` | instance, project | `off` stops new automatic branch pushes. See [auto-restack (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#auto-restack). |
+| `settings.review.integration_branch` | a branch name, or empty | empty | project | While auto-restack is on, merges every queued PR head the named branch lacks into it. See [integration branch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#integration-branch). |
 | `settings.review.hosted_dispatch` | `on`, `hold` | `on` | instance, project | `hold` stops new Hosted allowance queries and review posts. Issued queries and reviews can still be observed, recovered and settled. |
 | `settings.review.cli_dispatch` | `on`, `hold` | `on` | instance, project | `hold` stops new CLI provider processes, including allowance checks. Running attempts settle normally. |
 | `settings.review.summary_posts` | `on`, `hold` | `on` | instance, project | `hold` keeps finished review summaries queued instead of posting them to GitHub. Releasing the hold posts them oldest first. |
@@ -56,7 +58,7 @@ Settings with a `store` in their descriptor keep their value in that feature's r
 
 Settings marked `write: project_write` need project write; other project settings need a project manager. Per-PR rounds, per-PR scheduling pauses, queue order and priority, worker pauses and wake locations, follow and mute, project roles, the review capability binding and the presentation's suggested PR size are records about one PR, worker or role, or a published document, so they keep their own tools. [Which settings can an operator change?](design/operations/settings.md) lists each one with its reason.
 
-The existing [routine wake interval](worker-wake.md#routine-wake-interval) uses a project-only worker key handled by the same store and explicit key routes.
+The existing [routine wake interval (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval) uses a project-only worker key handled by the same store and explicit key routes.
 
 ## Access and tools
 

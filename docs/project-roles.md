@@ -1,5 +1,7 @@
 # Project roles
 
+> Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
+
 ## Implementation status
 
 The role store with history, its API, typed client, `fc roles`, MCP tools, role and job message addresses, notice routing and the browser roles panel on a worker's details are implemented.
@@ -10,7 +12,7 @@ A role is a named responsibility in one project that points at one worker. Messa
 
 - `contact` receives messages sent to `project` and review notices for a PR nobody owns. It is normally the project's coordinator.
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).
-- `integrator`, when held, receives [integration branch](review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
+- `integrator`, when held, receives [integration branch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
 
 Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 roles.
 
@@ -40,7 +42,7 @@ Project managers can set [`settings.contact.feed`](settings.md) to `on` for inbo
 - A verified merge of a queued PR produces one notice when its actual merge base is in the project's explicit watched branch list. The feed skips first observations of already-terminal PRs and applies the contact's explicit PR mute. Existing review or operator delivery to the contact takes precedence for the same transition.
 - The ordinary [job blocker](job-state.md#blocker-notices) and [project address](#addressing) routes continue to deliver under their existing policy.
 
-The [inbox wake digest](worker-wake.md#wake-rule) and [agent inbox summary](agent-client.md#agent-inbox-summary) group pending feed notices by branch, with an overflow count. The wake helper, its startup scan, inbox reminders and hosted MCP wakes exclude quiet feed notices. Ordinary inbox reads include them.
+The [inbox wake digest (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#wake-rule) and [agent inbox summary (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/agent-client.md#agent-inbox-summary) group pending feed notices by branch, with an overflow count. The wake helper, its startup scan, inbox reminders and hosted MCP wakes exclude quiet feed notices. Ordinary inbox reads include them.
 
 ### Retirement
 

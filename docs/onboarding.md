@@ -23,13 +23,13 @@ Onboarding should use a few meaningful questions, not a long setup checklist or 
 These steps are optional and separate from registration. Each owner document has the exact commands.
 
 - **Installed clients and skills.** Download a client bundle from a green CI run and install its agent skills with the [client bundle tool](releases.md#install-local-skills). Point launchers at a stable path, such as the managed `current` link described in [hosting](hosting.md), so updates keep working.
-- **Wake-ups.** On Linux or WSL, run the [wake helper](../tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
+- **Wake-ups.** Configure only the wake integration supported by the connected instance and host. The [worker wake guide](worker-wake.md) covers the current binding. The [wake-helper installation guide (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/wake/README.md) is reference material; this release does not ship that installer.
 - **Hosted agents.** Agents in claude.ai or another hosted client connect through [remote MCP](remote-mcp.md) with OAuth sign-in instead of a local profile.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 
 ## Server-side CodeRabbit connections
 
-CodeRabbit authentication is separate from the FireController client profile created below. A local developer login does not become the server's login when an agent connects to a project. A service operator can register one [named CLI authentication profile](review-execution.md#named-cli-authentication-profiles), establish its isolated server-side login with the account owner, and link its capability to one or more projects. Keep credential custody in the private service runtime; project data contains only the capability reference. Registering a connection does not itself authenticate it, prove repository access, grant another developer's allowance or enable automatic failover. The execution owner defines profile validation, account-wide scheduling and the supported manual onboarding boundary; a browser account-connection wizard remains unimplemented.
+CodeRabbit authentication is separate from the client profile below. A local developer login does not authenticate the connected server. Ask the instance operator to verify and bind a supported server-side capability; see [review execution configuration](review-execution.md#operator-capabilities-and-project-configuration). The [named CLI authentication-profile design (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-execution.md#named-cli-authentication-profiles) does not establish support in this checkout.
 
 ## Private agent setup commands
 
