@@ -75,7 +75,7 @@ describe('compact review finding', () => {
     );
   });
 
-  it.each([false, true])('keeps provider links passive for receiving view: %s', (receiving) => {
+  it.each([false, true])('keeps retained rationale and decision links passive for receiving view: %s', (receiving) => {
     const providerURL = 'https://example.invalid/provider-notes';
     const operatorURL = 'https://example.invalid/operator-notes';
     const value = {
@@ -89,7 +89,9 @@ describe('compact review finding', () => {
     expect(initial(html)).not.toContain(`href="${providerURL}"`);
     expect(detail).toContain('provider notes');
     expect(html).not.toContain(`href="${providerURL}"`);
-    expect(html).toContain(`href="${operatorURL}"`);
+    expect(initial(html)).toContain('operator notes');
+    expect(visibleWithDisclosure(html, 'Decision and fix details')).toContain('operator notes');
+    expect(html).not.toContain(`href="${operatorURL}"`);
     expect(html).toContain(`href="https://github.com/example/project/commit/${'a'.repeat(40)}"`);
   });
 
