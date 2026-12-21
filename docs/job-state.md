@@ -10,11 +10,11 @@ The service, CLI, MCP adapter and browser implement the selected model below, re
 
 ## One working record
 
-A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope and completion criteria in the brief, and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
+A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next`, `blocker` and `evidence`. Keep scope and completion criteria in the brief, and current work and the next step in progress. A checklist and audience-facing summary are optional. Use `progress.blocker` to explain what is waiting. Use a typed blocker when the wait should stop otherwise actionable work.
 
 `PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker` and `clear_blocker` fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
 
-The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
+The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step, `--blocker` updates the progress blocker text, and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
 
 ## Typed blockers
 
@@ -28,11 +28,11 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 
 Only the three kinds above can be added. GitHub `ci` and `pr_merged` waits are unavailable in this checkout. Use a person or text blocker when a job needs a recorded wait for an external check or merge; clear it explicitly after verification. [GitHub observation](github-observation.md) is separate from creating job blockers.
 
-A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and makes it ready for its current assignee through a `job.ready` event. If the job is unassigned, it still becomes active but no worker receives an unblock notice. Individual clears keep the remaining waits and do not make the job ready. Parked and completed work stays stopped.
+A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing a prerequisite releases that wait without removing the dependency. Reopening the prerequisite blocks active dependents again. When the last live wait clears or is satisfied, the blocked job returns to active and becomes ready for its current assignee. If the job is unassigned, it still becomes active but no worker receives an unblock notice. Individual clears keep the remaining waits and do not make the job ready. Parked and completed work stays stopped.
 
 ## Blocker notices
 
-A person or text blocker on active work opens one owned notice to the creator or current project contact, excluding the setter. Adding more person-facing waits shares the original reminder schedule. Clearing the remaining person-facing waits, parking or completing the job withdraws the notice. Automatic waits alone stay quiet. See [owned conditions (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/instance-health.md#owned-conditions).
+Adding a person or text blocker records the wait, but does not create an automatic notice or reminder. If someone needs to answer or act, send an explicit inbox message to the responsible person.
 
 ## Quiet work
 
@@ -68,7 +68,7 @@ Embedded pending-note continuation preserves exact-job selection: CLI `notes lis
 
 ## Existing records
 
-The jobs schema upgrade converts live prerequisite edges and current text waits into typed entries once. It removes the old dependency table and current blocker write fields. History records the converted job state and keeps existing retained revisions in the ordinary archive. Completed history remains available under the existing retention rules.
+The jobs schema upgrade converts live prerequisite edges and current text waits into typed entries once. It removes the old dependency table. The current progress blocker string remains writable, independently of typed blockers. History records the converted job state and keeps existing retained revisions in the ordinary archive. Completed history remains available under the existing retention rules.
 
 ## Agent use
 
