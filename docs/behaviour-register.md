@@ -78,7 +78,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B10 Auto-restack is off by default and silent on success
 
-- **Rule:** [Auto-restack](review-source.md#auto-restack) defaults to off, and instance off overrides a project opt-in. A pass already preparing checks the live switch before pushing. Off restores ordinary moved-parent notices and suppresses restack conflict wording. When enabled, every queued PR whose parent moved or merged is restacked, parents first, while it still owes a review or a PR owing a review waits behind it. Stacked PRs whose parent moved or merged get the parent merged into their branch (never rebased: a rebase dropped #163 commits on 12 Dec 2026) and are pushed with a lease (the PR is never merged, never over someone else's commits; PRs under review, with pending fixes or freshly pushed are skipped). A clean restack sends nothing. Only a conflict (or a restack failing for an hour) on a PR whose review is blocked reaches its owner, through that PR's one `review_blocked` notice worded as a conflict, on the B02 schedule. Never a health issue or banner entry.
+- **Rule:** [Auto-restack (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#auto-restack) defaults to off, and instance off overrides a project opt-in. A pass already preparing checks the live switch before pushing. Off restores ordinary moved-parent notices and suppresses restack conflict wording. When enabled, every queued PR whose parent moved or merged is restacked, parents first, while it still owes a review or a PR owing a review waits behind it. Stacked PRs whose parent moved or merged get the parent merged into their branch (never rebased: a rebase dropped #163 commits on 12 Dec 2026) and are pushed with a lease (the PR is never merged, never over someone else's commits; PRs under review, with pending fixes or freshly pushed are skipped). A clean restack sends nothing. Only a conflict (or a restack failing for an hour) on a PR whose review is blocked reaches its owner, through that PR's one `review_blocked` notice worded as a conflict, on the B02 schedule. Never a health issue or banner entry.
 - **Why:** Ben: it is a notice that review is blocked, not stack staleness; a PR that keeps changing must not spam its owner.
 - **Origin:** auto-restack commit (12 Dec 2026). The next-in-line-only rule (62bfccee, to spare CI on the runners then shared with FireMUD) stranded #140, #163 and #143 three ways the same day; Ben approved replacing it with restack-all on 12 Dec 2026 now that FC has its own runner pool (one CI run per stale slice).
 - **Pinned by:** `internal/reviewexec/restack_test.go`: `TestRestackOnlyAConflictBlocksTheOwner`; `internal/reviewworkspace/restack_test.go`.
@@ -147,7 +147,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab](instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Rule:** the [Health tab (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
 - **Origin:** Ben selected options 1A and 2A on 12 Dec 2026.
 - **Pinned by:** `webapp/src/health-page.test.tsx` checks visibility in any project, URL filters, details, handoff and writer controls.
@@ -168,7 +168,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B23 Claude.ai routine wakes coalesce per worker
 
-- **Rule.** Routine workers get one automatic wake for a burst, with a live per-worker minimum interval that defaults to 15 minutes. Events arriving during the hold join the next wake. [Worker wakes](worker-wake.md#routine-wake-interval) owns the contract.
+- **Rule.** Routine workers get one automatic wake for a burst, with a live per-worker minimum interval that defaults to 15 minutes. Events arriving during the hold join the next wake. [Worker wakes (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval) owns the contract.
 - **Why.** Each routine wake can spend a Claude turn.
 - **Origin.** Ben, 12 Dec 2026.
 - **Pinned by.** `TestRoutineWakeCoalescesAndUsesLiveInterval` and `TestRoutineWakeFailureKeepsCursor` in `tools/wake/notifier_test.go`.
@@ -188,14 +188,14 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B26 Worker chats start in the project's main checkout
 
-- **Rule:** [worker spawn and manual launch](worker-wake.md#spawn-a-worker) open Codex and Claude Code in the host's configured main checkout for that project. The spawned worker creates its own worktree from there when editing the repository.
+- **Rule:** [worker spawn and manual launch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#spawn-a-worker) open Codex and Claude Code in the host's configured main checkout for that project. The spawned worker creates its own worktree from there when editing the repository.
 - **Why:** the Codex app groups chats by their launch directory, and workers still need isolated edits.
 - **Origin:** Ben, 13 Dec 2026.
 - **Pinned by:** `tools/wake/worker_spawn_test.go`: `TestWorkerLaunchHostDelivery`; `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`.
 
 ### B27 Inbox reminders use the worker's existing wake
 
-- **Rule.** Revisit pending inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes](worker-wake.md#wake-rule) owns the wake contract.
+- **Rule.** Revisit pending inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#wake-rule) owns the wake contract.
 - **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices`, `TestRemoteConnectorEvents` and `TestPendingInboxDefaultsFindUnhandledBehindHandledHistory`.
 
 ### Reports clear on read and questions stay open until resolved
@@ -206,13 +206,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B28 Schema changes make a fresh managed backup due at startup
 
-- **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch](offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source.
+- **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source.
 - **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
 - **Pinned by.** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
 
 ### Deploy requests a safe stop for running backups
 
-- **Rule.** A deploy that needs [backup custody](backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Only when deploys have starved an offsite destination (last attempt cancelled by deploy and no verified copy in the last 6 hours) does deploy wait for the scheduled batch to try all destinations within its ordinary bounds. Deploy proceeds only after acquiring both custody locks.
+- **Rule.** A deploy that needs [backup custody (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Only when deploys have starved an offsite destination (last attempt cancelled by deploy and no verified copy in the last 6 hours) does deploy wait for the scheduled batch to try all destinations within its ordinary bounds. Deploy proceeds only after acquiring both custody locks.
 - **Origin.** Ben, 13 Dec 2026. `89eeb000b` moved custody before bulk receipt and image import. `0c9d023c7` separated the earlier finite custody waits, and `69beb6b4c` removed the deadline from the host deploy queue.
 - **Pinned by.** `TestDeployCancelsOffsiteAtSafePoint`, `TestDeployCancelsManagedCreationAndKeepsPreviousSuccess` and `test_deploy_requests_cooperative_cancellation_before_bulk_receipt`.
 
@@ -249,12 +249,12 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### Chat lifecycle notices go to the project contact
 
-- **Rule.** When a retiring or restoring worker has a wake location outside the host helper's chat archive support, FireController [notifies the active project contact](worker-retirement.md#chat-lifecycle-notice) with the exact wake kind and target. A worker never receives this notice about its own transition.
+- **Rule.** When a retiring or restoring worker has a wake location outside the host helper's chat archive support, FireController [notifies the active project contact (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-retirement.md#chat-lifecycle-notice) with the exact wake kind and target. A worker never receives this notice about its own transition.
 - **Pinned by.** `TestWorkerChatLifecycleNotifiesContact`.
 
 ### Retiring a worker archives its local Codex chat
 
-- **Rule.** The [host helper](worker-retirement.md#host-chat-archive) archives the retired worker's local Codex chat with a host-wake claim once active workers no longer claim it. Restoring the worker unarchives the chat if the helper archived it and the wake claim still matches.
+- **Rule.** The [host helper (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-retirement.md#host-chat-archive) archives the retired worker's local Codex chat with a host-wake claim once active workers no longer claim it. Restoring the worker unarchives the chat if the helper archived it and the wake claim still matches.
 - **Origin.** Ben, 13 Dec 2026. `34d22adef` introduced guarded retirement. `1a8fd0d19` made wake delivery reopen archived Codex chats.
 - **Pinned by.** `TestCodexRetirementAndRestoreAcrossPolls`.
 
@@ -273,7 +273,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B34 Deploys hand over without a gap
 
-- **Rule:** a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests are delayed by the handover, never refused. Only one daemon ever has the database open ([zero-gap handover](hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`. A schema change whose rehearsed migration exceeds 5 s is refused unless the operator accepts the pause.
+- **Rule:** a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests are delayed by the handover, never refused. Only one daemon ever has the database open ([zero-gap handover (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`. A schema change whose rehearsed migration exceeds 5 s is refused unless the operator accepts the pause.
 - **Why:** the 19 Dec 2026 deploy of 8da92daf had a 13 s gap of 502 and 503 responses while the old pod stopped and the new one started.
 - **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
 - **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; `tools/deploy/test_deploy.py`: `test_slow_schema_change_refuses_before_helpers_or_rollout`; `cmd/fcd/handover_test.go`: `TestSchemaChangeValidatesSourceAfterServing`.
@@ -305,7 +305,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### The CI pill uses one required-check window
 
-- **Rule.** The [CI pill](review-ci.md#queue-timing) shows queued time from the observed push and running time from the first required job start. Its estimate uses successful windows from the same required set and gate branch. Thin history omits the estimate. Missing timing evidence leaves the pending label available. The pill retains the branch and fits the existing phone cell.
+- **Rule.** The [CI pill (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-ci.md#queue-timing) shows queued time from the observed push and running time from the first required job start. Its estimate uses successful windows from the same required set and gate branch. Thin history omits the estimate. Missing timing evidence leaves the pending label available. The pill retains the branch and fits the existing phone cell.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestRequiredCITimingUsesSelectedRequiredJobs`, `TestCITimingUsesRecentDistinctMatchingSamplesAcrossRestart` and the elapsed-time cases in `webapp/src/review-queue-presentation.test.tsx`.
 

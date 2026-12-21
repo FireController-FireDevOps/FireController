@@ -1,5 +1,7 @@
 # Job State
 
+> Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
+
 **In short:** each job holds a standing brief (what the work is) and one current progress record and a list of live blockers. An agent updates progress as it works, and the next agent or session reads the job to carry on. Recent versions are kept as history, and a job can also have an optional [checklist](job-progress.md). The rest of this page is the detailed reference.
 
 ## Implementation status
@@ -32,13 +34,13 @@ A clear creates one job revision recording the blocker, reason or source proof, 
 
 ## Blocker notices
 
-A person or text blocker on active work opens one owned notice to the creator or current project contact, excluding the setter. Adding more person-facing waits shares the original reminder schedule. Clearing the remaining person-facing waits, parking or completing the job withdraws the notice. Automatic waits alone stay quiet. See [owned conditions](instance-health.md#owned-conditions).
+A person or text blocker on active work opens one owned notice to the creator or current project contact, excluding the setter. Adding more person-facing waits shares the original reminder schedule. Clearing the remaining person-facing waits, parking or completing the job withdraws the notice. Automatic waits alone stay quiet. See [owned conditions (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/instance-health.md#owned-conditions).
 
 ## Quiet work
 
 An active job with zero live blockers becomes quiet after two hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.
 
-A quiet-work notice goes to the creator or current project contact at the next monitor check. It repeats after one hour and every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
+A quiet-work notice goes to the creator or current project contact at the next monitor check. It repeats after one hour and every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. The existing [stuck work display (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/instance-health.md#stuck-work) shows the condition separately from fault alerts.
 
 ## Default reads
 
