@@ -417,11 +417,18 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     def test_equivalent_literal_yaml_names_can_be_upgraded(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
         existing.parent.mkdir(parents=True)
-        for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
-            with self.subTest(name=name):
-                existing.write_text(f"---\nname: {name}\n---\nOld content.\n")
-                self.install(apply=True)
-                self.assertIn("Current.", existing.read_text())
+        for key in ("name", '"name"', "'name'"):
+            for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
+                with self.subTest(key=key, name=name):
+                    existing.write_text(f"---\n{key}: {name}\n---\nOld content.\n")
+                    self.install(apply=True)
+                    self.assertIn("Current.", existing.read_text())
+
+    def test_repeated_literal_identity_keys_are_ambiguous(self):
+        for key in ('"name"', "'name'"):
+            with self.subTest(key=key):
+                text = f"---\nname: firecontroller-use\n{key}: firecontroller-use\n---\n"
+                self.assertFalse(clients.installed_manifest_matches(text, "firecontroller-use"))
 
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
