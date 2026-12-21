@@ -264,7 +264,8 @@ describe('per-PR inline retained review history', () => {
     expect(counts).toContain('1 accepted when this run was captured; 0 still accepted after later decisions');
     expect(counts).not.toContain('1/0/0');
     const unchanged = markup(<ReviewAcceptedCounts run={{ ...value, current_accepted: 1 }} />);
-    expect(unchanged).toContain('Accepted: <strong>1/0/0</strong>');
+    expect(unchanged).toContain('Accepted: <strong>1</strong>');
+    expect(unchanged).not.toContain('1/0/0');
     // A later route moves a finding out of Accepted: split and Routed follow current decisions.
     const routedLater = {
       ...value,
@@ -297,7 +298,8 @@ describe('per-PR inline retained review history', () => {
     const fallback = markup(
       <ReviewAcceptedCounts run={{ ...value, current_accepted_severity: { ...value.current_accepted_severity, complete: false } }} />,
     );
-    expect(fallback).toContain('Accepted: <strong>1/0/0</strong>');
+    expect(fallback).toContain('Accepted: <strong>1</strong>');
+    expect(fallback).not.toContain('1/0/0');
   });
   it('withholds interim accepted totals and severity partitions until finalization while preserving found counts', () => {
     const value = {
