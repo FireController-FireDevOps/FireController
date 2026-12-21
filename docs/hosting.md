@@ -162,6 +162,8 @@ Record each result against the source catalog and the exact executable bundle us
 
 Use the exact catalog, not just its version label, to qualify an upgrade. Equivalent-looking indexes or views can differ physically. An old retained Delivery snapshot without its queue link, or a retired record without the receipt proving its Delivery ownership, is not repaired by successful inspection or current queue order. Stop at the refused step, preserve the original and the diagnostics separately, and get an explicit forward recovery for that lineage. Do not reconstruct links or receipts from current state. For retained review evidence and explicit policy revisions, see [review compatibility during recovery](releases.md#review-compatibility-during-recovery).
 
+Treat creation of a new catalog as a separate qualification from opening a retained catalog. An empty schema alone does not establish that the file is pristine or that no other process has opened it. Use a private, exclusively owned path for a fresh-catalog test, keep the retained database unchanged, and record which path the test qualified. A fresh-start pass does not qualify concurrent initialization or a retained catalog's reclamation mode.
+
 ## Optional history acquisition
 
 A deployment may enable explicitly selected GitHub history reads with `--history-collection`, using the optional existing `--github-token-file`. This is independent of native review executable catalogs. The service remains the provider owner; clients enqueue selected work and read retained captures. Default deployments perform no collection. Restore holds apply before credentials or worker startup. See the [collection contract](history-collection.md) for bounded work, agent commands and proof limits.

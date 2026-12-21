@@ -24,6 +24,20 @@ FC_SMOKE_BIN_DIR=/absolute/private/bin make smoke
 
 Such a run proves only those supplied inputs. Build/source provenance remains the caller's responsibility.
 
+## Review release evidence
+
+A passing required packaged run is not a record that the following on-demand checks ran. For a release claim about one of these behaviors, record the named case, result, source revision and exact binary inputs. Keep the existing platform and fixture limits; these cases do not establish installed-service or live-provider behavior.
+
+| Claim | Separate packaged evidence |
+| --- | --- |
+| CLI publication replay after project withdrawal does not republish it | [Publication receipt recovery](#optional-publication-and-carried-adoption-receipt-recovery); public browser withdrawal alone is not replay evidence |
+| A lost transfer response replays its original receipt after later activity and restart | [Prepared review transfer](#additive-prepared-review-transfer) |
+| Hosted submitted-source evidence survives restart, backup and inactive restore | `TestPackagedHostedSubmittedSourceRetention` in `./internal/backup`; general upgrade smoke is not this case |
+| Current read-only clients cannot replay an earlier authorized round-control write | [Round-control packaged case](#additional-review-rounds); run the CLI and MCP authority checks |
+| Carried-adoption replay preserves the resolved source and intended receiving hold | [Carried-adoption receipt recovery](#optional-publication-and-carried-adoption-receipt-recovery) |
+| Expected-PR refusal and restart replay do not start or repeat source acquisition | [Channel-front selection](#channel-front-review-selection) |
+| Recovered operation reads leave provider traffic and retained state unchanged | [Packaged operation-read case](#accumulated-agent-workflows) |
+
 ## Bounded concurrent coordination
 
 The optional `TestPackagedQualificationCoordination` runs against the supplied daemon. Two projects each have twelve distinct workers. All 24 quiet waits must establish before concurrent job writes/reads and message sends begin. Exact-key replay must preserve 24 original messages, delivery stays project/worker scoped, waits never acknowledge messages, and cross-project job reads are refused. The workload joins its waits and closes clients, proxy connections and the owned daemon; unexpected provider traffic fails the check.

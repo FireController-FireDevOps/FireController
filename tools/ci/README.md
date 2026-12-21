@@ -24,6 +24,8 @@ The [CI scheduling contract](scheduling.md) owns this workflow's job inventory, 
 
 `make test-cohort-integration` runs the explicit `cohortintegration`-tagged lifecycle provider/publication fixtures with the race detector. The existing packaged-qualification job runs it without adding a job. These loopback-only fixtures are deliberately excluded from production builds and ordinary test discovery; the CI contract test requires every tagged top-level test to appear in the anchored selection. They cover actual publication, CI batching, metadata pairing, qualification, late watchers and provider-limit handling without external credentials or provider calls.
 
+A green packaged-qualification job proves the scenarios that its selected fixtures actually run. When qualifying a change to retained state, record the exact candidate and the fixture that exercises the relevant boundary: an operation read after restart is not evidence for a carried adoption after retargeting, a lost-response transfer, or a backup and inactive restore. A source-level regression is useful, but does not by itself qualify the packaged CLI/MCP path. When a scenario is run separately, retain its result alongside the release evidence instead of treating the standard green check as proof of that scenario.
+
 ## Rerun CI on base change
 
 A pull request's CI runs on `opened`, `synchronize`, `reopened` and `ready_for_review`. Changing only its base branch does not start CI for the new comparison. Required checks from the original base remain stale; both a full rerun and a partial rerun preserve the old event SHA. To validate the new base, synchronize the pull request head and check that the resulting run uses the expected comparison.
