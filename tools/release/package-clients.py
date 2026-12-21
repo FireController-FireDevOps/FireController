@@ -329,7 +329,7 @@ def installed_manifest_matches(text, skill):
     # Read only the single top-level identity field. The operational names are
     # plain ASCII slugs, so their literal YAML scalar forms need no dependency
     # or evaluation of tags, aliases, or the rest of the manifest.
-    values = re.findall(r"(?m)^name[ \t]*:([^\r\n]*)$", header[1])
+    values = re.findall(r"""(?m)^(?:name|'name'|"name")[ \t]*:([^\r\n]*)$""", header[1])
     if len(values) != 1:
         return False
     spellings = "|".join(re.escape(value) for value in (skill, f'"{skill}"', f"'{skill}'"))
