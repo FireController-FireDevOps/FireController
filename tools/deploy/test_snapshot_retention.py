@@ -57,7 +57,7 @@ class SnapshotRetentionTest(unittest.TestCase):
 
             b = snap(source, root, "20260101T000003Z-aaaaaaaa")
             self.assertTrue(a.is_file())
-            c = snap(source, root, "20260101T000004Z-aaaaaaaa")
+            c = snap(source, root, "20260101T000004Z-unknown")
             self.assertFalse(a.parent.exists())
             self.assertTrue(b.is_file())
             self.assertEqual((legacy / "firecontroller.sqlite").read_bytes(), b"untouched legacy")

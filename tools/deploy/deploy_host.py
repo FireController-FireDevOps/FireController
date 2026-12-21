@@ -292,7 +292,7 @@ def prune_snapshots(root, keep):
     dirs = []
     for path in root.iterdir():
         if (path.is_symlink() or not path.is_dir()
-                or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", path.name)):
+                or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)", path.name)):
             continue
         marker, database = path / ".snapshot-complete", path / "firecontroller.sqlite"
         if not marker.is_symlink() and marker.is_file() and not database.is_symlink() and database.is_file():
@@ -1183,7 +1183,8 @@ def main(argv=None):
         if reconciled and a.recover_crashloop:
             raise DeployError("the pending controller is verified healthy; retry without --recover-crashloop to apply requested settings")
 
-        label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + old_source[:8]
+        source_label = old_source[:8] if re.fullmatch(r"[0-9a-f]{40}", old_source) else "unknown"
+        label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + source_label
         if INSTANCE_FILE is None or URL is None:
             raise DeployError("deploy settings must give url and instance_file")
         started = time.monotonic()

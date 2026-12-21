@@ -747,10 +747,10 @@ class Snapshots(unittest.TestCase):
             c.execute("INSERT INTO t VALUES (1),(2)")
             c.commit()  # keep the writer open, as the daemon does
             root = d / "snapshots"
-            for label in ["20261118T010000Z-a", "20261118T020000Z-b", "20261118T030000Z-c"]:
+            for label in ["20261118T010000Z-aaaaaaaa", "20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"]:
                 path = h.snapshot(live, root, label)
             c.close()
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-b", "20261118T030000Z-c"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"])
             s = sqlite3.connect(path)
             self.assertEqual(s.execute("SELECT count(*) FROM t").fetchone()[0], 2)
             s.close()
