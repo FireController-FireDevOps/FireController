@@ -144,6 +144,11 @@ def main(argv=None):
         return 0
     if phase == "host":
         return deploy(a, pinned, tmp)
+    if phase == "postflight":
+        # The release is already live; finish only its unrecorded follow-ups.
+        prepare_local_clients(pinned, tmp, a.settings_values)
+        prepare_wake_helper(tmp, a.settings_values)
+        return postflight(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)])
     raise SystemExit("invalid pinned deploy phase")
 
 
@@ -286,13 +291,19 @@ def require_develop_ci(source):
 
 
 def run_pinned(a, head, args, ensure_queued):
-    """Probe with host custody and pin the build once the machine is available."""
+    """Probe with host custody and pin the build once the machine is available.
+
+    A live release counts as deployed only with its host and machine postflight
+    receipts; without them the live source's postflight runs on its own,
+    without a rollout or plugin publication."""
     live = None
     if may_skip_rollout(a):
         source = develop_after_wait(head)
         live = read_live_source(a)
         if already_live(source, live):
             ensure_queued()
+            if not postflight_complete(a, live):
+                return run_postflight(a, live, args, ensure_queued)
             print(source, "already live at", live, flush=True)
             return 0
     with tempfile.TemporaryDirectory(prefix="fc-deploy-source-") as work:
@@ -461,11 +472,76 @@ def deploy(a, source, tmp):
     code = send_release(transport + [shlex.join(host_cmd)], files)
     log_phase("host_deploy", started)
     if code == 0:
-        install_restore_proof(git, source, tmp, ssh, a.host, remote, a.data_root, settings_url(a))
-        refresh_local_clients(source, tmp, a.settings_values)
-        refresh_wake_helper(source, tmp)
+        code = postflight(a, source, tmp, git, remote)
         publish_plugin(source, a.settings_values)
     return code
+
+
+HOST_POSTFLIGHT = "operator-health-tools/postflight-source"
+
+
+def machine_postflight_receipt(a):
+    """This machine's record of the last source whose local follow-ups finished for this host."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.host)
+    return Path(a.settings_values.get("state_dir", str(Path.home() / ".local/state/firecontroller"))).expanduser() / "deploy-postflight" / (name + ".json")
+
+
+def postflight_complete(a, source):
+    """Whether this host and this machine both recorded a finished postflight for source.
+
+    A ready image proves the rollout only; host unit installation and this
+    machine's client and wake-helper refresh each keep their own receipt."""
+    try:
+        host = out(a.ssh + [shlex.join(["cat", "--", a.data_root + "/" + HOST_POSTFLIGHT])], timeout=10).strip()
+        machine = json.loads(machine_postflight_receipt(a).read_text())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return host == source and machine == {"host": a.host, "source": source}
+
+
+def run_postflight(a, live, args, ensure_queued):
+    """Finish the live release's postflight from a worktree pinned at it."""
+    with tempfile.TemporaryDirectory(prefix="fc-deploy-postflight-") as work:
+        tree = Path(work) / "FireController"
+        tmp = Path(work) / "build"
+        tmp.mkdir(mode=0o700)
+        added = False
+        try:
+            with local_machine_lock().held("deploy.py postflight " + live):
+                run(["git", "-C", str(REPO), "worktree", "add", "--quiet", "--detach", str(tree), live])
+                added = True
+                print(live, "is live without a finished postflight; completing it without a rollout", flush=True)
+                (tmp / "local-settings.json").write_text(json.dumps(a.settings_values))
+                ensure_queued()
+                return run_phase([sys.executable, str(tree / "tools" / "deploy" / "deploy.py"), *args],
+                                 {PINNED_ENV: live, WORK_ENV: str(tmp)}, "postflight")
+        finally:
+            if added:
+                subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)], stdout=subprocess.DEVNULL)
+
+
+def postflight(a, source, tmp, git, remote=None):
+    """Install the host units and refresh this machine for the live source.
+
+    Each part records its own receipt only once it finished, so a retry of the
+    same source repeats whatever is missing. Plugin publication is separate."""
+    if remote is None:
+        remote_prefix = a.remote_root + "/" + source + ".postflight."
+        remote = out(a.ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
+        if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
+            raise SystemExit("host did not return the expected postflight staging directory")
+    install_restore_proof(git, source, tmp, a.ssh, a.host, remote, a.data_root, settings_url(a))
+    clients = refresh_local_clients(source, tmp, a.settings_values)
+    wake = refresh_wake_helper(source, tmp, a.settings_values)
+    if not (clients and wake):
+        print("this machine's postflight is incomplete; rerun deploy.py to retry it", flush=True)
+        return 1
+    receipt = machine_postflight_receipt(a)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    temporary = receipt.with_name(receipt.name + ".tmp")
+    temporary.write_text(json.dumps({"host": a.host, "source": source}))
+    os.replace(temporary, receipt)
+    return 0
 
 
 def send_release(command, files):
@@ -527,19 +603,22 @@ def prepare_wake_helper(tmp, settings):
         print("fc-wake NOT refreshed: %s" % error, flush=True)
 
 
-def refresh_wake_helper(source, tmp):
+def refresh_wake_helper(source, tmp, settings=None):
+    """True when fc-wake is at source, or this machine runs no fc-wake."""
+    unit = Path((settings or {}).get("wake_unit", str(Path.home() / ".config/systemd/user/fc-wake.service")))
     binary = tmp / "fc-wake"
     if not binary.is_file():
-        return
+        return not unit.is_file()
     result = subprocess.run(["sh", str(REPO / "tools/wake/install.sh"), str(binary)], cwd=REPO,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
         print("fc-wake NOT refreshed (install.sh exit %d): %s" % (result.returncode, result.stderr.strip()[-500:]), flush=True)
-        return
+        return False
     for line in (result.stdout + result.stderr).splitlines():
         if line.startswith("fc-wake:"):
             print(line, flush=True)
     print("fc-wake refreshed at", source, flush=True)
+    return True
 
 
 RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "firecontroller-restore-proof.timer")
@@ -588,6 +667,9 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
         "install -D -m 0644 " + staged[NEEDRESTART] + " /etc/needrestart/conf.d/" + NEEDRESTART,
         "systemctl daemon-reload",
         "systemctl enable --now firecontroller-restore-proof.timer firecontroller-heartbeat.timer",
+        # Written last: the postflight completion receipt for this source.
+        "printf %s " + shlex.quote(source) + " > " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT + ".tmp")
+        + " && mv " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT + ".tmp") + " " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT),
     ])])
     print("restore-proof and heartbeat units installed", flush=True)
 
@@ -636,21 +718,24 @@ def refresh_local_clients(source, tmp, settings):
     Open chats keep their running fcmcp and loaded skills until restarted.
     A failure before the switch leaves `current` where it was. A later
     failure reports the active source and the incomplete follow-up.
+    Returns True when this machine is done, including when it has no clients.
     """
     archive = tmp / "local-clients" / LOCAL_CLIENT_ARCHIVE
-    if not archive.is_file():
-        return
     clients = settings.get("clients") or {}
     root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
     current = root / "current"
     if not current.is_symlink():
-        return
+        return True
+    if not archive.is_file():
+        return False
     try:
         _refresh_local_clients(source, clients, root, current, archive)
+        return True
     except LocalClientRefreshIncomplete as error:
         print("local clients at %s; refresh incomplete: %s" % (source, error), flush=True)
     except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         print("local clients NOT refreshed: %s" % error, flush=True)
+    return False
 
 
 def _refresh_local_clients(source, clients, root, current, archive):
@@ -677,6 +762,7 @@ def _refresh_local_clients(source, clients, root, current, archive):
         if repinned:
             print("launchers moved to current:", ", ".join(repinned), flush=True)
         step = "install skills"
+        skipped = []
         for scope in skill_scopes(clients, current):
             command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
                        "--sha256", checksum, "--source", source, "--client", scope["client"],
@@ -686,6 +772,7 @@ def _refresh_local_clients(source, clients, root, current, archive):
             result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
             if result.returncode != 0:
                 print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
+                skipped.append(scope["client"])
             else:
                 print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
         step = "prune old releases"
@@ -695,6 +782,9 @@ def _refresh_local_clients(source, clients, root, current, archive):
         step = "report local restart guidance"
         print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
               "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
+        if skipped:
+            step = "install skills"
+            raise ValueError("skills not installed for " + ", ".join(skipped))
 
     except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         raise LocalClientRefreshIncomplete("%s: %s" % (step, error)) from error

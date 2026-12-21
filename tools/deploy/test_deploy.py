@@ -1183,6 +1183,7 @@ class DeployQueue(unittest.TestCase):
                     patch.object(deploy, "develop_after_wait", return_value=source), \
                     patch.object(deploy, "may_skip_rollout", return_value=True), \
                     patch.object(deploy, "read_live_source", side_effect=[source, None]), \
+                    patch.object(deploy, "postflight_complete", return_value=True), \
                     patch.object(deploy, "require_develop_ci", side_effect=check_ci) as require_ci, \
                     patch.object(deploy, "run_phase", side_effect=phase) as run_phase, \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -1194,6 +1195,76 @@ class DeployQueue(unittest.TestCase):
                 self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
             require_ci.assert_called_once_with(source)
             self.assertEqual(phases, ["build", "host"])
+
+
+class Postflight(unittest.TestCase):
+    """A ready image is not proof that host units and this machine's follow-ups finished."""
+
+    def options(self, state):
+        return SimpleNamespace(host="root@host", ssh=["ssh", "root@host"], data_root="/data", remote_root="/deploy",
+                               settings_values={"state_dir": str(state)})
+
+    def test_already_live_source_without_receipts_runs_only_postflight(self):
+        source = "a" * 40
+        a = SimpleNamespace(dry_run=False, recover_crashloop=False, confirm_prior_outcome=False, managed_coderabbit_cli=False,
+                            retention_mode=None, backup_max_bytes=None, remote_mcp_mode=None, instance_health_mode=None,
+                            merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
+        queued = Mock()
+        with patch.object(deploy, "develop_after_wait", return_value=source), \
+                patch.object(deploy, "read_live_source", return_value=source), \
+                patch.object(deploy, "postflight_complete", side_effect=[False, True]), \
+                patch.object(deploy, "run_postflight", return_value=0) as postflight, \
+                patch.object(deploy, "require_develop_ci") as require_ci, \
+                patch.object(deploy, "run_phase") as run_phase, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.run_pinned(a, source, [], queued), 0)
+            postflight.assert_called_once_with(a, source, [], queued)
+            self.assertEqual(deploy.run_pinned(a, source, [], queued), 0)
+            postflight.assert_called_once()
+        require_ci.assert_not_called()
+        run_phase.assert_not_called()
+
+    def test_receipts_record_only_finished_parts(self):
+        source = "b" * 40
+        with tempfile.TemporaryDirectory() as state:
+            a = self.options(state)
+            receipt = deploy.machine_postflight_receipt(a)
+            with patch.object(deploy, "install_restore_proof", side_effect=subprocess.CalledProcessError(1, "ssh")), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                deploy.postflight(a, source, Path(state), ["git"], "/deploy/x")
+            self.assertFalse(receipt.exists())
+            with patch.object(deploy, "install_restore_proof"), \
+                    patch.object(deploy, "refresh_local_clients", return_value=False), \
+                    patch.object(deploy, "refresh_wake_helper", return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 1)
+            self.assertFalse(receipt.exists())
+            with patch.object(deploy, "install_restore_proof"), \
+                    patch.object(deploy, "refresh_local_clients", return_value=True), \
+                    patch.object(deploy, "refresh_wake_helper", return_value=True):
+                self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 0)
+            with patch.object(deploy, "out", return_value=source + "\n"):
+                self.assertTrue(deploy.postflight_complete(a, source))
+            with patch.object(deploy, "out", return_value="c" * 40):
+                self.assertFalse(deploy.postflight_complete(a, source))
+            with patch.object(deploy, "out", return_value=source):
+                self.assertFalse(deploy.postflight_complete(SimpleNamespace(**{**vars(a), "host": "other"}), source))
+
+    def test_host_receipt_is_the_last_install_step(self):
+        commands = []
+
+        def stage(command, stdout=None):
+            if stdout is not None:
+                stdout.write((deploy.REPO / command[-1].split(":", 1)[1]).read_bytes())
+            else:
+                commands.append(command)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "run", side_effect=stage), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.install_restore_proof(["git"], NEW, Path(tmp), ["ssh", "host"], "host", "/staged", "/custom")
+        steps = commands[-1][-1].split(" && ")
+        self.assertTrue(steps[-1].startswith("mv /custom/" + deploy.HOST_POSTFLIGHT + ".tmp"))
+        self.assertIn(NEW, steps[-2])
 
 
 class DeploySettings(unittest.TestCase):
