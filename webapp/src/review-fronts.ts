@@ -188,16 +188,20 @@ export function reviewChannelPosition(
     if (hold) return hold;
   }
   const front = fronts.channels.find((item) => item.channel === channel);
+  if (!front) return undefined;
+  const rounds =
+    progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
+  // A lane with no rounds left waits on nobody; its findings show on its cards.
+  if (noReviewToQueue(rounds)) return undefined;
+  if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
+    return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
   if (
-    front?.queued_priority &&
+    front.queued_priority &&
     matchesPriority(pull, front.queued_priority) &&
     (front.state === 'unknown' ||
       (front.state === 'held' &&
         ['reviews_paused', 'local_queue_position', 'restore_recovery_held'].includes(front.reason ?? '')))
   ) {
-    const rounds =
-      progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
-    if (noReviewToQueue(rounds)) return undefined;
     if (front.state === 'unknown')
       return {
         text: 'Source unverified',
@@ -209,13 +213,6 @@ export function reviewChannelPosition(
       return { text: 'Held', description: 'Restored review work still needs operator reconciliation.' };
     return { text: 'Queue position', description: firstInLineUnchecked };
   }
-  if (!front) return undefined;
-  const rounds =
-    progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
-  // A lane with no rounds left waits on nobody; its findings show on its cards.
-  if (noReviewToQueue(rounds)) return undefined;
-  if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
-    return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
   // The shared CLI account's quota wait or full slots stop every CLI start, so
   // every CLI lane still owing reviews names it, as Hosted lanes name theirs.
   if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
@@ -319,6 +316,7 @@ export function currentReviewFronts(
         state: 'unknown',
         reason: 'visible_source_changed',
         queued_priority: channel.queued_priority,
+        file_limit_holds: channel.file_limit_holds,
         // Account-level waits survive invalidation of one PR comparison.
         account_wait: channel.account_wait,
         account_retry_at: channel.account_retry_at,
