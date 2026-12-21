@@ -77,6 +77,12 @@ func retainedWaitDiagnostic(wait *ReviewOperationWait, channel, state, reason, q
 	if state == "held" && channel == "cli" && reason == "allowance_exhausted" {
 		return &ReviewOperationDiagnostic{"This historical CLI quota hold is terminal; it completed no review.", "If still authorized, retry later with a new request and current configuration/head. The original key replays this hold."}
 	}
+	if hint := hostedActivityDiagnostic(channel, state, reason); hint != nil {
+		return hint
+	}
+	if hint := hostedAllowanceFailureDiagnostic(channel, state, reason); hint != nil {
+		return hint
+	}
 	return nil
 }
 func AgentReviewOperation(value ReviewOperation) ReviewOperationOutput {

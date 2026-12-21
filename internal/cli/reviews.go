@@ -12,6 +12,18 @@ import (
 
 func parseReview(call invocation, args []string) (invocation, bool) {
 	switch call.subcommand {
+	case "decision-compare":
+		var ok bool
+		call.reviewDecisionCompare, ok = parseReviewDecisionCompare(args)
+		return call, ok
+	case "lane-diagnostic", "decision-history":
+		var ok bool
+		call.laneAudit, ok = parseLaneAudit(call.subcommand, args)
+		return call, ok
+	case "activity":
+		var ok bool
+		call.reviewActivity, ok = parseReviewActivity(args)
+		return call, ok
 	case "deferred":
 		var ok bool
 		call.reviewDeferred, ok = parseReviewDeferred(args)
@@ -193,6 +205,14 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 		return client.AgentCIWatch(value), err
 	}
 	switch call.subcommand {
+	case "decision-compare":
+		return executeReviewDecisionCompare(ctx, service, call.reviewDecisionCompare)
+	case "lane-diagnostic":
+		return service.ReviewLaneDiagnostic(ctx, call.laneAudit.Channel)
+	case "decision-history":
+		return service.ReviewSelectionDecisionHistory(ctx, call.laneAudit.Channel, call.laneAudit.Before, call.laneAudit.Limit)
+	case "activity":
+		return service.ReviewActivity(ctx, call.reviewActivity)
 	case "deferred":
 		return service.ReviewDeferred(ctx, call.reviewDeferred)
 	case "actions-job-log":
