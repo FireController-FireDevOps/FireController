@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -87,6 +89,67 @@ elif command == "restore":
 else:
     raise AssertionError(command)
 """
+
+
+class RestoreProofLocalIO(unittest.TestCase):
+    def test_mirror_syncs_metadata_and_parent_directory_in_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "mirror.json"
+            path.write_text(json.dumps({"state": "running"}))
+            events = []
+            real_fchmod, real_fsync, real_replace = os.fchmod, os.fsync, os.replace
+
+            def chmod(fd, mode):
+                self.assertEqual(mode, 0o600)
+                events.append("mode")
+                real_fchmod(fd, mode)
+
+            def chown(fd, uid, gid):
+                self.assertEqual((uid, gid), (os.getuid(), os.getuid()))
+                events.append("owner")
+
+            def sync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    self.assertEqual(os.fstat(fd).st_ino, path.parent.stat().st_ino)
+                    self.assertEqual(json.loads(path.read_text()), {"state": "succeeded"})
+                    events.append("directory_sync")
+                else:
+                    self.assertEqual(stat.S_IMODE(os.fstat(fd).st_mode), 0o600)
+                    self.assertEqual(json.loads(path.read_text()), {"state": "running"})
+                    events.append("file_sync")
+                real_fsync(fd)
+
+            def replace(source, destination):
+                events.append("replace")
+                real_replace(source, destination)
+
+            with (patch.object(restore_proof.os, "fchmod", side_effect=chmod),
+                  patch.object(restore_proof.os, "fchown", side_effect=chown),
+                  patch.object(restore_proof.os, "fsync", side_effect=sync),
+                  patch.object(restore_proof.os, "replace", side_effect=replace)):
+                restore_proof.write_mirror(path, os.getuid(), {"state": "succeeded"})
+
+            self.assertEqual(events, ["mode", "owner", "file_sync", "replace", "directory_sync"])
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "local #1?"
+            directory.mkdir()
+            path = directory / "firecontroller.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id, title, status, updated_at);
+                    INSERT INTO jobs VALUES ('one', 'proof', 'active', 1);
+                    CREATE TABLE grants (id);
+                    CREATE TABLE review_operations (id, state, updated_at);
+                """)
+            finally:
+                db.close()
+            with patch.object(restore_proof.sqlite3, "connect", wraps=sqlite3.connect) as connect:
+                restore_proof.check_database(path)
+            connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
 
 
 class RestoreProofScratchCleanup(unittest.TestCase):

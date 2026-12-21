@@ -12,15 +12,15 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 - **TESTED** Every project or instance setting lives in one store, the [settings registry](../../../internal/settingsmodel/model.go), and has one write path: the settings routes, `fc settings`, MCP `setting_*` and the Settings page. The old per-feature write routes and tools are gone. [TestPolicyHTTPSettingsWriteAndRead](../../../internal/reviewexec/policy_http_test.go), [TestQueueSortingSettingPreservesConfigurationAndRetries (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/reviewexec/queue_sort_http_test.go), [TestSchedulingHTTPDefaultsStrictCASAndPermissions (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/reviewexec/scheduling_test.go), [TestDaemonRouteIndex (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/route_index_test.go), [TestMCPDocumentInventoryMatchesSDKDiscovery](../../../internal/mcpadapter/doc_inventory_test.go)
 - **TESTED** A registry setting that running review work pins by revision keeps its value in that feature's record through a [setting store (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/opvars/settings_store.go), so a write is still one whole revision of that record, and automatic scheduling still records the writer's worker as its authorizer. [TestBrowserSchedulingCookieAuthorityAndExplicitAuthorizer (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/server/browser_scheduling_test.go)
 
-## How many there are
+## Reference inventory counts
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
 | [Settings registry](#settings-registry) | 41 | Settings page, `fc settings`, MCP `setting_*`. Live. |
 | [Per-PR, worker and role records](#per-pr-worker-and-role-records) | 8 | Each has its own page, CLI command and MCP tool. Live. Not settings of a project or instance; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
-| [Fixed in code](#fixed-in-code) | 25 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27; F33 was removed. |
-| **Total** | **92** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 10 rows marked NEW. |
+| [Fixed in code](#fixed-in-code) | 24 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27. F33 is shown only as a removal record and is not counted. |
+| **Total** | **91** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 10 rows marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 

@@ -75,7 +75,7 @@ class ExactGitObjectTests(unittest.TestCase):
                 repo = Path(directory)
                 def git(*args):
                     return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()
-                git('init')
+                git('init', '--object-format=sha1')
                 git('config', 'user.name', 'Fixture')
                 git('config', 'user.email', 'fixture@example.invalid')
                 target = repo / 'tools/deploy'

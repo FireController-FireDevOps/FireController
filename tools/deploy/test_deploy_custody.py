@@ -186,13 +186,23 @@ class DeployCustody(unittest.TestCase):
         self.assertFalse(self.mirror.exists())
         self.assert_locked(self.locks)
         after_cleanup = "from pathlib import Path; import sys; assert not Path(sys.argv[1]).exists()"
-        with subprocess.Popen(["flock", "--shared", self.locks[1], "flock", "--exclusive", self.locks[2],
-                               sys.executable, "-c", after_cleanup, self.stage / "bulk"]) as backup:
+        # Exec in place so cleanup always owns the only lock contender.
+        backup = subprocess.Popen(["flock", "--no-fork", "--shared", self.locks[1],
+                                   "flock", "--no-fork", "--exclusive", self.locks[2],
+                                   sys.executable, "-c", after_cleanup, self.stage / "bulk"])
+        try:
             self.assertIsNone(backup.poll())
             child.stdin.write(PACKAGE + ASSETS + IMAGE_BYTES + b"\n")
             child.stdin.close()
             self.assertEqual(child.wait(timeout=4), 0, self.output.read_text())
             self.assertEqual(backup.wait(timeout=4), 0)
+        finally:
+            try:
+                self.stop(child)
+            finally:
+                if backup.poll() is None:
+                    backup.kill()
+                backup.wait(timeout=2)
         self.assert_finished(child, 0)
         self.assertEqual((self.root / "import-received").read_bytes(), IMAGE_BYTES)
         self.assertTrue((self.root / "rollout").exists())
@@ -214,21 +224,27 @@ class DeployCustody(unittest.TestCase):
         self.assert_finished(child, 1)
 
     def test_deploy_requests_cooperative_cancellation_before_bulk_receipt(self):
-        with subprocess.Popen([sys.executable, "-c", COOPERATING_BACKUP, self.root]) as backup:
+        backup = subprocess.Popen([sys.executable, "-c", COOPERATING_BACKUP, self.root])
+        child = None
+        try:
+            self.until((self.root / "backup-started").exists)
+            child = self.launch()
+            self.event("backup_cancellation_requested")
+            self.event("deploy_upload_ready")
+            self.assertEqual(backup.wait(timeout=4), 0)
+            self.assertTrue((self.root / "backup-settled").exists())
+            self.assert_locked(self.locks)
+            child.stdin.write(PACKAGE + ASSETS + IMAGE_BYTES + b"\n")
+            child.stdin.close()
+            self.assert_finished(child, 0)
+        finally:
             try:
-                self.until((self.root / "backup-started").exists)
-                child = self.launch()
-                self.event("backup_cancellation_requested")
-                self.event("deploy_upload_ready")
-                self.assertEqual(backup.wait(timeout=4), 0)
-                self.assertTrue((self.root / "backup-settled").exists())
-                self.assert_locked(self.locks)
-                child.stdin.write(PACKAGE + ASSETS + IMAGE_BYTES + b"\n")
-                child.stdin.close()
-                self.assert_finished(child, 0)
+                if child is not None:
+                    self.stop(child)
             finally:
                 if backup.poll() is None:
                     backup.kill()
+                backup.wait(timeout=2)
 
     def test_cancel_running_backups_can_be_disabled(self):
         with self.locks[2].open("r+") as phase:
