@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from contextlib import nullcontext, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -54,7 +55,7 @@ class HeartbeatTests(unittest.TestCase):
     def run_once(self, server, retry=0):
         with open(self.config, "w") as f:
             json.dump({"reachability_ping_url": server.url + "/r", "backup_ping_url": server.url + "/b"}, f)
-        with patch.object(heartbeat.urllib.request, "urlopen", side_effect=server.ready), patch.object(
+        with patch.object(heartbeat.READY_OPENER, "open", side_effect=server.ready), patch.object(
             heartbeat.PING_OPENER, "open", side_effect=server.ping
         ):
             return heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", server.url + "/readyz", "--timeout", "5", "--ready-retry-seconds", str(retry), "--ready-retry-interval", "0.05"], now=NOW)
@@ -108,7 +109,7 @@ class HeartbeatTests(unittest.TestCase):
         self.assertNotIn("/r/fail", dict(server.pings))
 
     def test_http_response_exceptions_are_failed_checks(self):
-        with patch.object(heartbeat.urllib.request, "urlopen", side_effect=http.client.HTTPException):
+        with patch.object(heartbeat.READY_OPENER, "open", side_effect=http.client.HTTPException):
             self.assertFalse(heartbeat.ready_once("https://example.invalid/readyz", 1))
         with patch.object(heartbeat.PING_OPENER, "open", side_effect=http.client.HTTPException) as send:
             self.assertFalse(heartbeat.ping("https://example.invalid/ping", True, "ok", 1))
@@ -147,9 +148,48 @@ class HeartbeatTests(unittest.TestCase):
             send.assert_not_called()
             self.assertTrue(heartbeat.ping("https://example.invalid/ping?mode=status", False, "down", 1))
         self.assertEqual(send.call_args.args[0].full_url, "https://example.invalid/ping/fail?mode=status")
-        self.assertIsNone(heartbeat.NoPingRedirect().redirect_request(
+        self.assertIsNone(heartbeat.NoRedirect().redirect_request(
             None, None, 302, "", {}, "http://example.invalid/other"
         ))
+
+    def test_readiness_requires_direct_200(self):
+        endpoint = "https://example.invalid/readyz"
+        self.assertTrue(any(isinstance(handler, heartbeat.NoRedirect)
+                            for handler in heartbeat.READY_OPENER.handlers))
+        moved = urllib.error.HTTPError(endpoint, 302, "Found", {}, None)
+        with patch.object(heartbeat.READY_OPENER, "open", side_effect=moved) as check:
+            self.assertFalse(heartbeat.ready_once(endpoint, 1))
+        check.assert_called_once_with(endpoint, timeout=1)
+
+    def test_backup_freshness_uses_clock_after_readiness_unless_injected(self):
+        # Fourteen minutes old when readiness starts; stale by the time it completes.
+        self.write("s3.json", mirror(14, 60))
+        server = Server()
+        advanced = NOW + datetime.timedelta(minutes=2)
+        for injected_now, expected_path in ((None, "/b/fail"), (NOW, "/b")):
+            with self.subTest(injected_now=injected_now):
+                server.pings.clear()
+                with open(self.config, "w") as f:
+                    json.dump({"reachability_ping_url": server.url + "/r",
+                               "backup_ping_url": server.url + "/b"}, f)
+                with patch.object(heartbeat.datetime, "datetime", wraps=datetime.datetime) as clock:
+                    def extended_readiness(*args):
+                        clock.now.return_value = advanced
+                        return True
+
+                    clock.now.return_value = NOW
+                    with patch.object(heartbeat, "ready", side_effect=extended_readiness), patch.object(
+                        heartbeat.PING_OPENER, "open", side_effect=server.ping
+                    ):
+                        self.assertEqual(heartbeat.main([
+                            "--config", self.config, "--health", self.health,
+                            "--readyz", server.url + "/readyz",
+                        ], now=injected_now), 0)
+                    if injected_now is None:
+                        clock.now.assert_called_once_with(datetime.timezone.utc)
+                    else:
+                        clock.now.assert_not_called()
+                self.assertEqual([path for path, _ in server.pings], ["/r", expected_path])
 
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)

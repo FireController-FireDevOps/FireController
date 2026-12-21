@@ -14,6 +14,8 @@ class _Assets(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag == "base":
             raise Refuse("base elements are not supported in qualified browser HTML")
+        if tag in {"script", "link"} and len({name for name, _ in attrs}) != len(attrs):
+            raise Refuse("duplicate attribute on browser asset element")
         a = dict(attrs)
         value = a.get("src") if tag == "script" else a.get("href") if tag == "link" and a.get("rel") == "stylesheet" else None
         if value is not None:

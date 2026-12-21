@@ -3,7 +3,7 @@
 
 Every run sends two pings, each to its own check:
 
-- reachability: the public /readyz answered 200, so the host, its network,
+- reachability: the configured public /readyz answered 200 directly, so the host, its network,
   TLS, the proxy and the controller are up. Otherwise, after retrying for
   --ready-retry-seconds (a deploy's pod swap takes a few seconds), /fail.
 - backup: every offsite destination mirror is fresh and its newest uploaded
@@ -31,14 +31,15 @@ MIRROR_STALE_SECONDS = 15 * 60  # the backup-health publisher refreshes every mi
 SKIP_MIRRORS = {"restore-proof.json"}  # instance health owns the weekly proof
 
 
-class NoPingRedirect(urllib.request.HTTPRedirectHandler):
-    """A credential-bearing ping stays on its configured HTTPS endpoint."""
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Use only the direct result from the configured endpoint."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
-PING_OPENER = urllib.request.build_opener(NoPingRedirect())
+READY_OPENER = urllib.request.build_opener(NoRedirect())
+PING_OPENER = urllib.request.build_opener(NoRedirect())
 
 
 def parse_time(value):
@@ -74,7 +75,7 @@ def backup_problems(health_dir, now):
 
 def ready_once(url, timeout):
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with READY_OPENER.open(url, timeout=timeout) as response:
             return response.status == 200
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
@@ -134,7 +135,6 @@ def main(argv=None, now=None):
     except FileNotFoundError:
         print(json.dumps({"state": "not_configured"}))
         return 0
-    now = now or datetime.datetime.now(datetime.timezone.utc)
     report = {}
     failed = False
     url = config.get("reachability_ping_url", "")
@@ -145,7 +145,8 @@ def main(argv=None, now=None):
         failed = failed or not sent
     url = config.get("backup_ping_url", "")
     if url:
-        problems = backup_problems(a.health, now)
+        backup_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        problems = backup_problems(a.health, backup_now)
         sent = ping(url, not problems, "\n".join(problems) or "offsite backups current", a.timeout)
         report["backup"] = {"ok": not problems, "problems": problems, "sent": sent}
         failed = failed or not sent

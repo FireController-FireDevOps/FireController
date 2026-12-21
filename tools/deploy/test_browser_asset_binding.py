@@ -27,6 +27,18 @@ class BrowserBindingTests(unittest.TestCase):
             with self.subTest(base=base), self.assertRaisesRegex(Refuse, "base elements are not supported"):
                 verify_live(binding, revision, base + html, unexpected_fetch)
 
+    def test_duplicate_asset_attributes_are_refused(self):
+        script = b'<script src="/assets/app.js"></script>'
+        style = b'<link rel="stylesheet" href="/assets/app.css">'
+        self.assertEqual(asset_paths(script + style), ["/assets/app.css", "/assets/app.js"])
+        for html in (
+            b'<script src="/assets/app.js" SRC="/assets/app.js"></script>' + style,
+            script + b'<link rel="stylesheet" href="/assets/app.css" href="/assets/app.css">',
+            script + b'<link rel="stylesheet" rel="stylesheet" href="/assets/app.css">',
+        ):
+            with self.subTest(html=html), self.assertRaisesRegex(Refuse, "duplicate attribute"):
+                asset_paths(html)
+
     def test_unsafe_missing_duplicate_refused(self):
         for html, reason in [(b'', 'missing executable or style asset'),
                              (b'<script src="https://other/a.js"></script>', 'unexpected executable/style asset path'),
