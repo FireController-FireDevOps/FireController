@@ -16,7 +16,7 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import select
 import shutil
@@ -325,6 +325,41 @@ def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=()):
         if result.get("state") != "migrated" or result.get("quick_check") != "ok" or result.get("source_validation") != "ok":
             raise DeployError("migration rehearsal reported " + p.stdout[:200])
         return result
+
+
+def host_review_catalog(deployment):
+    """The host path of the controller's --review-catalog file, or None when the
+    controller runs without one. The path inside the pod maps through its
+    volume mount to the hostPath volume."""
+    spec = deployment["spec"]["template"]["spec"]
+    controller = [c for c in spec.get("containers", []) if c.get("name") == "controller"]
+    args = controller[0].get("args", []) if controller else []
+    if "--review-catalog" not in args:
+        return None
+    index = args.index("--review-catalog") + 1
+    if index >= len(args):
+        raise DeployError("the controller's --review-catalog argument has no path; live service unchanged")
+    inside = PurePosixPath(args[index])
+    volumes = {v.get("name"): v.get("hostPath", {}).get("path") for v in spec.get("volumes", [])}
+    for mount in controller[0].get("volumeMounts", []):
+        root = PurePosixPath(mount["mountPath"])
+        host = volumes.get(mount.get("name"))
+        if host and (inside == root or root in inside.parents):
+            return Path(host) / inside.relative_to(root)
+    raise DeployError("the review catalog %s is not on a hostPath volume; live service unchanged" % inside)
+
+
+def check_review_catalog(fcd, catalog, custody_fds=()):
+    """Load the live review catalog with the new release before rollout. A
+    catalog the new daemon refuses would crash-loop the replacement pod
+    (21 Dec 2026), so it stops the deploy with the old pod still serving."""
+    if catalog is None:
+        return
+    p = subprocess.run([str(fcd), "catalog-check", "--review-catalog", str(catalog)], capture_output=True, text=True,
+                       timeout=60, pass_fds=custody_fds)
+    if p.returncode != 0:
+        raise DeployError("the new release rejects the live review catalog %s; live service unchanged. Fix the catalog or the release first: %s"
+                          % (catalog, p.stderr[-300:].strip()))
 
 
 def _atomic_replace(path, content, mode, uid, gid):
@@ -1024,6 +1059,9 @@ def main(argv=None):
         started = time.monotonic()
         rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors)
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
+        catalog = host_review_catalog(before)
+        check_review_catalog(a.fcd, catalog, custody_fds=lock_descriptors)
+        log("review_catalog_checked", path=str(catalog) if catalog else "")
         pause = migration_pause_seconds(rehearsal)
         if pause > MIGRATION_PAUSE_BUDGET_SECONDS and not a.accept_migration_pause:
             raise DeployError("the schema change would hold requests for %.1f s during the handover (budget %.0f s); live service unchanged. "

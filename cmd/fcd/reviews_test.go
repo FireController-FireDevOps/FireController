@@ -155,6 +155,15 @@ func TestDaemonCatalogFailurePrecedesDatabaseCreation(t *testing.T) {
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 		t.Fatal("invalid operator catalog created a database", err)
 	}
+	var checkOut, checkErr strings.Builder
+	if code := run(context.Background(), []string{"catalog-check", "--review-catalog", catalog}, &checkOut, &checkErr); code != 1 || checkOut.Len() != 0 {
+		t.Fatal("catalog-check accepted a catalog the daemon refuses", code)
+	}
+	valid, _ := privateTestCatalog(t, []string{"cli"})
+	checkOut.Reset()
+	if code := run(context.Background(), []string{"catalog-check", "--review-catalog", valid}, &checkOut, &checkErr); code != 0 || checkOut.String() != "{\"catalog\":\"valid\"}\n" {
+		t.Fatal("catalog-check refused a catalog the daemon loads", code, checkErr.String())
+	}
 }
 
 func TestDaemonExplicitCLICatalogStartsAndStopsWithoutProviderWork(t *testing.T) {

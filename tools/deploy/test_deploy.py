@@ -822,6 +822,31 @@ class HelperActivation(unittest.TestCase):
             verify_assets.assert_not_called()
 
 
+class ReviewCatalogCheck(unittest.TestCase):
+    def deployment(self, args):
+        return {"spec": {"template": {"spec": {
+            "containers": [{"name": "controller", "args": args,
+                            "volumeMounts": [{"name": "data", "mountPath": "/data"}, {"name": "op", "mountPath": "/operator"}]}],
+            "volumes": [{"name": "data", "hostPath": {"path": "/host/data"}}, {"name": "op", "hostPath": {"path": "/host/operator"}}]}}}}
+
+    def test_maps_the_catalog_to_its_host_path(self):
+        self.assertEqual(h.host_review_catalog(self.deployment(["--review-catalog", "/operator/catalog.json"])),
+                         Path("/host/operator/catalog.json"))
+        self.assertIsNone(h.host_review_catalog(self.deployment(["--data-dir", "/data"])))
+        with self.assertRaises(h.DeployError):
+            h.host_review_catalog(self.deployment(["--review-catalog", "/elsewhere/catalog.json"]))
+
+    def test_a_rejected_catalog_stops_the_deploy(self):
+        with tempfile.TemporaryDirectory() as d:
+            fcd = Path(d) / "fcd"
+            fcd.write_text("#!/bin/sh\n[ \"$3\" = good ] && exit 0\necho invalid >&2; exit 1\n")
+            fcd.chmod(0o755)
+            h.check_review_catalog(fcd, "good")
+            h.check_review_catalog(fcd, None)
+            with self.assertRaisesRegex(h.DeployError, "rejects the live review catalog"):
+                h.check_review_catalog(fcd, "bad")
+
+
 class MigrationPause(unittest.TestCase):
     def test_only_schema_changes_count_and_exclude_revalidation(self):
         self.assertEqual(h.migration_pause_seconds({"schema_changed": "false", "schema_seconds": "9"}), 0.0)
