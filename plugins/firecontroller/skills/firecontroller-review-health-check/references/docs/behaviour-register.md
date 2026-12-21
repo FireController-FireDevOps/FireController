@@ -12,7 +12,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B01 Hosted reply wait backs off, then re-asks once
 
-- **Rule:** when a CodeRabbit allowance query gets no reply in time, the lane holds `hosted_allowance_reply_pending` and rechecks without reposting on a 2, 5, 10, 20, 30 minute backoff (the last step repeats, and no check passes the wait's end). The first wait lasts 10 minutes; a silent query is then re-asked once and the re-ask waits 30 minutes. Holds older than 2 hours are not picked up. Only a reply attributed to the waiting query files one replacement request; a stated cooldown defers it; a chain is capped at 3. A chain that ends without a replacement reminds the PR's owner (B02).
+- **Rule:** when a CodeRabbit allowance query gets no reply in time, the lane holds `hosted_allowance_reply_pending` and rechecks without reposting on a 2, 5, 10, 20, 30 minute backoff (the last step repeats, and no check passes the wait's end). The first wait lasts 10 minutes; a silent query is then re-asked once and the re-ask waits 30 minutes. Holds older than 2 hours are not picked up. A reply attributed to the waiting query files one replacement request; a stated cooldown defers it. The first unanswered deadline files the single re-ask replacement (`no_reply_reasked`); a second unanswered deadline records `no_reply` without another replacement and reminds the PR's owner (B02). The chain is capped at 3.
 - **Why:** CodeRabbit answers late under load. Without the wait a lane stalls forever; without the backoff and cap it reposts queries in a loop.
 - **Origin:** 11b39a9f (3 Dec 2026), wrongly removed in c291fe4c, restored in e97163c2 (11 Dec 2026).
 - **Pinned by:** `internal/reviewexec/hosted_reply_wait_schedule_test.go`: `TestHostedReplyWaitScheduleIsBensDesign` (steps, 2 hour window, chain cap, 10 and 30 minute waits by value); `internal/reviewruntime/hosted_reply_wait_test.go`: `TestHostedReplyWaitRechecksWithoutRepostAndFilesOneReplacement`, `TestHostedReplyWaitEndsOnHeadChangeDeadlineAndAbandon`, `TestHostedReplyWaitHonoursStatedCooldown`, `TestHostedReplyWaitIgnoresReplyAfterNewerCommand`.
@@ -118,7 +118,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/22014877740691564d467b837840fbaa7ce05002/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/0e200c24890e6f42d5d57ecd8f506fcb7f3559e7/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 Ben approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -282,6 +282,13 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Why:** routing exists so a finding can leave its source PR. On 19 Dec 2026 #203 was held by its own 90 unassigned routes while assigning them anywhere would have released it.
 - **Origin:** Ben, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
 - **Pinned by:** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges` (outbound unassigned and assigned routes pass; the receiving PR is held).
+
+### B36 The next run settles interrupted recovery work
+
+- **Rule:** a deploy, managed backup, retention pass or restore test first [settles what an interrupted run left](hosting.md#interrupted-backup-restore-test-and-deploy-work), from its record and the state it observes. An interruption alone never leaves a permanent hold or needs a flag asserting the outcome. Files it cannot identify are kept.
+- **Why:** each interruption had its own partial fix. A failed registration stopped local backups for good, and a failed rollout paused offsite backups until someone reran the staged helper by hand.
+- **Origin:** Ben, 21 Dec 2026, job_ec945792.
+- **Pinned by:** `internal/backup/managed_registration_test.go`: `TestManagedUnregisteredBundleIsRegisteredByTheNextAttempt`, `TestManagedInterruptedStagingIsDiscardedByTheNextAttempt`; `internal/backup/managed_retention_cancel_test.go`: `TestManagedRetentionInterruptedRemovalIsFinishedNextPass`; `tools/deploy/test_pending_recovery_handoff.py`; `tools/restore-proof/test_restore_proof.py`.
 
 ### Back from PR review history resumes the queue's reading position
 
