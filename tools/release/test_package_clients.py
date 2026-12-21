@@ -261,7 +261,8 @@ class OfflinePluginOutputTests(unittest.TestCase):
                          "plugins/firecontroller/.codex-plugin/plugin.json",
                          "plugins/firecontroller/.claude-plugin/plugin.json"):
                 self.assertTrue((output / path).is_file(), path)
-            self.assertIn("/blob/" + revision + "/docs/plugin.md", (output / "README.md").read_text())
+            packaged_readme = output / "README.md"
+            self.assertIn("/blob/" + revision + "/docs/plugin.md", packaged_readme.read_text())
             original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=root)
             self.assertEqual((output / "plugins/firecontroller/NOTICE").read_bytes(), original_notice)
             marker = output / "unrelated.txt"
