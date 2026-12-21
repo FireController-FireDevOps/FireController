@@ -1494,6 +1494,7 @@ class PluginPublication(unittest.TestCase):
         packaging.parent.mkdir(parents=True)
         shutil.copyfile(deploy.REPO / "tools/release/package-clients.py", packaging)
         (self.repo / "LICENSE").write_text("Test license\n")
+        (self.repo / "NOTICE").write_text("Test notice\n")
         (self.repo / "docs").mkdir()
         (self.repo / "docs/guide.md").write_text("[Source](../tools/release/package-clients.py)\n")
         for name in ("firecontroller-use", "firecontroller-reviews", "firecontroller-onboard", "firecontroller-review-health-check"):
