@@ -188,6 +188,61 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assertEqual(mirror["completed_at"], mirror["observed_at"])
         self.assertNotIn(str(self.root), self.mirror.read_text())
 
+    def test_non_object_previous_mirror_can_publish_running_then_failed(self):
+        write = restore_proof.write_mirror
+        for prior in ("[]", "null", '"scalar"'):
+            with self.subTest(prior=prior):
+                self.mirror.write_text(prior)
+                observations = []
+
+                def observe(path, uid, body):
+                    observations.append(body.copy())
+                    write(path, uid, body)
+
+                with (patch.object(restore_proof, "write_mirror", side_effect=observe),
+                      patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")),
+                      patch.object(restore_proof.time, "sleep")):
+                    status, report = self.run_proof()
+                self.assertEqual((status, report["state"]), (1, "failed"))
+                self.assertEqual([body["state"] for body in observations], ["running", "failed"])
+                final = json.loads(self.mirror.read_text())
+                self.assertEqual(final["reason"], "fetch_failed")
+                self.assertNotIn("last_success_at", final)
+                self.assertNotIn("bundle_bytes", final)
+                self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_invalid_helper_stdout_retries_after_cleanup_and_preserves_previous_result(self):
+        self.work.mkdir()
+        unrelated = self.work / "unrelated-sentinel"
+        unrelated.write_text("not owned by this run")
+        attempts = []
+
+        def synthetic_run(argv, **kwargs):
+            self.assertEqual(argv[1], "backup-fetch")
+            destination = Path(argv[-1])
+            self.assertFalse(destination.exists(), "retry kept earlier incomplete fetch")
+            destination.mkdir()
+            (destination / "partial").touch()
+            attempts.append(destination)
+            return subprocess.CompletedProcess(argv, 0, "{\n" if len(attempts) == 1 else "[]", "")
+
+        with (patch.object(restore_proof.subprocess, "run", side_effect=synthetic_run),
+              patch.object(restore_proof.time, "sleep") as sleep,
+              patch.object(restore_proof, "check_database") as database):
+            status, report = self.run_proof()
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "invalid_helper_output"))
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        sleep.assert_called_once()
+        database.assert_not_called()
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "invalid_helper_output"))
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
+        self.assertNotIn(str(self.root), self.mirror.read_text())
+        self.assertEqual(list(self.work.iterdir()), [unrelated])
+        self.assertEqual(unrelated.read_text(), "not owned by this run")
+
     def test_final_cleanup_failure_never_publishes_success(self):
         def synthetic_command(fds, command, *args, timeout):
             if command == "backup-fetch":
@@ -348,7 +403,7 @@ class RestoreProofExclusion(unittest.TestCase):
         self.finish(batch)
 
     def test_active_budget_interrupts_an_unfinished_proof(self):
-        proof = self.start("proof", TEST_ACTIVE_BUDGET="0.5")
+        proof = self.start("proof", TEST_ACTIVE_BUDGET="2")
         self.wait_for("fetch", proof)
         proof.communicate(timeout=5)
         self.assertEqual(proof.returncode, 124)

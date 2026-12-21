@@ -57,7 +57,7 @@ class DriverFailures(unittest.TestCase):
         proc=Path('/proc')/str(descendant)
         try:
             stat = (proc/'stat').read_text()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             pass  # The descendant was already reaped.
         else:
             # A dead zombie holds no descriptors and is not a running writer.
