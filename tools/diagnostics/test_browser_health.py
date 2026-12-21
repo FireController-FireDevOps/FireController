@@ -76,7 +76,6 @@ class ProbeTest(unittest.TestCase):
         self.assertTrue(urlsplit(request.full_url).path.endswith("/reviews/rounds/progress"))
         self.assertEqual(parse_qs(urlsplit(request.full_url).query), {
             "pull_numbers": ["7,42"], "view": ["stages"],
-            "include_activity_evidence": ["true"], "include_source_retry": ["true"],
         })
         self.assertEqual(request.get_header("X-fc-operation-wait"), "5")
         self.assertEqual(request.get_header("X-fc-review-queue-details"), "v2")
