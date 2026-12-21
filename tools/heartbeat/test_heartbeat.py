@@ -100,6 +100,22 @@ class HeartbeatTests(unittest.TestCase):
                          "malformed: unreadable mirror\nSecond destination: health mirror stale", 10),
                 ])
 
+    def test_unconvertible_mirror_age_sends_one_failure_and_keeps_other_mirrors(self):
+        self.write("z-healthy.json", mirror(1, 60))
+        self.write("z-stale.json", mirror(30, 10, label="Second destination"))
+        server = Server()
+        template = json.dumps(mirror(1, 60, max_age="age-placeholder"))
+        for number in ("1e309", "-1e309", "NaN", "Infinity", "-Infinity"):
+            with self.subTest(max_age_seconds=number):
+                server.pings.clear()
+                with open(os.path.join(self.health, "malformed.json"), "w") as f:
+                    f.write(template.replace('"age-placeholder"', number))
+                self.assertEqual(self.run_once(server), 0)
+                self.assertEqual(server.pings, [
+                    ("/r", "readyz ok"),
+                    ("/b/fail", "malformed: unreadable mirror\nSecond destination: health mirror stale"),
+                ])
+
     def test_brief_readyz_gap_is_retried_not_reported(self):
         # A deploy's pod swap: /readyz fails briefly, then answers again.
         self.write("s3.json", mirror(1, 60))

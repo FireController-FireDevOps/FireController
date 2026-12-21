@@ -14,14 +14,12 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.base_repair` | `on`, `hold` | `on` | instance, project | `hold` stops the automatic same-base PR repair; the PR stays held for its owner. |
 | `settings.review.poll_open_seconds` | 10–86400 seconds | 60 | instance, project | Metadata poll interval for an open PR. With signed webhooks the poll is a fallback of at least 600 seconds. Only an explicit value replaces the default. |
 | `settings.review.poll_ci_seconds` | 10–86400 seconds | 300 | instance, project | CI poll interval for an open PR. With signed webhooks at least 900 seconds. Only an explicit value replaces the default. |
-| `settings.review.plan_rescan_seconds` | 1–300 seconds | 15 | instance | Idle spacing of automatic review planning passes. |
 | `settings.review.cli_prepare_seconds` | 30–3600 seconds | 120 | instance, project | Preparation budget of a CLI review. |
 | `settings.review.hosted_prepare_seconds` | 30–3600 seconds | 300 | instance, project | Preparation budget of a Hosted review. |
 | `settings.review.dispatch_seconds` | 60–14400 seconds | 1200 | instance, project | Dispatch phase budget of one review. |
 | `settings.review.git_fetch_seconds` | 10–1800 seconds | 60 | instance, project | Budget of one review workspace Git fetch. |
 | `settings.review.cli_slots` | 1–16 | 4 | instance | CLI reviews the instance runs at once across all logins. Per-login limits and allowance still apply. |
 | `settings.retention.capture_days` | 1–3650 days | 30 | instance | Age at which finished review captures are released. |
-| `settings.retention.decision_days` | 1–3650 days | 7 | instance | Age of kept selection decisions; the newest 256 per project and channel are always kept. |
 | `settings.health.disk_warn_percent` | 1–50 percent | 15 | instance | Free data-volume share below which health warns. |
 | `settings.health.disk_critical_percent` | 1–50 percent | 5 | instance | Free data-volume share below which health is critical. |
 | `settings.health.memory_warn_percent` | 50–99 percent | 85 | instance | Memory share of the limit that warns after three checks. |
@@ -47,6 +45,8 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.health.operations_home` | project id | none | instance | Project that receives instance health issues. Changing it clears the operators. Store `health`. |
 | `settings.health.operators` | worker ids, comma separated, at most 16 | none | instance | Active workers in the operations home project who receive health issues. Store `health`. |
 | `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers to the inbox. |
+
+The design keys `settings.review.plan_rescan_seconds` and `settings.retention.decision_days` are not implemented in this checkout. See [automatic planning](review-scheduling.md#automatic-hosted-requests) and [decision history](review-scheduling.md#bounded-scheduler-decision-history) for the current cadence and retention rules.
 
 Integer descriptors carry `minimum`, `maximum` and `unit`. Text descriptors (`type: text`) take at most 2048 bytes of printable UTF-8. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
 
