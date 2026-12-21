@@ -166,6 +166,18 @@ describe('current review position badges', () => {
     v.channels[0].selection = 'automatic';
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 3 });
   });
+  it.each(['hosted', 'cli'] as const)('keeps %s row and lane unknown for every stop cause', (channel) => {
+    for (const stop of [{ closed: true }, { tapered: true }, { used: 5 }]) {
+      const lane = { ...control(channel), ...stop, pending: 1 };
+      const progress = { pull_number: 4, channels: [lane] };
+      const fronts = value();
+      fronts.channels = [{ ...front(channel, 2) }];
+      expect(reviewChannelPosition(pull(4), snapshot, channel, fronts, progress)).toBeUndefined();
+      expect(reviewQueueBadges(pull(4), snapshot, fronts, progress, [channel])).toMatchObject([
+        { kind: 'unknown', text: 'Review status unknown' },
+      ]);
+    }
+  });
   it.each(['hosted', 'cli'] as const)('keeps %s row closure unknown for unclassified pending work', (channel) => {
     const closed = { ...control(channel, true), pending: 1 };
     const badges = (patch: Partial<ReviewRoundProgress> = {}, incoming_routes_pending?: number) =>
