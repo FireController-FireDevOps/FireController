@@ -263,20 +263,28 @@ type FilterValues = {
   status: string;
   include_assigned_jobs: boolean;
 };
+export function noteFilterDraftChanged(applied: FilterValues, draft: FilterValues): boolean {
+  return (
+    noteFilterFields.some((field) => draft[field] !== applied[field]) ||
+    draft.include_assigned_jobs !== applied.include_assigned_jobs
+  );
+}
+
 export function NotesView() {
   const [params, setParams] = useSearchParams();
   return <NotesBrowser key={params.toString()} params={params} change={setParams} />;
 }
 function NotesBrowser({ params, change }: { params: URLSearchParams; change: (value: URLSearchParams) => void }) {
   const label = useProjectHeading('notes');
-  const [values, setValues] = useState<FilterValues>({
+  const applied: FilterValues = {
     worker_id: params.get('worker_id') ?? '',
     job_id: params.get('job_id') ?? '',
     phase: params.get('phase') ?? '',
     kind: params.get('kind') ?? '',
     status: params.get('status') ?? 'pending',
     include_assigned_jobs: params.get('include_assigned_jobs') === 'true',
-  });
+  };
+  const [values, setValues] = useState(applied);
   const [formError, setFormError] = useState('');
   const options = parseNoteFilters(params);
   const update = (field: keyof FilterValues, value: string | boolean) =>
@@ -306,7 +314,13 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
         <h2>{label}</h2>
         <p>Project reminders and source notes. Reading leaves their status unchanged.</p>
       </div>
-      <form className="coordination-filters" onSubmit={apply} aria-label="Note filters">
+      <form
+        className="coordination-filters"
+        onSubmit={apply}
+        aria-label="Note filters"
+        data-browser-draft
+        data-browser-dirty={noteFilterDraftChanged(applied, values)}
+      >
         <p>Job ID selects all notes attached to that job. Worker and assignment filters apply when Job ID is empty.</p>
         <label>
           Worker ID

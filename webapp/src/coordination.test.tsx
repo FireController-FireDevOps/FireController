@@ -5,12 +5,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceContext, type Session } from './workspace';
 import {
   NoteContent,
+  NotesView,
   NoteHistoryRows,
   NoteRevisionContent,
   NoteSummaryRows,
   PauseContent,
   PrimaryContent,
   WorkerCoordinationView,
+  noteFilterDraftChanged,
   notesPath,
   parseNoteFilters,
 } from './coordination';
@@ -262,5 +264,53 @@ describe('note URL filter admission', () => {
     });
     for (const phase of ['a'.repeat(200), '長'.repeat(66), '😀'.repeat(50), 'a\u2028b'])
       expect(parseNoteFilters(new URLSearchParams({ phase }))).toEqual({ phase });
+  });
+});
+
+describe('note filter reload protection', () => {
+  it('marks only unapplied edits dirty, including the assigned-jobs checkbox', () => {
+    const applied = {
+      worker_id: 'worker_one',
+      job_id: '',
+      phase: 'alpha',
+      kind: 'source',
+      status: 'pending',
+      include_assigned_jobs: true,
+    };
+    expect(noteFilterDraftChanged(applied, { ...applied })).toBe(false);
+    for (const field of ['worker_id', 'job_id', 'phase', 'kind', 'status'] as const)
+      expect(noteFilterDraftChanged(applied, { ...applied, [field]: 'other' })).toBe(true);
+    expect(noteFilterDraftChanged(applied, { ...applied, include_assigned_jobs: false })).toBe(true);
+    const edited = { ...applied, phase: 'beta' };
+    expect(noteFilterDraftChanged(edited, edited)).toBe(false);
+  });
+
+  it('renders the applied URL filters as a clean draft form', () => {
+    const client = new QueryClient();
+    try {
+      const html = renderToStaticMarkup(
+        <MemoryRouter initialEntries={['/projects/project_one/notes?worker_id=worker_one&include_assigned_jobs=true']}>
+          <QueryClientProvider client={client}>
+            <WorkspaceContext.Provider
+              value={{
+                session: {} as Session,
+                key: ['notes-fixture'],
+                home,
+                selectWorker: () => {},
+                fail: () => {},
+                ready: true,
+              }}
+            >
+              <NotesView />
+            </WorkspaceContext.Provider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+      expect(html).toContain('aria-label="Note filters" data-browser-draft="true" data-browser-dirty="false"');
+      expect(html).toContain('value="worker_one"');
+      expect(html).toContain('checked=""');
+    } finally {
+      client.clear();
+    }
   });
 });

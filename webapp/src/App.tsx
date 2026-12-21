@@ -156,6 +156,18 @@ async function verifyProjectSwitchLocked(
   return target.connectWithPresentation(signal);
 }
 
+// The predecessor sign-out belongs to this document, even after the target
+// becomes current or the private workspace unmounts during navigation.
+export async function withPredecessorSignOutGuard(finish: () => Promise<void>): Promise<void> {
+  const release = guardBrowserUpdate(() => true);
+  try {
+    await finish();
+  } finally {
+    release();
+    notifyBrowserUpdateSafety();
+  }
+}
+
 export default function App() {
   const location = useLocation();
   const reviewFragment = useReviewFragmentNavigation();
@@ -587,30 +599,32 @@ function PrivateApp() {
             actions: new BrowserActionMemory(),
             renewalAttemptAt: performance.now(),
           };
-          // No source worker, draft, query identity, route suffix, search or hash
-          // crosses the handoff. Late source callbacks lose their current owner.
-          switching.current = null;
-          current.current = next;
-          adopted = true;
-          saved.current = binding;
-          setResumable(binding);
-          old.controller.abort();
-          old.projectController.abort();
-          old.api.close();
-          void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
-          queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
-          appearanceAcceptor.current = createAppearanceAcceptor(
-            project.id,
-            () => current.current?.api === api && !controller.signal.aborted,
-            setAppearance,
-          );
-          appearanceAcceptor.current(presentationSnapshot.presentation);
-          setMetadataStatus('connecting');
-          setSession(next);
-          setSwitchBusy(false);
-          setNotice('');
-          navigate(projectHome(project), { replace: true });
-          await old.api.endBrowserSession(undefined, false, lease).catch(() => {});
+          await withPredecessorSignOutGuard(async () => {
+            // No source worker, draft, query identity, route suffix, search or hash
+            // crosses the handoff. Late source callbacks lose their current owner.
+            switching.current = null;
+            current.current = next;
+            adopted = true;
+            saved.current = binding;
+            setResumable(binding);
+            old.controller.abort();
+            old.projectController.abort();
+            old.api.close();
+            void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
+            queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
+            appearanceAcceptor.current = createAppearanceAcceptor(
+              project.id,
+              () => current.current?.api === api && !controller.signal.aborted,
+              setAppearance,
+            );
+            appearanceAcceptor.current(presentationSnapshot.presentation);
+            setMetadataStatus('connecting');
+            setSession(next);
+            setSwitchBusy(false);
+            setNotice('');
+            navigate(projectHome(project), { replace: true });
+            await old.api.endBrowserSession(undefined, false, lease).catch(() => {});
+          });
         } catch (error) {
           // Target refusal is not a source-session logout. Keep the readable
           // source and its cookie; any uncertain target is cleaned up below.

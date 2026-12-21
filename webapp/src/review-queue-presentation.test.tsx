@@ -22,6 +22,7 @@ import {
   reviewQueueHashTarget,
   reviewQueueQuery,
 } from './review-workspace';
+import * as reloadWindow from './reload-window';
 import type { ReviewFronts } from './review-fronts';
 import type { ReviewProgressItem } from './review-progress';
 import { reviewProgressQuery } from './review-progress-view';
@@ -137,6 +138,29 @@ const stackedFronts = (): ReviewFronts => {
   }));
   return value;
 };
+
+it('guards a cold queue continuation only when its window could not be retained', () => {
+  const window = vi.spyOn(reloadWindow, 'useReloadWindow');
+  const setWindow = vi.fn();
+  const initial = { trail: [''], index: 0, snapshot: 'current' };
+  const continued = { trail: ['', 'cursor-two'], index: 1, snapshot: 'snapshot-two' };
+  const marker = 'data-browser-window-unsafe="true"';
+  try {
+    window.mockReturnValue([initial, setWindow, false]);
+    expect(markup(<ReviewQueueView history />)).not.toContain(marker);
+
+    window.mockReturnValue([continued, setWindow, false]);
+    const pending = markup(<ReviewQueueView history />);
+    expect(pending).toContain('data-reading-ready="false"');
+    expect(pending).toContain(marker);
+    expect(pending).not.toContain('Previous queue history');
+
+    window.mockReturnValue([continued, setWindow, true]);
+    expect(markup(<ReviewQueueView history />)).not.toContain(marker);
+  } finally {
+    window.mockRestore();
+  }
+});
 
 describe('truthful stored review presentation', () => {
   it('shows actual branch targets for stack heads and preserves explicit parent PR links', () => {

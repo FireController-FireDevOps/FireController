@@ -307,3 +307,48 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteConnectorSDKSelectsEitherBoundWorker(t *testing.T) {
+	f, service, _, _, _ := connectorFixture(t)
+	bearer := core.NewID("synthetic")
+	second := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "two-worker-second-project",
+		map[string]string{"name": "Second", "repository": "example/second", "handle": "second-project"}, 200)["id"].(string)
+	secondWorker := connectorNative(t, f, "POST", "/api/v1/projects/"+second+"/workers", f.admin, "", "two-worker-second-worker",
+		map[string]string{"name": "Second worker"}, 200)["id"].(string)
+	hash := sha256.Sum256([]byte(bearer))
+	grant := connectorNative(t, f, "POST", "/api/v1/operator/connector-credentials", f.admin, "", "two-worker-connector",
+		map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "projects": []map[string]any{
+			{"project_id": f.project, "worker_id": f.sender, "permissions": []string{"read"}},
+			{"project_id": second, "worker_id": secondWorker, "permissions": []string{"read"}},
+		}}, 200)
+	workers := []string{f.sender, f.recipient}
+	connectorNative(t, f, "PUT", "/api/v1/projects/"+f.project+"/credentials/"+grant["id"].(string)+"/workers",
+		f.admin, "", "two-worker-roster", map[string][]string{
+			"expected_worker_ids": {f.sender},
+			"worker_ids":          workers,
+		}, 200)
+	session := connectorSDK(t, service, bearer, "2025-11-25")
+	var catalog struct {
+		Projects []struct {
+			ProjectID string   `json:"project_id"`
+			WorkerIDs []string `json:"worker_ids"`
+		} `json:"projects"`
+	}
+	decodeResult(t, call(t, session, "connector_projects", map[string]any{}), &catalog)
+	slices.Sort(workers)
+	discovered := map[string][]string{}
+	for _, project := range catalog.Projects {
+		discovered[project.ProjectID] = project.WorkerIDs
+	}
+	if len(catalog.Projects) != 2 || !slices.Equal(discovered[f.project], workers) ||
+		!slices.Equal(discovered[second], []string{secondWorker}) {
+		t.Fatalf("unexpected project/worker discovery: %+v", catalog)
+	}
+	for _, worker := range workers {
+		var identity profile.Context
+		decodeResult(t, call(t, session, "context", map[string]any{"project": f.project, "as_worker": worker}), &identity)
+		if identity.ProjectID != f.project || identity.WorkerID != worker {
+			t.Fatal("explicit HTTP worker selector did not reach the selected identity")
+		}
+	}
+}

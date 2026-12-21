@@ -131,12 +131,80 @@ try {
 
   }
   need(external === 0);
+  const editorialURL = url => url.origin === config.origin && url.pathname === prefix + '/map/editorial';
+  const cursors = [];
+  let fixturePage;
+  let releaseRefresh;
+  const heldRefresh = new Promise(resolve => { releaseRefresh = resolve; });
+  await page.route(editorialURL, async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const cursor = new URL(route.request().url()).searchParams.get('cursor');
+    cursors.push(cursor);
+    if (cursors.length === 1 && cursor === null) {
+      const response = await route.fetch({maxRedirects:0});
+      need(response.ok());
+      fixturePage = await response.json();
+      return route.fulfill({response,json:{...fixturePage,has_more:true,cursor:'overlap-page'}});
+    }
+    if (cursor === 'overlap-page') {
+      return route.fulfill({json:{items:[{...fixturePage.items[0],title:'Moved duplicate'}],has_more:false}});
+    }
+    if (cursors.length === 3 && cursor === null) {
+      const response = await route.fetch({maxRedirects:0});
+      need(response.ok());
+      return route.fulfill({response,json:{...await response.json(),has_more:true,cursor:'failed-continuation'}});
+    }
+    if (cursor === 'failed-continuation') return route.fulfill({json:{items:null,has_more:false}});
+    if (cursors.length === 5 && cursor === null) {
+      await heldRefresh;
+      return route.fulfill({json:{items:null,has_more:false}});
+    }
+    return route.continue();
+  });
   const changed = await create({kind:'section', title:'Live editorial addition', description:'A new section delivered by the project event stream.', state:'', phases:[], links:[], position:15});
   need(Boolean(changed.id));
   checkpoint = 'live-update';
   await expect(entries).toHaveCount(3);
   need((await entries.locator('h3').allTextContents()).join('|') === 'Project intent|Live editorial addition|Project boundaries');
   need(editorialReads >= 2 && compactReads === 0 && individualReads === 0 && external === 0);
+  checkpoint = 'mounted-editorial-overlap';
+  const loadMore = page.getByRole('button',{name:'Load more Project content',exact:true});
+  const retryRefresh = page.getByRole('button',{name:'Retry refreshing Project content',exact:true});
+  await loadMore.click();
+  await expect.poll(() => [...cursors],{timeout:5000}).toEqual([null,'overlap-page',null]);
+  await expect(loadMore).toBeEnabled();
+  await expect(entries).toHaveCount(3);
+  await expect(entries.locator('h3').first()).toHaveText('Project intent');
+  await expect(page.getByRole('heading',{name:'Moved duplicate',exact:true})).toHaveCount(0);
+  await expect(retryRefresh).toHaveCount(0);
+  await loadMore.click();
+  await expect(page.getByText('More Project content could not be loaded. Try again.',{exact:true})).toBeVisible();
+  await expect(loadMore).toBeEnabled();
+
+  checkpoint = 'mounted-editorial-pending-reinvalidation';
+  try {
+    await create({kind:'section',title:'Reinvalidated during editorial refresh',position:40});
+    await expect.poll(() => [...cursors],{timeout:5000}).toEqual([null,'overlap-page',null,'failed-continuation',null]);
+    await expect(loadMore).toHaveCount(0);
+    await expect(page.getByRole('status').filter({hasText:'Showing previously loaded Project content.'})).toBeVisible();
+    await expect(page.getByText('Project content could not be refreshed.',{exact:true})).toHaveCount(0);
+    await expect(entries).toHaveCount(3);
+  } finally {
+    releaseRefresh();
+  }
+
+  checkpoint = 'mounted-editorial-cursorless-retry';
+  await expect(page.getByRole('alert').filter({hasText:'Project content could not be refreshed.'})).toBeVisible();
+  await expect(retryRefresh).toBeEnabled();
+  await expect(loadMore).toHaveCount(0);
+  await expect(entries).toHaveCount(3);
+  await retryRefresh.click();
+  await expect(retryRefresh).toHaveCount(0);
+  await expect(entries).toHaveCount(4);
+  await expect(page.getByRole('heading',{name:'Reinvalidated during editorial refresh',exact:true})).toHaveCount(1);
+  await expect(page.getByRole('heading',{name:'Moved duplicate',exact:true})).toHaveCount(0);
+  expect(cursors).toEqual([null,'overlap-page',null,'failed-continuation',null,null]);
+  await page.unroute(editorialURL);
   checkpoint = 'closed-catalogue';
   await page.locator('.editorial-catalogue > summary').click();
   await expect.poll(() => compactReads,{timeout:5000}).toBe(1);

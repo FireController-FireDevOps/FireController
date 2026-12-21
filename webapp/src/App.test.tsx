@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ApiError } from './api';
-import { readJobPanel, restoredWorker } from './App';
+import { readJobPanel, restoredWorker, withPredecessorSignOutGuard } from './App';
+import { browserUpdateSafe } from './browser-update';
 import { CapturedComparisonRefusal, CapturedComparisonResult } from './review-workspace';
 
 describe('job panel session ownership', () => {
@@ -132,4 +133,40 @@ describe('saved inbox worker restoration', () => {
     await expect(restoredWorker({ worker }, 'worker_one', signal)).rejects.toMatchObject({ code: 'forbidden' });
     await expect(restoredWorker({ worker }, 'worker_one', signal)).rejects.toMatchObject({ code: 'invalid_response' });
   });
+});
+
+it.each([false, true])('keeps reload parked until predecessor sign-out settles (failure=%s)', async (fails) => {
+  const root = { visibilityState: 'visible', querySelector: () => null, activeElement: null } as unknown as Document;
+  const target = new EventTarget();
+  const safety = vi.fn();
+  target.addEventListener('firecontroller:browser-update-safety', safety);
+  vi.stubGlobal('window', target);
+  let finish!: () => void;
+  let fail!: (reason: Error) => void;
+  const logout = new Promise<void>((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  });
+  try {
+    expect(browserUpdateSafe(root)).toBe(true);
+    const settled = withPredecessorSignOutGuard(async () => {
+      expect(browserUpdateSafe(root)).toBe(false);
+      await logout;
+    });
+    expect(browserUpdateSafe(root)).toBe(false);
+    expect(safety).not.toHaveBeenCalled();
+    if (fails) {
+      const failure = new Error('inert sign-out failure');
+      const rejected = expect(settled).rejects.toBe(failure);
+      fail(failure);
+      await rejected;
+    } else {
+      finish();
+      await settled;
+    }
+    expect(browserUpdateSafe(root)).toBe(true);
+    expect(safety).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

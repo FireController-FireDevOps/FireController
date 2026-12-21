@@ -167,6 +167,8 @@ function ProjectEditorial() {
   useEffect(() => {
     if (terminalCachedQueryError) fail(cachedQueryError);
   }, [fail, cachedQueryError, terminalCachedQueryError]);
+  if (terminalCachedQueryError) return null;
+  const refreshFailed = query.isRefetchError && !query.isFetchNextPageError && !query.isFetching;
   return (
     <>
       {entries.length > 1 && (
@@ -206,8 +208,8 @@ function ProjectEditorial() {
       {(stale || retryInitial) && !terminalCachedQueryError && !terminalInitialError && (
         <div className="editorial-more">
           {stale && (
-            <p className="notice" role="alert">
-              Project content may be out of date.
+            <p className="notice" role={refreshFailed ? 'alert' : 'status'}>
+              {refreshFailed ? 'Project content could not be refreshed.' : 'Showing previously loaded Project content.'}
             </p>
           )}
           <button

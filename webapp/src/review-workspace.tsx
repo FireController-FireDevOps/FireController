@@ -1316,6 +1316,7 @@ function ReviewQueueWindow({
       id="review-queue"
       data-reading-region="reviews"
       data-reading-ready={!query.isPending}
+      data-browser-window-unsafe={paging.number > 1 && !navigation.reloadRetained}
       aria-labelledby="review-queue-title"
     >
       <div className="delivery-section-heading tab-heading">

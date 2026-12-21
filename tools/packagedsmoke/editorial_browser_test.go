@@ -97,7 +97,7 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 			var failure struct{ State, Phase, Checkpoint string }
 			if json.Unmarshal(line, &failure) == nil && failure.State == "FAIL" && (failure.Phase == "configuration" || failure.Phase == "connect" || failure.Phase == "project-editorial" || failure.Phase == "public-editorial") {
 				switch failure.Checkpoint {
-				case "", "connect-form", "ordered-content", "canvas-markdown", "layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "closed-catalogue", "catalogue-detail", "disconnect", "publication-fixture", "public-content", "public-heading", "public-snapshot", "public-order", "public-markdown", "public-links", "public-privacy", "public-layout-1440", "public-layout-390", "public-layout-320":
+				case "", "connect-form", "ordered-content", "canvas-markdown", "layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-overlap", "mounted-editorial-pending-reinvalidation", "mounted-editorial-cursorless-retry", "closed-catalogue", "catalogue-detail", "disconnect", "publication-fixture", "public-content", "public-heading", "public-snapshot", "public-order", "public-markdown", "public-links", "public-privacy", "public-layout-1440", "public-layout-390", "public-layout-320":
 					t.Logf("editorial safe failure phase=%s checkpoint=%s", failure.Phase, failure.Checkpoint)
 				}
 			}
@@ -128,7 +128,7 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		RetiredSnapshotHandles   int    `json:"retired_snapshot_handles"`
 		RetiredSnapshotBodyReads int    `json:"retired_snapshot_body_reads"`
 	}
-	if len(lines) != 3 || !editorialShutdownConfirmed(lines[1]) || json.Unmarshal(lines[2], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 3 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 2 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
+	if len(lines) != 3 || !editorialShutdownConfirmed(lines[1]) || json.Unmarshal(lines[2], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 4 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 2 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
 		t.Fatalf("invalid editorial browser result: editorial=%d compact=%d individual=%d external=%d entries=%d", result.EditorialReads, result.CompactReads, result.IndividualReads, result.External, result.FixtureEntries)
 	}
 	if result.OwnedSnapshotBodies != 1 || result.RetiredSnapshotHandles != 1 || result.RetiredSnapshotBodyReads != 0 || publicWireReads.Load() != 3 || publicWirePrivate.Load() != 0 {

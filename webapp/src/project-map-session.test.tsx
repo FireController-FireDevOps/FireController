@@ -124,8 +124,17 @@ it('retains the prefix and offers first-page retry instead of continuing the sus
 });
 
 describe('cached editorial read errors', () => {
+  it('labels a pending refresh as stale content without reporting a failure', () => {
+    const { html, fail } = cachedEditorialError('next', false, true, false, true);
+    expect(html).toContain('Cached overview');
+    expect(html).toContain('Showing previously loaded Project content.');
+    expect(html).not.toContain('Project content could not be refreshed.');
+    expect(fail).not.toHaveBeenCalled();
+  });
+
   it.each(['refresh', 'next'] as const)('forwards the original terminal %s error', (kind) => {
-    const { error, fail } = cachedEditorialError(kind, true);
+    const { html, error, fail } = cachedEditorialError(kind, true, false, true);
+    expect(html).not.toMatch(/Cached overview|Later section|Project sections/);
     expect(fail).toHaveBeenCalledExactlyOnceWith(error);
   });
 
@@ -138,6 +147,7 @@ describe('cached editorial read errors', () => {
     const { html, fail } = cachedEditorialError('refresh', false);
     expect(html).toContain('Cached overview');
     expect(html).toContain('Retry refreshing Project content');
+    expect(html).toContain('Project content could not be refreshed.');
     expect(html).not.toContain('Load more Project content');
     expect(fail).not.toHaveBeenCalled();
   });
