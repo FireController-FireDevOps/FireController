@@ -325,19 +325,21 @@ class DrainDeadlineTests(unittest.TestCase):
         self.assertTrue(deployment.wait_for_drain(lambda: {"draining": True, "active_dispatches": 1}, 3, sleep, lambda: clock[0]))
         self.assertEqual(clock[0], 3)
 
-    def test_response_disconnect_must_be_followed_by_confirmed_drain(self):
-        read = mock.Mock(side_effect=[
-            http.client.RemoteDisconnected(),
-            {"draining": True, "active_dispatches": 0},
-        ])
-        times = iter([0, 0])
-        sleep = mock.Mock()
-        self.assertFalse(deployment.wait_for_drain(read, 2, sleep, lambda: next(times)))
-        sleep.assert_called_once_with(2)
-        with self.assertRaisesRegex(RuntimeError, "did not reconfirm"):
-            deployment.wait_for_drain(
-                mock.Mock(side_effect=ConnectionResetError), 0, mock.Mock(), lambda: 0,
-            )
+    def test_transient_read_failure_must_be_followed_by_confirmed_drain(self):
+        for failure in (http.client.RemoteDisconnected, deployment.OperatorUnavailable):
+            with self.subTest(failure=failure):
+                read = mock.Mock(side_effect=[
+                    failure(),
+                    {"draining": True, "active_dispatches": 0},
+                ])
+                times = iter([0, 0])
+                sleep = mock.Mock()
+                self.assertFalse(deployment.wait_for_drain(read, 2, sleep, lambda: next(times)))
+                sleep.assert_called_once_with(2)
+                with self.assertRaisesRegex(RuntimeError, "did not reconfirm"):
+                    deployment.wait_for_drain(
+                        mock.Mock(side_effect=failure), 0, mock.Mock(), lambda: 0,
+                    )
 
     def test_invalid_or_cleared_drain_never_looks_safe(self):
         for state in [{}, {"draining": False, "active_dispatches": 0}, {"draining": True, "active_dispatches": -1}, {"draining": True, "active_dispatches": False}]:

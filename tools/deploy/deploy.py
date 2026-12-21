@@ -291,6 +291,20 @@ def require_develop_ci(source):
     return chosen
 
 
+def require_forward_ci_fallback(a, source):
+    """Never roll out an older green fallback without an exact live baseline."""
+    live = read_live_source(a)
+    if not isinstance(live, str) or not re.fullmatch(r"[0-9a-f]{40}", live):
+        raise SystemExit("refusing CI fallback: the exact live release could not be verified")
+    if source == live:
+        return
+    result = subprocess.run(["git", "--no-replace-objects", "-C", str(REPO),
+                             "merge-base", "--is-ancestor", live, source],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode != 0:
+        raise SystemExit("refusing CI fallback: the selected source is not proven to contain the live release")
+
+
 def run_pinned(a, head, args, ensure_queued):
     """Probe with host custody and pin the build once the machine is available.
 
@@ -318,8 +332,11 @@ def run_pinned(a, head, args, ensure_queued):
                 source = develop_after_wait(head)
                 live_selected = already_live(source, live)
                 if not live_selected and not a.dry_run:
+                    requested = source
                     source = require_develop_ci(source)
                     live_selected = already_live(source, live)
+                    if source != requested and not live_selected:
+                        require_forward_ci_fallback(a, source)
                 if live_selected:
                     ensure_queued()
                     if postflight_complete(a, live):
