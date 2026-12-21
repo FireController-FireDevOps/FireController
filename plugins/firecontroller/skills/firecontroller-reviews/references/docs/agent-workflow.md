@@ -4,7 +4,7 @@
 
 ## Scope and status
 
-This is optional guidance a project may adopt in its agent instructions or usage skill. It describes when and why an agent might use FireController. The [client contract](agent-client.md) describes what calls do; project instructions and existing human authorization determine the worker's actual responsibilities. Use the [development command tables](development.md) and [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/4c4a5b6c85861b63a8c888d7262b8734c6935851/skills/firecontroller-onboard/SKILL.md) for implemented operations; target-only capabilities remain identified in the owning documents.
+This is optional guidance a project may adopt in its agent instructions or usage skill. It describes when and why an agent might use FireController. The [client contract](agent-client.md) describes what calls do; project instructions and existing human authorization determine the worker's actual responsibilities. Use the [development command tables](development.md) and [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/d1bfbb9be4f08c4f538223c9bb0834106163fdc3/skills/firecontroller-onboard/SKILL.md) for implemented operations; target-only capabilities remain identified in the owning documents.
 
 ## Milestones and working context
 

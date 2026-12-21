@@ -13,7 +13,7 @@ Inspect the intended repository's remotes and relevant project instructions. Ide
 
 A project owns one GitHub repository; one installation can serve several projects. Worker display names do not identify a project or grant access. Keep the server address, durable instance ID, project ID, worker ID and credential reference together in a private per-agent profile. There is no workspace-wide active profile.
 
-Use the installed `fc` and `fcd` binaries. If unavailable, build the matching application version from its checkout using the [development instructions](references/docs/development.md). Do not install a different server or agent integration implicitly.
+Use the installed `fc` and `fcd` binaries. If unavailable, build the matching application version from its checkout using its [matching development instructions](references/docs/development.md). Do not install a different server or agent integration implicitly.
 
 ## New installation or project
 
@@ -60,7 +60,7 @@ Setup receipts are compact results, not complete resource documents. Read detail
 
 Call `worker_spawn` with any project writer's MCP connection or use `fctl workers spawn --help` from its bound CLI. One request creates the worker, sets its role brief, assigns an active job and queues the chat's first turn. Keep the task in the job brief and use the role brief for how the worker operates. Supply either the existing job ID and current revision or the title and complete brief for a new job. Include the host, `codex` or `claude`, and a permission mode for Claude Code. Set model and effort when requested.
 
-The [host launch configuration](https://github.com/FireController-FireDevOps/FireController/blob/4c4a5b6c85861b63a8c888d7262b8734c6935851/tools/wake/README.md#start-a-chat-for-a-new-worker) must map the canonical project handle to its absolute main checkout path in `project_checkouts`. Run `fc-wake -check` to verify the mapping. Confirm the selected runtime's connector may act as new project workers (`credentials list` shows `worker_ids: ["*"]` for a wildcard grant). For a runtime that needs a dedicated binding, use the private-profile setup below and the helper's manual launch command with `-project HANDLE`.
+The [host launch configuration](https://github.com/FireController-FireDevOps/FireController/blob/d1bfbb9be4f08c4f538223c9bb0834106163fdc3/tools/wake/README.md#start-a-chat-for-a-new-worker) must map the canonical project handle to its absolute main checkout path in `project_checkouts`. Run `fc-wake -check` to verify the mapping. Confirm the selected runtime's connector may act as new project workers (`credentials list` shows `worker_ids: ["*"]` for a wildcard grant). For a runtime that needs a dedicated binding, use the private-profile setup below and the helper's manual launch command with `-project HANDLE`.
 
 Keep the original request and key. A pending response includes the worker, job and launch IDs. Replay the same request and key when you need the latest state or chat ID. FireController sends the new chat its own identity, role/job reads, wake claim, progress and reporting instructions. The first message directs the worker to create its own worktree from inside the main checkout before editing. See the [launch contract](references/docs/worker-wake.md#spawn-a-worker). When the job and the worker's messages are settled, preview retirement with `workers retirement` and use `workers retire`.
 

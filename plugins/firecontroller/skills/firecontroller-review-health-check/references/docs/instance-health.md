@@ -41,6 +41,8 @@ Each health check reads every watched branch head and that commit's check runs a
 
 A project can also opt into a project-local [contact feed](project-roles.md#contact-feed). Its red notices contain the branch and failed checks. The owned condition and its reminders follow the same branch verdict.
 
+A watched branch has one current verdict and one failure set. An individual workflow recovering while other checks are still pending is not a separately recorded recovery or a reason to clear the branch warning. The final tip check verifies the commit identity, not whether check-run and status reads for the same commit were atomic. Use the current Actions runs for workflow-specific status and wait for the next watch pass to reconcile any newer provider result.
+
 While a watched branch is red, PRs based on it do not get the owner-idle reminder for failing required CI (the base is the cause); their other review debt still reminds. Once the branch is green, a PR whose own CI is still red is reminded as usual.
 
 ## Owned conditions

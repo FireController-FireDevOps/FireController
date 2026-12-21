@@ -23,7 +23,7 @@ For a paused job:
 
 - **Progress:** Work paused after local checks completed. Unpublished changes are saved.
 - **Next:** When resumed, publish the prepared changes and continue outstanding review fixes.
-- **Blocker:** Waiting for your instruction to resume.
+- **Blocker:** Waiting for your instruction to resume. If an answer blocks otherwise active work, record a typed wait. Use a person blocker when the responsible human has an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
 
 The full job can retain a short, clearly labelled resume section identifying saved changes and remaining validation. Review findings and their exact decisions/fix proof remain in native review records rather than a duplicated review inventory in the brief.
 
@@ -51,6 +51,6 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 `job_update` takes a partial `progress` object with optional `summary`, `next`, `blocker` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/blocker/evidence. Use current revisions and retain the exact request/key if its result is unknown.
 
-For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
+For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. For a checklist item ID that starts with `-`, put the flags before `--` and pass both IDs after it: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
 
 Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Progress is not a live ticker: several updates an hour mean it is being used as a log. Complete a job when its outcome is achieved and record useful evidence and any actual unproven boundary. A worker's optional primary focus and pause remain separate from job status.
