@@ -1,5 +1,6 @@
 """Offline tests for durable helper/controller identity across a guarded recovery."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,7 +120,8 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
                 staged.write_text("new")
                 generations.write_record(self.selector, self.a)
                 self.begin(self.a, self.ia, self.b, self.ib, catalog=host.catalog_switch_intent(catalog, staged))
-                host.switch_review_catalog(catalog, staged)
+                host.prepare_review_catalog(catalog, staged)
+                os.replace(staged, catalog)
                 self.settle(observed, image)
                 self.assertEqual(catalog.read_text(), text)
                 self.assertEqual(staged.exists(), text == "old")

@@ -518,11 +518,12 @@ def catalog_switch_intent(catalog, staged):
             "candidate": sha256(staged)}
 
 
-def switch_review_catalog(catalog, staged):
-    """Put a checked `<catalog>.next` in place just before rollout. The old
-    daemon keeps the catalog it loaded at startup; the previous file stays as
-    `<catalog>.previous`. The daemon does not run as root, so the new file takes
-    the live file's owner and mode, or the database owner's on first use."""
+def prepare_review_catalog(catalog, staged):
+    """Make a checked `<catalog>.next` ready to rename over the live file, which
+    stays untouched: the rollout checks it as the pod's user and renames it just
+    before it replaces the pod. The daemon does not run as root, so the staged
+    file takes the live file's owner and mode, or the database owner's on first
+    use. The live file is copied to `<catalog>.previous`."""
     if staged is None:
         return
     try:
@@ -531,11 +532,9 @@ def switch_review_catalog(catalog, staged):
     except FileNotFoundError:
         info, mode = DATA_DB.stat(), 0o600
     else:
-        _atomic_replace(catalog.with_name(catalog.name + ".previous"), catalog.read_text(encoding="utf-8"),
+        _atomic_replace(catalog.with_name(catalog.name + ".previous"), catalog.read_bytes().decode("utf-8"),
                         mode, info.st_uid, info.st_gid)
-    _atomic_replace(catalog, staged.read_text(encoding="utf-8"), mode, info.st_uid, info.st_gid)
-    staged.unlink()
-    _fsync_path(catalog.parent, directory=True)
+    _atomic_replace(staged, staged.read_bytes().decode("utf-8"), mode, info.st_uid, info.st_gid)
 
 
 def restore_review_catalog(intent):
@@ -1397,6 +1396,11 @@ def main(argv=None):
             rollout_cmd.extend(["--merge-gate-mode", gate_mode])
         if a.recover_crashloop:
             rollout_cmd.append("--recover-crashloop")
+        if catalog is not None:
+            rollout_cmd.extend(["--review-catalog", controller_option(before, "review-catalog")])
+        if staged_catalog is not None:
+            rollout_cmd.extend(["--switch-review-catalog", str(catalog)])
+        prepare_review_catalog(catalog, staged_catalog)
         rollout_cmd.extend(["--namespace", NAMESPACE, "--deployment", DEPLOYMENT, "--kubectl", *KUBECTL_COMMAND])
         _begin_helper_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image,
                                      a.source, a.fcd_sha256, a.image,
@@ -1404,7 +1408,6 @@ def main(argv=None):
                                      catalog=catalog_switch_intent(catalog, staged_catalog))
         rollback = {"rollback_image": old_image, "rollback_snapshot": str(snap)}
         try:
-            switch_review_catalog(catalog, staged_catalog)
             rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,
                                      timeout=a.drain_seconds + 600, pass_fds=lock_descriptors, env=rollout_env)

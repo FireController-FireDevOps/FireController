@@ -911,6 +911,13 @@ class HelperCandidateDurability(unittest.TestCase):
 
 
 class ReviewCatalogCheck(unittest.TestCase):
+    def switch(self, catalog, staged):
+        """Prepare on the host, then the rename kubernetes.py does before it replaces the pod."""
+        before = catalog.read_text() if catalog.exists() else None
+        h.prepare_review_catalog(catalog, staged)
+        self.assertEqual(catalog.read_text() if catalog.exists() else None, before)
+        os.replace(staged, catalog)
+
     def test_switch_checked_catalog_with_or_without_a_previous_file(self):
         for present in (True, False):
             with self.subTest(present=present), tempfile.TemporaryDirectory() as d:
@@ -926,7 +933,7 @@ class ReviewCatalogCheck(unittest.TestCase):
                 staged.chmod(0o400)
                 intent = h.catalog_switch_intent(catalog, staged)
                 with patch.object(h, "DATA_DB", database):
-                    h.switch_review_catalog(catalog, staged)
+                    self.switch(catalog, staged)
                 # The daemon reads it with the live file's access, not the staged one's.
                 self.assertEqual(catalog.stat().st_mode & 0o777, 0o640 if present else 0o600)
                 self.assertEqual(catalog.read_text(), '{"label":"new"}')
@@ -1044,7 +1051,7 @@ class ReviewCatalogCheck(unittest.TestCase):
                 h.check_review_catalog(fcd, live)
             staged.write_text("good next")
             self.assertEqual(h.check_review_catalog(fcd, live), staged)
-            h.switch_review_catalog(live, staged)
+            self.switch(live, staged)
             self.assertEqual(live.read_text(), "good next")
             self.assertEqual((Path(d) / "catalog.json.previous").read_text(), "good")
             self.assertFalse(staged.exists())

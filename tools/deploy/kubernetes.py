@@ -5,8 +5,9 @@ from contextlib import suppress
 import uuid
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shlex
 import stat
 import subprocess
 import time
@@ -23,6 +24,7 @@ HANDOVER_STRATEGY = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "
 # The fcd argument (and its answer) that marks an image taking the lock.
 DAEMON_LOCK_CAPABILITY = "daemon-lock-v1"
 LOCK_MARK = "fc-daemon-lock="
+CATALOG_MARK = "fc-review-catalog="
 # Keep serving while the endpoint removal reaches the ingress (measured well
 # under 250 ms on 19 Dec 2026), then stop and release the lock.
 PRE_STOP_SECONDS = 1
@@ -365,6 +367,17 @@ def running_image_digests(pods, container):
     return digests
 
 
+def switch_staged_catalog(catalog):
+    """Rename the prepared `<catalog>.next` over the live review catalog. The
+    old daemon keeps the catalog it loaded at startup."""
+    os.replace(catalog.with_name(catalog.name + ".next"), catalog)
+    fd = os.open(catalog.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def require_compatible_prestop(containers):
     expected = {"sleep": {"seconds": PRE_STOP_SECONDS}}
     for container in containers:
@@ -398,7 +411,11 @@ def main():
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
+    p.add_argument("--review-catalog", type=PurePosixPath, help="path of the review catalog inside the controller; the image preflight loads it there as the controller's user")
+    p.add_argument("--switch-review-catalog", type=Path, help="host path of the review catalog: check its staged .next instead and rename that into place just before the replacement")
     args = p.parse_args()
+    if args.switch_review_catalog is not None and (args.review_catalog is None or not custody_fds):
+        p.error("switching the review catalog requires its path and the guarded host deployment path")
     if args.recover_crashloop and not custody_fds:
         p.error("crash recovery requires the guarded host deployment path")
     if args.detach_coderabbit_mount and (not args.require_idle or not custody_fds or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.detach_coderabbit_mount)):
@@ -472,7 +489,8 @@ def main():
             p.error("unexpected service instance")
         api("GET", "/api/v1/operator/deployment-drain")  # Refuse unsupported old servers before changing anything.
     # Pull and start the image on the serving node before touching admission.
-    # This pod has no live data, credentials, provider mounts or service token.
+    # This pod has no live data, credentials, provider mounts or service token;
+    # the target image also gets the mount that holds its review catalog, read-only.
     labels = deployment["spec"]["selector"]["matchLabels"]
     selector = ",".join(key + "=" + value for key, value in labels.items())
     def selected_pods():
@@ -487,7 +505,7 @@ def main():
     node = next(iter(nodes))
     lock_probe = "if /fcd " + DAEMON_LOCK_CAPABILITY + " >/dev/null 2>&1; then echo " + LOCK_MARK + "1; else echo " + LOCK_MARK + "0; fi"
 
-    def check_image(image, preflight):
+    def check_image(image, preflight, catalog=None):
         """Run a disposable pod of image; report whether its fcd takes the daemon lock."""
         name = "fc-image-check-" + uuid.uuid4().hex[:12]
         spec = {
@@ -508,12 +526,30 @@ def main():
                 }],
             },
         }
+        if catalog is not None:
+            # The user, mount and path the replacement will have: root on the
+            # host can read a file that the controller cannot, and the catalog
+            # names credential files beside it.
+            check = spec["spec"]["containers"][0]
+            check["securityContext"].update({key: value for key, value in (selected.get("securityContext") or {}).items()
+                                             if key in ("runAsUser", "runAsGroup")})
+            mounts = [m for m in selected.get("volumeMounts", []) if catalog.is_relative_to(m["mountPath"])]
+            if not mounts:
+                raise RuntimeError("the review catalog is not on a controller mount; live admission is unchanged")
+            mount = max(mounts, key=lambda m: len(PurePosixPath(m["mountPath"]).parts))
+            check["volumeMounts"] = [{**mount, "readOnly": True}]
+            spec["spec"]["volumes"] = [v for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == mount["name"]]
+            check["command"][-1] += ("; if /fcd catalog-check --review-catalog " + shlex.quote(str(catalog)) + " >/dev/null; then echo "
+                                     + CATALOG_MARK + "1; else echo " + CATALOG_MARK + "0; fi")
         try:
             created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30, **artifact_lease_options())
             if created.returncode:
                 raise RuntimeError("image preflight could not start; live admission is unchanged")
             command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
-            marks = [line for line in command(["logs", "pod/" + name, "-c", "check"]).splitlines() if line.startswith(LOCK_MARK)]
+            lines = command(["logs", "pod/" + name, "-c", "check"]).splitlines()
+            if catalog is not None and CATALOG_MARK + "1" not in lines:
+                raise RuntimeError("the new image cannot load " + str(catalog) + " as the controller's user; live admission is unchanged")
+            marks = [line for line in lines if line.startswith(LOCK_MARK)]
             if len(marks) != 1 or marks[0] not in (LOCK_MARK + "0", LOCK_MARK + "1"):
                 raise RuntimeError("image preflight did not report its daemon lock capability; live admission is unchanged")
             return marks[0] == LOCK_MARK + "1"
@@ -524,7 +560,10 @@ def main():
     if replacements is not None:
         preflight += "; /coderabbit --version >/dev/null 2>&1"
     started = time.monotonic()
-    target_locks = check_image(args.image, preflight)
+    checked_catalog = args.review_catalog
+    if args.switch_review_catalog is not None:
+        checked_catalog = args.review_catalog.with_name(args.review_catalog.name + ".next")
+    target_locks = check_image(args.image, preflight, checked_catalog)
     # A successor may start beside the old pod only if both daemons take the
     # lock. Check what actually runs, not the template: a manual rollback
     # (kubectl rollout undo) can leave an older image under the rolling strategy.
@@ -587,6 +626,10 @@ def main():
                                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **artifact_lease_options()))
             except (OSError, KeyError):
                 pass
+        if args.switch_review_catalog is not None:
+            # Every refusal above leaves the live catalog untouched. The host
+            # deploy recorded this switch and undoes it if the release never arrives.
+            switch_staged_catalog(args.switch_review_catalog)
         replacing = True  # A replace with a lost outcome must not resume old admission.
         # An in-flight replace must retain custody if this driver exits unexpectedly.
         result = subprocess.run(k + ["replace", "-f", "-"], input=json.dumps(deployment), text=True,

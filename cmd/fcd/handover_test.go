@@ -188,11 +188,24 @@ func TestSuccessorWithUnusableOperatorFileLeavesPredecessorServing(t *testing.T)
 	case <-time.After(15 * time.Second):
 		t.Fatal("first daemon did not start", stderr.String())
 	}
+	// Missing files, and files the successor's own user may not open.
+	denied := filepath.Join(t.TempDir(), "denied")
+	if err := os.WriteFile(denied, []byte("synthetic"), 0); err != nil {
+		t.Fatal(err)
+	}
+	attempts := [][2]string{}
 	for _, option := range []string{"--review-catalog", "--github-token-file", "--github-webhook-secret-file"} {
+		attempts = append(attempts, [2]string{option, filepath.Join(t.TempDir(), "missing")})
+		if os.Geteuid() != 0 {
+			attempts = append(attempts, [2]string{option, denied})
+		}
+	}
+	for _, unusable := range attempts {
+		option := unusable[0]
 		out := &output{ready: make(chan struct{})}
 		diagnostics := &output{ready: make(chan struct{})}
 		attempt, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		code := run(attempt, []string{"--data-dir", dir, "--listen", "127.0.0.1:0", option, filepath.Join(t.TempDir(), "unreadable")}, out, diagnostics)
+		code := run(attempt, []string{"--data-dir", dir, "--listen", "127.0.0.1:0", option, unusable[1]}, out, diagnostics)
 		if code != 3 || attempt.Err() != nil || diagnostics.String() == "" {
 			t.Errorf("%s: successor did not refuse before the handover: %d %s", option, code, diagnostics.String())
 		}

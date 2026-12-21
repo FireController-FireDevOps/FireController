@@ -358,7 +358,7 @@ class RolloutSequenceTests(unittest.TestCase):
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
-                 running_identity=True):
+                 running_identity=True, catalog=None, staged=False, catalog_loads=True):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -370,6 +370,11 @@ class RolloutSequenceTests(unittest.TestCase):
             spec = original["spec"]["template"]["spec"]
             spec["containers"][0]["volumeMounts"].append({"name": "scratch", "mountPath": "/tmp"})
             spec["volumes"].append({"name": "scratch", "emptyDir": {"sizeLimit": "512Mi"}})
+        if catalog is not None:
+            spec = original["spec"]["template"]["spec"]
+            spec["containers"][0]["securityContext"] = {"runAsUser": 1234, "runAsGroup": 1235, "privileged": False}
+            spec["containers"][0]["volumeMounts"].append({"name": "operator", "mountPath": "/data/operator"})
+            spec["volumes"].append({"name": "operator", "hostPath": {"path": str(catalog.parent)}})
         current = copy.deepcopy(original)
         if controller_args is not None:
             original["spec"]["template"]["spec"]["containers"][0]["args"] = controller_args[:]
@@ -432,10 +437,21 @@ class RolloutSequenceTests(unittest.TestCase):
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
-                return subprocess.CompletedProcess(command, 0, "git version\n" + deployment.LOCK_MARK + ("1" if locks else "0") + "\n")
+                return subprocess.CompletedProcess(command, 0, "git version\n" + deployment.LOCK_MARK + ("1" if locks else "0") + "\n"
+                                                   + deployment.CATALOG_MARK + ("1" if catalog_loads else "0") + "\n")
             if args[0] == "create":
                 pod = json.loads(kwargs["input"])
-                self.assertNotIn("volumes", pod["spec"])
+                check = pod["spec"]["containers"][0]
+                if catalog is not None and check["image"] == image:
+                    # Only the mount that holds the catalog, as the controller's own user.
+                    self.assertEqual(pod["spec"]["volumes"], [{"name": "operator", "hostPath": {"path": str(catalog.parent)}}])
+                    self.assertEqual(check["volumeMounts"], [{"name": "operator", "mountPath": "/data/operator", "readOnly": True}])
+                    self.assertEqual((check["securityContext"]["runAsUser"], check["securityContext"]["runAsGroup"]), (1234, 1235))
+                    self.assertNotIn("privileged", check["securityContext"])
+                    self.assertIn("catalog-check --review-catalog /data/operator/catalog.json" + (".next >" if staged else " >"), check["command"][-1])
+                else:
+                    self.assertNotIn("volumes", pod["spec"])
+                    self.assertNotIn("volumeMounts", check)
                 self.assertNotIn("env", pod["spec"]["containers"][0])
                 self.assertFalse(pod["spec"]["automountServiceAccountToken"])
                 self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_digest))
@@ -444,6 +460,8 @@ class RolloutSequenceTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, int(preflight_failure), "")
             if args[0] == "replace":
                 self.assertIn(("POST", "deployment-drain"), http)
+                if staged:
+                    self.assertEqual(catalog.read_text(), "new", "the replacement started before the catalog switch")
                 changed = json.loads(kwargs["input"])
                 self.assertEqual(changed["metadata"]["resourceVersion"], "7")
                 expected_volumes = copy.deepcopy(original["spec"]["template"]["spec"]["volumes"])
@@ -482,6 +500,10 @@ class RolloutSequenceTests(unittest.TestCase):
                 argv.extend(["--tmp-size-limit", tmp_size])
             if require_idle:
                 argv.append("--require-idle")
+            if catalog is not None:
+                argv.extend(["--review-catalog", "/data/operator/catalog.json"])
+            if staged:
+                argv.extend(["--switch-review-catalog", str(catalog)])
             if remote_mode is not None:
                 argv.extend(["--remote-mcp-mode", remote_mode])
             if retention_mode is not None:
@@ -500,7 +522,7 @@ class RolloutSequenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError): deployment.main()
                 elif recovery_failure:
                     with self.assertRaisesRegex(RuntimeError, "fixture API recovery failed"): deployment.main()
-                elif preflight_failure or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
+                elif preflight_failure or not catalog_loads or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
                 else:
                     deployment.main()
@@ -630,6 +652,32 @@ class RolloutSequenceTests(unittest.TestCase):
         self.assertNotIn(("POST", "deployment-drain"), http)
         self.assertTrue(any(action[0] == "delete" for action in actions))
         self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
+    def test_refusals_before_the_replacement_leave_the_live_catalog(self):
+        with contextlib.ExitStack() as stack:
+            custody = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(3))
+            environment = {"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}
+            for refusal, live, drained in (({"catalog_loads": False}, "old", False), ({"preflight_failure": True}, "old", False),
+                                           ({"require_idle": True, "forced": True}, "old", True),
+                                           ({"require_idle": True, "hosted_pending": True}, "old", True), ({}, "new", True)):
+                with self.subTest(refusal=refusal), tempfile.TemporaryDirectory() as directory:
+                    catalog = Path(directory) / "catalog.json"
+                    catalog.write_text("old")
+                    catalog.with_name("catalog.json.next").write_text("new")
+                    actions, http = self.exercise(catalog=catalog, staged=True, lease_environment=environment,
+                                                  replacement_fds=custody, **refusal)
+                    self.assertEqual(catalog.read_text(), live)
+                    self.assertEqual(catalog.with_name("catalog.json.next").exists(), live == "old")
+                    self.assertEqual(any(action[0] == "replace" for action in actions), live == "new")
+                    self.assertEqual(("POST", "deployment-drain") in http, drained)
+
+    def test_every_rollout_loads_the_live_catalog_as_the_controller_user(self):
+        for loads in (True, False):
+            with self.subTest(loads=loads):
+                actions, http = self.exercise(catalog=Path("/host/operator/catalog.json"), catalog_loads=loads)
+                self.assertEqual(any(action[0] == "replace" for action in actions), loads)
+                self.assertEqual(("POST", "deployment-drain") in http, loads)
 
     def test_failed_api_recovery_releases_log_follower(self):
         self.exercise(recovery_failure=True)
