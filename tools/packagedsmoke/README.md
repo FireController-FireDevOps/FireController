@@ -34,6 +34,12 @@ The case passed on Linux normally and with the race-instrumented harness: the co
 
 `make smoke` runs `TestPackagedUncertainUsageRecovery`. This case and the optional `TestPackagedResumeAccumulatedUsage` and `TestPackagedAgentEditsSmoke` exercise populated resume reads, pending selection and note continuation, lost-response exact-key recovery across process restarts, and small message/checklist edits through actual CLI/API/SDK processes. `TestPackagedCombinedJobPatchRecovery` adds a valid escaped combined brief/progress update above 256 KiB: the CLI commits it, a later edit advances the job, and official SDK map and raw-JSON retries must recover the original receipt while preserving the later state. Transport allowances remain bounded and unrelated mutation limits stay unchanged.
 
+The optional [`TestPackagedOperationReadsSmoke`](operation_reads_test.go) is not part of the required packaged qualification. Run it separately against matching prebuilt binaries to check that packaged CLI and MCP reads recover from controlled interruptions without contacting a provider or changing retained operation, attempt, evidence, reservation, snapshot, discovery-state or event counts. Green required CI alone does not establish this property. Run from the repository root:
+
+```sh
+FC_SMOKE_BIN_DIR="$PWD/bin" go test -tags=packaged_smoke ./tools/packagedsmoke -run '^TestPackagedOperationReadsSmoke$' -count=1 -timeout=60s
+```
+
 The optional `TestPackagedAccumulatedBrowserSmoke` exercises 55 jobs, 25 workers, contextual note pagination and retained revisions, off-page selection, filtered detail return, same-address public/private transitions, session refusal/retry and login reload in actual Chromium. Anonymous rendering must exclude private record sentinels and credentials. The fixture checks zero external requests and joins its owned browser, driver and daemon. These synthetic Linux checks do not establish physical-phone rendering, real provider behavior, another host's MCP reload semantics or sustained fleet throughput.
 
 `TestPackagedMultiProjectBrowserSmoke` opens two projects in separate tabs of one Chromium context with a shared cookie jar. Credentials, jobs/notes, selected workers, renewals and reloads remain project-scoped; renewing or signing out one tab must preserve the other tab's access and selection. Anonymous reloads exclude private sentinels. The case counts project requests, renewals and logouts and checks clean shutdown of its owned processes.

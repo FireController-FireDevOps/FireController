@@ -495,7 +495,7 @@ func TestOffsiteDownloadCutoffReportsTransportFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newFixture(t)
-	if err := os.WriteFile(f.c.RcloneBinary, []byte("#!/bin/sh\nexit 8\n"), 0700); err != nil {
+	if err := os.WriteFile(f.c.RcloneBinary, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > cutoff-args\nexit 8\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.c.RcloneConfig, nil, 0600); err != nil {
@@ -505,7 +505,16 @@ func TestOffsiteDownloadCutoffReportsTransportFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, tr.get(t.Context(), name, filepath.Join(box, "provider-cutoff"), 6), "offsite_transport_failed")
+	destination := filepath.Join(box, "provider-cutoff")
+	wantCode(t, tr.get(t.Context(), name, destination, 6), "offsite_transport_failed")
+	argv, err := os.ReadFile(filepath.Join(box, "cutoff-args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--max-transfer\n6\n--cutoff-mode\nHARD\ncopyto\n" + name + "\n" + destination + "\n--ignore-times\n--local-no-preallocate\n"
+	if !strings.HasSuffix(string(argv), want) {
+		t.Fatalf("download did not pass the exact receipt budget and cutoff to the transport: %q", argv)
+	}
 }
 
 func TestOffsiteRealRcloneExactReceiptDownload(t *testing.T) {

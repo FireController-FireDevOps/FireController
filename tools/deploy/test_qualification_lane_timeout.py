@@ -1,13 +1,14 @@
-"""Inert proof that a timed-out qualification lane unwinds its owned client.
+"""Inert proof that an interrupted qualification lane unwinds its owned client.
 
 No systemd, mount or real qualification runs: a Python parent owns a sleeping
-stand-in client through the real owned-client scope and is timed out exactly
-as qualify_fixture_storage.sh times out its lanes.
+stand-in client through the real owned-client scope. GNU timeout status is
+checked separately from client cleanup.
 """
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ OWNER = textwrap.dedent('''
     import supervised_failure
     with open(sys.argv[2], "w") as pidfile, open(sys.argv[3], "wb") as receipt:
         with supervised_failure._owned_supervisor_client(["sleep", "60"], receipt) as process:
-            pidfile.write(str(process.pid))
+            pidfile.write(f"{process.pid}\\n")
             pidfile.flush()
             process.wait()
 ''')
@@ -69,18 +70,47 @@ class QualificationLaneTimeoutTests(unittest.TestCase):
             self.assertGreater(int(kill_after), 10)
 
     @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('timeout') and shutil.which('sleep'), 'GNU timeout on Linux')
+    def test_gnu_timeout_reports_lane_failure(self):
+        result = subprocess.run(
+            ['timeout', '--foreground', '--signal=INT', '--kill-after=15s', '0.1s',
+             'sleep', '60'], capture_output=True, text=True, timeout=20, check=False)
+        self.assertEqual(result.returncode, 124, result.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('sleep'), 'sleep on Linux')
     def test_interrupt_unwinds_the_owned_client_and_the_lane_still_fails(self):
         with tempfile.TemporaryDirectory() as root:
             pidfile, receipt = Path(root) / 'client.pid', Path(root) / 'receipt'
-            started = time.monotonic()
-            result = subprocess.run(
-                ['timeout', '--foreground', '--signal=INT', '--kill-after=15s', '1s',
-                 sys.executable, '-I', '-c', OWNER, str(HERE), str(pidfile), str(receipt)],
-                capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(result.returncode, 124, result.stderr)
-            self.assertLess(time.monotonic() - started, 12)
-            pid = int(pidfile.read_text())
-            self.assertFalse(alive(pid), 'the owned client outlived its timed-out lane')
+            owner = subprocess.Popen(
+                [sys.executable, '-I', '-c', OWNER, str(HERE), str(pidfile), str(receipt)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            completed = False
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and owner.poll() is None:
+                    try:
+                        marker = pidfile.read_text()
+                    except FileNotFoundError:
+                        marker = ''
+                    if marker.endswith('\n'):
+                        pid = int(marker)
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail('fixture owner did not report a started client')
+                self.assertTrue(alive(pid), 'fixture client exited before interruption')
+                owner.send_signal(signal.SIGINT)
+                _, stderr = owner.communicate(timeout=12)
+                self.assertEqual(owner.returncode, -signal.SIGINT, stderr)
+                self.assertFalse(alive(pid), 'the owned client outlived its interrupted lane')
+                completed = True
+            finally:
+                if not completed:
+                    # This group belongs only to our disposable fixture.
+                    try:
+                        os.killpg(owner.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    owner.communicate(timeout=5)
 
 
 if __name__ == '__main__':
