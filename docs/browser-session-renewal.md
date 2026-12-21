@@ -2,7 +2,9 @@
 
 ## Implementation status
 
-Activity-based renewal refreshes the cookie without extending its signed lifetime. The API, browser activity owner and reconnect handling are implemented. Focused and packaged proof are recorded below; the installed QA build passed authenticated HTTPS renewal/reload checks. Operational cutover still follows human GUI acceptance.
+This PR's checkout exposes the [explicit renewal API](local-api.md), but its browser resume validates the current session rather than calling renewal. The activity owner, throttling, activity-triggered retry and renewal-driven transport replacement described below are historical donor behavior and validation. Do not expect passive or active browser use here to renew the cookie. This qualification is specific to this checkout.
+
+In the historical donor, activity-based renewal refreshed the cookie without extending its signed lifetime. That revision implemented the API, browser activity owner and reconnect handling. Focused and packaged proof are recorded below; the installed QA build passed authenticated HTTPS renewal/reload checks. Operational cutover still follows human GUI acceptance.
 
 ## Selected behavior
 
