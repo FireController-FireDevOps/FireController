@@ -44,7 +44,11 @@ def source_binding(assets_dir, revision):
             raise Refuse("built browser asset missing: " + path)
         return target.read_bytes()
     html = read("index.html")
-    return {"source": revision, "assets": {p: hashlib.sha256(read(p.lstrip("/"))).hexdigest() for p in asset_paths(html)}}
+    return {
+        "source": revision,
+        "index_sha256": hashlib.sha256(html).hexdigest(),
+        "assets": {p: hashlib.sha256(read(p.lstrip("/"))).hexdigest() for p in asset_paths(html)},
+    }
 
 def verify_live(binding, expected_revision, html, fetch):
     # fetch is an existing authorized read-only client; no credential acquisition.
@@ -53,6 +57,11 @@ def verify_live(binding, expected_revision, html, fetch):
     paths = asset_paths(html)
     if paths != sorted(binding.get("assets", {})):
         raise Refuse("served asset paths differ from qualified source")
+    index_digest = binding.get("index_sha256")
+    if not isinstance(index_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", index_digest):
+        raise Refuse("qualified entry HTML digest required; regenerate the binding")
+    if hashlib.sha256(html).hexdigest() != index_digest:
+        raise Refuse("served entry HTML bytes differ from qualified source")
     for path in paths:
         expected = binding["assets"][path]
         if not re.fullmatch(r"[0-9a-f]{64}", expected) or hashlib.sha256(fetch(path)).hexdigest() != expected:

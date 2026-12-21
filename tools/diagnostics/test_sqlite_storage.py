@@ -32,6 +32,40 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), self.before)
         self.assertEqual(sorted(Path(self.temp.name).iterdir()), before_files)
 
+    def test_auto_vacuum_metadata_is_separate_from_objects_and_free_pages(self):
+        path = self.path.parent / 'autovacuum.sqlite'
+        with sqlite3.connect(path) as db:
+            db.execute('PRAGMA page_size=4096')
+            db.execute('PRAGMA auto_vacuum=INCREMENTAL')
+            db.execute('CREATE TABLE retained (value TEXT)')
+            db.executemany('INSERT INTO retained VALUES (?)', [('v' * 3500,) for _ in range(12)])
+            db.execute('DELETE FROM retained')
+        before = path.read_bytes()
+        report = inventory.inspect(path)
+        self.assertEqual(report['metadata_pages'], 1)
+        self.assertEqual(report['metadata_bytes'], 4096)
+        self.assertGreater(report['free_pages'], 0)
+        self.assertEqual(report['object_bytes'] + report['free_bytes'] + report['metadata_bytes'], len(before))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_overlapping_page_totals_refuse_complete_report(self):
+        connection = Mock()
+        counters = {"PRAGMA page_count": 3, "PRAGMA freelist_count": 1, "PRAGMA page_size": 4096}
+
+        def execute(sql, _params=()):
+            if "FROM dbstat" in sql:
+                return Mock(fetchall=lambda: [("retained", 3, 12288, 10, 20, "retained", "table", 0)])
+            return Mock(fetchone=lambda: (counters.get(sql),))
+
+        connection.execute.side_effect = execute
+        with (
+            patch.object(inventory, "identity", return_value=(1, 2, 12288, 3, 4)),
+            patch.object(inventory.sqlite3, "connect", return_value=connection),
+        ):
+            with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                inventory.inspect(self.path)
+        connection.close.assert_called_once_with()
+
     def test_unknown_dbstat_page_type_refuses_complete_report(self):
         connection = Mock()
         connect = sqlite3.connect

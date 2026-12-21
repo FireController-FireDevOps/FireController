@@ -8,8 +8,12 @@ class BrowserBindingTests(unittest.TestCase):
     def test_qualified_new_assets_not_previous_literals(self):
         html=b'<script src="/assets/new.js"></script><link rel="stylesheet" href="/assets/new.css">'
         data={"/assets/new.js":b"new js", "/assets/new.css":b"new css"}
-        binding={"source":"a"*40,"assets":{p:hashlib.sha256(b).hexdigest() for p,b in data.items()}}
+        binding={"source":"a"*40,"index_sha256":hashlib.sha256(html).hexdigest(),"assets":{p:hashlib.sha256(b).hexdigest() for p,b in data.items()}}
         self.assertEqual(verify_live(binding,"a"*40,html,data.__getitem__),sorted(data))
+        with self.assertRaisesRegex(Refuse, "entry HTML bytes differ"):
+            verify_live(binding, "a"*40, b"<title>Different title</title>" + html, lambda _: self.fail("unexpected fetch"))
+        with self.assertRaisesRegex(Refuse, "regenerate the binding"):
+            verify_live({"source": binding["source"], "assets": binding["assets"]}, "a"*40, html, lambda _: self.fail("unexpected fetch"))
         with self.assertRaisesRegex(Refuse, "source binding differs"):verify_live(binding,"b"*40,html,data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset paths differ from qualified source"):verify_live(binding,"a"*40,html.replace(b"new.js",b"old.js"),data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset bytes differ from qualified source"):verify_live(binding,"a"*40,html,lambda p:b"wrong")
@@ -17,7 +21,7 @@ class BrowserBindingTests(unittest.TestCase):
         html = b'<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">'
         data = {"/assets/app.js": b"js", "/assets/app.css": b"css"}
         revision = "a" * 40
-        binding = {"source": revision, "assets": {path: hashlib.sha256(body).hexdigest() for path, body in data.items()}}
+        binding = {"source": revision, "index_sha256": hashlib.sha256(html).hexdigest(), "assets": {path: hashlib.sha256(body).hexdigest() for path, body in data.items()}}
         self.assertEqual(verify_live(binding, revision, html, data.__getitem__), sorted(data))
 
         def unexpected_fetch(path):
@@ -55,6 +59,7 @@ class BrowserBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(Refuse, r"built browser asset missing: assets/a\.css"):source_binding(root,"a"*40)  # a.css missing
             (root/"assets"/"a.css").write_bytes(b"css")
             self.assertEqual(source_binding(root,"a"*40)["source"],"a"*40)
+            self.assertEqual(source_binding(root,"a"*40)["index_sha256"], hashlib.sha256((root/"index.html").read_bytes()).hexdigest())
             self.assertEqual(source_binding(root,"a"*40)["assets"],{"/assets/a.css":hashlib.sha256(b"css").hexdigest(),"/assets/a.js":hashlib.sha256(b"js").hexdigest()})
             with self.assertRaisesRegex(Refuse, "full immutable source revision required"):source_binding(root,"HEAD")
 

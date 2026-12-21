@@ -39,6 +39,8 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         free = connection.execute('PRAGMA freelist_count').fetchone()[0]
         if type(pages) is not int or type(free) is not int or not 0 <= free < pages:
             raise Refuse('snapshot page totals are unqualified')
+        if type(page_size) is not int or page_size not in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536) or pages * page_size != before[2]:
+            raise Refuse('snapshot file size is unqualified')
         rows = connection.execute('''SELECT d.name, COUNT(*), SUM(d.pgsize), SUM(d.payload), SUM(d.unused),
             CASE WHEN d.name='sqlite_schema' THEN 'sqlite_schema' ELSE s.tbl_name END,
             CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END,
@@ -48,6 +50,12 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         if len(rows) > max_objects:
             raise Refuse('snapshot object budget exceeded')
         if any(row[7] != 0 for row in rows):
+            raise Refuse('snapshot page accounting is unqualified')
+        if not rows or any(type(row[1]) is not int or row[1] <= 0 or row[2] != row[1] * page_size for row in rows):
+            raise Refuse('snapshot page accounting is unqualified')
+        object_pages = sum(row[1] for row in rows)
+        metadata_pages = pages - free - object_pages
+        if metadata_pages < 0:
             raise Refuse('snapshot page accounting is unqualified')
         if time.monotonic() - started >= timeout:
             raise Refuse('snapshot inspection deadline exceeded')
@@ -67,7 +75,9 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         tables = sorted(owners.values(), key=lambda item: (-item['total_bytes'], item['table']))
         return dict(state='complete', source_kind='offline_snapshot', file_bytes=before[2], page_size=page_size,
                     pages=pages, free_pages=free, free_bytes=free * page_size, objects=objects,
-                    object_bytes=sum(r['allocated_bytes'] for r in objects), tables=tables, unattributed_bytes=unattributed,
+                    object_bytes=object_pages * page_size, tables=tables, unattributed_bytes=unattributed,
+                    # dbstat omits the pointer map and lock-byte page as well as free pages.
+                    metadata_pages=metadata_pages, metadata_bytes=metadata_pages * page_size,
                     note='Unused page bytes are not a safe deletion or VACUUM recommendation.')
     finally:
         connection.close()
