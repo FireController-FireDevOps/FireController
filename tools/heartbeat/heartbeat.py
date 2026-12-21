@@ -124,8 +124,8 @@ def ready_once(url, timeout):
 def elapsed_attempt(operation, timeout):
     """Bound elapsed I/O through response headers as well as socket inactivity.
 
-    None means no timely outcome. Never retry it: an outstanding daemon thread
-    can finish, but cannot delay the other check or standalone process exit.
+    None means no timely outcome. An outstanding daemon thread can finish, but
+    cannot delay the other check or standalone process exit.
     """
     finished = threading.Event()
     result = None
@@ -173,13 +173,17 @@ def ready(url, timeout, retry_seconds, interval):
 
     deadline = time.monotonic() + retry_seconds
     final_attempt = False
+    timed_out = False
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
         outcome = ready_attempt(url, min(timeout, remaining))
         if outcome is None:
-            return False
+            # Retry one timeout without allowing unbounded abandoned workers.
+            if timed_out:
+                return False
+            timed_out = True
         if outcome:
             return time.monotonic() <= deadline
         remaining = deadline - time.monotonic()
