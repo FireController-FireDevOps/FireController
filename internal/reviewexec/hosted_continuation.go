@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -279,7 +280,79 @@ type continuationScanFunc func(...any) error
 
 func (scan continuationScanFunc) Scan(args ...any) error { return scan(args...) }
 
+type continuationAuditKey struct {
+	project, root string
+	revision      int64
+}
+
+type continuationAuditRecord struct {
+	count int
+	body  string
+}
+
+type continuationAuditPair struct {
+	qualified, released continuationAuditRecord
+}
+
+func (c *hostedContinuation) auditKey() continuationAuditKey {
+	return continuationAuditKey{c.Project, c.Root, c.Revision}
+}
+
+// Read the two range-based audit facts once per project in this bounded
+// snapshot page. Request events still use each receipt's exact sequence.
+func readContinuationSnapshotAudits(ctx context.Context, q EvidenceQuery, page []*hostedContinuation) (map[continuationAuditKey]continuationAuditPair, error) {
+	byProject := make(map[string][]any)
+	for _, c := range page {
+		args := byProject[c.Project]
+		if len(args) == 0 {
+			args = append(args, c.Project)
+		}
+		byProject[c.Project] = append(args, c.Root, c.Revision)
+	}
+	out := make(map[continuationAuditKey]continuationAuditPair, len(page))
+	for project, args := range byProject {
+		if err := readContinuationProjectAudits(ctx, q, project, args, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func readContinuationProjectAudits(ctx context.Context, q EvidenceQuery, project string, args []any, out map[continuationAuditKey]continuationAuditPair) error {
+	count := (len(args) - 1) / 2
+	query := `SELECT resource_id,revision,event_type,count(*),coalesce(max(payload_json),'') FROM events
+		WHERE project_id=? AND event_type IN ('review.hosted_continuation_qualified','review.hosted_incomplete_released')
+		AND (resource_id,revision) IN (VALUES ` + strings.Repeat("(?,?),", count-1) + `(?,?))
+		GROUP BY resource_id,revision,event_type`
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		key := continuationAuditKey{project: project}
+		var kind string
+		var record continuationAuditRecord
+		if err := rows.Scan(&key.root, &key.revision, &kind, &record.count, &record.body); err != nil {
+			return err
+		}
+		pair := out[key]
+		switch kind {
+		case "review.hosted_continuation_qualified":
+			pair.qualified = record
+		case "review.hosted_incomplete_released":
+			pair.released = record
+		}
+		out[key] = pair
+	}
+	return rows.Err()
+}
+
 func validateHostedContinuationSnapshotPage(ctx context.Context, tx *sql.Tx, all []*hostedContinuation) error {
+	audits, err := readContinuationSnapshotAudits(ctx, tx, all)
+	if err != nil {
+		return err
+	}
 	for _, c := range all {
 		a, err := readAttempt(ctx, tx, c.Project, c.Root)
 		if err != nil {
@@ -292,7 +365,11 @@ func validateHostedContinuationSnapshotPage(ctx context.Context, tx *sql.Tx, all
 		if a.OperationID != o.ID || a.Anchor == nil || encoded(*a.Anchor) != c.AnchorJSON || o.Channel != "hosted" || a.Revision < c.Revision || o.ConfigurationRevision != c.Configuration || o.PolicyRevision != c.Policy {
 			return waitUnavailable()
 		}
-		if err := validateContinuationAudit(ctx, tx, c); err != nil {
+		audit := audits[c.auditKey()]
+		if !continuationQualifiedMatches(c, audit.qualified) || !continuationReleaseMatches(c, audit.released) {
+			return waitUnavailable()
+		}
+		if err := validateContinuationRequest(ctx, tx, c); err != nil {
 			return err
 		}
 		var state, reason, external string
@@ -353,29 +430,40 @@ func (e *Engine) requireHostedContinuationAnchor(ctx context.Context, tx *sql.Tx
 }
 
 func validateContinuationAudit(ctx context.Context, q EvidenceQuery, c *hostedContinuation) error {
-	var body string
-	var n int
-	if err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(payload_json),'') FROM events WHERE project_id=? AND resource_id=? AND revision=? AND event_type='review.hosted_continuation_qualified'`, c.Project, c.Root, c.Revision).Scan(&n, &body); err != nil {
+	var record continuationAuditRecord
+	if err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(payload_json),'') FROM events WHERE project_id=? AND resource_id=? AND revision=? AND event_type='review.hosted_continuation_qualified'`, c.Project, c.Root, c.Revision).Scan(&record.count, &record.body); err != nil {
 		return err
 	}
-	if n != 1 || body != encoded(continuationProvenance(c)) {
+	if !continuationQualifiedMatches(c, record) {
 		return waitUnavailable()
 	}
 
-	if err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(payload_json),'') FROM events WHERE project_id=? AND resource_id=? AND revision=? AND event_type='review.hosted_incomplete_released'`, c.Project, c.Root, c.Revision).Scan(&n, &body); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(payload_json),'') FROM events WHERE project_id=? AND resource_id=? AND revision=? AND event_type='review.hosted_incomplete_released'`, c.Project, c.Root, c.Revision).Scan(&record.count, &record.body); err != nil {
 		return err
 	}
+	if !continuationReleaseMatches(c, record) {
+		return waitUnavailable()
+	}
+	return validateContinuationRequest(ctx, q, c)
+}
+
+func continuationQualifiedMatches(c *hostedContinuation, r continuationAuditRecord) bool {
+	return r.count == 1 && r.body == encoded(continuationProvenance(c))
+}
+
+func continuationReleaseMatches(c *hostedContinuation, r continuationAuditRecord) bool {
 	var release struct {
 		OperationID string `json:"operation_id"`
 		CaptureSHA  string `json:"capture_sha256"`
 		ReleasedAt  string `json:"released_at"`
 	}
-	if n != 1 || json.Unmarshal([]byte(body), &release) != nil || release.OperationID != c.Operation || release.CaptureSHA != c.Capture {
-		return waitUnavailable()
-	}
-	if !continuationDueMatchesRelease(release.ReleasedAt, c.Due) {
-		return waitUnavailable()
-	}
+	return r.count == 1 && json.Unmarshal([]byte(r.body), &release) == nil &&
+		release.OperationID == c.Operation && release.CaptureSHA == c.Capture &&
+		continuationDueMatchesRelease(release.ReleasedAt, c.Due)
+}
+
+func validateContinuationRequest(ctx context.Context, q EvidenceQuery, c *hostedContinuation) error {
+	var n int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE project_id=? AND sequence=? AND resource_id=? AND event_type='review.requested'`, c.Project, c.Event, c.Operation).Scan(&n); err != nil {
 		return err
 	}
