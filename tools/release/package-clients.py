@@ -567,18 +567,21 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     members = {"plugin.json": root, ".codex-plugin/plugin.json": legacy}
     prefix = "plugins/" + PLUGIN + "/skills/"
     output = Path(output)
-    with output.open("xb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed, \
-            tarfile.open(fileobj=compressed, mode="w") as out:
-        for name, body in sorted(members.items()):
-            data = (json.dumps(body, indent=2, sort_keys=True) + "\n").encode()
-            info = tarfile.TarInfo(name)
-            info.mode, info.size = 0o644, len(data)
-            out.addfile(info, io.BytesIO(data))
-        for name, body in sorted(files.items()):
-            if name.startswith(prefix):
-                info = tarfile.TarInfo("skills/" + name[len(prefix):])
-                info.mode, info.size = 0o644, len(body)
-                out.addfile(info, io.BytesIO(body))
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".fc-plugin-") as stage:
+        pending = Path(stage) / "archive"
+        with pending.open("xb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed, \
+                tarfile.open(fileobj=compressed, mode="w") as out:
+            for name, body in sorted(members.items()):
+                data = (json.dumps(body, indent=2, sort_keys=True) + "\n").encode()
+                info = tarfile.TarInfo(name)
+                info.mode, info.size = 0o644, len(data)
+                out.addfile(info, io.BytesIO(data))
+            for name, body in sorted(files.items()):
+                if name.startswith(prefix):
+                    info = tarfile.TarInfo("skills/" + name[len(prefix):])
+                    info.mode, info.size = 0o644, len(body)
+                    out.addfile(info, io.BytesIO(body))
+        os.link(pending, output)
     print(json.dumps({"archive": str(output), "name": base["name"], "version": version, "source_revision": revision}))
 
 
