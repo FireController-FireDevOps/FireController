@@ -98,10 +98,14 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 			if len(p.c.Queue) == 0 {
 				continue
 			}
+			// CROSS JOIN pins the queue as the outer loop. With plain joins
+			// SQLite drove the lookup from the project's ~50k memberships,
+			// 25x slower per hint; CI webhook bursts then saturated the CPU
+			// and a starved write stopped the daemon (21 Dec 2026).
 			rows, err := tx.QueryContext(ctx, `SELECT p.number,v.head_sha,v.base_sha,v.base_ref FROM json_each(?2) q
- JOIN review_current_pulls p ON p.project_id=?1 AND p.number=q.value
- JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
- JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ CROSS JOIN review_current_pulls p ON p.project_id=?1 AND p.number=q.value
+ CROSS JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
+ CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
  WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=p.project_id AND r.number=p.number) ORDER BY q.key`, p.id, encoded(p.c.Queue))
 			if err != nil {
 				return err
