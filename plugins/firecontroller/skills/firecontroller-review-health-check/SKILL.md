@@ -11,5 +11,5 @@ description: Coordinator only. Use when a user asks whether a PR's FireControlle
 4. Group the findings into themes. Flag any theme seen in 2 or more rounds, and say whether fix commits are driving it.
 5. For each repeating theme, propose the root-cause fix that would stop it: a shared helper instead of duplicated logic, a pinning test, a written scope or known-limitation note so repeats can be declined, reviewer path instructions for context outside the diff, or CI wiring so the tests the PR ships actually run.
 6. Report per PR: a lane table (rounds; fixed, deferred and rejected; share from fix commits; trend), then themes, then proposed fixes, then decisions for the user with your recommendation.
-7. If you own the PR's fixes, make the clearly technical root-cause fixes; otherwise propose them. Bring scope decisions to the user.
+7. This diagnostic does not authorize edits. Make clearly technical root-cause fixes only if you both own the PR's fixes and have existing authorization for that work; otherwise propose them. Bring scope decisions to the user.
 8. How many rounds to run is the user's call. Report the trends neutrally and never recommend fewer rounds.

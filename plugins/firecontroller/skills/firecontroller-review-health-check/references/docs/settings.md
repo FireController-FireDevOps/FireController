@@ -20,7 +20,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.git_fetch_seconds` | 10–1800 seconds | 60 | instance, project | Budget of one review workspace Git fetch. |
 | `settings.review.cli_slots` | 1–16 | 4 | instance | CLI reviews the instance runs at once across all logins. Per-login limits and allowance still apply. |
 | `settings.retention.capture_days` | 1–3650 days | 30 | instance | Age at which finished review captures are released. |
-| `settings.retention.decision_days` | 1–3650 days | 7 | instance | Age of kept selection decisions; the newest 256 per project and channel are always kept. |
+| `settings.retention.decision_days` | 1–3650 days | 7 | instance | Maximum last-seen age of selection decisions on reads and during write pruning. Writes also cap each project and channel at 256 records; old rows are not kept to meet that cap. |
 | `settings.health.disk_warn_percent` | 1–50 percent | 15 | instance | Free data-volume share below which health warns. |
 | `settings.health.disk_critical_percent` | 1–50 percent | 5 | instance | Free data-volume share below which health is critical. |
 | `settings.health.memory_warn_percent` | 50–99 percent | 85 | instance | Memory share of the limit that warns after three checks. |
@@ -61,7 +61,7 @@ The existing [routine wake interval](worker-wake.md#routine-wake-interval) uses 
 
 ## Access and tools
 
-Project read permission allows discovery, effective values and history. A project manager can set or reset a project override; settings marked `project_write` need only project write. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and shows a project value control with Save and Reset wherever the sign-in has the setting's project write authority (`project_write` or a project manager); no worker needs to be selected. Elsewhere it says why the value cannot be changed there. Instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
+Project read permission allows discovery, effective values and history. A project manager can set or reset a project override; settings marked `project_write` need only project write. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and shows a project value control with Save and Reset wherever the sign-in has the setting's project write authority (`project_write` or a project manager); no worker needs to be selected for those generic Settings writes. Automatic scheduling uses the separate [scheduling controls](review-scheduling.md): browser Hosted enablement requires explicit selection of an authorizing worker in the queue; CLI enablement uses CLI, MCP or the scheduling API with a retained authorizing worker. Elsewhere it says why the value cannot be changed there. Instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
 
 | HTTP route within `/api/v1/projects/{project_id}` | Result |
 | --- | --- |

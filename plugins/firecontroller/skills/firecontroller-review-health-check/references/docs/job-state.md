@@ -28,7 +28,7 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 
 GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
 
-A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee. Individual clears keep the remaining waits and send no unblock message. Parked and completed work stays stopped.
+A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears keep the remaining waits and send no unblock message. Parked and completed work stays stopped.
 
 ## Blocker notices
 

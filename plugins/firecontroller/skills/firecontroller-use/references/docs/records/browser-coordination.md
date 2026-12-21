@@ -18,6 +18,8 @@ The combined checkpoint `265af4a5bc48f354516ee73bc578e586f4d2fcde` passed full `
 
 ## Contextual pending-note proof
 
+This checkpoint records the historical inline note panel. It is not proof for a later checkout that routes job detail to a filtered Notes view.
+
 The integrated GUI batch passes TypeScript and 340 browser tests. All four affected Go packages pass their full race suites; focused backup checks preserve note state and immutable history. Two earlier context fixtures that created phase-only notes were corrected without changing the new admission rule: the domain fixture now seeds its deliberately retained historical row and matching revision, while the client fixture attaches its unrelated note to the other existing worker.
 
 Actual packaged Chromium passed in 7.157 seconds under the unchanged 45-second budget. It exercises default Open jobs and independent worker filtering, Inbox-only worker selection, one genuine hero connection indicator, pending notes above the job brief and worker inbox, explicit consumed/dismissed transitions through controlled fixture writes, automatic pending-panel refresh, retained detail/reason/history, and unchanged browser write authority. Nine 1440-, 390- and 320-pixel captures show no horizontal overflow. These are synthetic packaged checks, not installed-service or physical-phone acceptance.
