@@ -228,6 +228,10 @@ class OfflinePluginOutputTests(unittest.TestCase):
 
     def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
+        # CI's depth-1 source checkout cannot number a plugin version; the
+        # release job builds on full history and the refusal has its own test.
+        if subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip() != "false":
+            self.skipTest("plugin builds need a complete, non-shallow checkout")
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             output = Path(tmp) / "marketplace"
