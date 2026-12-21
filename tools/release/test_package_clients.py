@@ -99,6 +99,31 @@ class InstalledGuidanceTests(unittest.TestCase):
             with self.subTest(files=list(files)), self.assertRaises(ValueError):
                 clients.installed_skill_guidance(files, "a" * 40)
 
+    def test_archive_link_commit_keeps_the_matching_checksum_on_interruption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged.tar.gz"
+            archive = root / "release.tar.gz"
+            staged_checksum = root / "staged.sha256"
+            checksum_path = root / "release.sha256"
+            body = b"synthetic release bytes"
+            digest = hashlib.sha256(body).hexdigest()
+            checksum = f"{digest}  {archive.name}\n"
+            staged.write_bytes(body)
+            staged_checksum.write_text(checksum, encoding="ascii")
+            link = clients.os.link
+
+            def link_then_interrupt(source, target):
+                link(source, target)
+                if target == archive:
+                    raise RuntimeError("synthetic interruption after completed link")
+
+            with patch.object(clients.os, "link", side_effect=link_then_interrupt):
+                with self.assertRaisesRegex(RuntimeError, "synthetic interruption"):
+                    clients.publish_release_pair(staged, archive, staged_checksum, checksum_path)
+            self.assertEqual(archive.read_bytes(), body)
+            self.assertEqual(checksum_path.read_text(encoding="ascii"), checksum)
+
     def test_real_release_archive_temp_install_link_closure_and_custom_metadata(self):
         root = Path(__file__).resolve().parents[2]
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()
@@ -264,6 +289,26 @@ class AccountArchivePublicationTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), completed)
             with tarfile.open(output, "r:gz") as archive:
                 self.assertIn("plugin.json", archive.getnames())
+
+
+class AccountOverlayPortableContractTests(unittest.TestCase):
+    def test_invalid_portable_names_refuse_before_packaging(self):
+        for name in ("", "my_plugin", "My-plugin", "my--plugin", "my..plugin", "-plugin", "plugin.", "a" * 65):
+            with self.subTest(name=name), patch.object(clients, "Path") as path, \
+                    patch.object(clients, "plugin_files") as package:
+                path.return_value.read_text.return_value = json.dumps({"name": name})
+                with self.assertRaisesRegex(ValueError, "existing account plugin name does not satisfy Agent Plugins"):
+                    clients.account_plugin_archive("a" * 40, "fixture.json", "unused")
+                package.assert_not_called()
+
+    def test_valid_names_continue_unchanged(self):
+        for base in ({"name": "p"}, {"name": "existing.plugin-1"}, {"name": "a" * 64}):
+            with self.subTest(base=base), patch.object(clients, "Path") as path, \
+                    patch.object(clients, "plugin_files", side_effect=RuntimeError("packaging reached")) as package:
+                path.return_value.read_text.return_value = json.dumps(base)
+                with self.assertRaisesRegex(RuntimeError, "packaging reached"):
+                    clients.account_plugin_archive("a" * 40, "fixture.json", "unused")
+                package.assert_called_once_with("a" * 40, published_source=None)
 
 
 class OfflinePluginOutputTests(unittest.TestCase):

@@ -23,7 +23,7 @@ For a paused job:
 
 - **Progress:** Work paused after local checks completed. Unpublished changes are saved.
 - **Next:** When resumed, publish the prepared changes and continue outstanding review fixes.
-- **Blocker:** Waiting for your instruction to resume.
+- **Blocker:** Waiting for your instruction to resume. If an answer blocks otherwise active work, record a typed wait. Use a person blocker when the responsible human has an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
 
 The full job can retain a short, clearly labelled resume section identifying saved changes and remaining validation. Review findings and their exact decisions/fix proof remain in native review records rather than a duplicated review inventory in the brief.
 

@@ -217,20 +217,35 @@ def package(binary_dir, platform, destination, revision):
         checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
         staged_checksum = Path(temporary) / checksum_path.name
         staged_checksum.write_text(checksum + "  " + archive.name + "\n", encoding="ascii")
-        if os.path.lexists(archive):
-            raise FileExistsError(archive)
-        os.link(staged_checksum, checksum_path)
-        try:
-            os.link(staged, archive)
-        except BaseException:
-            # Do not remove another operation's file if this name changed.
-            try:
-                if os.path.samestat(staged_checksum.stat(), checksum_path.lstat()):
-                    checksum_path.unlink()
-            except FileNotFoundError:
-                pass
-            raise
+        publish_release_pair(staged, archive, staged_checksum, checksum_path)
     print(archive)
+
+
+def publish_release_pair(staged, archive, staged_checksum, checksum_path):
+    if os.path.lexists(archive):
+        raise FileExistsError(archive)
+    staged_stat = staged.stat()
+    checksum_stat = staged_checksum.stat()
+    os.link(staged_checksum, checksum_path)
+    try:
+        os.link(staged, archive)
+    except BaseException:
+        # An interrupted link may have committed. In that case the archive
+        # is the completion marker and its checksum must stay available.
+        try:
+            committed = os.path.samestat(staged_stat, archive.lstat())
+        except FileNotFoundError:
+            committed = False
+        except OSError:
+            committed = True  # Uncertain custody: preserve the checksum.
+        if not committed:
+            # Do not remove another operation's file if the name changed.
+            try:
+                if os.path.samestat(checksum_stat, checksum_path.lstat()):
+                    checksum_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def release_skill_files(archive, checksum, revision):
@@ -531,6 +546,10 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     base = json.loads(Path(base_manifest).read_text())
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
         raise ValueError("base manifest must be a plugin.json object with a name")
+    name = base["name"]
+    # Match the name rule of the portable manifest schema emitted below.
+    if len(name) > 64 or not re.fullmatch(r"(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", name):
+        raise ValueError("existing account plugin name does not satisfy Agent Plugins 1.0.0")
     # Plugin Creator writes "./skills" without the slash: the same folder.
     if "skills" in base and base["skills"] not in ("./skills/", "./skills"):
         raise ValueError("account overlay cannot preserve a non-default skills path")
