@@ -520,3 +520,85 @@ func TestWatchedBranchCIKeepsWarningWhenLateConfirmationExhaustsBudget(t *testin
 		t.Fatalf("expected all initial green inventories and an unconfirmed target: inventories=%d late=%q spent=%v open=%d", reader.actionsCalls[green], reader.lateRefusal, reader.spent, open())
 	}
 }
+
+func TestWatchedBranchCIKeepsPendingContactEvidenceWithoutRollingBackSiblings(t *testing.T) {
+	f := setup(t)
+	f.route()
+	project := f.create("/api/v1/projects", map[string]any{"name": "Branch fixture", "repository": "example/fixture", "watched_branches": []string{"main", "develop"}})
+	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", project); err != nil {
+		t.Fatal(err)
+	}
+	contact := f.create("/api/v1/projects/"+project+"/workers", map[string]string{"name": "Contact"})
+	for suffix, request := range map[string]any{
+		"/roles/contact":                         map[string]any{"worker_id": contact, "expected_revision": 0},
+		"/settings/" + settingsmodel.ContactFeed: map[string]any{"scope": "project", "value": "quiet", "expected_revision": 0},
+	} {
+		w := f.do(http.MethodPut, "/api/v1/projects/"+project+suffix, f.admin, "", request)
+		if w.Code != http.StatusOK {
+			t.Fatalf("configure fixture: %d %s", w.Code, w.Body.String())
+		}
+	}
+	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	main, develop := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	inventory := func(failed ...string) reviewprovider.CIResultInventory {
+		red := reviewprovider.CIResultInventory{}
+		for i, name := range failed {
+			red.Statuses = append(red.Statuses, reviewprovider.CICommitStatus{ID: int64(i + 1), Context: name, State: "failure", UpdatedAt: now})
+		}
+		return red
+	}
+	reader := &fakeBranches{
+		heads:   map[string]string{"main": main, "develop": develop},
+		results: map[string]reviewprovider.CIResultInventory{main: inventory("A"), develop: inventory()},
+		runs:    map[string]reviewprovider.ActionsHeadInventory{main: {}, develop: {}},
+	}
+	monitor := func() *instancehealth.Monitor {
+		return instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now },
+			LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+				return backuphealth.LocalRecord{}, nil
+			},
+			BranchCI: func(context.Context, string) instancehealth.BranchCIReader { return reader }})
+	}
+	active := func(branch string) string {
+		t.Helper()
+		var got string
+		if err := f.store.DB().QueryRow(`SELECT coalesce(max(checks),'') FROM inbox_contact_notices WHERE project_id=? AND branch=? AND inactive=0`, project, branch).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if err := monitor().Check(t.Context()); err != nil || active("main") != "A" {
+		t.Fatalf("initial failure was not delivered: %v", err)
+	}
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER fixture_branch_contact_refusal BEFORE INSERT ON inbox_contact_notices WHEN NEW.branch='main' BEGIN SELECT RAISE(ABORT,'fixture receipt refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	reader.results[main], reader.results[develop] = inventory("A", "B"), inventory("C")
+	if err := monitor().Check(t.Context()); err == nil || !strings.Contains(err.Error(), "pending retry") {
+		t.Fatalf("contact fault was not reported: %v", err)
+	}
+	if active("main") != "A" || active("develop") != "C" {
+		t.Fatal("failed projection displaced old contact notice or rolled back its healthy sibling")
+	}
+	var messages int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND body LIKE 'Branch main is red%'`, project).Scan(&messages); err != nil || messages != 1 {
+		t.Fatalf("a message committed without its notice: %d, %v", messages, err)
+	}
+	var open int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject IN (?,?) AND state='open'`, project+" main", project+" develop").Scan(&open); err != nil || open != 2 {
+		t.Fatalf("a contact fault rolled back verified branch warnings: %d, %v", open, err)
+	}
+	if _, err := f.store.DB().Exec(`DROP TRIGGER fixture_branch_contact_refusal`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	reader.results[main] = inventory("A") // B's previously verified row is unavailable now.
+	if err := monitor().Check(t.Context()); err != nil || active("main") != "A, B" {
+		t.Fatalf("restart plus partial inventory lost the pending evidence: %q, %v", active("main"), err)
+	}
+	reader.results[main] = reviewprovider.CIResultInventory{Statuses: []reviewprovider.CICommitStatus{{ID: 1, Context: "A", State: "success", UpdatedAt: now}}}
+	if err := monitor().Check(t.Context()); err != nil || active("main") != "" {
+		t.Fatalf("verified recovery did not retire the contact notice: %v", err)
+	}
+}

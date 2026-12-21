@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestOffsitePartialInventoryKeepsUnseenIssueAndClearsVerifiedPeer(t *testing
 	}
 	poll := func() {
 		t.Helper()
-		f := m.offsite(now)
+		f := m.offsite(ctx, now)
 		if err := db.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			return reconcile(ctx, tx, now, []finding{f})
 		}); err != nil {
@@ -76,4 +78,80 @@ func TestOffsitePartialInventoryKeepsUnseenIssueAndClearsVerifiedPeer(t *testing
 	write(0, "Backup A", "complete")
 	poll()
 	state("Backup A", "resolved")
+}
+
+func TestOffsiteStallKeepsPeerAndReusesPendingRead(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	paths := []string{filepath.Join(dir, "slow"), filepath.Join(dir, "peer")}
+	m := New(db, Config{OffsiteFiles: paths})
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	timestamp, instance := now.Format(time.RFC3339Nano), db.InstanceID()
+
+	started, release, peerRead := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var starts atomic.Int32
+	var releaseOnce, peerOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	m.readOffsiteMirror = func(path string) (backuphealth.Mirror, error) {
+		label := "Healthy peer"
+		if path == paths[0] {
+			if starts.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			label = "Recovered source"
+		} else {
+			peerOnce.Do(func() { close(peerRead) })
+		}
+		return backuphealth.Mirror{
+			Version: 1, InstanceID: instance, Label: label, MaxAgeSeconds: 3600,
+			ObservedAt: timestamp, LastSnapshotAt: timestamp, LastAttemptAt: timestamp, AttemptState: "complete",
+		}, nil
+	}
+	done := make(chan finding, 1)
+	pollCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { done <- m.offsite(pollCtx, now) }()
+	for _, signal := range []<-chan struct{}{started, peerRead} {
+		select {
+		case <-signal:
+		case <-time.After(time.Second):
+			t.Fatal("offsite reads did not start independently")
+		}
+	}
+	slow := m.startOffsiteRead(paths[0])
+	m.offsiteMu.Lock()
+	peer := m.offsiteReads[paths[1]]
+	m.offsiteMu.Unlock()
+	select {
+	case <-peer.done:
+	case <-time.After(time.Second):
+		t.Fatal("peer did not finish independently")
+	}
+	cancel()
+	select {
+	case f := <-done:
+		if len(f.resolveOnly) != 1 || !f.resolveOnly["Healthy peer"] {
+			t.Fatalf("unavailable source hid verified peer: %+v", f)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not release the monitor from the stalled read")
+	}
+	if again := m.startOffsiteRead(paths[0]); again != slow || starts.Load() != 1 {
+		t.Fatal("retry spawned a second read for the stalled source")
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case <-slow.done:
+	case <-time.After(time.Second):
+		t.Fatal("released source did not finish")
+	}
+	if f := m.offsite(ctx, now); f.resolveOnly != nil || starts.Load() != 2 {
+		t.Fatalf("resumed source did not join complete inventory: %+v", f)
+	}
 }

@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	Tick           = 5 * time.Minute
-	unknownGrace   = time.Hour
-	backupEscalate = 24 * time.Hour
-	stuckAfter     = 2 * time.Hour
+	Tick              = 5 * time.Minute
+	unknownGrace      = time.Hour
+	backupEscalate    = 24 * time.Hour
+	offsiteReadBudget = 2 * time.Second
+	stuckAfter        = 2 * time.Hour
 	// A triggered Hosted review normally publishes in minutes. Its observer
 	// keeps checking, so an unpublished one would otherwise wait the full
 	// stuckAfter unnoticed (FireMUD #3544, 11 Dec).
@@ -74,10 +75,13 @@ type Config struct {
 
 // Monitor runs the periodic health detectors on one goroutine.
 type Monitor struct {
-	quietProject   string
-	store          *core.Store
-	config         Config
-	openCgroupFile func(string) (io.ReadCloser, error)
+	quietProject      string
+	store             *core.Store
+	config            Config
+	openCgroupFile    func(string) (io.ReadCloser, error)
+	readOffsiteMirror func(string) (backuphealth.Mirror, error)
+	offsiteMu         sync.Mutex
+	offsiteReads      map[string]*offsiteRead
 
 	mu                   sync.Mutex
 	unknownSince         map[string]time.Time
@@ -109,7 +113,11 @@ func New(store *core.Store, config Config) *Monitor {
 	if config.Report == nil {
 		config.Report = func(error) {}
 	}
-	return &Monitor{store: store, config: config, unknownSince: map[string]time.Time{}}
+	config.OffsiteFiles = append([]string(nil), config.OffsiteFiles...)
+	return &Monitor{
+		store: store, config: config, unknownSince: map[string]time.Time{},
+		readOffsiteMirror: backuphealth.ReadMirror, offsiteReads: map[string]*offsiteRead{},
+	}
 }
 
 // Run checks once at start and then every Tick until ctx ends.
@@ -138,7 +146,7 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.config.Now().UTC()
 	limits := readThresholds(ctx, m.store)
-	findings := []finding{m.offsite(now), m.disk(limits), m.memory(limits), m.overload(now)}
+	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now)}
 	if m.config.RestoreProofFile != "" {
 		findings = append(findings, m.restoreProof(now, limits))
 	}
@@ -208,7 +216,13 @@ func (m *Monitor) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return m.push(ctx, now)
+	pushErr := m.push(ctx, now)
+	for _, f := range findings {
+		if f.branches != nil && f.branches.contactErr != nil {
+			pushErr = errors.Join(pushErr, f.branches.contactErr)
+		}
+	}
+	return pushErr
 }
 
 // backupFinding turns a backuphealth row into a finding. Unknown waits an
@@ -269,17 +283,67 @@ func (m *Monitor) local(ctx context.Context, tx *sql.Tx, now time.Time) (finding
 	return f, nil
 }
 
-func (m *Monitor) offsite(now time.Time) finding {
+type offsiteRead struct {
+	done   chan struct{}
+	mirror backuphealth.Mirror
+	err    error
+}
+
+// startOffsiteRead reuses one outstanding read for this path. Local filesystem
+// calls may not be interruptible; successive checks must not pile up readers.
+func (m *Monitor) startOffsiteRead(path string) *offsiteRead {
+	m.offsiteMu.Lock()
+	defer m.offsiteMu.Unlock()
+	if pending := m.offsiteReads[path]; pending != nil {
+		select {
+		case <-pending.done:
+		default:
+			return pending
+		}
+	}
+	read := &offsiteRead{done: make(chan struct{})}
+	m.offsiteReads[path] = read
+	reader := m.readOffsiteMirror
+	go func() {
+		read.mirror, read.err = reader(path)
+		close(read.done)
+	}()
+	return read
+}
+
+func (r *offsiteRead) sample(ctx context.Context) (backuphealth.Mirror, error) {
+	// Another report might have used the tick's budget. Keep already
+	// available peer results rather than treating the whole inventory as lost.
+	select {
+	case <-r.done:
+		return r.mirror, r.err
+	default:
+	}
+	select {
+	case <-r.done:
+		return r.mirror, r.err
+	case <-ctx.Done():
+		return backuphealth.Mirror{}, ctx.Err()
+	}
+}
+
+func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 	f := finding{kind: "backup_offsite", ok: true, keep: map[string]bool{}}
-	if backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
+	if ctx.Err() != nil || backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
 		return finding{kind: "backup_offsite"}
 	}
-	verified := make(map[string]bool, len(m.config.OffsiteFiles))
+	readCtx, cancel := context.WithTimeout(ctx, offsiteReadBudget)
+	defer cancel()
+	reads := make([]*offsiteRead, 0, len(m.config.OffsiteFiles))
+	for _, path := range m.config.OffsiteFiles {
+		reads = append(reads, m.startOffsiteRead(path))
+	}
+	verified := make(map[string]bool, len(reads))
 	complete := true
-	for i, path := range m.config.OffsiteFiles {
+	for i, read := range reads {
 		row := backuphealth.Unknown()
 		subject := "report " + strconv.Itoa(i+1)
-		if mirror, err := backuphealth.ReadMirror(path); err == nil {
+		if mirror, err := read.sample(readCtx); err == nil {
 			row = backuphealth.Offsite(mirror, m.store.InstanceID(), now)
 		}
 		if row.Reason == "report_unavailable" {
