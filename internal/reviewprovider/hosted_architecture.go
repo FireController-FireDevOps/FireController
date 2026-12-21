@@ -140,7 +140,9 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		rows = append(rows, ArchitectureFinding{Severity: severity, Text: text})
 		return true
 	}
-	groups := map[string]bool{}
+	// A severity can repeat: CodeRabbit splits rows by category, so one
+	// review can carry "Major" twice (FireMUD #3552, 21 Dec 2026). Every row
+	// marker must still be read below, so no block can be skipped.
 	for section := next(false); section != "</dd></dl>"; section = next(false) {
 		if section != "<details>" {
 			return nil, false
@@ -148,22 +150,19 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		summary := next(false)
 		group := groupedArchitectureCount.FindStringSubmatch(summary)
 		if group == nil {
-			// A severity with one finding can use its title in the
-			// summary instead of a numeric group. Other severities
-			// can follow within the same exact category.
+			// A one-finding block uses its title in the summary instead
+			// of a numeric group.
 			single := singletonArchitectureSummary.FindStringSubmatch(summary)
-			if single == nil || groups[single[1]] || len(rows) >= 100 ||
+			if single == nil || len(rows) >= 100 ||
 				!strings.ContainsFunc(strings.TrimSpace(single[2]), func(r rune) bool { return r < '0' || r > '9' }) ||
 				!readRow(single[1]) || next(false) != "</details>" {
 				return nil, false
 			}
-			groups[single[1]] = true
 			continue
 		}
-		if groups[group[1]] || next(false) != "<dl><dd>" {
+		if next(false) != "<dl><dd>" {
 			return nil, false
 		}
-		groups[group[1]] = true
 		declared, _ := strconv.Atoi(group[2])
 		if declared > 100-len(rows) {
 			return nil, false

@@ -294,8 +294,14 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 				t.Fatal(i, f)
 			}
 		}
+		// CodeRabbit repeats a severity across categories, as on FireMUD
+		// #3552 (Major, Major, Minor title blocks, no count label).
+		repeated := combine(bucket("Major", "Check comparison…", first), bucket("Major", "Document capacity…", second)+bucket("Minor", "Name the owner…", "Name the recovery owner."))
+		if rows, ok := architectureRows(repeated); !ok || len(rows) != 3 || !bodyOnlyReview(repeated) ||
+			rows[0].Severity != "Major" || rows[1].Text != second || rows[2].Severity != "Minor" {
+			t.Fatal("repeated severity blocks were not imported in order", rows, ok)
+		}
 		for name, malformed := range map[string]string{
-			"duplicate severity":    combine(left, bucket("Minor", "Document capacity…", second)),
 			"wrong severity":        combine(left, strings.Replace(right, "severity:trivial", "severity:minor", 1)),
 			"missing close":         combine(left, strings.Replace(right, "</details>", "", 1)),
 			"numeric-looking title": combine(left, bucket("Trivial", "000", second)),
