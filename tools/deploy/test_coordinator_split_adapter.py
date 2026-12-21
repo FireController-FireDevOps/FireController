@@ -65,7 +65,8 @@ class AdapterTest(unittest.TestCase):
             for name in ['artifact_retention.py']:
                 shutil.copyfile(original/name,helpers/name)
             (root/'release/bin').mkdir();(root/'release/bin/fcd').write_bytes(b'synthetic binary')
-            (root/'canonical-proof.json').write_text(json.dumps({'state':'passed','source':'source'}))
+            (root/'canonical-proof.json').write_text(json.dumps({'state':'passed','source':'source',
+                'binary_sha256':hashlib.sha256(b'synthetic binary').hexdigest()}))
             names=['release/bin/fcd','release/tools/deploy/artifact_retention.py','canonical-proof.json']
             for name in ['coordinator_split_adapter.py','prepared_release.py','prepared_image_content.py','owned_group.py','image.py','rollout.py']:
                 (root/name).write_text('# synthetic independently reviewed fixture\n')

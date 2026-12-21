@@ -169,7 +169,7 @@ def run(operational: OperationalContext, mode, manifest_bytes):
             if target.is_symlink() or not target.is_file() or _manifest_member_digest(target)!=digest:
                 raise ValueError('operation input changed: '+name)
         proof=json.loads((root/'canonical-proof.json').read_text())
-        if proof['state']!='passed' or proof['source']!=source:
+        if proof['state']!='passed' or proof['source']!=source or proof['binary_sha256']!=hashes['release/bin/fcd']:
             raise ValueError('canonical proof mismatch')
         prepared_release.validate_custody(fd,release_lease)
         os.environ['FC_PREP_ROLLOUT_FD']=str(fd)
