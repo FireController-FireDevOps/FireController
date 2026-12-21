@@ -6,4 +6,5 @@
 - **Times are relative.** Show ages and waits ("3h ago", "retry in 16m"), never clock times. The exact time goes in the hover text. See [B05](../behaviour-register.md#b05-gui-times-are-relative).
 - **Parts are separated by a gap, never a "·".** Render a run of parts with `DetailParts` or `DetailGap` from `webapp/src/detail-separator.tsx`, which show a double-space gap. Gap: a few older detail lines still show a literal "·".
 - **Only use wording that exists or Ben picked.** Reuse a label the GUI already uses for the same thing. Offer a new label or phrasing to Ben with options rather than inventing it.
+- **Modals are rare, and an edit modal closes when its save succeeds.** Prefer inline controls. When a popup edits something, a successful save closes it, which confirms the change and saves a click. A failure keeps it open with the error and the retry. Use `useCloseOnSuccess` in `webapp/src/review-scheduling.tsx`, as the round, close, pause and scheduling dialogs do.
 - **Check your own screenshots.** Render with Inter, not the machine's fallback font: a fallback font measures wider and gives false wraps.

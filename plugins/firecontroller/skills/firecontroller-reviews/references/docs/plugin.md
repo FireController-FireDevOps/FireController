@@ -6,6 +6,10 @@
 
 For Claude Code the plugin carries skills only; the MCP connection stays as configured for each worker (a claude.ai connector or a bound `fcmcp` launcher), because its URL and worker binding differ per instance and per chat. For Codex the skills go into the account plugin that already carries the connector, so one plugin holds both.
 
+Use a complete, non-shallow Git checkout at the release's exact revision for either packaging workflow. If shallow, use a full clone or run `git fetch --unshallow` against a remote with complete history, then select the release revision.
+
+To prepare a separate archive for an existing App-backed account plugin, run `tools/release/package-clients.py account-plugin-archive --source REVISION --base-manifest BASE_MANIFEST --output ARCHIVE`. Use that plugin's current `.codex-plugin/plugin.json` and a new archive path. The archive does not infer or migrate external connector files or non-default skills paths.
+
 `tools/release/package-clients.py build-plugin --source REVISION --output DIR` writes the marketplace for one exact revision. The skills are the same self-contained copies the [client bundle](releases.md#install-local-skills) installs: links to `docs/` point at release-matched copies inside each skill. The tree holds:
 
 - `.claude-plugin/marketplace.json` for Claude Code, and `.agents/plugins/marketplace.json` for Codex, both listing one plugin, `firecontroller`.

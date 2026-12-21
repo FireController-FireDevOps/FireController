@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The API, CLI, MCP controls, private publication journal, bounded provider worker and observation-only recovery are implemented. Full combined checks and six clean packaged controlled-provider groups pass. This checkout's [native source finalization](https://github.com/FireController-FireDevOps/FireController/blob/0266f4b47556705a72bd147ef4b8fa667dad5d40/internal/reviewexec/adjudication.go) atomically queues the GitHub summary for eligible evidence. Delivery runs in the background without waiting for fixes; browser projection and observed readiness retain their separate meanings.
+The API, CLI, MCP controls, private publication journal, bounded provider worker and observation-only recovery are implemented. Full combined checks and six clean packaged controlled-provider groups pass. This checkout's [native source finalization](https://github.com/FireController-FireDevOps/FireController/blob/4c4a5b6c85861b63a8c888d7262b8734c6935851/internal/reviewexec/adjudication.go) atomically queues the GitHub summary for eligible evidence. Delivery runs in the background without waiting for fixes; browser projection and observed readiness retain their separate meanings.
 
 ## Source and authority
 
@@ -43,7 +43,7 @@ Explicit recovery requires the current publication revision and a key. By defaul
 
 A renderer change requires coordinated one-off conversion of existing owned comments and their private publication records. Preserve comment IDs, original source evidence, frozen totals, provenance, journal revisions and timestamps. Update canonical payload digests and exact intent bodies together across current records, every historical revision and standalone intents, and validate ordinary recovery with the current renderer before serving. A verified pre-conversion backup retains the original bytes. Legacy imported comments retain their original provenance markers without manufacturing native publications.
 
-Historical accepted membership may be recovered from the original first-finalization audit for this offline conversion. It must not be inferred from present decisions or matching accepted totals. Backfill the optional frozen partition only where that original history proves it. Normal publication reads the frozen fact directly; the running service retains one renderer and no historical-format parser. Restoring an earlier-format backup requires the same offline normalization before current-format publication recovery.
+Historical accepted membership may be recovered from the original first-finalization audit for this offline conversion. It must not be inferred from present decisions or matching accepted totals. Backfill the optional frozen partition only where that original history proves it. Normal publication reads the frozen fact directly; the running service retains one renderer and no historical-format parser. Current tooling does not support normalizing a restored earlier-format sealed backup for current-format publication recovery. Stop at the [sealed historical backup procedure](backups.md#operator-commands): if a verified matching build is available, it can inspect the unchanged archive and make an inactive copy offline; do not start or activate that copy or attempt current-format publication recovery. If the matching build or verification is unavailable, stop without restoring.
 
 ## Bound controls
 
