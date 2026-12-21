@@ -73,8 +73,10 @@ class ExactGitObjectTests(unittest.TestCase):
         for replacement in ('commit', 'blob'):
             with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as directory:
                 repo = Path(directory)
+                env = p.git_repository_env()
+
                 def git(*args):
-                    return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()
+                    return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL, env=env).decode().strip()
                 git('init', '--object-format=sha1')
                 git('config', 'user.name', 'Fixture')
                 git('config', 'user.email', 'fixture@example.invalid')

@@ -7,6 +7,7 @@ import ast
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -80,13 +81,28 @@ def inspect_sources(sources, revision=None):
     return imports
 
 
+def git_repository_env():
+    """Keep Git bound to the explicitly selected checkout, not a caller repository."""
+    env = os.environ.copy()
+    for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_IMPLICIT_WORK_TREE", "GIT_NAMESPACE", "GIT_PREFIX",
+        "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+    ):
+        env.pop(key, None)
+    return env
+
+
 def source_at(repository, revision):
     if not isinstance(revision, str) or not re.fullmatch('[0-9a-f]{40}', revision):
         raise Invalid('full immutable Git revision required')
+    env = git_repository_env()
+
     def git(*args):
         return subprocess.run(['git', '--no-replace-objects', '-C', str(repository), *args], check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=30).stdout
+                              timeout=30, env=env).stdout
     if git('rev-parse', revision + '^{commit}').decode().strip() != revision:
         raise Invalid('exact commit required')
     tracked = git('ls-tree', '-r', '--name-only', revision, '--', 'tools/deploy').decode().splitlines()

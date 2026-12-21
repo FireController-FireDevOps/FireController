@@ -75,6 +75,12 @@ Commands use explicit local filesystem authority, bounded execution and compact 
 
 Use a short private destination path. The bundled SQLite VFS imposes a smaller database-path limit than the filesystem; the hidden staging directory, database filename and SQLite journal suffix all consume that space. Bundle creation and new managed configuration validate the complete staging pathname against the compiled default VFS before creating the destination, including any longer resolved directory alias. Stored backup history remains readable independently of that local path limit. An unsupported destination cannot produce a successful backup.
 
+### Automated restore proof limits
+
+The automated restore probe is narrower than ordinary inactive restore. Its representative-read check expects at least one retained job; a valid empty installation can therefore return `restored_jobs_missing` without proving that the bundle is invalid. Inspect the original bundle with the matching reader and verify the expected source contents separately. Do not add sample rows or change a backup to make the probe pass.
+
+The proof reports cleanup for its own scratch directory. A later successful attempt does not show that scratch from an earlier `scratch_cleanup_failed` attempt was removed. Keep that failure visible for the installation owner to reconcile using evidence of run ownership; a `run-` prefix alone is not proof of ownership.
+
 ## Managed scheduling and retention
 
 Scheduling is an explicitly configured daemon feature. The operator supplies `--backup-destination`, `--backup-interval` and `--backup-keep` together; no destination or automatic schedule is invented. The interval is one minute through thirty days and the retained count is one through one thousand. Optional `--backup-timeout` defaults to five minutes and accepts the same positive maximum twenty-four hours as the manual command. Creation and retention each receive that full bounded phase budget, both derived from the worker context so shutdown still cancels them. A completed snapshot does not consume the time available to verify and prune older copies. Invalid or incomplete configuration fails before creating installation state, including destinations whose encoded status could exceed the output budget. One active service replica remains the supported deployment. With scheduling disabled, startup still reconciles retained backup status but does not require backup-source inventory compatibility. Explicit backup creation and enabled scheduling retain their source-validation requirements.
