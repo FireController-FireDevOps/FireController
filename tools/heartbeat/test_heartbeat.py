@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 from contextlib import nullcontext, redirect_stdout
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import call, mock_open, patch
 
 import heartbeat
 
@@ -83,7 +83,7 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(self.run_once(server, files=("s3.json", "google.json")), 0)
         pings = dict(server.pings)
         self.assertIn("/r/fail", pings)
-        self.assertEqual(pings["/b/fail"], "Google Drive: health mirror stale\nS3: newest upload 200 min old")
+        self.assertEqual(pings["/b/fail"], "destination 1: newest upload 200 min old\ndestination 2: health mirror stale")
 
     def test_non_object_mirror_sends_one_backup_failure_and_checks_other_files(self):
         config_urls = {
@@ -107,7 +107,7 @@ class HeartbeatTests(unittest.TestCase):
                 self.assertEqual(ping.call_args_list, [
                     call(config_urls["reachability_ping_url"], True, "readyz ok", 10),
                     call(config_urls["backup_ping_url"], False,
-                         "malformed: unreadable mirror\nSecond destination: health mirror stale", 10),
+                         "destination 1: unreadable mirror\ndestination 3: health mirror stale", 10),
                 ])
 
     def test_unconvertible_mirror_age_sends_one_failure_and_keeps_other_mirrors(self):
@@ -124,7 +124,7 @@ class HeartbeatTests(unittest.TestCase):
                 self.assertEqual(self.run_once(server, files=("malformed.json", "z-healthy.json", "z-stale.json")), 0)
                 self.assertEqual(server.pings, [
                     ("/r", "readyz ok"),
-                    ("/b/fail", "malformed: unreadable mirror\nSecond destination: health mirror stale"),
+                    ("/b/fail", "destination 1: unreadable mirror\ndestination 3: health mirror stale"),
                 ])
 
     def test_brief_readyz_gap_is_retried_not_reported(self):
@@ -262,10 +262,10 @@ class HeartbeatTests(unittest.TestCase):
         self.write("s3.json", mirror(1, 60))
         self.write("unlisted.json", mirror(1, 60))
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "second.json"]),
-                         ["second: health mirror missing"])
+                         ["destination 2: health mirror missing"])
         self.write("second.json", {**mirror(1, 60), "instance_id": OTHER_INSTANCE})
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "second.json"]),
-                         ["second: wrong backup instance"])
+                         ["destination 2: wrong backup instance"])
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json"]), [])
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, None, ["s3.json"]),
                          ["backup instance not configured or invalid"])
@@ -277,8 +277,8 @@ class HeartbeatTests(unittest.TestCase):
     def test_backup_mirror_freshness_matches_five_minute_boundary(self):
         for when, expected in (
             (NOW - datetime.timedelta(minutes=5), []),
-            (NOW - datetime.timedelta(minutes=5, seconds=1), ["S3: health mirror stale"]),
-            (NOW + datetime.timedelta(seconds=1), ["s3: health mirror timestamp is in the future"]),
+            (NOW - datetime.timedelta(minutes=5, seconds=1), ["destination 1: health mirror stale"]),
+            (NOW + datetime.timedelta(seconds=1), ["destination 1: health mirror timestamp is in the future"]),
         ):
             with self.subTest(when=when):
                 self.write("s3.json", {**mirror(1, 60), "observed_at": when.strftime("%Y-%m-%dT%H:%M:%SZ")})
@@ -290,7 +290,7 @@ class HeartbeatTests(unittest.TestCase):
         os.symlink(source, os.path.join(self.health, "linked.json"))
         os.chmod(source, 0o644)
         self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "linked.json"]),
-                         ["linked: unreadable mirror", "s3: unreadable mirror"])
+                         ["destination 1: unreadable mirror", "destination 2: unreadable mirror"])
 
     def test_bounded_attempt_rejects_late_success_even_if_result_is_already_set(self):
         def synchronous_thread(*, target, daemon):
@@ -391,7 +391,7 @@ class HeartbeatTests(unittest.TestCase):
             clock.now.side_effect = lambda zone: completed_at
             self.assertEqual(heartbeat.backup_problems(
                 self.health, None, INSTANCE, ["a.json", "b.json", "future.json"]
-            ), ["future: health mirror timestamp is in the future"])
+            ), ["destination 3: health mirror timestamp is in the future"])
             self.assertEqual(clock.now.call_args_list, [call(datetime.timezone.utc)] * 3)
 
     def test_decoder_depth_refusal_reports_unreadable_and_continues(self):
@@ -409,15 +409,41 @@ class HeartbeatTests(unittest.TestCase):
         with redirect_stdout(stdout), patch.object(heartbeat.json, "loads", side_effect=decode):
             self.assertEqual(self.run_once(server, files=("a.json", "b.json")), 0)
         self.assertEqual(dict(server.pings)["/b/fail"],
-                         "a: unreadable mirror\nSecond destination: health mirror stale")
+                         "destination 1: unreadable mirror\ndestination 2: health mirror stale")
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["reachability"], {"ok": True, "sent": True})
         self.assertEqual(report["backup"], {
             "ok": False,
-            "problems": ["a: unreadable mirror", "Second destination: health mirror stale"],
+            "problems": ["destination 1: unreadable mirror", "destination 2: health mirror stale"],
             "sent": True,
         })
         self.assertNotIn("synthetic private", stdout.getvalue())
+
+    def test_backup_report_and_ping_use_only_generic_destination_positions(self):
+        mirrors = ["synthetic-missing.json", "synthetic-unreadable.json",
+                   "synthetic-other.json", "synthetic-stale.json"]
+        config = dict(backup_ping_url="https://example.invalid/fixture", **expectations(*mirrors))
+        readbacks = [
+            FileNotFoundError("synthetic path text"),
+            OSError("synthetic unavailable text"),
+            {**mirror(1, 60), "instance_id": OTHER_INSTANCE},
+            mirror(30, 60, label="synthetic publisher label"),
+        ]
+        expected = ["destination 1: health mirror missing", "destination 2: unreadable mirror",
+                    "destination 3: wrong backup instance", "destination 4: health mirror stale"]
+        stdout = io.StringIO()
+        with (
+            patch("builtins.open", mock_open(read_data=json.dumps(config))),
+            patch.object(heartbeat, "read_mirror", side_effect=readbacks),
+            patch.object(heartbeat, "ping", return_value=True) as ping,
+            redirect_stdout(stdout),
+        ):
+            self.assertEqual(heartbeat.main(["--config", "synthetic-config", "--health",
+                                             "synthetic-health", "--readyz", "https://example.invalid/readyz"], now=NOW), 0)
+        ping.assert_called_once_with(config["backup_ping_url"], False, "\n".join(expected), 10)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "backup": {"ok": False, "problems": expected, "sent": True},
+        })
 
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)

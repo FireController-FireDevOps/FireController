@@ -17,6 +17,23 @@ class BrowserBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(Refuse, "source binding differs"):verify_live(binding,"b"*40,html,data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset paths differ from qualified source"):verify_live(binding,"a"*40,html.replace(b"new.js",b"old.js"),data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset bytes differ from qualified source"):verify_live(binding,"a"*40,html,lambda p:b"wrong")
+    def test_stylesheet_relation_uses_case_insensitive_html_tokens(self):
+        html = (b'<script src="/assets/app.js"></script>'
+                b'<link rel="StyleSheet" href="/assets/app.css">'
+                b'<link rel="alternate\tSTYLESHEET\n" href="/assets/theme.css">'
+                b'<link rel="icon" href="/favicon.ico"><link rel href="/help">')
+        data = {"/assets/app.js": b"app", "/assets/app.css": b"style", "/assets/theme.css": b"theme"}
+        revision = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_bytes(html)
+            (root / "assets").mkdir()
+            for path, contents in data.items():
+                (root / path.lstrip("/")).write_bytes(contents)
+            binding = source_binding(root, revision)
+        self.assertEqual(set(binding["assets"]), set(data))
+        self.assertEqual(verify_live(binding, revision, html, data.__getitem__), sorted(data))
+
     def test_live_refuses_base_elements_before_fetching_assets(self):
         html = b'<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">'
         data = {"/assets/app.js": b"js", "/assets/app.css": b"css"}
