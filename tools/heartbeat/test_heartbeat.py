@@ -365,11 +365,13 @@ class HeartbeatTests(unittest.TestCase):
             worker.assert_called_once()
             self.assertTrue(worker.call_args.kwargs["daemon"])
             done.return_value.wait.assert_called_once_with(timeout)
-            self.assertLessEqual(timeout, 3)
+            self.assertEqual(timeout, 5)
             return result
 
+        # Exercise one outstanding readiness worker here. The separate capacity
+        # test verifies that repeated attempts cannot start extra workers.
         with patch.object(heartbeat, "ready_attempt", side_effect=stalled_readiness):
-            self.assertEqual(self.run_once(server, retry=3), 0)
+            self.assertEqual(self.run_once(server, retry=0), 0)
         self.assertEqual(server.pings, [
             ("/r/fail", "readyz did not answer 200"),
             ("/b", "offsite backups current"),
