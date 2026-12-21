@@ -301,10 +301,21 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 			rows[0].Severity != "Major" || rows[1].Text != second || rows[2].Severity != "Minor" {
 			t.Fatal("repeated severity blocks were not imported in order", rows, ok)
 		}
+		// An inline item's Architecture context row explains that inline
+		// finding; it is not one of the listed architecture rows (#3438).
+		contextRow := "<details>\n<summary>&nbsp;&nbsp;Architecture context</summary>\n<dl>\n<dd>\n<br>\n\n<dl><dd>\n\n" +
+			architectureRowStart + "\n\n<!-- severity:minor -->\n\n<div>Context for the inline finding.</div>\n\n" +
+			architectureRowEnd + "\n\n</dd></dl>\n\n</dd>\n</dl>\n</details>\n"
+		inline := "\n#### Inline Comments\n\n<dl><dd>\n\n<ol>\n<li>Inline title<!-- actionable-inline:abc -->\n\n" + contextRow + "\n</li>\n</ol>\n"
+		if rows, ok := architectureRows(repeated + inline); !ok || len(rows) != 3 {
+			t.Fatal("inline Architecture context row broke the listed rows", rows, ok)
+		}
 		for name, malformed := range map[string]string{
-			"wrong severity":        combine(left, strings.Replace(right, "severity:trivial", "severity:minor", 1)),
-			"missing close":         combine(left, strings.Replace(right, "</details>", "", 1)),
-			"numeric-looking title": combine(left, bucket("Trivial", "000", second)),
+			"context outside inline section": repeated + contextRow + inline,
+			"context with two rows":          repeated + strings.Replace(inline, architectureRowEnd, architectureRowEnd+"\n"+architectureRowStart+"\n"+architectureRowEnd, 1),
+			"wrong severity":                 combine(left, strings.Replace(right, "severity:trivial", "severity:minor", 1)),
+			"missing close":                  combine(left, strings.Replace(right, "</details>", "", 1)),
+			"numeric-looking title":          combine(left, bucket("Trivial", "000", second)),
 		} {
 			if _, ok := architectureRows(malformed); ok || bodyOnlyReview(malformed) {
 				t.Fatalf("%s accepted as a complete architecture inventory", name)

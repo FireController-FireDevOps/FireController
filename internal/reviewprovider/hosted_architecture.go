@@ -178,11 +178,43 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		}
 	}
 	// No rows elsewhere can silently disappear when the grouped format wins.
-	if len(rows) == 0 || strings.Count(body, architectureRowStart) != len(rows) ||
-		strings.Count(body, architectureRowEnd) != len(rows) {
+	// An inline item's "Architecture context" row explains that inline
+	// finding, which is imported on its own, so it is not an architecture
+	// finding (FireMUD #3438, 21 Dec 2026).
+	listed, sound := withoutInlineArchitectureContext(body)
+	if len(rows) == 0 || !sound || strings.Count(listed, architectureRowStart) != len(rows) ||
+		strings.Count(listed, architectureRowEnd) != len(rows) {
 		return nil, false
 	}
 	return rows, true
+}
+
+const inlineArchitectureContext = "<summary>&nbsp;&nbsp;Architecture context</summary>"
+
+// withoutInlineArchitectureContext removes each inline item's Architecture
+// context block. sound is false unless every block sits under the Inline
+// Comments heading and holds exactly one complete row.
+func withoutInlineArchitectureContext(body string) (string, bool) {
+	inline := strings.Index(body, "#### Inline Comments")
+	var out strings.Builder
+	for {
+		at := strings.Index(body, inlineArchitectureContext)
+		if at < 0 {
+			out.WriteString(body)
+			return out.String(), true
+		}
+		end := strings.Index(body[at:], "</details>")
+		if inline < 0 || at < inline || end < 0 {
+			return "", false
+		}
+		block := body[at : at+end]
+		if strings.Count(block, architectureRowStart) != 1 || strings.Count(block, architectureRowEnd) != 1 || strings.Contains(block, "<details>") {
+			return "", false
+		}
+		out.WriteString(body[:at])
+		body = body[at+end:]
+		inline = 0
+	}
 }
 
 // legacyArchitectureRows reads the architecture rows of a review body. ok is false
