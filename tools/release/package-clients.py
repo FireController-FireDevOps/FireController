@@ -518,7 +518,8 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     base = json.loads(Path(base_manifest).read_text())
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
         raise ValueError("base manifest must be a plugin.json object with a name")
-    if "skills" in base and base["skills"] != "./skills/":
+    # Plugin Creator writes "./skills" without the slash: the same folder.
+    if "skills" in base and base["skills"] not in ("./skills/", "./skills"):
         raise ValueError("account overlay cannot preserve a non-default skills path")
     files = plugin_files(revision, published_source=published_source)
     count = json.loads(files["source.json"])["version"].rsplit(".", 1)[1]

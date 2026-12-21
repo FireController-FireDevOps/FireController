@@ -301,6 +301,15 @@ class OfflinePluginOutputTests(unittest.TestCase):
                     package.assert_not_called()
                     self.assertFalse(output.exists())
 
+    def test_account_overlay_accepts_default_skills_without_trailing_slash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            base.write_text(json.dumps({"name": "synthetic", "skills": "./skills"}))
+            with patch.object(clients, "plugin_files", side_effect=RuntimeError("packaged")) as package:
+                with self.assertRaisesRegex(RuntimeError, "packaged"):
+                    clients.account_plugin_archive("a" * 40, base, Path(tmp) / "overlay.tar.gz")
+            package.assert_called_once()
+
     def test_account_overlay_refuses_to_truncate_existing_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
