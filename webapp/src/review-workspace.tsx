@@ -2097,7 +2097,7 @@ function RunningReviewPill({
           ended
             ? 'No result'
             : waitingForResult
-              ? 'Waiting for result'
+              ? 'Waiting'
               : importIncomplete
                 ? 'Import failed'
                 : attention

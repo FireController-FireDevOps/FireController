@@ -800,7 +800,7 @@ it('keeps a verified Hosted request visible while scheduled observation takes ov
   expect(render(pending, processing)).toContain('review-pill-status">Running');
   clock.mockReturnValue(Date.parse(submission.submitted_at) + 45 * 60_000);
   for (const html of [render(requested, undefined, submission), render(pending, processing)]) {
-    expect(html).toContain('review-pill-status">Waiting for result');
+    expect(html).toContain('review-pill-status">Waiting<');
     expect(html).toContain('No result is verified.');
     expect(html).not.toContain('review-pill-status">Running');
     expect(html).not.toContain('Estimated start');
