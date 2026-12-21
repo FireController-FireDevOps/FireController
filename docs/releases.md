@@ -8,4 +8,10 @@ The deployment and rehearsal helpers under `tools/deploy` trust the installation
 
 The client packaging tool can copy the operational skill guidance from an exact, checksum-verified release bundle into a chosen client root. The default invocation plans the changes; use the tool's `install-skills --help` to select a supported layout and confirm an explicit apply. The installer preserves unrelated host-local metadata. It does not change the running daemon, publish a plugin, or grant tool permissions.
 
+Managed installation updates each eligible skill link separately. If apply stops partway through, keep the verified predecessor generation available, verify that the active path still selects the intended revision, and rerun the same install before retiring the predecessor. If verification fails, stop rather than forcing the remaining link.
+
 For offline plugin preparation from exact source, see [Prepare an offline skills plugin](plugin.md).
+
+## Retry a native bundle build
+
+Treat the archive, not the checksum alone, as the completion marker. An interrupted build can leave only the checksum, and a retry will not overwrite it. Use a fresh output path instead of removing the existing checksum or reusing an output still owned by another publisher.
