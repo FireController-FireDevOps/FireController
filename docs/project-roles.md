@@ -8,11 +8,12 @@ The role store with history, its API, typed client, `fc roles`, MCP tools, role 
 
 ## Contract
 
-A role is a named responsibility in one project that points at one worker. Messages and notices addressed to the role reach whoever holds it now, so moving a responsibility is one change. Two roles have built-in meaning:
+A role is a named responsibility in one project that points at one worker. Messages and notices addressed to the role reach whoever holds it now, so moving a responsibility is one change. This checkout documents built-in notice routing for these two roles:
 
 - `contact` receives messages sent to `project` and review notices for a PR nobody owns. It is normally the project's coordinator.
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).
-- `integrator`, when held, receives [integration branch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
+
+The [integration branch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#integration-branch) describes donor-specific conflict and repeated-failure notices to an `integrator`. That history is not a built-in notice-routing promise for this checkout; the name can still be used as an ordinary role address.
 
 Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 roles.
 
