@@ -93,6 +93,19 @@ describe('review score graphs', () => {
     expect(roundScores([{ ...changed, current_accepted: 2 }], 'cli', 1)[0].score).toBe(6);
   });
 
+  it('reports the latest completed round even when its score is unknown', () => {
+    const html = renderToStaticMarkup(
+      <ReviewScoreGraphs
+        runs={[run('a', '2026-12-01T00:00:00Z', severity(2, 0, 0)), run('b', '2026-12-02T00:00:00Z')]}
+        channelTotals={{ hosted: 0, cli: 2, subagent: 0, manual: 0 }}
+        partial={false}
+      />,
+    );
+    expect(html).toContain('Latest round 2: unknown');
+    expect(html).not.toContain('Latest round 1: 6');
+    expect(html).toContain('round 1 6, round 2 unknown');
+  });
+
   it('renders one graph per CodeRabbit lane', () => {
     const html = renderToStaticMarkup(
       <ReviewScoreGraphs

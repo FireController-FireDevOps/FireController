@@ -9,6 +9,7 @@ import type { ReviewArchivePage } from './review-archive';
 import { CompactReviewFinding } from './review-finding-display';
 import { retainedReviewDuration, matchesRetainedRunRow } from './review-history-identity';
 import { RelativeTime } from './relative-time';
+import { ReviewScoreGraphs } from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewFinding, ReviewRunSummary, ReviewRunCounts } from './types';
 import './review-history.css';
 
@@ -24,9 +25,6 @@ function reviewLabel(value: string): string {
 function reviewAge(run: ReviewRunSummary): { value: string; label: string } | undefined {
   const value = run.started_at || run.finished_at;
   return value ? { value, label: run.started_at ? 'Started' : 'Finished' } : undefined;
-}
-function PageSkeleton({ label }: { rows: number; label: string }) {
-  return <p role="status">{label}…</p>;
 }
 function partialCLIResult(run: ReviewRunSummary): boolean {
   return (
@@ -376,11 +374,13 @@ export function ReviewHistoryGroups({
     .map((run) => ({ run, ordinal: run.outcome === 'completed' ? remaining[run.channel]-- : undefined }))
     .reverse();
   const total = Object.values(channelTotals).reduce((a, b) => a + b, 0);
+  const unavailable = !loading && rows.length === 0 && (failed || total > 0);
   return (
     <div className="review-timeline">
-      {loading ? (
-        <PageSkeleton rows={3} label="Loading retained rounds" />
-      ) : rows.length ? (
+      <p role="status" className={unavailable ? 'review-empty' : loading ? undefined : 'visually-hidden'}>
+        {loading ? 'Loading retained rounds…' : unavailable ? 'Round history could not be loaded.' : ''}
+      </p>
+      {!loading && rows.length > 0 && (
         <ul className="review-history-run-list">
           {rows.map(({ run, ordinal }) => (
             <ReviewHistoryRow
@@ -393,9 +393,7 @@ export function ReviewHistoryGroups({
             />
           ))}
         </ul>
-      ) : failed || total > 0 ? (
-        <p className="review-empty">Round history could not be loaded.</p>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -463,6 +461,7 @@ export function ReviewRoundHistory({
           {expected} {expected === 1 ? 'run' : 'runs'}
         </span>
       </div>
+      <ReviewScoreGraphs runs={archive.items} channelTotals={channelTotals} partial={archive.hasMore} />
       <ReviewHistoryGroups
         number={number}
         runs={archive.items}
@@ -473,6 +472,17 @@ export function ReviewRoundHistory({
         failed={!!query.error}
         channelTotals={channelTotals}
       />
+      {!query.data && (query.isError || (query.isFetched && query.isFetching)) && (
+        <button
+          type="button"
+          onClick={() => {
+            void query.refetch();
+          }}
+          disabled={query.isFetching}
+        >
+          Retry round history
+        </button>
+      )}
       <ReviewArchiveMore
         busy={archive.busy}
         error={archive.error}

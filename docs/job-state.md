@@ -42,7 +42,7 @@ The database retains the historical `quiet_timeout_seconds` field, but this chec
 
 `GET .../jobs/{job_id}`, CLI `jobs read` and MCP `job_read` return the complete current job identity, revision, title, brief, assignment, status and timestamps, plus:
 
-- `progress`: the full current `{summary,next,evidence}` object, including explicit empty values.
+- `progress`: the full current `{summary,next,blocker,evidence}` object, including explicit empty values.
 - `checklist`: `{revision,remaining,completed,total}`. Remaining contains ordered unfinished `{id,text,done:false}` items; completed is a count. Full checklist/history remain explicit reads.
 - `notes`: one ordinary compact pending-note page attached to this exact job, default five entries. It uses existing preview/cursor/has-more semantics; source bodies and further pages require explicit reads. It does not include every note for the assigned worker.
 
