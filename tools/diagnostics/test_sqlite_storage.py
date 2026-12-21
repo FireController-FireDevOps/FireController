@@ -102,6 +102,8 @@ class InventoryTests(unittest.TestCase):
                 def execute(sql, _params=()):
                     if sql.startswith("SELECT COUNT(*), COUNT(DISTINCT pageno)"):
                         return Mock(fetchone=lambda: ownership)
+                    if sql == "PRAGMA main.quick_check(1)":
+                        return Mock(fetchone=lambda: ("ok",))
                     if "FROM dbstat" in sql:
                         return Mock(fetchall=lambda: [("retained", 3, 12288, 10, 20, "retained", "table", 0)])
                     return Mock(fetchone=lambda: (counters.get(sql),))
@@ -117,6 +119,59 @@ class InventoryTests(unittest.TestCase):
                         with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
                             inventory.inspect(self.path)
                 connection.close.assert_called_once_with()
+
+    def test_complete_report_requires_sqlite_structural_verification(self):
+        for outcome in ("verification failed", None, sqlite3.OperationalError("interrupted"), "late success"):
+            with self.subTest(outcome=outcome):
+                connection = Mock()
+                counters = {"PRAGMA page_count": 4, "PRAGMA freelist_count": 1,
+                            "PRAGMA page_size": 4096, "PRAGMA auto_vacuum": 0}
+                clock = [0.0]
+
+                def execute(sql, _params=()):
+                    if sql == "PRAGMA main.quick_check(1)":
+                        connection.execute.assert_any_call("PRAGMA query_only=ON")
+                        connection.set_progress_handler.assert_called_once()
+                        if isinstance(outcome, sqlite3.Error):
+                            raise outcome
+                        if outcome == "late success":
+                            clock[0] = 2.0
+                            return Mock(fetchone=lambda: ("ok",))
+                        return Mock(fetchone=lambda: None if outcome is None else (outcome,))
+                    if sql.startswith("SELECT COUNT(*), COUNT(DISTINCT pageno)"):
+                        return Mock(fetchone=lambda: (3, 3, 1, 3))
+                    if "FROM dbstat" in sql:
+                        return Mock(fetchall=lambda: [("sqlite_schema", 3, 12288, 10, 20, "sqlite_schema", "table", 0)])
+                    return Mock(fetchone=lambda: (counters.get(sql),))
+
+                connection.execute.side_effect = execute
+                with (
+                    patch.object(inventory, "identity", return_value=(1, 2, 16384, 3, 4)),
+                    patch.object(inventory.sqlite3, "connect", return_value=connection),
+                    patch.object(inventory.time, "monotonic", side_effect=lambda: clock[0]),
+                ):
+                    if isinstance(outcome, sqlite3.Error):
+                        with self.assertRaises(sqlite3.Error):
+                            inventory.inspect(self.path, timeout=1)
+                    else:
+                        message = "deadline exceeded" if outcome == "late success" else "storage structure is unqualified"
+                        with self.assertRaisesRegex(inventory.Refuse, message):
+                            inventory.inspect(self.path, timeout=1)
+                connection.execute.assert_any_call("PRAGMA main.quick_check(1)")
+                connection.close.assert_called_once_with()
+
+    def test_cli_redacts_validation_refusal_or_interruption(self):
+        for error in (inventory.Refuse("private validation detail"), sqlite3.OperationalError("private SQLite detail")):
+            with self.subTest(error=type(error).__name__):
+                with (
+                    patch.object(sys, "argv", ["sqlite_storage", "--offline-snapshot", str(self.path)]),
+                    patch.object(inventory, "inspect", side_effect=error),
+                    patch("builtins.print") as emit,
+                ):
+                    self.assertEqual(inventory.main(), 1)
+                emit.assert_called_once_with(json.dumps({
+                    "state": "unavailable", "reason": "snapshot_or_inspection_unqualified",
+                }))
 
     def test_unknown_dbstat_page_type_refuses_complete_report(self):
         connection = Mock()

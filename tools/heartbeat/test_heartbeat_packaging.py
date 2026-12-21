@@ -50,6 +50,6 @@ class HeartbeatPackagingTests(unittest.TestCase):
                         ), 0)
                     expected = [call(reach, True, "readyz ok", 10)]
                     if backup_url:
-                        expected.append(call(backup, False, "expected: health mirror missing", 10))
+                        expected.append(call(backup, False, "destination 1: health mirror missing", 10))
                     self.assertEqual(ping.call_args_list, expected)
                     self.assertFalse(health.exists())

@@ -83,25 +83,22 @@ def backup_problems(health_dir, now, expected_instance, expected_mirrors):
             or len(set(expected_mirrors)) != len(expected_mirrors)):
         return ["backup mirrors not configured or invalid"]
     problems = []
-    for filename in sorted(expected_mirrors):
-        name = filename[:-5]
+    for position, filename in enumerate(expected_mirrors, start=1):
+        destination = f"destination {position}"
         try:
             mirror = read_mirror(os.path.join(health_dir, filename))
             compared_at = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
             if not isinstance(mirror, dict) or type(mirror.get("version")) is not int or mirror["version"] != 1:
                 raise ValueError("invalid backup mirror")
             if mirror.get("instance_id") != expected_instance:
-                problems.append(name + ": wrong backup instance")
+                problems.append(destination + ": wrong backup instance")
                 continue
-            label = mirror.get("label")
-            if not isinstance(label, str) or not label or not label.isprintable() or len(label.encode("utf-8")) > 80:
-                label = name
             observed = parse_time(mirror["observed_at"])
             if observed > compared_at:
-                problems.append(name + ": health mirror timestamp is in the future")
+                problems.append(destination + ": health mirror timestamp is in the future")
                 continue
             if (compared_at - observed).total_seconds() > MIRROR_STALE_SECONDS:
-                problems.append(label[:40] + ": health mirror stale")
+                problems.append(destination + ": health mirror stale")
                 continue
             snapshot = parse_time(mirror["last_snapshot_at"])
             maximum = mirror["max_age_seconds"]
@@ -109,11 +106,11 @@ def backup_problems(health_dir, now, expected_instance, expected_mirrors):
                 raise ValueError("invalid backup age")
             age = (compared_at - snapshot).total_seconds()
             if age > maximum:
-                problems.append("%s: newest upload %d min old" % (label[:40], round(age / 60)))
+                problems.append("%s: newest upload %d min old" % (destination, round(age / 60)))
         except FileNotFoundError:
-            problems.append(name + ": health mirror missing")
+            problems.append(destination + ": health mirror missing")
         except (OSError, ValueError, OverflowError, KeyError, TypeError):
-            problems.append(name + ": unreadable mirror")
+            problems.append(destination + ": unreadable mirror")
     return problems
 
 def ready_once(url, timeout):

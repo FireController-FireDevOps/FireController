@@ -99,6 +99,12 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
             raise Refuse('snapshot page accounting is unqualified')
         if time.monotonic() - started >= timeout:
             raise Refuse('snapshot inspection deadline exceeded')
+        # The header's count is not an independent check of freelist pages.
+        # Ask SQLite to check main's physical structure under the same budget.
+        if connection.execute('PRAGMA main.quick_check(1)').fetchone() != ('ok',):
+            raise Refuse('snapshot storage structure is unqualified')
+        if time.monotonic() - started >= timeout:
+            raise Refuse('snapshot inspection deadline exceeded')
         if identity(path) != before:
             raise Refuse('snapshot changed during inspection')
         objects = [dict(name=r[0], pages=r[1], allocated_bytes=r[2], payload_bytes=r[3], unused_bytes=r[4],
