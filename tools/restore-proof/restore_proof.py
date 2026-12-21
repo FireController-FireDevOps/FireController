@@ -99,6 +99,24 @@ def fcd(fds, *args, timeout):
     return json.loads(result.stdout)
 
 
+def clear_scratch(path):
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        # A failed fetch need not have created its destination. An absent
+        # child is different: older Python versions can raise while the root
+        # still exists, so verify the destination before allowing a retry.
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return
+        except (OSError, ProofInterrupted):
+            pass
+        raise Failure("scratch_cleanup_failed") from None
+    except (OSError, ProofInterrupted):
+        raise Failure("scratch_cleanup_failed") from None
+
+
 def tree_bytes(root):
     total = 0
     for base, _, files in os.walk(root):
@@ -182,7 +200,7 @@ def main(argv=None):
                 summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
                 break
             except (Failure, subprocess.TimeoutExpired):
-                shutil.rmtree(fetched, ignore_errors=True)
+                clear_scratch(fetched)
                 if attempt == a.fetch_attempts:
                     raise Failure("fetch_failed")
                 time.sleep(a.retry_seconds)
@@ -211,7 +229,11 @@ def main(argv=None):
         report["reason"] = "unexpected_error"
     finally:
         if scratch is not None:
-            shutil.rmtree(scratch, ignore_errors=True)
+            try:
+                clear_scratch(scratch)
+            except Failure as failure:
+                mirror["state"], mirror["reason"] = "failed", failure.reason
+                report = {"state": "failed", "reason": failure.reason}
         ended = stamp(now())
         mirror["observed_at"] = mirror["completed_at"] = ended
         if mirror["state"] == "succeeded":

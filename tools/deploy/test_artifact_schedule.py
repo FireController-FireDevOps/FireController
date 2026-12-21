@@ -20,7 +20,8 @@ class ScheduleHeadroomRefusalTests(unittest.TestCase):
     def test_measurement_failure_reports_fixed_refusal(self):
         config, lease, results = (Path("/fixture") / name for name in ("config", "lease", "results"))
         lock = object()
-        custody = SimpleNamespace(root=Path("/fixture/enrolled"), apply=False, valid_until=float("inf"))
+        custody = SimpleNamespace(root=Path("/fixture/enrolled"), manifest=Path("/fixture/enrolled/manifest.json"),
+                                  apply=False, valid_until=float("inf"))
         directory = SimpleNamespace(st_mode=0o040700, st_uid=os.geteuid())
         report = io.StringIO()
         with (
@@ -177,6 +178,28 @@ raise AssertionError('FIFO was not refused')
         with patch.object(schedule,"collect_locked") as collect,self.assertRaisesRegex(Refuse, "result directory must be outside enrolled root"):self.execute()
         collect.assert_not_called()
         self.assertEqual(list(self.results.iterdir()),[])
+
+    def test_manifest_in_results_refuses_before_touching_existing_data(self):
+        latest = self.results / "latest.json"
+        previous = self.results / "previous.json"
+        latest.write_bytes(b"latest bytes")
+        previous.write_bytes(b"previous bytes")
+        for path in (self.results, latest, previous, self.results / "pending.json",
+                     self.results / "nested" / "manifest.json"):
+            with self.subTest(path=path):
+                self.data["manifest"] = str(path)
+                self.write()
+                with (patch.object(schedule, "validate_result_store") as validate,
+                      patch.object(schedule, "collect_locked") as collect,
+                      patch.object(schedule, "save_result") as save,
+                      self.assertRaisesRegex(Refuse, "manifest must be outside result directory")):
+                    self.execute()
+                validate.assert_not_called()
+                collect.assert_not_called()
+                save.assert_not_called()
+                self.assertEqual(latest.read_bytes(), b"latest bytes")
+                self.assertEqual(previous.read_bytes(), b"previous bytes")
+                self.assertEqual(set(self.results.iterdir()), {latest, previous})
 
     def test_busy_lease_no_collection_or_results(self):
         with self.lock.open() as held:

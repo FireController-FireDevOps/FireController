@@ -822,6 +822,57 @@ class HelperActivation(unittest.TestCase):
             verify_assets.assert_not_called()
 
 
+class HelperCandidateDurability(unittest.TestCase):
+    def test_syncs_the_candidate_before_publish_and_both_directory_entries_after(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            candidate = root / "candidate"
+            candidate.write_bytes(b"fixture helper bytes")
+            target = root / "releases" / NEW / "fcd"
+            timeline = []
+            real_sync, real_replace = h._fsync_path, os.replace
+
+            def sync(path, *, directory=False):
+                timeline.append(("sync", Path(path), directory))
+                if len(timeline) == 1:
+                    self.assertEqual(Path(path).read_bytes(), candidate.read_bytes())
+                    self.assertFalse(target.exists())
+                real_sync(path, directory=directory)
+
+            def replace(source, destination):
+                timeline.append(("replace", Path(destination)))
+                self.assertEqual(Path(source), timeline[0][1])
+                real_replace(source, destination)
+
+            with patch.object(h, "_fsync_path", side_effect=sync), patch.object(h.os, "replace", side_effect=replace):
+                h._stage_helper_binary(candidate, target, h.sha256(candidate))
+            sync_operation, synced_path, is_directory = timeline[0]
+            self.assertEqual(sync_operation, "sync")
+            self.assertEqual(synced_path.parent, target.parent)
+            self.assertFalse(is_directory)
+            self.assertEqual(timeline[1:], [
+                ("replace", target),
+                ("sync", target.parent, True),
+                ("sync", target.parent.parent, True),
+            ])
+            self.assertEqual(target.read_bytes(), candidate.read_bytes())
+
+    def test_reusing_a_verified_candidate_syncs_binary_and_directories_without_replacing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            target = root / NEW / "fcd"
+            target.parent.mkdir()
+            target.write_bytes(b"fixture helper bytes")
+            target.chmod(0o555)
+            with patch.object(h, "_fsync_path", wraps=h._fsync_path) as sync, patch.object(h.os, "replace") as replace:
+                h._stage_helper_binary(target, target, h.sha256(target))
+            self.assertEqual([record.args for record in sync.call_args_list],
+                             [(target,), (target.parent,), (root,)])
+            self.assertEqual([record.kwargs for record in sync.call_args_list],
+                             [{}, {"directory": True}, {"directory": True}])
+            replace.assert_not_called()
+
+
 class ReviewCatalogCheck(unittest.TestCase):
     def deployment(self, args):
         return {"spec": {"template": {"spec": {
@@ -835,6 +886,27 @@ class ReviewCatalogCheck(unittest.TestCase):
         self.assertIsNone(h.host_review_catalog(self.deployment(["--data-dir", "/data"])))
         with self.assertRaises(h.DeployError):
             h.host_review_catalog(self.deployment(["--review-catalog", "/elsewhere/catalog.json"]))
+
+    def test_catalog_spellings_share_positive_candidate_preflight(self):
+        inside = "/operator/catalog.json"
+        expected = Path("/host/operator/catalog.json")
+        spellings = [
+            ["--review-catalog", inside], ["--review-catalog=" + inside],
+            ["-review-catalog", inside], ["-review-catalog=" + inside],
+        ]
+        fcd = Path("/synthetic/fcd")
+        for args in spellings:
+            with self.subTest(args=args), patch.object(h.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout='{"state":"ok"}', stderr=""
+            )) as run:
+                mapped = h.host_review_catalog(self.deployment(args))
+                self.assertEqual(mapped, expected)
+                self.assertIsNone(h.check_review_catalog(fcd, mapped))
+                self.assertEqual(run.call_args.args[0], [str(fcd), "catalog-check", "--review-catalog", str(expected)])
+
+    def test_last_catalog_option_controls_the_mapped_path(self):
+        args = ["--review-catalog", "/operator/old.json", "--review-catalog=/operator/current.json"]
+        self.assertEqual(h.host_review_catalog(self.deployment(args)), Path("/host/operator/current.json"))
 
     def test_a_rejected_catalog_stops_the_deploy(self):
         with tempfile.TemporaryDirectory() as d:
@@ -911,10 +983,6 @@ class Prune(unittest.TestCase):
                     text + "ExecStartPost=/bin/true\n"):
             with self.assertRaises(h.helper_generation.GenerationError):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RestoreProofInstall(unittest.TestCase):
@@ -1329,10 +1397,12 @@ class ScriptEntry(unittest.TestCase):
     def test_main_guard_runs_after_every_definition(self):
         # Run as a script, main() can call only names defined above the guard.
         import ast
-        tree = ast.parse(Path(deploy.__file__).read_text())
-        guard = [i for i, node in enumerate(tree.body) if isinstance(node, ast.If)
-                 and isinstance(node.test, ast.Compare) and getattr(node.test.left, "id", "") == "__name__"]
-        self.assertEqual(guard, [len(tree.body) - 1])
+        for source in (Path(deploy.__file__), Path(__file__)):
+            with self.subTest(source=source.name):
+                tree = ast.parse(source.read_text())
+                guard = [i for i, node in enumerate(tree.body) if isinstance(node, ast.If)
+                         and isinstance(node.test, ast.Compare) and getattr(node.test.left, "id", "") == "__name__"]
+                self.assertEqual(guard, [len(tree.body) - 1])
 
 
 class PinnedSource(unittest.TestCase):
@@ -1367,3 +1437,7 @@ class PinnedSource(unittest.TestCase):
             self.assertEqual(report.read_text(), "validated " + source + " --dry-run")
             worktrees = subprocess.run(git + ["worktree", "list"], check=True, capture_output=True, text=True).stdout
             self.assertEqual(len(worktrees.splitlines()), 1, worktrees)
+
+
+if __name__ == "__main__":
+    unittest.main()

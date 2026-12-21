@@ -334,12 +334,21 @@ def host_review_catalog(deployment):
     spec = deployment["spec"]["template"]["spec"]
     controller = [c for c in spec.get("containers", []) if c.get("name") == "controller"]
     args = controller[0].get("args", []) if controller else []
-    if "--review-catalog" not in args:
+    catalog = None
+    flags = {"-review-catalog", "--review-catalog"}
+    tokens = iter(args)
+    for token in tokens:
+        if token == "--":
+            break
+        flag, equals, value = token.partition("=")
+        if flag not in flags:
+            continue
+        catalog = value if equals else next(tokens, None)
+        if not catalog:
+            raise DeployError("the controller's --review-catalog argument has no path; live service unchanged")
+    if catalog is None:
         return None
-    index = args.index("--review-catalog") + 1
-    if index >= len(args):
-        raise DeployError("the controller's --review-catalog argument has no path; live service unchanged")
-    inside = PurePosixPath(args[index])
+    inside = PurePosixPath(catalog)
     volumes = {v.get("name"): v.get("hostPath", {}).get("path") for v in spec.get("volumes", [])}
     for mount in controller[0].get("volumeMounts", []):
         root = PurePosixPath(mount["mountPath"])
@@ -377,6 +386,49 @@ def switch_review_catalog(catalog, staged):
     os.replace(staged, catalog)
 
 
+def _fsync_path(path, *, directory=False):
+    flags = os.O_RDONLY | (getattr(os, "O_DIRECTORY", 0) if directory else 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _stage_helper_binary(fcd, target, fcd_sha):
+    """Make the verified candidate durable before a selector can name it."""
+    if target.parent.exists() or target.parent.is_symlink():
+        release_info = target.parent.lstat()
+        if not stat.S_ISDIR(release_info.st_mode) or stat.S_ISLNK(release_info.st_mode):
+            raise DeployError("helper source release must be a regular non-symlink directory")
+    if target.exists() or target.is_symlink():
+        target_mode = target.lstat().st_mode
+        if (not stat.S_ISREG(target_mode) or stat.S_ISLNK(target_mode) or not target_mode & 0o111
+                or target_mode & 0o222 or sha256(target) != fcd_sha):
+            raise DeployError("existing helper binary for this source has a different hash or file type")
+        # An interrupted prior staging may have renamed this candidate without
+        # establishing durability. Recheck and sync before publishing it.
+        _fsync_path(target)
+    else:
+        target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".fcd.", suffix=".deploy.tmp", dir=str(target.parent))
+        os.close(fd)
+        tmp = Path(name)
+        try:
+            shutil.copy2(fcd, tmp)
+            os.chmod(tmp, 0o555)
+            if sha256(tmp) != fcd_sha:
+                raise DeployError("helper binary copy hash mismatch")
+            _fsync_path(tmp)
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    _fsync_path(target.parent, directory=True)
+    # Persist the new release directory entry as well as the fcd entry inside it.
+    _fsync_path(target.parent.parent, directory=True)
+
+
 def _atomic_replace(path, content, mode, uid, gid):
     """Write one same-directory replacement while preserving the file identity policy."""
     path = Path(path)
@@ -391,11 +443,7 @@ def _atomic_replace(path, content, mode, uid, gid):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        _fsync_path(path.parent, directory=True)
     except BaseException:
         if fd >= 0:
             os.close(fd)
@@ -521,32 +569,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
 
     target = releases / source / "fcd"
     try:
-        if target.parent.exists() or target.parent.is_symlink():
-            release_info = target.parent.lstat()
-            if not stat.S_ISDIR(release_info.st_mode) or stat.S_ISLNK(release_info.st_mode):
-                raise DeployError("helper source release must be a regular non-symlink directory")
-        if target.exists() or target.is_symlink():
-            target_mode = target.lstat().st_mode
-            if (not stat.S_ISREG(target_mode) or stat.S_ISLNK(target_mode) or not target_mode & 0o111
-                    or target_mode & 0o222 or sha256(target) != fcd_sha):
-                raise DeployError("existing helper binary for this source has a different hash or file type")
-        else:
-            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-            fd, name = tempfile.mkstemp(prefix=".fcd.", suffix=".deploy.tmp", dir=str(target.parent))
-            os.close(fd)
-            tmp = Path(name)
-            try:
-                shutil.copy2(fcd, tmp)
-                os.chmod(tmp, 0o555)
-                if sha256(tmp) != fcd_sha:
-                    raise DeployError("helper binary copy hash mismatch")
-                os.replace(tmp, target)
-            except BaseException:
-                try:
-                    tmp.unlink()
-                except FileNotFoundError:
-                    pass
-                raise
+        _stage_helper_binary(fcd, target, fcd_sha)
     except OSError as error:
         raise DeployError("could not stage helper release: " + str(error)) from error
 

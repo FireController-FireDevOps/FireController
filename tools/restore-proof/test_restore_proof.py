@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 PROOF = Path(__file__).resolve().parent
@@ -16,6 +19,7 @@ DEPLOY = PROOF.parent / "deploy"
 sys.path.insert(0, str(DEPLOY))
 import deploy_host
 import helper_generation as generation
+import restore_proof
 
 
 INSTANCE = "instance_" + "a" * 32
@@ -83,6 +87,95 @@ elif command == "restore":
 else:
     raise AssertionError(command)
 """
+
+
+class RestoreProofScratchCleanup(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.work = self.root / "work"
+        self.mirror = self.root / "mirror.json"
+        self.config = self.root / "offsite.json"
+        self.config.write_text(json.dumps({"instance_id": INSTANCE}))
+        self.previous = {"instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
+        self.mirror.write_text(json.dumps(self.previous))
+
+    def run_proof(self):
+        output = io.StringIO()
+        with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
+              patch.object(restore_proof.signal, "signal"), redirect_stdout(output)):
+            status = restore_proof.main([
+                "--fcd-fd", "3", "--lease-fd", "4",
+                "--custody-acquired-at", "2026-12-07T00:00:00Z",
+                "--attempt-deadline-at", "2026-12-07T02:00:00Z",
+                "--config", str(self.config), "--work", str(self.work),
+                "--mirror", str(self.mirror), "--fetch-attempts", "2",
+            ])
+        return status, json.loads(output.getvalue())
+
+    def assert_cleanup_failure(self, status, report):
+        self.assertEqual(status, 1)
+        self.assertEqual((report["state"], report["reason"]), ("failed", "scratch_cleanup_failed"))
+        self.assertLessEqual(set(report), {"state", "reason", "free_bytes_before"})
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "scratch_cleanup_failed"))
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
+        self.assertEqual(mirror["completed_at"], mirror["observed_at"])
+        self.assertNotIn(str(self.root), self.mirror.read_text())
+
+    def test_final_cleanup_failure_never_publishes_success(self):
+        def synthetic_command(fds, command, *args, timeout):
+            if command == "backup-fetch":
+                bundle = Path(args[-1]) / "dummy"
+                bundle.mkdir(parents=True)
+                return {"path": str(bundle), "source_instance_id": INSTANCE, "id": "synthetic"}
+            if command == "backup-inspect":
+                return {"id": "synthetic", "state": "verified"}
+            self.assertEqual(command, "restore")
+            Path(args[3]).mkdir()
+            return {"source_instance_id": INSTANCE, "bundle_id": "synthetic"}
+
+        with (patch.object(restore_proof, "fcd", side_effect=synthetic_command),
+              patch.object(restore_proof, "check_database") as database,
+              patch.object(restore_proof.shutil, "rmtree", side_effect=PermissionError(str(self.root)))):
+            status, report = self.run_proof()
+        database.assert_called_once()
+        self.assert_cleanup_failure(status, report)
+        self.assertEqual(len(list(self.work.iterdir())), 1)
+
+    def test_failed_fetch_cleanup_with_retained_destination_stops_before_retry(self):
+        remove = shutil.rmtree
+
+        def failed_fetch(fds, command, *args, timeout):
+            self.assertEqual(command, "backup-fetch")
+            Path(args[-1]).mkdir()
+            raise restore_proof.Failure("synthetic_fetch_failed")
+
+        def interrupted_fetch_cleanup(path, *args, **kwargs):
+            if Path(path).name == "fetched":
+                raise FileNotFoundError(str(self.root / "omitted-child"))
+            return remove(path, *args, **kwargs)
+
+        with (patch.object(restore_proof, "fcd", side_effect=failed_fetch) as command,
+              patch.object(restore_proof.shutil, "rmtree", side_effect=interrupted_fetch_cleanup),
+              patch.object(restore_proof.time, "sleep") as sleep):
+            status, report = self.run_proof()
+        command.assert_called_once()
+        sleep.assert_not_called()
+        self.assert_cleanup_failure(status, report)
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_absent_fetch_destination_allows_bounded_retry(self):
+        with (patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")) as command,
+              patch.object(restore_proof.time, "sleep") as sleep):
+            status, report = self.run_proof()
+        self.assertEqual(status, 1)
+        self.assertEqual(report["reason"], "fetch_failed")
+        self.assertEqual(command.call_count, 2)
+        sleep.assert_called_once()
+        self.assertEqual(list(self.work.iterdir()), [])
 
 
 class RestoreProofExclusion(unittest.TestCase):
