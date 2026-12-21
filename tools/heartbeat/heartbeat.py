@@ -11,21 +11,34 @@ Every run sends two pings, each to its own check:
 
 When the host or its network is down no ping arrives, and the monitor alerts
 after its grace time. The configuration file holds the two ping URLs and is
-owner-private; without it the run does nothing. Ping URLs are never printed.
+owner-private; without it the run does nothing. Ping URLs must be direct
+HTTPS endpoints and are never printed. Redirects are not followed.
 No model or provider calls.
 """
 import argparse
 import datetime
 import glob
+import http.client
 import json
 import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 MIRROR_STALE_SECONDS = 15 * 60  # the backup-health publisher refreshes every minute
 SKIP_MIRRORS = {"restore-proof.json"}  # instance health owns the weekly proof
+
+
+class NoPingRedirect(urllib.request.HTTPRedirectHandler):
+    """A credential-bearing ping stays on its configured HTTPS endpoint."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+PING_OPENER = urllib.request.build_opener(NoPingRedirect())
 
 
 def parse_time(value):
@@ -63,7 +76,7 @@ def ready_once(url, timeout):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             return response.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -80,14 +93,27 @@ def ready(url, timeout, retry_seconds, interval):
 
 def ping(url, ok, body, timeout):
     """Send one ping; a failed ping is reported but the other check still runs."""
-    target = url if ok else url.rstrip("/") + "/fail"
-    request = urllib.request.Request(target, data=body.encode("utf-8")[:9000], method="POST",
-                                     headers={"User-Agent": "firecontroller-heartbeat"})
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment):
+            return False
+        _ = parsed.port  # Reject invalid port syntax before urllib opens a connection.
+        target = url if ok else parsed._replace(path=parsed.path.rstrip("/") + "/fail").geturl()
+    except ValueError:
+        return False
     for _ in range(2):
         try:
-            with urllib.request.urlopen(request, timeout=timeout):
+            request = urllib.request.Request(target, data=body.encode("utf-8")[:9000],
+                                             method="POST",
+                                             headers={"User-Agent": "firecontroller-heartbeat"})
+            with PING_OPENER.open(request, timeout=timeout):
                 return True
-        except (urllib.error.URLError, OSError, ValueError):
+        except ValueError:
+            return False
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
             continue
     return False
 

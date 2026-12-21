@@ -37,6 +37,8 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         page_size = connection.execute('PRAGMA page_size').fetchone()[0]
         pages = connection.execute('PRAGMA page_count').fetchone()[0]
         free = connection.execute('PRAGMA freelist_count').fetchone()[0]
+        if type(pages) is not int or type(free) is not int or not 0 <= free < pages:
+            raise Refuse('snapshot page totals are unqualified')
         rows = connection.execute('''SELECT d.name, COUNT(*), SUM(d.pgsize), SUM(d.payload), SUM(d.unused),
             CASE WHEN d.name='sqlite_schema' THEN 'sqlite_schema' ELSE s.tbl_name END,
             CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END,

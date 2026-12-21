@@ -38,7 +38,9 @@ class InventoryTests(unittest.TestCase):
 
         def execute(sql, _params=()):
             if "FROM dbstat" not in sql:
-                return Mock(fetchone=lambda: (4096,))
+                return Mock(fetchone=lambda: ({"PRAGMA page_size": 4096,
+                                              "PRAGMA page_count": 2,
+                                              "PRAGMA freelist_count": 0}.get(sql),))
             # Exercise the real aggregation expression against only synthetic
             # dbstat metadata, not against modified SQLite file pages.
             expression = sql.split("MAX(CASE", 1)[1].split("FROM dbstat", 1)[0].strip()
@@ -55,6 +57,21 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
                 inventory.inspect(self.path)
         connection.close.assert_called_once_with()
+
+    def test_impossible_freelist_totals_refuse_before_page_accounting(self):
+        for pages, free in ((4, 4), (4, 5), (4, -1), (0, 0)):
+            with self.subTest(pages=pages, free=free):
+                connection = Mock()
+                counters = {"PRAGMA page_count": pages, "PRAGMA freelist_count": free}
+                connection.execute.side_effect = lambda sql: Mock(fetchone=lambda: (counters.get(sql, 4096),))
+                with (
+                    patch.object(inventory, "identity", return_value=(1, 2, 16384, 3, 4)),
+                    patch.object(inventory.sqlite3, "connect", return_value=connection),
+                ):
+                    with self.assertRaisesRegex(inventory.Refuse, "page totals are unqualified"):
+                        inventory.inspect(self.path)
+                self.assertEqual(connection.execute.call_count, 5)
+                connection.close.assert_called_once_with()
 
     def test_sidecars_refuse_without_removal(self):
         for suffix in ('-wal', '-shm', '-journal'):
