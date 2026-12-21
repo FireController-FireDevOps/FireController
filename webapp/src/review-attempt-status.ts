@@ -9,7 +9,12 @@ import {
   type ReviewActivityEvidence,
   type ReviewRoundProgress,
 } from './review-progress';
-import { formatReviewReason, reviewFixesPending, type ReviewChannelPosition } from './review-fronts';
+import {
+  formatReviewReason,
+  hasUnclassifiedClosedPending,
+  reviewFixesPending,
+  type ReviewChannelPosition,
+} from './review-fronts';
 
 export interface ReviewAttemptStatus {
   text: string;
@@ -378,6 +383,11 @@ export function reviewAttemptStatus(
     if (progress.fixes_pending) return reviewFixesPending;
     if (roundStop === 'exhausted') return exhaustedRounds;
     if (roundStop === 'tapered') return taperStop(progress);
+    if (hasUnclassifiedClosedPending(progress))
+      return {
+        text: 'Pending',
+        description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
+      };
     return { text: 'Closed' };
   }
   if (!roundStop && progress?.source_retry && !progress.wait?.paused) return { text: 'Queued' };
