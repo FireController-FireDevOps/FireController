@@ -136,19 +136,16 @@ describe('bounded channel review history', () => {
 
   it('loads one mixed chronological page and prepends only one earlier page on demand', async () => {
     const { client, render } = await fixture();
-    const newest = [run('cli', 40), run('hosted', 2), ...Array.from({ length: 23 }, (_, i) => run('cli', 39 - i))];
-    const earlier = [
-      run('hosted', 1),
-      ...Array.from({ length: 16 }, (_, i) => run('cli', 16 - i)),
-      ...Array.from({ length: 5 }, (_, i) => run('subagent', 5 - i)),
-    ];
+    const newest = [run('cli', 40), run('hosted', 2), ...Array.from({ length: 6 }, (_, i) => run('cli', 39 - i))];
+    const earlier = [run('hosted', 1), ...Array.from({ length: 7 }, (_, i) => run('cli', 33 - i))];
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
+      const continued = url.searchParams.has('cursor');
       return json({
         ...metadata,
-        items: url.searchParams.has('cursor') ? earlier : newest,
-        has_more: !url.searchParams.has('cursor'),
-        ...(!url.searchParams.has('cursor') ? { cursor: 'mixed_continuation' } : {}),
+        items: continued ? earlier : newest,
+        has_more: true,
+        cursor: continued ? 'next_mixed_continuation' : 'mixed_continuation',
       });
     });
     vi.stubGlobal('fetch', fetch);
@@ -166,17 +163,18 @@ describe('bounded channel review history', () => {
     expect(queries[0].queryKey).toContain('timeline');
     const page = (await client.fetchQuery({ ...queries[0].options, queryKey: queries[0].queryKey })) as ReviewRuns;
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(page.items).toEqual(newest);
+    expect(page.has_more).toBe(true);
     const archive = retained.archives[0] as ReviewArchive<ReviewRunSummary>;
     archive.reset(page);
     await archive.more();
-    expect(archive.snapshot().items).toHaveLength(47);
-    expect(archive.snapshot().items.slice(0, 25)).toEqual(newest);
-    expect(archive.snapshot().hasMore).toBe(false);
+    expect(archive.snapshot().items).toEqual([...newest, ...earlier]);
+    expect(archive.snapshot().hasMore).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
     for (const call of fetch.mock.calls) {
       const url = new URL(String(call[0]));
       expect(url.searchParams.get('view')).toBe('timeline');
-      expect(url.searchParams.get('limit')).toBe('25');
+      expect(url.searchParams.get('limit')).toBe('8');
       expect(url.searchParams.has('channel')).toBe(false);
       expect(url.searchParams.get('snapshot')).toBe(snapshot);
     }
