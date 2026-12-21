@@ -121,7 +121,7 @@ def ready_once(url, timeout):
         return False
 
 
-def elapsed_attempt(operation, timeout):
+def elapsed_attempt(operation, timeout, slots=None):
     """Bound elapsed I/O through response headers as well as socket inactivity.
 
     None means no timely outcome. An outstanding daemon thread can finish, but
@@ -134,18 +134,33 @@ def elapsed_attempt(operation, timeout):
     def probe():
         nonlocal result, completed_at
         try:
-            result = operation()
+            if slots is None:
+                result = operation()
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    result = operation(remaining)
         except Exception:
             # Transport failures must not print a configured endpoint.
             pass
         finally:
             completed_at = time.monotonic()
+            if slots is not None:
+                slots.release()
             finished.set()
 
     deadline = time.monotonic() + timeout
+    if slots is not None:
+        if not slots.acquire(timeout=max(0, deadline - time.monotonic())):
+            return None
+        if time.monotonic() >= deadline:
+            slots.release()
+            return None
     try:
         threading.Thread(target=probe, daemon=True).start()
     except RuntimeError:
+        if slots is not None:
+            slots.release()
         return None
     if (not finished.wait(max(0, deadline - time.monotonic()))
             or completed_at > deadline):
@@ -154,8 +169,10 @@ def elapsed_attempt(operation, timeout):
 
 
 
-def ready_attempt(url, timeout):
-    return elapsed_attempt(lambda: ready_once(url, timeout), timeout)
+def ready_attempt(url, timeout, slots=None):
+    if slots is None:
+        return elapsed_attempt(lambda: ready_once(url, timeout), timeout)
+    return elapsed_attempt(lambda remaining: ready_once(url, remaining), timeout, slots)
 
 def ready(url, timeout, retry_seconds, interval):
     """Probe immediately, then bound retries and their socket timeouts by the window.
@@ -173,17 +190,12 @@ def ready(url, timeout, retry_seconds, interval):
 
     deadline = time.monotonic() + retry_seconds
     final_attempt = False
-    timed_out = False
+    slots = threading.BoundedSemaphore(2)
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        outcome = ready_attempt(url, min(timeout, remaining))
-        if outcome is None:
-            # Retry one timeout without allowing unbounded abandoned workers.
-            if timed_out:
-                return False
-            timed_out = True
+        outcome = ready_attempt(url, min(timeout, remaining), slots=slots)
         if outcome:
             return time.monotonic() <= deadline
         remaining = deadline - time.monotonic()
