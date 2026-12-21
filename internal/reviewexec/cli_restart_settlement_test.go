@@ -126,6 +126,9 @@ func TestRunnerExitSettlesSupervisorInterruptedCLIWithoutRestartProof(t *testing
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, a.ID) != 1 {
 		t.Fatal("retained evidence was removed during settlement")
 	}
+	if attemptCount(t, f.store, `SELECT count(*) FROM review_round_completions`) != 0 {
+		t.Fatal("runner-proven failure earned review credit")
+	}
 
 	// Operator-owned interruption classes keep their manual settlement path.
 	g, b, _ := cliPublicationFixture(t, 0, "failed")
