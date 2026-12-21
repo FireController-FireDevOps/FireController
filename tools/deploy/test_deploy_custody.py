@@ -30,6 +30,7 @@ h.HERE = stage
 h.DEPLOY_LOCK = root / "deploy.lock"
 h.PHASE_LOCK = root / "phase.lock"
 h.INSTANCE_FILE = root / "instance"
+h.URL = "https://example.invalid"
 h.HEALTH_HOST_FILES = (root / "health.url", root / "proof.json")
 h.WAIT_PROGRESS_SECONDS = .05
 h.WAIT_ALERT_SECONDS = .11
@@ -38,10 +39,26 @@ h._ensure_helper_generation_lease = lambda *args: root / "helper.lease"
 h.image_references = lambda: {"localhost/firecontroller:" + sys.argv[3]: os.environ["FIXTURE_IMPORTED_DIGEST"]}
 h.kubectl_json = lambda *args: {"spec": {"template": {"metadata": {}, "spec": {"containers": [
     {"name": "controller", "image": "localhost/firecontroller@sha256:" + "0" * 64}]}}}}
-def reconciled(*args):
+h._reconcile_pending_helpers_locked = lambda *args: True
+h.snapshot = lambda *args, **kwargs: root / "instance"
+h.rehearse_migration = lambda *args, **kwargs: {}
+h._install_helpers_locked = lambda *args, **kwargs: False
+h._begin_helper_rollout_locked = lambda *args, **kwargs: None
+h.verify = lambda *args: {}
+h.verify_assets = lambda *args: {}
+h._select_verified_helper_generation_locked = lambda *args: {"current": {"source": sys.argv[3]}}
+h.prune_after_deploy = lambda *args, **kwargs: {}
+h.prune_staging = lambda *args: {}
+def inert_rollout(*args, **kwargs):
     (root / "rollout").touch()
-    return True
-h._reconcile_pending_helpers_locked = reconciled
+    return h.subprocess.CompletedProcess(args, 0, "")
+# Receipt uses subprocess.run to materialize/import before the host has
+# reconciled; stub only the final Kubernetes command.
+real_run = h.subprocess.run
+h.subprocess.run = lambda argv, *args, **kwargs: (
+    inert_rollout(argv, *args, **kwargs) if argv[:2] == [sys.executable, "-I"] and len(argv) > 2 and Path(argv[2]).name == "kubernetes.py"
+    else real_run(argv, *args, **kwargs)
+)
 try:
     sys.exit(h.main(sys.argv[2:]))
 except h.DeployError as exc:

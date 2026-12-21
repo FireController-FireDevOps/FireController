@@ -1115,8 +1115,13 @@ def main(argv=None):
         gate_mode = merge_gate_mode(a.merge_gate_mode, controller[0].get("args", []) if controller else [],
                                     all(path.is_file() for path in MERGE_GATE_HOST_FILES))
         log("locked", previous_source=old_source, previous_image=old_image)
-        if _reconcile_pending_helpers_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image, a):
-            return 0
+        reconciled = _reconcile_pending_helpers_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image, a)
+        # Reconciliation confirms release identity, not the configuration
+        # requested by this invocation. Apply it through the ordinary rollout.
+        # An explicitly requested recovery must never silently become an
+        # ordinary rollout after the controller has recovered.
+        if reconciled and a.recover_crashloop:
+            raise DeployError("the pending controller is verified healthy; retry without --recover-crashloop to apply requested settings")
 
         label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + old_source[:8]
         if INSTANCE_FILE is None or URL is None:
