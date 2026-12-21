@@ -154,6 +154,89 @@ class RestoreProofLocalIO(unittest.TestCase):
             connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
 
 
+class RestoreProofRetainedMetadata(unittest.TestCase):
+    def test_keeps_valid_current_instance_metadata(self):
+        for size in (0, 5, (1 << 63) - 1):
+            for timestamp, canonical in (
+                ("2026-12-06T23:59:59.999999999Z", "2026-12-06T23:59:59.999999999Z"),
+                ("2026-12-06T23:59:59.123450Z", "2026-12-06T23:59:59.12345Z"),
+                ("2026-12-07T00:00:00.0Z", "2026-12-07T00:00:00Z"),
+            ):
+                with self.subTest(size=size, timestamp=timestamp):
+                    mirror = {"instance_id": INSTANCE, "observed_at": "2026-12-07T00:00:00Z"}
+                    restore_proof.retain_mirror_metadata(
+                        {"instance_id": INSTANCE, "last_success_at": timestamp, "bundle_bytes": size}, mirror
+                    )
+                    self.assertEqual(mirror["last_success_at"], canonical)
+                    self.assertEqual(mirror["bundle_bytes"], size)
+
+    def test_drops_invalid_fields_independently(self):
+        stamp = "2026-12-07T00:00:00Z"
+        for timestamp in (None, 12, "0001-01-01T00:00:00Z", "2026-02-30T00:00:00Z",
+                          "2026-12-07T00:00:00+00:00", "0001-01-01T00:00:00.0Z",
+                          "2026-12-07T00:00:00.000000001Z"):
+            with self.subTest(timestamp=timestamp):
+                mirror = {"instance_id": INSTANCE, "observed_at": stamp}
+                restore_proof.retain_mirror_metadata(
+                    {"instance_id": INSTANCE, "last_success_at": timestamp, "bundle_bytes": 5}, mirror
+                )
+                self.assertNotIn("last_success_at", mirror)
+                self.assertEqual(mirror["bundle_bytes"], 5)
+        for size in (None, True, -1, 1 << 63, 4.0, "5"):
+            with self.subTest(size=size):
+                mirror = {"instance_id": INSTANCE, "observed_at": stamp}
+                restore_proof.retain_mirror_metadata(
+                    {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": size}, mirror
+                )
+                self.assertEqual(mirror["last_success_at"], stamp)
+                self.assertNotIn("bundle_bytes", mirror)
+
+    def test_ignores_other_instance_metadata(self):
+        stamp = "2026-12-07T00:00:00Z"
+        mirror = {"instance_id": INSTANCE, "observed_at": stamp}
+        restore_proof.retain_mirror_metadata(
+            {"instance_id": "instance_" + "b" * 32, "last_success_at": stamp, "bundle_bytes": 5}, mirror
+        )
+        self.assertEqual(mirror, {"instance_id": INSTANCE, "observed_at": stamp})
+
+    def test_disk_check_uses_only_valid_retained_byte_count(self):
+        stamp = "2026-12-07T00:00:00Z"
+        for size, reason, fetches in ((5, "insufficient_disk", 0), ("unknown", "invalid_helper_output", 1)):
+            with self.subTest(size=size):
+                previous = {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": size}
+                output, mirrors = io.StringIO(), []
+                with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
+                      patch.object(restore_proof, "now", return_value=stamp),
+                      patch.object(restore_proof, "open", create=True,
+                                   return_value=io.StringIO(json.dumps({"instance_id": INSTANCE}))),
+                      patch.object(restore_proof, "read_mirror", return_value=previous),
+                      patch.object(restore_proof, "write_mirror",
+                                   side_effect=lambda path, uid, value: mirrors.append(value.copy())),
+                      patch.object(restore_proof, "clear_scratch"),
+                      patch.object(restore_proof.os, "makedirs"),
+                      patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
+                          (2, 2, 0, 0, 7, 0, 0, 0, 0, 0)
+                      )),
+                      patch.object(restore_proof.tempfile, "mkdtemp", return_value="/synthetic/scratch"),
+                      patch.object(restore_proof.signal, "signal"),
+                      patch.object(restore_proof, "fcd",
+                                   side_effect=restore_proof.Failure("invalid_helper_output")) as command,
+                      redirect_stdout(output)):
+                    status = restore_proof.main([
+                        "--fcd-fd", "3", "--lease-fd", "4", "--custody-acquired-at", stamp,
+                        "--attempt-deadline-at", "2026-12-07T02:00:00Z", "--config", "/synthetic/config",
+                        "--work", "/synthetic/work", "--mirror", "/synthetic/mirror", "--fetch-attempts", "1",
+                    ])
+                self.assertEqual(status, 1)
+                self.assertEqual(command.call_count, fetches)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {"state": "failed", "reason": reason, "free_bytes_before": 14})
+                self.assertEqual([mirror["state"] for mirror in mirrors], ["running", "failed"])
+                for mirror in mirrors:
+                    self.assertEqual(mirror["last_success_at"], stamp)
+                    self.assertEqual(mirror.get("bundle_bytes"), 5 if not fetches else None)
+
+
 class RestoreProofScratchCleanup(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
