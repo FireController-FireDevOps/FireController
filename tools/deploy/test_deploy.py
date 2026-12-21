@@ -907,6 +907,27 @@ class ReviewCatalogCheck(unittest.TestCase):
         with self.assertRaises(h.DeployError):
             h.host_review_catalog(self.deployment(["--review-catalog", "/elsewhere/catalog.json"]))
 
+    def test_static_subpath_maps_a_file_mount_and_a_directory_mount(self):
+        cases = [
+            ("/operator/catalog.json", "current.json", "/operator/catalog.json", "/host/operator/current.json"),
+            ("/operator", "configs", "/operator/catalog.json", "/host/operator/configs/catalog.json"),
+        ]
+        for mount_path, subpath, catalog, expected in cases:
+            with self.subTest(mount_path=mount_path):
+                deployment = self.deployment(["--review-catalog", catalog])
+                mounts = deployment["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+                mounts[1].update(mountPath=mount_path, subPath=subpath)
+                self.assertEqual(h.host_review_catalog(deployment), Path(expected))
+
+    def test_catalog_refuses_to_guess_unsupported_mount_subpaths(self):
+        for mount_fields in ({"subPathExpr": "catalog"}, {"subPath": "/configs"}, {"subPath": 1}):
+            with self.subTest(mount_fields=mount_fields):
+                deployment = self.deployment(["--review-catalog", "/operator/catalog.json"])
+                mounts = deployment["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+                mounts[1].update(mount_fields)
+                with self.assertRaisesRegex(h.DeployError, "subPath"):
+                    h.host_review_catalog(deployment)
+
     def test_catalog_spellings_share_positive_candidate_preflight(self):
         inside = "/operator/catalog.json"
         expected = Path("/host/operator/catalog.json")
@@ -981,6 +1002,32 @@ class Prune(unittest.TestCase):
             self.assertEqual(out, {"images_removed": 1, "helper_releases_removed": 2})
             self.assertEqual(sorted(p.name for p in releases.iterdir()), sorted([names[0], names[3], names[4]]))
             self.assertIn(["k3s", "ctr", "-n", "k8s.io", "images", "rm", "localhost/firecontroller@sha256:2"], [c.args[0] for c in run.call_args_list])
+
+    def test_configured_releases_root_retains_wrapper_script_and_binary(self):
+        launcher, selector = Path("/fixture/helper_generation.py"), Path("/fixture/selector.json")
+        for releases in (Path("/fixture/releases"), Path("/fixture/helpers.v2+")):
+            with self.subTest(releases=releases):
+                script = releases / OLD / "publish-backup-health.py"
+                binary = releases / NEW / "fcd"
+                argv = ["/usr/bin/python3", str(script), "--fcd", str(binary),
+                        "--sha256", "d" * 64,
+                        "--extra=" + str(releases / ("c" * 40) / "config"),
+                        str(releases.with_name(releases.name + "-other") / ("e" * 40) / "fcd"),
+                        str(releases / ("F" * 40) / "config")]
+                text = "[Service]\nExecStart=\nExecStart=" + " ".join(argv) + "\n"
+                wrapped = g.render_dropin(text, "health", argv, launcher, selector, releases)
+                self.assertEqual(g.referenced_sources(wrapped, launcher, selector, releases),
+                                 {OLD, NEW, "c" * 40})
+
+    def test_restore_proof_unit_rejects_explicit_configured_release_reference(self):
+        launcher, selector = Path("/fixture/helper_generation.py"), Path("/fixture/selector.json")
+        releases = Path("/fixture/helpers.v2+")
+        head = f"[Service]\nExecStart=/usr/bin/python3 -I {launcher} restore-proof --selector {selector} --releases {releases} "
+        self.assertEqual(g.referenced_sources(head + "/fixture/proof.py\n", launcher, selector, releases), set())
+        for argument in (str(releases / OLD / "proof.py"),
+                         "--script=" + str(releases / OLD / "proof.py")):
+            with self.subTest(argument=argument), self.assertRaises(g.GenerationError):
+                g.referenced_sources(head + argument + "\n", launcher, selector, releases)
 
     def test_restore_proof_unit_names_no_release(self):
         from unittest import mock
@@ -1197,6 +1244,7 @@ class DeployQueue(unittest.TestCase):
                     patch.object(deploy, "develop_after_wait", return_value=source), \
                     patch.object(deploy, "may_skip_rollout", return_value=True), \
                     patch.object(deploy, "read_live_source", side_effect=[source, None]), \
+                    patch.object(deploy, "postflight_complete", return_value=True), \
                     patch.object(deploy, "require_develop_ci", side_effect=check_ci) as require_ci, \
                     patch.object(deploy, "run_phase", side_effect=phase) as run_phase, \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -1208,6 +1256,76 @@ class DeployQueue(unittest.TestCase):
                 self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
             require_ci.assert_called_once_with(source)
             self.assertEqual(phases, ["build", "host"])
+
+
+class Postflight(unittest.TestCase):
+    """A ready image is not proof that host units and this machine's follow-ups finished."""
+
+    def options(self, state):
+        return SimpleNamespace(host="root@host", ssh=["ssh", "root@host"], data_root="/data", remote_root="/deploy",
+                               settings_values={"state_dir": str(state)})
+
+    def test_already_live_source_without_receipts_runs_only_postflight(self):
+        source = "a" * 40
+        a = SimpleNamespace(dry_run=False, recover_crashloop=False, confirm_prior_outcome=False, managed_coderabbit_cli=False,
+                            retention_mode=None, backup_max_bytes=None, remote_mcp_mode=None, instance_health_mode=None,
+                            merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
+        queued = Mock()
+        with patch.object(deploy, "develop_after_wait", return_value=source), \
+                patch.object(deploy, "read_live_source", return_value=source), \
+                patch.object(deploy, "postflight_complete", side_effect=[False, True]), \
+                patch.object(deploy, "run_postflight", return_value=0) as postflight, \
+                patch.object(deploy, "require_develop_ci") as require_ci, \
+                patch.object(deploy, "run_phase") as run_phase, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.run_pinned(a, source, [], queued), 0)
+            postflight.assert_called_once_with(a, source, [], queued)
+            self.assertEqual(deploy.run_pinned(a, source, [], queued), 0)
+            postflight.assert_called_once()
+        require_ci.assert_not_called()
+        run_phase.assert_not_called()
+
+    def test_receipts_record_only_finished_parts(self):
+        source = "b" * 40
+        with tempfile.TemporaryDirectory() as state:
+            a = self.options(state)
+            receipt = deploy.machine_postflight_receipt(a)
+            with patch.object(deploy, "install_restore_proof", side_effect=subprocess.CalledProcessError(1, "ssh")), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                deploy.postflight(a, source, Path(state), ["git"], "/deploy/x")
+            self.assertFalse(receipt.exists())
+            with patch.object(deploy, "install_restore_proof"), \
+                    patch.object(deploy, "refresh_local_clients", return_value=False), \
+                    patch.object(deploy, "refresh_wake_helper", return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 1)
+            self.assertFalse(receipt.exists())
+            with patch.object(deploy, "install_restore_proof"), \
+                    patch.object(deploy, "refresh_local_clients", return_value=True), \
+                    patch.object(deploy, "refresh_wake_helper", return_value=True):
+                self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 0)
+            with patch.object(deploy, "out", return_value=source + "\n"):
+                self.assertTrue(deploy.postflight_complete(a, source))
+            with patch.object(deploy, "out", return_value="c" * 40):
+                self.assertFalse(deploy.postflight_complete(a, source))
+            with patch.object(deploy, "out", return_value=source):
+                self.assertFalse(deploy.postflight_complete(SimpleNamespace(**{**vars(a), "host": "other"}), source))
+
+    def test_host_receipt_is_the_last_install_step(self):
+        commands = []
+
+        def stage(command, stdout=None):
+            if stdout is not None:
+                stdout.write((deploy.REPO / command[-1].split(":", 1)[1]).read_bytes())
+            else:
+                commands.append(command)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "run", side_effect=stage), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.install_restore_proof(["git"], NEW, Path(tmp), ["ssh", "host"], "host", "/staged", "/custom")
+        steps = commands[-1][-1].split(" && ")
+        self.assertTrue(steps[-1].startswith("mv /custom/" + deploy.HOST_POSTFLIGHT + ".tmp"))
+        self.assertIn(NEW, steps[-2])
 
 
 class DeploySettings(unittest.TestCase):
