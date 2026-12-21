@@ -578,8 +578,12 @@ def main():
             # The image now running takes the daemon lock: later rollouts can
             # start the successor beside it. The template is unchanged, so
             # this starts no rollout.
+            resource_version = current.get("metadata", {}).get("resourceVersion")
+            if not isinstance(resource_version, str) or not resource_version:
+                raise RuntimeError("deployment resource version is required before strategy promotion")
             command(["patch", "deployment", args.deployment, "--type", "merge",
-                     "-p", json.dumps({"spec": {"strategy": HANDOVER_STRATEGY}})])
+                     "-p", json.dumps({"metadata": {"resourceVersion": resource_version},
+                                       "spec": {"strategy": HANDOVER_STRATEGY}})])
         started = time.monotonic()
         wait_for_recovery(lambda: (api("GET", "/api/v1/instance"), api("GET", "/api/v1/operator/deployment-drain")), args.instance_id)
         seconds["api_recovery"] = round(time.monotonic() - started, 2)
