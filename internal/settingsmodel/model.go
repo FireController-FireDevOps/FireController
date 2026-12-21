@@ -2,6 +2,7 @@
 package settingsmodel
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,9 @@ const (
 	AutoRestack = Prefix + "review.auto_restack"
 	// IntegrationBranch names the branch every open PR's head must reach.
 	IntegrationBranch = Prefix + "review.integration_branch"
+	// IntegrationReport names a workflow on the integration branch that
+	// reports whether the branch contains a PR head.
+	IntegrationReport = Prefix + "review.integration_report_workflow"
 	HostedDispatch    = Prefix + "review.hosted_dispatch"
 	CLIDispatch       = Prefix + "review.cli_dispatch"
 	On                = "on"
@@ -131,10 +135,14 @@ type spec struct {
 
 const day = 24 * 60 * 60
 
+// workflowFile is a workflow file name directly in .github/workflows.
+var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml$`)
+
 // registry is the one list of operator settings, in display order.
 var registry = []spec{
 	{key: AutoRestack, description: "Automatically restack stacked review PRs.", boundary: "before_automatic_branch_push", def: Off, values: []string{On, Off}, scopes: bothScopes, stop: Off},
 	{key: IntegrationBranch, description: "Branch that must contain every queued PR's head, for example develop. While auto-restack is on, a PR head the branch lacks is merged into it once the head's own Actions CI is green, and a conflict reaches the PR's review owner. Empty turns this off.", boundary: "before_automatic_branch_push", def: "", text: true, scopes: projectScope},
+	{key: IntegrationReport, description: "Workflow file on the integration branch, for example contains-head.yml, that reports whether the branch contains a PR head. FireController starts it on the integration branch with input pull set to the PR number when it first sees a queued PR's new head, so the report never waits for the branch to move. Needs actions: write. Empty turns this off.", boundary: "before_automatic_branch_push", def: "", text: true, scopes: projectScope},
 	{key: CLIDispatch, description: "Admit new CLI provider processes.", boundary: "before_cli_process_launch", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: HostedDispatch, description: "Admit new Hosted allowance queries and review posts.", boundary: "before_hosted_allowance_query_or_review_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: SummaryPosts, description: "Post review summaries to GitHub. Hold keeps finished summaries queued until released.", boundary: "before_review_summary_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
@@ -251,6 +259,9 @@ func (d Descriptor) ValidValue(value string) bool {
 		return err == nil && d.Minimum != nil && d.Maximum != nil && n >= *d.Minimum && n <= *d.Maximum && strconv.Itoa(n) == value
 	}
 	if d.Key == IntegrationBranch && value != "" && !gitref.ValidBranchName(value) {
+		return false
+	}
+	if d.Key == IntegrationReport && value != "" && !workflowFile.MatchString(value) {
 		return false
 	}
 	if d.Type == "text" {

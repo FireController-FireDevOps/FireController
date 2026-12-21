@@ -387,6 +387,10 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 	if response.StatusCode != expectedStatus {
 		return statusError(response, method != http.MethodGet)
 	}
+	if dst == nil {
+		// A write answered with no content, such as 204.
+		return nil
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, githubMaxBody+1))
 	if len(data) > githubMaxBody {
 		return invalidResponse(method == http.MethodPost, response.StatusCode)

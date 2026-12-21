@@ -111,3 +111,19 @@ func (g *GitHub) RepositoryPushAllowed(ctx context.Context, id int64) (string, b
 	}
 	return raw.FullName, raw.Permissions.Push, nil
 }
+
+// DispatchWorkflow starts a workflow_dispatch run of one workflow file on a
+// branch, with string inputs. GitHub answers 204 and no run id.
+func (g *GitHub) DispatchWorkflow(ctx context.Context, repository, workflow, branch string, inputs map[string]string) error {
+	if !validRepositorySelector(repository) || !validRequiredBranch(branch) || workflow == "" || strings.ContainsAny(workflow, "/?#%") {
+		return invalidSelector()
+	}
+	body, err := json.Marshal(struct {
+		Ref    string            `json:"ref"`
+		Inputs map[string]string `json:"inputs,omitempty"`
+	}{Ref: branch, Inputs: inputs})
+	if err != nil {
+		return invalidSelector()
+	}
+	return g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/dispatches", nil, body, http.StatusNoContent, nil)
+}

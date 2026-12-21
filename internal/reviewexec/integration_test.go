@@ -95,9 +95,10 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	if len(tried) != 0 {
 		t.Fatal("integrated without an integration branch", tried)
 	}
+	set(settingsmodel.IntegrationReport, "contains-head.yml", 0)
 	set(settingsmodel.IntegrationBranch, "develop", 0)
 	f.e.restackPass(t.Context(), io.Discard)
-	if len(tried) != 1 || tried[0].PullNumber != 2 || tried[0].Head != stacked || tried[0].Branch != "develop" || tried[0].RepositoryID != 1 {
+	if len(tried) != 1 || tried[0].PullNumber != 2 || tried[0].Head != stacked || tried[0].Branch != "develop" || tried[0].RepositoryID != 1 || tried[0].ReportWorkflow != "contains-head.yml" {
 		t.Fatal("integration target", tried)
 	}
 	got := blocked()
@@ -116,7 +117,7 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	// Same tip: asked again, the integrator reports nothing new and the
 	// notice stays.
 	f.e.restackPass(t.Context(), io.Discard)
-	if len(tried) != 2 || tried[1].UnchangedTip != result.Tip || len(blocked()) != 1 {
+	if len(tried) != 2 || tried[1].UnchangedTip != result.Tip || tried[1].ReportWorkflow != "" || len(blocked()) != 1 {
 		t.Fatal("an unchanged tip was retried or cleared the notice", tried, blocked())
 	}
 	// The branch moved and now contains the head (resolved by hand).
@@ -134,7 +135,7 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	moved := strings.Repeat("9", 40)
 	seedOpenPull(t, f, attemptProject, 2, moved, "main")
 	f.e.restackPass(t.Context(), io.Discard)
-	if len(tried) != 4 || tried[3].Head != moved || len(blocked()) != 1 {
+	if len(tried) != 4 || tried[3].Head != moved || tried[3].ReportWorkflow == "" || len(blocked()) != 1 {
 		t.Fatal("new head", tried, blocked())
 	}
 	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("8", 40), "main")
@@ -163,6 +164,18 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	f.e.restackPass(t.Context(), io.Discard)
 	if len(tried) != before {
 		t.Fatal("integrated with auto-restack off")
+	}
+}
+
+func TestIntegrationReportSettingNeedsAWorkflowFile(t *testing.T) {
+	desc, ok := settingsmodel.Lookup(settingsmodel.IntegrationReport)
+	if !ok {
+		t.Fatal("setting not registered")
+	}
+	for value, want := range map[string]bool{"": true, "contains-head.yml": true, "a.yaml": true, "x": false, ".github/workflows/a.yml": false, "../a.yml": false} {
+		if desc.ValidValue(value) != want {
+			t.Errorf("ValidValue(%q) = %v", value, !want)
+		}
 	}
 }
 

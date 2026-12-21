@@ -3,6 +3,7 @@ package reviewruntime
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -119,57 +120,75 @@ func NewRestackPermission(store *core.Store, provider *reviewprovider.GitHub, ca
 // branch, and the head's own CI is green (IntegrationHeadCI).
 // The push carries a lease on the tip that was read,
 // so a branch that moved meanwhile is never overwritten.
+//
+// With a ReportWorkflow it then starts that workflow on the branch for the
+// PR, unless the head was just merged (the branch push starts it) or the PR
+// is not eligible. A start that fails is reported, never an error.
 func NewIntegrator(provider *reviewprovider.GitHub, manager *reviewworkspace.Manager, token string) reviewexec.Integrator {
 	return func(ctx context.Context, t reviewexec.IntegrationTarget) (reviewexec.IntegrationOutcome, error) {
 		repo, err := provider.Repository(ctx, t.RepositoryID)
 		if err != nil {
 			return reviewexec.IntegrationOutcome{}, err
 		}
-		pull, err := provider.Pull(ctx, repo.FullName, t.PullNumber)
-		if err != nil {
-			return reviewexec.IntegrationOutcome{}, err
-		}
-		if pull.State != "open" || pull.HeadSHA != t.Head || pull.HeadRepositoryID != repo.ID || pull.HeadRef == t.Branch || pull.BaseRef == t.Branch {
-			return reviewexec.IntegrationOutcome{Outcome: "skipped"}, nil
-		}
-		tip, err := provider.BranchHead(ctx, repo.FullName, t.Branch)
-		if err != nil {
-			return reviewexec.IntegrationOutcome{}, err
-		}
-		if tip == t.UnchangedTip {
-			return reviewexec.IntegrationOutcome{Outcome: "unchanged", Tip: tip}, nil
-		}
-		contained, err := provider.ContainsCommit(ctx, repo.FullName, pull.HeadSHA, tip)
-		if err != nil {
-			return reviewexec.IntegrationOutcome{}, err
-		}
-		if contained {
-			return reviewexec.IntegrationOutcome{Outcome: "contained", Tip: tip}, nil
-		}
-		// A stacked head carries its parent's commits. Take the parent first,
-		// so the parent's own CI gate applies and one conflict in the parent
-		// is reported once, on the parent, not again on every descendant.
-		if pull.BaseRef != repo.DefaultBranch {
-			parentIn, err := provider.ContainsCommit(ctx, repo.FullName, pull.BaseSHA, tip)
-			if err != nil {
-				return reviewexec.IntegrationOutcome{}, err
-			}
-			if !parentIn {
-				return reviewexec.IntegrationOutcome{Outcome: "parent_pending", Tip: tip}, nil
+		outcome, err := integrate(ctx, provider, manager, token, repo, t)
+		switch {
+		case err != nil || t.ReportWorkflow == "":
+		case outcome.Outcome == "pushed" || outcome.Outcome == "skipped" || outcome.Outcome == "unchanged" || outcome.Outcome == "disabled":
+		default:
+			inputs := map[string]string{"pull": strconv.FormatInt(t.PullNumber, 10)}
+			if derr := provider.DispatchWorkflow(ctx, repo.FullName, t.ReportWorkflow, t.Branch, inputs); derr != nil {
+				outcome.ReportError = derr.Error()
 			}
 		}
-		inventory, err := provider.ActionsRunsForHead(ctx, repo.FullName, repo.ID, pull.HeadSHA)
-		if err != nil {
-			return reviewexec.IntegrationOutcome{}, err
-		}
-		if ci := reviewexec.IntegrationHeadCI(inventory.Runs); ci != "green" {
-			return reviewexec.IntegrationOutcome{Outcome: "ci_" + ci, Tip: tip}, nil
-		}
-		message := fmt.Sprintf("Merge PR #%d head %s into %s", pull.Number, pull.HeadSHA, t.Branch)
-		result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: t.Branch, Head: tip, NewBase: pull.HeadSHA, BeforePush: t.BeforePush, Message: message})
-		if err != nil {
-			return reviewexec.IntegrationOutcome{}, err
-		}
-		return reviewexec.IntegrationOutcome{Outcome: result.Outcome, Tip: tip, NewTip: result.NewHead, Conflicts: result.Conflicts}, nil
+		return outcome, err
 	}
+}
+
+func integrate(ctx context.Context, provider *reviewprovider.GitHub, manager *reviewworkspace.Manager, token string, repo reviewprovider.Repository, t reviewexec.IntegrationTarget) (reviewexec.IntegrationOutcome, error) {
+	pull, err := provider.Pull(ctx, repo.FullName, t.PullNumber)
+	if err != nil {
+		return reviewexec.IntegrationOutcome{}, err
+	}
+	if pull.State != "open" || pull.HeadSHA != t.Head || pull.HeadRepositoryID != repo.ID || pull.HeadRef == t.Branch || pull.BaseRef == t.Branch {
+		return reviewexec.IntegrationOutcome{Outcome: "skipped"}, nil
+	}
+	tip, err := provider.BranchHead(ctx, repo.FullName, t.Branch)
+	if err != nil {
+		return reviewexec.IntegrationOutcome{}, err
+	}
+	if tip == t.UnchangedTip {
+		return reviewexec.IntegrationOutcome{Outcome: "unchanged", Tip: tip}, nil
+	}
+	contained, err := provider.ContainsCommit(ctx, repo.FullName, pull.HeadSHA, tip)
+	if err != nil {
+		return reviewexec.IntegrationOutcome{}, err
+	}
+	if contained {
+		return reviewexec.IntegrationOutcome{Outcome: "contained", Tip: tip}, nil
+	}
+	// A stacked head carries its parent's commits. Take the parent first,
+	// so the parent's own CI gate applies and one conflict in the parent
+	// is reported once, on the parent, not again on every descendant.
+	if pull.BaseRef != repo.DefaultBranch {
+		parentIn, err := provider.ContainsCommit(ctx, repo.FullName, pull.BaseSHA, tip)
+		if err != nil {
+			return reviewexec.IntegrationOutcome{}, err
+		}
+		if !parentIn {
+			return reviewexec.IntegrationOutcome{Outcome: "parent_pending", Tip: tip}, nil
+		}
+	}
+	inventory, err := provider.ActionsRunsForHead(ctx, repo.FullName, repo.ID, pull.HeadSHA)
+	if err != nil {
+		return reviewexec.IntegrationOutcome{}, err
+	}
+	if ci := reviewexec.IntegrationHeadCI(inventory.Runs); ci != "green" {
+		return reviewexec.IntegrationOutcome{Outcome: "ci_" + ci, Tip: tip}, nil
+	}
+	message := fmt.Sprintf("Merge PR #%d head %s into %s", pull.Number, pull.HeadSHA, t.Branch)
+	result, err := manager.Restack(ctx, token, reviewworkspace.RestackRequest{RepositoryID: repo.ID, Repository: repo.FullName, Branch: t.Branch, Head: tip, NewBase: pull.HeadSHA, BeforePush: t.BeforePush, Message: message})
+	if err != nil {
+		return reviewexec.IntegrationOutcome{}, err
+	}
+	return reviewexec.IntegrationOutcome{Outcome: result.Outcome, Tip: tip, NewTip: result.NewHead, Conflicts: result.Conflicts}, nil
 }

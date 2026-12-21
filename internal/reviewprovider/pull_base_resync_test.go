@@ -44,3 +44,35 @@ func TestResyncPullBaseWritesSameBaseOncePerPair(t *testing.T) {
 		t.Fatal("repeat pair wrote again", written, err, patches)
 	}
 }
+
+// A workflow dispatch posts the ref and inputs and accepts GitHub's empty 204.
+func TestDispatchWorkflowAcceptsNoContent(t *testing.T) {
+	var bodies []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/repos/owner/repo/actions/workflows/contains-head.yml/dispatches" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		if len(bodies) > 1 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer s.Close()
+	g := testGitHub(s, "synthetic-secret")
+	if err := g.DispatchWorkflow(t.Context(), "owner/repo", "contains-head.yml", "develop", map[string]string{"pull": "7"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 1 || bodies[0] != `{"ref":"develop","inputs":{"pull":"7"}}` {
+		t.Fatal(bodies)
+	}
+	if err := g.DispatchWorkflow(t.Context(), "owner/repo", "contains-head.yml", "develop", nil); err == nil {
+		t.Fatal("a refused dispatch must fail")
+	}
+	if err := g.DispatchWorkflow(t.Context(), "owner/repo", "../x.yml", "develop", nil); err == nil || len(bodies) != 2 {
+		t.Fatal("a path in the workflow name must be refused before any request", err)
+	}
+}

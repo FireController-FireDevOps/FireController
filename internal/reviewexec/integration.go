@@ -32,7 +32,12 @@ type IntegrationTarget struct {
 	// UnchangedTip skips the attempt when the branch tip still equals it: a
 	// conflict against an unchanged tip would only conflict again.
 	UnchangedTip string
-	BeforePush   func(context.Context) bool
+	// ReportWorkflow, when set, is started on Branch for this PR once the
+	// head is checked (settings.review.integration_report_workflow), so a
+	// required ancestry report never waits for the branch to move. It is set
+	// only on the first look at a head.
+	ReportWorkflow string
+	BeforePush     func(context.Context) bool
 }
 
 // IntegrationOutcome reports one attempt. Outcome is contained (nothing to
@@ -45,6 +50,8 @@ type IntegrationOutcome struct {
 	Tip       string
 	NewTip    string
 	Conflicts []string
+	// ReportError says why ReportWorkflow could not be started.
+	ReportError string
 }
 
 // Integrator attempts one integration with a capability's GitHub credential.
@@ -168,6 +175,10 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 	if err != nil || branch == "" {
 		return nil, err
 	}
+	report, err := opvars.ReadSetting(ctx, tx, project, settingsmodel.IntegrationReport)
+	if err != nil {
+		return nil, err
+	}
 	var name string
 	if err = tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, project).Scan(&name); err != nil {
 		return nil, err
@@ -182,6 +193,10 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 		restacks.mu.Lock()
 		record, tried := integrations.last[integrationKey(project, p.number, p.head)]
 		restacks.mu.Unlock()
+		if !tried || record.outcome.Outcome == "failed" {
+			// A failed attempt started nothing, so it reports on its retry.
+			target.ReportWorkflow = report.Value
+		}
 		if tried {
 			switch record.outcome.Outcome {
 			case "contained", "pushed", "skipped":
@@ -231,6 +246,9 @@ func (e *Engine) integrationPass(ctx context.Context, due []integrationCandidate
 			outcome = IntegrationOutcome{Outcome: "failed"}
 		}
 		e.recordIntegration(c, outcome)
+		if outcome.ReportError != "" {
+			unreadDiagnostic(diagnostics, "Integration could not start %s on %s for PR #%d (%s): %s", c.target.ReportWorkflow, c.target.Branch, c.target.PullNumber, project, outcome.ReportError)
+		}
 		switch outcome.Outcome {
 		case "pushed":
 			unreadDiagnostic(diagnostics, "Integration merged PR #%d (%s) head %s into %s as %s.", c.target.PullNumber, project, c.target.Head, c.target.Branch, outcome.NewTip)
