@@ -18,6 +18,8 @@ func AgentReviewRuns(value ReviewRuns) ReviewRunsOutput {
 }
 
 // AgentReviewOperationStatus adds CLI and MCP guidance to the original status.
+const genericHostedAllowanceCompactAction = "Read this same operation with diagnostics:true (CLI --diagnostics) for its original hosted_query link and retained source handles when available. Preserve the original request/key; do not reset limits or blindly repost."
+
 func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStatusOutput {
 	if value.State == "held" && value.Reason == "external_hosted_pending" {
 		value.NextAction = "settle_external_hosted"
@@ -277,6 +279,9 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 		return queuedOperationDiagnostic(reason)
 	}
 	if hint := hostedAllowanceFailureDiagnostic(channel, state, reason); hint != nil {
+		if reason == "hosted_allowance_unproven" {
+			hint.NextAction = genericHostedAllowanceCompactAction
+		}
 		return hint
 	}
 	if hint := hostedActivityDiagnostic(channel, state, reason); hint != nil {
@@ -360,7 +365,7 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 		}
 		return &ReviewOperationDiagnostic{"The rate-limit query got no reply during preparation, so no review trigger was posted. FireController keeps rechecking that same query, without posting again, for 10 minutes, then re-asks once and waits 30 minutes more before alerting. When CodeRabbit answers, it files one fresh request for the same head under the original requester; that request gets fresh allowance and every normal admission check. A new commit, a closed PR or a newer Hosted request ends the wait.", "Wait; do not repost. A new Hosted review_request for this PR and head is refused with hosted_allowance_reply_waiting while the wait runs. To replace it now, call review_operation_control with action abandon_reply_wait (CLI reviews operation-control --action abandon_reply_wait) and then make one fresh request. If the wait ends without a reply, the lane needs attention: check CodeRabbit, then make one fresh request with a new key. An old available reply is never review permission."}
 	case "hosted_allowance_unproven":
-		return &ReviewOperationDiagnostic{"Hosted preparation could not establish included review availability from its retained query evidence. This is not proof of exhausted local review rounds or a started review.", "Read this same operation with diagnostics:true (CLI --diagnostics) for its original hosted_query link and retained source handles when available. Preserve the original request/key; do not reset limits or blindly repost."}
+		return &ReviewOperationDiagnostic{"Hosted preparation could not establish included review availability from its retained query evidence. This is not proof of exhausted local review rounds or a started review.", genericHostedAllowanceCompactAction}
 	case "parent_moved":
 		explanation = "A checked PR's base and its direct parent branch differed. Older operations may report a selected PR or ancestor mismatch with this same reason; it does not identify the affected comparison."
 	case "predecessor_parent_moved":

@@ -83,3 +83,21 @@ func TestEmbeddedBrowserBuildMatchesEntrypoints(t *testing.T) {
 		t.Fatalf("embedded build manifest unavailable: %s", result.Body.String())
 	}
 }
+
+func TestPublishedShellServesItsExactWebManifest(t *testing.T) {
+	files := buildFixture()
+	const manifest = `{"name":"FireController","icons":[]}`
+	files["assets/site.webmanifest"] = &fstest.MapFile{Data: []byte(manifest)}
+	files["assets/other.webmanifest"] = &fstest.MapFile{Data: []byte(manifest)}
+	handler := handlerFS(files)
+	found := request(t, handler, http.MethodGet, "/assets/site.webmanifest")
+	if found.Code != http.StatusOK || found.Header().Get("Content-Type") != "application/manifest+json" ||
+		found.Header().Get("Cache-Control") != "no-store" || found.Body.String() != manifest {
+		t.Fatalf("incorrect shell manifest: code=%d content-type=%q", found.Code, found.Header().Get("Content-Type"))
+	}
+	head := request(t, handler, http.MethodHead, "/assets/site.webmanifest")
+	if head.Code != http.StatusOK || head.Body.Len() != 0 {
+		t.Fatalf("incorrect HEAD shell manifest: code=%d size=%d", head.Code, head.Body.Len())
+	}
+	assertJSONError(t, request(t, handler, http.MethodGet, "/assets/other.webmanifest"), http.StatusNotFound, "not_found")
+}

@@ -17,7 +17,7 @@ import (
 //	projects repository-set --repository OWNER/REPO [--project ID] --key KEY
 //	projects archive|restore [--project ID] --key KEY
 //	projects delete --confirm HANDLE [--project ID] --key KEY
-//	credentials list [--project ID]
+//	credentials list [--project ID] [--cursor CURSOR [--credential-id ID]]
 //	credentials label CREDENTIAL_ID (--label TEXT | --clear) [--project ID] --key KEY
 //	credentials add CREDENTIAL_ID --permission P... [--worker W]... [--project ID] --key KEY
 //	workers restore WORKER_ID [--project ID] --key KEY
@@ -29,7 +29,7 @@ import (
 type lifecycleInvocation struct {
 	operation, key, id, project, confirm string
 	repository                           string
-	label                                string
+	label, cursor                        string
 	archived                             bool
 	create                               client.CreateProjectRequest
 	claim                                client.WakeLocationClaim
@@ -63,7 +63,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	case "projects delete":
 		allowed["--confirm"] = true
 	case "credentials list":
-		allowed = map[string]bool{"--project": true}
+		allowed = map[string]bool{"--project": true, "--cursor": true, "--credential-id": true}
 	case "credentials add":
 		allowed["--permission"], allowed["--worker"] = true, true
 		repeat["--permission"], repeat["--worker"] = true, true
@@ -132,6 +132,12 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	}
 	in.key, in.project, in.confirm = first("--key"), first("--project"), first("--confirm")
 	in.archived = first("--archived") == "true"
+	if operation == "credentials list" {
+		in.id, in.cursor = first("--credential-id"), first("--cursor")
+		if len(in.cursor) > 4096 || in.id != "" && (!validResourceID(in.id) || in.cursor == "") {
+			return nil, false
+		}
+	}
 	if allowed["--key"] && !validMutationKey(in.key) {
 		return nil, false
 	}
@@ -203,7 +209,7 @@ func executeLifecycle(ctx, parent context.Context, c *client.Client, in *lifecyc
 	case "projects delete":
 		v, err = target.DeleteProject(ctx, in.key, in.confirm)
 	case "credentials list":
-		v, err = target.ProjectCredentials(ctx)
+		v, err = target.ProjectCredentialPage(ctx, in.id, in.cursor)
 	case "credentials add":
 		v, err = target.AddProjectCredential(ctx, in.key, in.id, in.add)
 	case "credentials label":
@@ -280,9 +286,9 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 		out.Required, out.Optional = []string{"--confirm HANDLE (the project's handle)", "--key KEY"}, []string{project}
 		out.Semantics = append(out.Semantics, "Permanent. The server first writes a full database snapshot (newest five kept in the data directory under project-deletions/), then removes every record of the project and frees its repository. Credentials left with no project are revoked.")
 	case "credentials list":
-		out.Usage += " [--project PROJECT_ID]"
-		out.Optional = []string{project}
-		out.Semantics = []string{"Project manager: active credential grants here, with kind (personal or connector), permissions, connector workers, OAuth app name and the other projects you share with each credential."}
+		out.Usage += " [--project PROJECT_ID] [--cursor CURSOR [--credential-id ID]]"
+		out.Optional = []string{project, "--cursor CURSOR", "--credential-id ID (requires that item's other_projects_cursor)"}
+		out.Semantics = []string{"Lists one page of active credential grants. Use the page cursor for more grants; pass a credential ID and its other_projects_cursor for more shared projects."}
 	case "credentials add":
 		out.Usage += " CREDENTIAL_ID --permission read [--permission write|manage] [--worker WORKER_ID|*]... [--project PROJECT_ID] --key KEY"
 		out.Required = []string{"CREDENTIAL_ID (from credentials list in a project you manage)", "--permission (repeat)", "--key KEY"}

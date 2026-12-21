@@ -77,18 +77,20 @@ type ProjectDeleteReceipt struct {
 }
 
 type ProjectCredential struct {
-	ID            string   `json:"id"`
-	Label         string   `json:"label,omitempty"`
-	Kind          string   `json:"kind"`
-	Permissions   []string `json:"permissions"`
-	WorkerIDs     []string `json:"worker_ids,omitempty"`
-	OAuthClient   string   `json:"oauth_client,omitempty"`
-	Yours         bool     `json:"yours,omitempty"`
-	OtherProjects []string `json:"other_projects,omitempty"`
+	ID                  string   `json:"id"`
+	Label               string   `json:"label,omitempty"`
+	Kind                string   `json:"kind"`
+	Permissions         []string `json:"permissions"`
+	WorkerIDs           []string `json:"worker_ids,omitempty"`
+	OAuthClient         string   `json:"oauth_client,omitempty"`
+	Yours               bool     `json:"yours,omitempty"`
+	OtherProjects       []string `json:"other_projects,omitempty"`
+	OtherProjectsCursor string   `json:"other_projects_cursor,omitempty"`
 }
 
 type ProjectCredentialList struct {
-	Items []ProjectCredential `json:"items"`
+	Items  []ProjectCredential `json:"items"`
+	Cursor string              `json:"cursor,omitempty"`
 }
 
 type AddProjectCredentialRequest struct {
@@ -230,16 +232,50 @@ func (c *Client) DeleteProject(ctx context.Context, key, confirmHandle string) (
 }
 
 func (c *Client) ProjectCredentials(ctx context.Context) (ProjectCredentialList, error) {
+	return c.ProjectCredentialPage(ctx, "", "")
+}
+
+func (c *Client) ProjectCredentialPage(ctx context.Context, credentialID, cursor string) (ProjectCredentialList, error) {
+	if len(cursor) > 4096 || credentialID != "" && (!validID(credentialID) || cursor == "") {
+		return ProjectCredentialList{}, validation()
+	}
+	q := url.Values{}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if credentialID != "" {
+		q.Set("credential_id", credentialID)
+	}
 	var v ProjectCredentialList
-	if err := c.get(ctx, c.projectPath("credentials"), nil, true, &v); err != nil {
+	if err := c.get(ctx, c.projectPath("credentials"), q, true, &v); err != nil {
 		return ProjectCredentialList{}, err
 	}
-	for _, item := range v.Items {
-		if !validID(item.ID) || item.Kind != "personal" && item.Kind != "connector" {
-			return ProjectCredentialList{}, invalidResponse()
-		}
+	if !validProjectCredentialPage(v, credentialID, cursor) {
+		return ProjectCredentialList{}, invalidResponse()
 	}
 	return v, nil
+}
+
+func validProjectCredentialPage(v ProjectCredentialList, credentialID, cursor string) bool {
+	if v.Items == nil || len(v.Items) > 32 || len(v.Cursor) > 4096 ||
+		(v.Cursor != "" && (v.Cursor == cursor || len(v.Items) == 0)) ||
+		(credentialID != "" && (len(v.Items) != 1 || v.Items[0].ID != credentialID || v.Cursor != "")) {
+		return false
+	}
+	for i, item := range v.Items {
+		if !validID(item.ID) || (item.Kind != "personal" && item.Kind != "connector") ||
+			(i > 0 && v.Items[i-1].ID >= item.ID) || len(item.OtherProjects) > 32 ||
+			len(item.OtherProjectsCursor) > 4096 ||
+			(item.OtherProjectsCursor != "" && (item.OtherProjectsCursor == cursor || len(item.OtherProjects) != 32)) {
+			return false
+		}
+		for j, handle := range item.OtherProjects {
+			if !handlePattern.MatchString(handle) || (j > 0 && item.OtherProjects[j-1] >= handle) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func ValidateAddProjectCredential(id string, r AddProjectCredentialRequest) error {

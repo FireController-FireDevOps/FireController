@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
+import { PublicHistorySkeleton } from './loading';
 import { PublicProjectAddress, PublicProjectBinding, PublicProjectLoadState } from './public-site';
 
 const generation = `public_generation_${'a'.repeat(32)}`;
@@ -31,6 +32,14 @@ describe('public project loading states', () => {
     expect(html).toContain('<main class="public-layout">');
     expect(html).toContain('<span class="visually-hidden" role="status">Loading published project</span>');
     expect(html).not.toMatch(/<h1|Try again|Sign in|<img|role="alert"/gu);
+  });
+
+  it('announces pending published history without disclosing any revision', () => {
+    const html = render(<PublicHistorySkeleton />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Loading published history');
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).not.toMatch(/href=|<time\b/u);
   });
 
   it('shows retry and an optional sign-in destination only after an actual failure', () => {

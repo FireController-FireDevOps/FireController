@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { Children, isValidElement, type ReactNode } from 'react';
 import App from './App';
-import { PublicSnapshotView } from './public-site';
+import { PublishedHistoryPanel, PublicSnapshotView } from './public-site';
 import type { PublicSnapshot } from './public-site-api';
 
 function fixture(): PublicSnapshot {
@@ -319,4 +319,39 @@ it.each([
     expect(lane).not.toContain('Showing 1 published rounds');
   }
   expect(html).not.toContain('/attempts');
+});
+
+it('guards only requested, nonterminal published history windows against deployment reload', () => {
+  const page = {
+    slug: 'example',
+    generation: 'public_generation_example',
+    items: [{ revision: 2, published_at: '2026-12-12T00:00:00Z' }],
+    has_more: true,
+    cursor: 'next',
+  };
+  const render = (requested: boolean, error: boolean, loaded = false, cursor?: string) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <PublishedHistoryPanel
+          home="/projects/example"
+          generation="public_generation_example"
+          requested={requested}
+          error={error}
+          page={loaded ? page : null}
+          cursor={cursor}
+          onRequest={() => {}}
+          onCursorChange={() => {}}
+        />
+      </MemoryRouter>,
+    );
+  const marker = 'data-browser-window-unsafe="true"';
+  expect(render(false, false)).not.toContain(marker);
+  expect(render(true, false)).toContain(marker);
+  expect(render(true, false, true)).toContain(marker);
+  const continuation = render(true, false, true, 'current');
+  expect(continuation).toContain(marker);
+  expect(continuation).toContain('Newest published revisions');
+  expect(continuation).toContain('/projects/example/published/history/2?generation=public_generation_example');
+  expect(render(true, true, true, 'current')).not.toContain(marker);
+  expect(render(true, true)).toContain('Published history is unavailable.');
 });

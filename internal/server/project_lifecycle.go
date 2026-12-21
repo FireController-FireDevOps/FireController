@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -172,7 +173,8 @@ type projectCredential struct {
 	Yours       bool     `json:"yours,omitempty"`
 	// OtherProjects lists the handles of this credential's other projects
 	// that the caller can also read, to tell credentials apart.
-	OtherProjects []string `json:"other_projects,omitempty"`
+	OtherProjects       []string `json:"other_projects,omitempty"`
+	OtherProjectsCursor string   `json:"other_projects_cursor,omitempty"`
 }
 
 // listCredentials shows a project manager every active credential grant in
@@ -183,11 +185,29 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+	query, err := core.QueryKeys(r, "validation_failed", "cursor", "credential_id")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	const listSize, sharedSize, responseLimit = 32, 32, 256 << 10
+	const listFilter = "credentials:active:v1"
+	filter := listFilter
+	id, cursor := query.Get("credential_id"), query.Get("cursor")
+	if query.Has("credential_id") {
+		if id == "" || len(id) > 128 || cursor == "" {
+			core.WriteError(w, core.Fail("validation_failed", "A credential ID requires its other-projects cursor.", 400))
+			return
+		}
+		filter = "credentials:other-projects:v1:" + id
+	}
+	after, err := a.store.ParseCursor(scope, filter, cursor)
+	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
 	var items []projectCredential
+	var next string
 	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		caller, err := a.store.AuthenticatedCredentialID(ctx, tx, scope)
 		if err != nil {
@@ -201,11 +221,15 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		if oauth {
 			client = `COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),'')`
 		}
+		afterID := after
+		if id != "" {
+			afterID = ""
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT c.id,g.can_read,g.can_write,g.can_manage,
 			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),`+client+`,
 			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),'')
 			FROM grants g JOIN credentials c ON c.id=g.credential_id
-			WHERE g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 ORDER BY c.id LIMIT 200`, scope.ProjectID)
+			WHERE g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 AND c.id>? AND (?='' OR c.id=?) ORDER BY c.id LIMIT ?`, scope.ProjectID, afterID, id, id, listSize+1)
 		if err != nil {
 			return err
 		}
@@ -235,18 +259,33 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		if err = rows.Err(); err != nil {
 			return err
 		}
+		if id != "" && len(items) != 1 {
+			return core.Fail("not_found", "The active credential grant is unavailable in this project.", 404)
+		}
+		if len(items) > listSize {
+			items = items[:listSize]
+			next = a.store.Cursor(scope, listFilter, items[listSize-1].ID)
+		}
 		for i := range items {
 			workers, err := queryStrings(ctx, tx, `SELECT worker_id FROM connector_credentials WHERE credential_id=? AND project_id=? ORDER BY worker_id`, items[i].ID, scope.ProjectID)
 			if err != nil {
 				return err
 			}
 			items[i].WorkerIDs = workers
+			afterHandle := ""
+			if id != "" {
+				afterHandle = after
+			}
 			others, err := queryStrings(ctx, tx, `SELECT h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
 				WHERE g.credential_id=? AND g.project_id<>? AND g.can_read=1
 				AND EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1)
-				ORDER BY h.handle`, items[i].ID, scope.ProjectID, caller)
+				AND h.handle>? ORDER BY h.handle LIMIT ?`, items[i].ID, scope.ProjectID, caller, afterHandle, sharedSize+1)
 			if err != nil {
 				return err
+			}
+			if len(others) > sharedSize {
+				others = others[:sharedSize]
+				items[i].OtherProjectsCursor = a.store.Cursor(scope, "credentials:other-projects:v1:"+items[i].ID, others[sharedSize-1])
 			}
 			items[i].OtherProjects = others
 		}
@@ -259,7 +298,16 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []projectCredential{}
 	}
-	core.WriteJSON(w, 200, map[string]any{"items": items})
+	out := struct {
+		Items  []projectCredential `json:"items"`
+		Cursor string              `json:"cursor,omitempty"`
+	}{items, next}
+	body, err := json.Marshal(out)
+	if err != nil || len(body)+1 > responseLimit {
+		core.WriteError(w, core.Fail("credential_page_limit", "Credential metadata exceeds the supported page size.", 409))
+		return
+	}
+	core.WriteJSON(w, 200, out)
 }
 
 func queryStrings(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {

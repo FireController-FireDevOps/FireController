@@ -495,7 +495,40 @@ function PublishedHistory({
     return () => controller.abort();
   }, [api, snapshot, requested, cursor]);
   return (
-    <>
+    <PublishedHistoryPanel
+      home={home}
+      generation={snapshot.generation}
+      requested={requested}
+      error={error}
+      page={page}
+      cursor={cursor}
+      onRequest={onRequest}
+      onCursorChange={setCursor}
+    />
+  );
+}
+
+export function PublishedHistoryPanel({
+  home,
+  generation,
+  requested,
+  error,
+  page,
+  cursor,
+  onRequest,
+  onCursorChange,
+}: {
+  home: string;
+  generation: string;
+  requested: boolean;
+  error: boolean;
+  page: PublicHistory | null;
+  cursor?: string;
+  onRequest: () => void;
+  onCursorChange: (cursor?: string) => void;
+}) {
+  return (
+    <div data-browser-window-unsafe={requested && !error ? true : undefined}>
       {!requested ? (
         <button onClick={onRequest}>Browse published revisions</button>
       ) : error ? (
@@ -507,7 +540,7 @@ function PublishedHistory({
           <ul className="public-history">
             {page.items.map((item) => (
               <li key={item.revision}>
-                <Link to={`${home}/published/history/${item.revision}?generation=${snapshot.generation}`}>
+                <Link to={`${home}/published/history/${item.revision}?generation=${generation}`}>
                   Revision {item.revision}
                 </Link>{' '}
                 <time dateTime={item.published_at}>{date(item.published_at)}</time>
@@ -515,11 +548,11 @@ function PublishedHistory({
             ))}
           </ul>
           <div className="public-history-controls">
-            {cursor && <button onClick={() => setCursor(undefined)}>Newest published revisions</button>}
-            {page.has_more && <button onClick={() => setCursor(page.cursor)}>Older published revisions</button>}
+            {cursor && <button onClick={() => onCursorChange(undefined)}>Newest published revisions</button>}
+            {page.has_more && <button onClick={() => onCursorChange(page.cursor)}>Older published revisions</button>}
           </div>
         </>
       )}
-    </>
+    </div>
   );
 }
