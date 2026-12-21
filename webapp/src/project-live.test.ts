@@ -483,6 +483,40 @@ describe('live private project views', () => {
     }
   });
 
+  it.each(['policy event', 'resnapshot'] as const)(
+    'refreshes active policy settings and invalidates unopened policy history on %s',
+    async (trigger) => {
+      const f = fixture();
+      const defaults = f.add(['operator-settings', 'settings.review.round_defaults']);
+      const tiers = f.add(['operator-settings', 'settings.review.round_size_tiers']);
+      const required = f.add(['operator-settings', 'settings.review.required_channels']);
+      const max = f.add(['operator-settings', 'settings.review.max_files']);
+      const incoming = f.add(['operator-settings', 'settings.review.block_on_incoming_findings']);
+      const history = f.add(['operator-settings', 'settings.review.round_defaults', 'history', 'project', ''], false);
+      const catalog = f.add(['operator-settings', 'catalog']);
+      const unrelated = f.add(['operator-settings', 'settings.review.cli_dispatch']);
+      try {
+        await refreshProjectMetadata(
+          f.client,
+          key,
+          trigger === 'policy event'
+            ? page([{ event_type: 'reviews.policy_configured', resource_id: 'project' }])
+            : undefined,
+          new AbortController().signal,
+        );
+        for (const query of [defaults, tiers, required, max, incoming]) expect(query.reads()).toBe(1);
+        expect(history.reads()).toBe(0);
+        expect(history.state()?.isInvalidated).toBe(true);
+        for (const query of [catalog, unrelated]) {
+          expect(query.reads()).toBe(0);
+          expect(query.state()?.isInvalidated).toBe(false);
+        }
+      } finally {
+        f.close();
+      }
+    },
+  );
+
   it('resnapshots all mutable domains without opening inactive private bodies or rereading immutable revisions', async () => {
     const f = fixture();
     const active = ['jobs', 'workers', 'notes', 'map'].map((domain) => f.add([domain, '']));

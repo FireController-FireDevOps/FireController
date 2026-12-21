@@ -63,12 +63,15 @@ func TestCreationDiagnosticsCancelledPreservesError(t *testing.T) {
 	}
 }
 func TestCreationDiagnosticsDeadlineClassification(t *testing.T) {
-	b := creationLogs(t)
+	sink := queuedDiagnosticLog(t)
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	d := beginCreateDiagnostics(ctx, "growth_admission")
 	d.finish(unavailable())
-	r := phaseRecords(t, b)[1]
+	var b bytes.Buffer
+	b.Write(sink.read(t))
+	b.Write(sink.read(t))
+	r := phaseRecords(t, &b)[1]
 	if r["deadline_exceeded"] != true || r["cancelled"] != false || r["failed"] != true {
 		t.Fatal(r)
 	}

@@ -1,5 +1,10 @@
 import type { ReviewPullSummary } from './types';
-import { roundProgressHasMore, type ReviewProgressItem, type ReviewRoundProgress } from './review-progress';
+import {
+  roundProgressHasMore,
+  roundProgressStop,
+  type ReviewProgressItem,
+  type ReviewRoundProgress,
+} from './review-progress';
 
 export interface ReviewQueuePriority {
   pull_number: number;
@@ -37,11 +42,23 @@ export interface ReviewFronts {
   channels: ReviewFrontChannel[];
 }
 export interface ReviewQueueBadge {
-  kind: 'front' | 'closed' | 'queued' | 'incoming';
+  kind: 'front' | 'closed' | 'queued' | 'incoming' | 'unknown';
   text: string;
   description: string;
   channels?: ('hosted' | 'cli')[];
 }
+// A closed lane stops new rounds; an aggregate without a stage does not
+// establish that its already-pending work has finished.
+export function hasUnclassifiedClosedPending(lane?: ReviewRoundProgress): boolean {
+  return (
+    !!lane?.configured &&
+    lane.closed &&
+    lane.pending > 0 &&
+    lane.pending_execution === undefined &&
+    lane.pending_adjudication === undefined
+  );
+}
+
 export interface ReviewChannelPosition {
   text: string;
   description?: string;
@@ -189,10 +206,34 @@ export function reviewChannelPosition(
   }
   const front = fronts.channels.find((item) => item.channel === channel);
   if (!front) return undefined;
-  const rounds =
-    progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
   // A lane with no rounds left waits on nobody; its findings show on its cards.
-  if (noReviewToQueue(rounds)) return undefined;
+  if (noReviewToQueue(lane)) {
+    // An older response may supply the pending total without proving its stage.
+    // Report the stored order separately, not a waiting link or a start state.
+    if (
+      lane?.configured &&
+      !roundProgressStop(lane) &&
+      lane.pending > 0 &&
+      lane.pending_execution === undefined &&
+      !lane.wait &&
+      !lane.source_retry &&
+      !lane.fixes_pending &&
+      !lane.retained_adjudication_pending &&
+      !front.account_wait &&
+      !front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)) &&
+      front.selection !== 'manual' &&
+      front.selection !== 'retained' &&
+      (front.state === 'ready' || (front.state === 'held' && front.reason === 'local_queue_position')) &&
+      (front.pull_number !== pull.number ||
+        (front.head_sha === pull.head_sha && front.base_sha === pull.base_sha && front.base_ref === pull.base_ref))
+    ) {
+      return {
+        text: 'Queue order only',
+        description: `Position ${fronts.queue.indexOf(pull.number) + 1} in stored review order. That does not establish whether a review is queued to run.`,
+      };
+    }
+    return undefined;
+  }
   if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
     return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
   if (
@@ -397,6 +438,14 @@ export function reviewQueueBadges(
           kind: 'queued',
           text: 'Review queue',
           description: 'Review rounds are used up, but findings still need a decision or an accepted fix.',
+        },
+      ];
+    if (lanes.some(hasUnclassifiedClosedPending))
+      return [
+        {
+          kind: 'unknown',
+          text: 'Review status unknown',
+          description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
         },
       ];
     return [

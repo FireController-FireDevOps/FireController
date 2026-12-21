@@ -86,7 +86,7 @@ func (m *Manager) retain(ctx context.Context) error {
 		if err := m.recordUnusableKeeper(ctx, bad); err != nil {
 			return err
 		}
-		slog.WarnContext(context.WithoutCancel(ctx), "Managed backup keeper dropped", "bundle_id", bad.id, "reason", bad.reason)
+		emitManagedBackupDiagnostic(ctx, slog.LevelWarn, "Managed backup keeper dropped", "bundle_id", bad.id, "reason", bad.reason)
 		dropped = true
 	}
 	return unavailable()
@@ -184,7 +184,7 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 	phase := "admission"
 	keepers, candidates, deleted := 0, 0, 0
 	defer func() {
-		slog.InfoContext(context.WithoutCancel(ctx), "Managed backup retention phase outcome", "phase", phase, "duration_ms", time.Since(started).Milliseconds(), "keepers_verified", keepers, "candidates_verified", candidates, "bundles_deleted", deleted, "failed", result != nil && !errors.Is(result, errManagedRetentionSafetyFloor), "safety_floor_over_budget", errors.Is(result, errManagedRetentionSafetyFloor), "deferred", errors.Is(result, errManagedRetentionDeferred), "deadline_exceeded", errors.Is(ctx.Err(), context.DeadlineExceeded), "cancelled", errors.Is(ctx.Err(), context.Canceled))
+		emitManagedBackupDiagnostic(ctx, slog.LevelInfo, "Managed backup retention phase outcome", "phase", phase, "duration_ms", time.Since(started).Milliseconds(), "keepers_verified", keepers, "candidates_verified", candidates, "bundles_deleted", deleted, "failed", result != nil && !errors.Is(result, errManagedRetentionSafetyFloor), "safety_floor_over_budget", errors.Is(result, errManagedRetentionSafetyFloor), "deferred", errors.Is(result, errManagedRetentionDeferred), "deadline_exceeded", errors.Is(ctx.Err(), context.DeadlineExceeded), "cancelled", errors.Is(ctx.Err(), context.Canceled))
 	}()
 	if checkContext(ctx) != nil {
 		return unavailable()

@@ -284,7 +284,10 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		return failed(actionRefusalReason(err, "admission_changed"))
 	}
 	onStart := func(at time.Time) {
-		slog.InfoContext(ctx, "CLI review process started", "operation_id", operation.ID, "attempt_id", attempt.ID, "provider_account", attempt.Account)
+		offerCLIProcessDiagnostic(cliProcessDiagnostics, cliProcessDiagnostic{
+			logger: slog.Default(), level: slog.LevelInfo, message: "CLI review process started",
+			operationID: operation.ID, attemptID: attempt.ID,
+		})
 		// Never retry or cancel an already spawned process if diagnostic
 		// retention fails. The browser will correctly show unknown evidence.
 		_ = d.engine.RecordActivityEvidence(ctx, operation.ProjectID, attempt.ID, reviewexec.ActivityEvidence{AttemptID: attempt.ID, HeadSHA: operation.HeadSHA, Kind: "cli_process_spawned", ObservedAt: at.Format(time.RFC3339Nano), ProcessStartedAt: at.Format(time.RFC3339Nano)})
@@ -303,7 +306,10 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	if capture.Started && capture.Exited {
 		exitCtx, exitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if err := d.engine.RecordCLIProcessExit(exitCtx, operation.ProjectID, attempt.ID, finished); err != nil {
-			slog.WarnContext(exitCtx, "CLI process exited but execution capacity release could not be retained", "attempt_id", attempt.ID)
+			offerCLIProcessDiagnostic(cliProcessDiagnostics, cliProcessDiagnostic{
+				logger: slog.Default(), level: slog.LevelWarn,
+				message: "CLI process exited but execution capacity release could not be retained", attemptID: attempt.ID,
+			})
 		}
 		exitCancel()
 	}

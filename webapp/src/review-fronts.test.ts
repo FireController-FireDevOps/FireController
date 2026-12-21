@@ -167,6 +167,27 @@ describe('current review position badges', () => {
     v.channels[0].selection = 'automatic';
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 3 });
   });
+  it.each(['hosted', 'cli'] as const)('keeps %s row closure unknown for unclassified pending work', (channel) => {
+    const closed = { ...control(channel, true), pending: 1 };
+    const badges = (patch: Partial<ReviewRoundProgress> = {}, incoming_routes_pending?: number) =>
+      reviewQueueBadges(
+        pull(4),
+        snapshot,
+        value(),
+        { pull_number: 4, channels: [{ ...closed, ...patch }], incoming_routes_pending },
+        [channel],
+      );
+    expect(badges()).toMatchObject([{ kind: 'unknown', text: 'Review status unknown' }]);
+    expect(badges({ pending: 0 })).toMatchObject([{ kind: 'closed', text: 'Review closed' }]);
+    expect(badges({ pending_execution: 1, pending_adjudication: 0 })).toMatchObject([
+      { kind: 'queued', text: 'Review running' },
+    ]);
+    expect(badges({ pending_execution: 0, pending_adjudication: 1 })).toMatchObject([
+      { kind: 'queued', text: 'Review queue' },
+    ]);
+    expect(badges({ fixes_pending: true })).toMatchObject([{ kind: 'queued', text: 'Review queue' }]);
+    expect(badges({}, 1)).toMatchObject([{ kind: 'incoming' }]);
+  });
   it('gives no queue place when pending work already takes the last round', () => {
     // #144 Hosted (12 Dec 2026): 4 of 5 used, the 5th awaiting adjudication,
     // showed "Queued" beside "No more after this".
@@ -186,6 +207,35 @@ describe('current review position badges', () => {
     // A round still free beyond the pending one keeps the place too.
     const more = lane({ used: 3, pending_execution: 0, pending_adjudication: 1 });
     expect(reviewChannelPosition(pull(4), snapshot, 'hosted', v, more)).toMatchObject({ waitingOn: 2 });
+  });
+  it('reports position only for an otherwise open lane with an unclassified pending last round', () => {
+    const v = value();
+    const channel = 'hosted';
+    const missingSplit = { ...control(channel), used: 4, pending: 1 };
+    const progress = { pull_number: 4, channels: [missingSplit] };
+    expect(reviewChannelPosition(pull(4), snapshot, channel, v, progress)).toEqual({
+      text: 'Queue order only',
+      description: 'Position 4 in stored review order. That does not establish whether a review is queued to run.',
+    });
+    expect(
+      reviewChannelPosition(pull(4), snapshot, channel, v, {
+        ...progress,
+        channels: [{ ...missingSplit, closed: true }],
+      }),
+    ).toBeUndefined();
+    expect(reviewChannelPosition(pull(4), 'old', channel, v, progress)).toBeUndefined();
+    expect(
+      reviewChannelPosition(
+        pull(4),
+        snapshot,
+        'cli',
+        {
+          ...v,
+          channels: [{ ...front('cli', 2), account_wait: 'quota' }],
+        },
+        { ...progress, channels: [{ ...missingSplit, channel: 'cli' }] },
+      ),
+    ).toBeUndefined();
   });
   it('shows an unlisted reason from an exact current source check', () => {
     const v = value();

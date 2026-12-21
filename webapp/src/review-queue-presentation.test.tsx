@@ -809,6 +809,58 @@ describe('truthful stored review presentation', () => {
     expect(html).not.toContain('>Up next</span>');
     expect(html).toContain('current branch and parent PR on GitHub');
   });
+  it.each(['hosted', 'cli'] as const)(
+    'keeps an unclassified %s pending split visibly unknown without claiming a start',
+    (channel) => {
+      const ordered = fronts();
+      ordered.queue = [2];
+      const pullValue = pull(2);
+      ordered.channels = [
+        {
+          ...ordered.channels[0],
+          channel,
+          state: 'ready',
+          pull_number: 2,
+          head_sha: pullValue.head_sha,
+          base_sha: pullValue.base_sha,
+          base_ref: pullValue.base_ref,
+        },
+      ];
+      const hosted = {
+        channel,
+        configured: true,
+        revision: 1,
+        epoch: 1,
+        closed: false,
+        minimum: 1,
+        maximum: 3,
+        taper: 2,
+        used: 2,
+        dry: 0,
+        tapered: false,
+        pending: 1,
+      };
+      const render = (closed: boolean, pending = 1) =>
+        markup(<ReviewQueueView />, queue([pullValue]), undefined, {
+          fronts: ordered,
+          progress: [{ pull_number: 2, channels: [{ ...hosted, closed, pending }] }],
+        });
+      const unknown = render(false);
+      expect(unknown).toContain('>Status unknown</span>');
+      expect(unknown).toContain('Position 1 in stored review order.');
+      expect(unknown).not.toContain('Queued · 1st');
+      expect(unknown).not.toContain('>Up next</span>');
+      const unresolved = render(true);
+      expect(unresolved).toContain('>Review status unknown</span>');
+      expect(unresolved).toContain('>Status unknown</span>');
+      expect(unresolved).not.toContain('Review closed');
+      expect(unresolved).not.toContain('Queued · 1st');
+      expect(unresolved).not.toContain('in stored review order');
+      const closed = render(true, 0);
+      expect(closed).toContain('Review closed');
+      expect(closed).not.toContain('>Status unknown</span>');
+    },
+  );
   it('retains the closed badge and striped-rail class while front data catches up', () => {
     const page = { ...queue([pull(2)]), snapshot_id: 'new-snapshot' };
     const progress: ReviewProgressItem = {

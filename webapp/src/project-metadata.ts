@@ -137,6 +137,17 @@ export async function refreshProjectMetadata(
     const prefix = [...key, ...parts];
     prefixes.set(JSON.stringify(prefix), prefix);
   };
+  const addPolicySettings = () => {
+    // These operator settings share the policy record and its revision.
+    for (const setting of [
+      'settings.review.required_channels',
+      'settings.review.max_files',
+      'settings.review.block_on_incoming_findings',
+      'settings.review.round_defaults',
+      'settings.review.round_size_tiers',
+    ])
+      add('operator-settings', setting);
+  };
   if (all) {
     for (const domain of [
       'delivery',
@@ -173,6 +184,7 @@ export async function refreshProjectMetadata(
     add('reviews', 'policy-assessment');
     add('review-scheduling');
     add('review-lane-runs');
+    addPolicySettings();
   }
   for (const { event_type: type, resource_id: id } of items) {
     if (type === 'project.presentation_changed') {
@@ -268,6 +280,7 @@ export async function refreshProjectMetadata(
     } else if (type.startsWith('review.') || type.startsWith('reviews.')) {
       add('reviews', 'current');
       add('reviews', 'policy-assessment');
+      if (type === 'reviews.policy_configured') addPolicySettings();
       // Queue lane pills are keyed by run content, not snapshot. Decisions,
       // fixes and routes can change an older run's counts without changing
       // that key, so these events refresh the lanes explicitly.

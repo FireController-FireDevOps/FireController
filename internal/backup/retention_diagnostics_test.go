@@ -1,18 +1,15 @@
 package backup
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"testing"
+	"time"
 )
 
 func TestRetentionDiagnosticsCancelledAdmissionIsBounded(t *testing.T) {
-	var buf bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	sink := queuedDiagnosticLog(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	m := &Manager{}
@@ -20,7 +17,7 @@ func TestRetentionDiagnosticsCancelledAdmissionIsBounded(t *testing.T) {
 		t.Fatal("cancelled admission succeeded")
 	}
 	var got map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+	if err := json.Unmarshal(sink.read(t), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got["phase"] != "admission" || got["failed"] != true || got["deferred"] != false || got["cancelled"] != true || got["deadline_exceeded"] != false || got["bundles_deleted"] != float64(0) {
@@ -31,5 +28,35 @@ func TestRetentionDiagnosticsCancelledAdmissionIsBounded(t *testing.T) {
 		if !allowed[key] {
 			t.Fatal("unbounded diagnostic key", key)
 		}
+	}
+}
+
+type diagnosticLog chan []byte
+
+func (d diagnosticLog) Write(p []byte) (int, error) {
+	select {
+	case d <- append([]byte(nil), p...):
+	default:
+	}
+	return len(p), nil
+}
+
+func queuedDiagnosticLog(t *testing.T) diagnosticLog {
+	t.Helper()
+	d := make(diagnosticLog, 8)
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(d, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return d
+}
+
+func (d diagnosticLog) read(t *testing.T) []byte {
+	t.Helper()
+	select {
+	case p := <-d:
+		return p
+	case <-time.After(time.Second):
+		t.Fatal("advisory diagnostic did not reach available sink")
+		return nil
 	}
 }

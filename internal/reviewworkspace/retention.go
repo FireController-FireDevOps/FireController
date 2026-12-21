@@ -31,32 +31,51 @@ func (m *Manager) prune(ctx context.Context, disposable func(context.Context, st
 }
 
 func (m *Manager) pruneWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, error) {
+	removed, local, fatal := m.pruneSweepWithRename(ctx, disposable, rename)
+	if fatal != nil {
+		return removed, fatal
+	}
+	if local != nil {
+		return removed, local
+	}
+	return removed, nil
+}
+
+// checkoutRenameRefusal is produced only after a verified local refusal. A
+// separate result slot keeps errors returned by callbacks fatal, even if they
+// return a previously reported local refusal.
+type checkoutRenameRefusal struct{ cause error }
+
+func (e *checkoutRenameRefusal) Error() string { return "terminal checkout rename refused" }
+func (e *checkoutRenameRefusal) Unwrap() error { return e.cause }
+
+func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, *checkoutRenameRefusal, error) {
 	if m.layout() != nil {
-		return 0, errConfiguration
+		return 0, nil, errConfiguration
 	}
 	root, err := os.OpenRoot(filepath.Join(m.root, "workspaces"))
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer root.Close()
 	removed := 0
-	var localRefusal error
+	var localRefusal *checkoutRenameRefusal
 	refusals := 0
 	// Resume a partially removed tree before admitting more cleanup work.
 	for _, resuming := range []bool{true, false} {
 		dir, err := root.Open(".")
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		defer dir.Close()
 		for {
 			if ctx.Err() != nil {
-				return removed, ctx.Err()
+				return removed, nil, ctx.Err()
 			}
 			entries, readErr := dir.ReadDir(64)
 			for _, entry := range entries {
 				if err := ctx.Err(); err != nil {
-					return removed, err
+					return removed, nil, err
 				}
 				name := entry.Name()
 				if strings.HasPrefix(name, ".retired-") != resuming {
@@ -68,58 +87,58 @@ func (m *Manager) pruneWithRename(ctx context.Context, disposable func(context.C
 				}
 				allowed, err := disposable(ctx, id)
 				if err != nil {
-					return removed, err
+					return removed, nil, err
 				}
 				if !allowed {
 					continue
 				}
 				before, err := root.Lstat(name)
 				if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
-					return removed, errVerification
+					return removed, nil, errVerification
 				}
 				retired := ".retired-" + id
 				if name != retired {
 					if _, err := root.Lstat(retired); !errors.Is(err, os.ErrNotExist) {
-						return removed, errConflict
+						return removed, nil, errConflict
 					}
 					if err := rename(root, name, retired); err != nil {
 						if ctx.Err() != nil {
-							return removed, ctx.Err()
+							return removed, nil, ctx.Err()
 						}
 						if !unchangedRenameRefusal(root, name, retired, before, err) {
-							return removed, err
+							return removed, nil, err
 						}
 						if localRefusal == nil {
-							localRefusal = err
+							localRefusal = &checkoutRenameRefusal{cause: err}
 						}
 						refusals++
 						if refusals == 16 {
-							return removed, localRefusal
+							return removed, localRefusal, nil
 						}
 						continue
 					}
 				}
 				after, err := root.Lstat(retired)
 				if err != nil || !os.SameFile(before, after) {
-					return removed, errVerification
+					return removed, nil, errVerification
 				}
 				if err := removeRetiredTree(ctx, root, retired, after); err != nil {
-					return removed, err
+					return removed, nil, err
 				}
 				removed++
 				if removed == 16 {
-					return removed, localRefusal
+					return removed, localRefusal, nil
 				}
 			}
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
 			if readErr != nil {
-				return removed, readErr
+				return removed, nil, readErr
 			}
 		}
 	}
-	return removed, localRefusal
+	return removed, localRefusal, nil
 }
 
 // unchangedRenameRefusal leaves a known busy checkout in place without treating
@@ -214,13 +233,32 @@ func removeRetiredChildren(ctx context.Context, root *os.Root, path string) erro
 	}
 }
 
+func (m *Manager) runPrunePass(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error) error {
+	_, local, fatal := m.pruneSweepWithRename(pass, disposable, rename)
+	if fatal != nil {
+		return fatal
+	}
+	var maintenanceErr error
+	if pass.Err() == nil && maintenance != nil {
+		maintenanceErr = maintenance(pass)
+	}
+	if local == nil {
+		return maintenanceErr
+	}
+	if maintenanceErr == nil {
+		return local
+	}
+	return errors.Join(local, maintenanceErr)
+}
+
 // StartPruning owns one maintenance loop independent of review result polling.
 func (m *Manager) StartPruning(ctx context.Context, disposable func(context.Context, string) (bool, error), report func(error)) (<-chan error, error) {
 	return m.StartPruningWithMaintenance(ctx, disposable, report, nil)
 }
 
 // StartPruningWithMaintenance optionally runs a cooperating local maintenance
-// callback after a successful prune. It shares the same pass deadline, worker
+// callback after a successful prune or proven checkout-local refusals.
+// It shares the same pass deadline, worker
 // exclusion, cadence and shutdown context; it creates no second scheduler.
 // The callback owns its separate eligibility/custody rules and must obey ctx.
 // A nil callback preserves the ordinary checkout-only behavior.
@@ -235,10 +273,7 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 		var cachesChecked time.Time
 		for ctx.Err() == nil {
 			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_, err := m.prune(pass, disposable)
-			if err == nil && pass.Err() == nil && maintenance != nil {
-				err = maintenance(pass)
-			}
+			err := m.runPrunePass(pass, disposable, maintenance, (*os.Root).Rename)
 			cancel()
 			// Cache repacks get their own budget and run at most hourly.
 			if now := time.Now(); err == nil && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheIdle {
