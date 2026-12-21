@@ -59,7 +59,16 @@ if [[ "$HEAVY_REUSE" == true ]]; then
 fi
 
 test "$QUALIFICATION_RESULT" = success
-test "$NATIVE_RESULT" = success
+# GitHub sometimes never starts a hosted macOS arm64 job ("not acquired by
+# Runner of type hosted", capacity constraints; 3 develop pushes on
+# 21 Dec 2026). On a develop push only, a macOS smoke that never ran a step,
+# while every other native job passed, is a warning, not a red develop.
+# Pull requests, and so main, still need the macOS smoke itself.
+if [[ "$NATIVE_RESULT" != success && "${MACOS_UNACQUIRED:-}" == true && "$EVENT_NAME" == push && "$SOURCE_REF" == refs/heads/develop ]]; then
+    echo "::warning::macOS native smoke was never started by GitHub (no hosted runner); develop push accepted without it."
+else
+    test "$NATIVE_RESULT" = success
+fi
 if [[ "$DEVELOPMENT" == true ]]; then
     test "$CONTAINER_RESULT" = success
 fi

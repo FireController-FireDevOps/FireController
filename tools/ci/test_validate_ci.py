@@ -140,5 +140,14 @@ class ValidateCiTests(unittest.TestCase):
         self.assert_rejected(**{**reuse, "CONTAINER_RESULT": "success"})
 
 
+    def test_develop_push_accepts_only_an_unstarted_macos_smoke(self):
+        push = dict(EVENT_NAME="push", SAME_REPOSITORY="false", BASE_REF="", SOURCE_REF="refs/heads/develop", DEVELOPMENT="true")
+        self.assertEqual(self.gate(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="true", **push).returncode, 0)
+        self.assert_rejected(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="false", **push)
+        self.assert_rejected(NATIVE_RESULT="cancelled", **push)
+        main = dict(push, SOURCE_REF="refs/heads/main")
+        self.assert_rejected(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="true", **main)
+        self.assert_rejected(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="true")
+
 if __name__ == "__main__":
     unittest.main()
