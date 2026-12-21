@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Api } from './api';
-import { ReviewRoundHistory } from './review-workspace';
+import { ReviewAcceptedCounts, ReviewRoundHistory } from './review-workspace';
 import { ReviewArchive } from './review-archive';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewChannel, ReviewRunOptions, ReviewRunSummary, ReviewRuns } from './types';
@@ -123,10 +123,33 @@ afterEach(() => {
 });
 
 describe('bounded channel review history', () => {
+  it('labels accepted counts captured when a timeline row has no current total', () => {
+    const captured = run('cli', 1);
+    const count = (value: ReviewRunSummary) => renderToStaticMarkup(<ReviewAcceptedCounts run={value} />);
+    expect(count(captured)).toContain(
+      'Accepted: <strong>1</strong><small class="review-count-was"> (captured)</small>',
+    );
+    const withSplit = {
+      ...captured,
+      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+    };
+    expect(count(withSplit)).toContain('Accepted: <strong>1/0/0</strong>');
+    expect(count(withSplit)).toContain('(captured)');
+    const current = count({ ...captured, current_accepted: 0 });
+    expect(current).toContain('Accepted: <strong>0</strong>');
+    expect(current).toContain('(was 1)');
+    expect(current).not.toContain('(captured)');
+  });
   it('keeps the round identity callback stable across renders', async () => {
     const { render } = await fixture();
     const history = (
-      <ReviewRoundHistory number={2967} snapshot={snapshot} head={'b'.repeat(40)} expected={47} channelTotals={totals} />
+      <ReviewRoundHistory
+        number={2967}
+        snapshot={snapshot}
+        head={'b'.repeat(40)}
+        expected={47}
+        channelTotals={totals}
+      />
     );
     render(history);
     render(history);
@@ -180,6 +203,4 @@ describe('bounded channel review history', () => {
     }
     expect(new URL(String(fetch.mock.calls[1][0])).searchParams.get('cursor')).toBe('mixed_continuation');
   });
-
-
 });

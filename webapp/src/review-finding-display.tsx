@@ -76,7 +76,7 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
       )}
       <div className="review-finding-compact-decision">
         <strong>{decisionLabel}</strong>
-        <FindingMarkdown literal={decisionText.literal}>
+        <FindingMarkdown passiveLinks literal={decisionText.literal}>
           {decision.text ||
             (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
         </FindingMarkdown>
@@ -92,7 +92,9 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
       )}
       <details className="review-finding-disclosure review-finding-technical">
         <summary>{decisionLabel} and fix details</summary>
-        <FindingMarkdown>{finding.decision_reason || 'No decision reason recorded.'}</FindingMarkdown>
+        <FindingMarkdown passiveLinks>
+          {finding.decision_reason || 'No decision reason recorded.'}
+        </FindingMarkdown>
         <dl>
           <div>
             <dt>Decision actor</dt>

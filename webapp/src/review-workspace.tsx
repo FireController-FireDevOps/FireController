@@ -12,16 +12,22 @@ import { RelativeTime } from './relative-time';
 import type { ReviewAcceptedSeverity, ReviewFinding, ReviewRunSummary, ReviewRunCounts } from './types';
 import './review-history.css';
 
-function terminal(error: unknown): boolean { return error instanceof ApiError && terminalBrowserSession(error); }
+function terminal(error: unknown): boolean {
+  return error instanceof ApiError && terminalBrowserSession(error);
+}
 function reviewLink(home: string, kind: 'runs', id: string, snapshot: string): string {
   return home + '/reviews/' + kind + '/' + encodeURIComponent(id) + '?' + new URLSearchParams({ snapshot });
 }
-function reviewLabel(value: string): string { return value.replaceAll('_', ' '); }
-function reviewAge(run: ReviewRunSummary): {value: string; label: string} | undefined {
-  const value = run.started_at || run.finished_at;
-  return value ? {value, label: run.started_at ? 'Started' : 'Finished'} : undefined;
+function reviewLabel(value: string): string {
+  return value.replaceAll('_', ' ');
 }
-function PageSkeleton({label}: {rows: number; label: string}) { return <p role="status">{label}…</p>; }
+function reviewAge(run: ReviewRunSummary): { value: string; label: string } | undefined {
+  const value = run.started_at || run.finished_at;
+  return value ? { value, label: run.started_at ? 'Started' : 'Finished' } : undefined;
+}
+function PageSkeleton({ label }: { rows: number; label: string }) {
+  return <p role="status">{label}…</p>;
+}
 function partialCLIResult(run: ReviewRunSummary): boolean {
   return (
     run.source === 'native-executor' &&
@@ -33,8 +39,8 @@ function partialCLIResult(run: ReviewRunSummary): boolean {
 }
 function visibleReviewCounts(run: ReviewRunSummary) {
   const settled = run.finalized || (partialCLIResult(run) && run.retained_undecided === 0);
-  // Show the current accepted count: a finding accepted at capture and later
-  // rejected no longer counts. The capture-time count stays in the details.
+  // Prefer the current accepted count when supplied. Timeline rows without
+  // current counts fall back to the captured count, labeled below.
   return {
     accepted: settled ? (run.current_accepted ?? run.accepted) : ('?' as const),
     routed: settled ? (run.current_routed ?? run.routed) : ('?' as const),
@@ -205,6 +211,7 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
       </span>
     );
   }
+  const captured = run.current_accepted === undefined ? <small className="review-count-was"> (captured)</small> : null;
   const counts = run.current_accepted_severity?.complete ? run.current_accepted_severity : run.accepted_severity;
   if (!counts?.complete)
     return (
@@ -213,11 +220,13 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
         title="Accepted severity breakdown unavailable for this retained record"
       >
         Accepted: <strong>{run.accepted}</strong>
+        {captured}
       </span>
     );
   return (
     <span className="review-count review-count-accepted" title={`${run.accepted} accepted · Major / Minor / Trivial`}>
       Accepted: <AcceptedSplit counts={counts} />
+      {captured}
     </span>
   );
 }
@@ -409,39 +418,86 @@ function ReviewCoverageLimits({ limits }: { limits: string[] }) {
 
 const reviewRoundIdentity = (row: ReviewRunSummary) => row.id;
 
-export function ReviewRoundHistory({number, snapshot, head, channelTotals, expected}: {
-  number: number; snapshot: string; head: string; channelTotals: ReviewRunCounts; expected: number;
+export function ReviewRoundHistory({
+  number,
+  snapshot,
+  head,
+  channelTotals,
+  expected,
+}: {
+  number: number;
+  snapshot: string;
+  head: string;
+  channelTotals: ReviewRunCounts;
+  expected: number;
 }) {
-  const {session,key} = useWorkspace();
-  const read = useCallback((cursor: string, signal: AbortSignal) => session.api.reviewRuns(
-    number, { snapshot, view: 'timeline', limit: 8, ...(cursor ? {cursor} : {}) }, signalFor(session, signal),
-  ), [session, number, snapshot]);
+  const { session, key } = useWorkspace();
+  const read = useCallback(
+    (cursor: string, signal: AbortSignal) =>
+      session.api.reviewRuns(
+        number,
+        { snapshot, view: 'timeline', limit: 8, ...(cursor ? { cursor } : {}) },
+        signalFor(session, signal),
+      ),
+    [session, number, snapshot],
+  );
   const query = useQuery({
-    queryKey: [...key,'reviews','snapshot',snapshot,'pull',number,'timeline'],
-    queryFn: ({signal}) => read('',signal), enabled: expected > 0, staleTime: Infinity,
+    queryKey: [...key, 'reviews', 'snapshot', snapshot, 'pull', number, 'timeline'],
+    queryFn: ({ signal }) => read('', signal),
+    enabled: expected > 0,
+    staleTime: Infinity,
   });
   const archive = useReviewArchive(read, reviewRoundIdentity, query.data);
   const error = query.error ?? archive.error;
-  if (terminal(error)) return <ReadState error={error} loading={false} empty={false}>{null}</ReadState>;
-  return <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
-    <div className="section-heading"><h3>Review rounds</h3><span className="small-label">{expected} {expected === 1 ? 'run' : 'runs'}</span></div>
-    <ReviewHistoryGroups number={number} runs={archive.items} snapshot={snapshot} head={head} partial={archive.hasMore}
-      loading={query.isPending && expected > 0} failed={!!query.error} channelTotals={channelTotals} />
-    <ReviewArchiveMore busy={archive.busy} error={archive.error} hasMore={archive.hasMore} more={archive.more} label="rounds" />
-  </section>;
+  if (terminal(error))
+    return (
+      <ReadState error={error} loading={false} empty={false}>
+        {null}
+      </ReadState>
+    );
+  return (
+    <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
+      <div className="section-heading">
+        <h3>Review rounds</h3>
+        <span className="small-label">
+          {expected} {expected === 1 ? 'run' : 'runs'}
+        </span>
+      </div>
+      <ReviewHistoryGroups
+        number={number}
+        runs={archive.items}
+        snapshot={snapshot}
+        head={head}
+        partial={archive.hasMore}
+        loading={query.isPending && expected > 0}
+        failed={!!query.error}
+        channelTotals={channelTotals}
+      />
+      <ReviewArchiveMore
+        busy={archive.busy}
+        error={archive.error}
+        hasMore={archive.hasMore}
+        more={archive.more}
+        label="rounds"
+      />
+    </section>
+  );
 }
 
 export function OptionalReviewTimeline(props: Parameters<typeof ReviewRoundHistory>[0]) {
-  const [open,setOpen] = useState(false);
+  const [open, setOpen] = useState(false);
   if (!props.expected) return null;
-  return <details className="panel" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Browse retained review history</summary>
-    {open && <ReviewRoundHistory {...props} />}
-  </details>;
+  return (
+    <details className="panel" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Browse retained review history</summary>
+      {open && <ReviewRoundHistory {...props} />}
+    </details>
+  );
 }
 
 export function reviewRunObservedTotals(run: ReviewRunSummary): string {
   const counts = visibleReviewCounts(run);
-  const changed = counts.accepted !== '?' && run.current_accepted !== undefined && run.current_accepted !== run.accepted;
+  const changed =
+    counts.accepted !== '?' && run.current_accepted !== undefined && run.current_accepted !== run.accepted;
   return `${run.found} found · Accepted: ${counts.accepted}${changed ? ` (was ${run.accepted})` : ''} · Routed: ${counts.routed}`;
 }
