@@ -394,6 +394,31 @@ class HeartbeatTests(unittest.TestCase):
             ), ["future: health mirror timestamp is in the future"])
             self.assertEqual(clock.now.call_args_list, [call(datetime.timezone.utc)] * 3)
 
+    def test_decoder_depth_refusal_reports_unreadable_and_continues(self):
+        self.write("a.json", {"decoder_fixture": True})
+        self.write("b.json", mirror(10, 60, label="Second destination"))
+        server = Server()
+        decoder = heartbeat.json.loads
+
+        def decode(text, *args, **kwargs):
+            if text == '{"decoder_fixture": true}':
+                raise RecursionError("synthetic private decoder detail")
+            return decoder(text, *args, **kwargs)
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), patch.object(heartbeat.json, "loads", side_effect=decode):
+            self.assertEqual(self.run_once(server, files=("a.json", "b.json")), 0)
+        self.assertEqual(dict(server.pings)["/b/fail"],
+                         "a: unreadable mirror\nSecond destination: health mirror stale")
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["reachability"], {"ok": True, "sent": True})
+        self.assertEqual(report["backup"], {
+            "ok": False,
+            "problems": ["a: unreadable mirror", "Second destination: health mirror stale"],
+            "sent": True,
+        })
+        self.assertNotIn("synthetic private", stdout.getvalue())
+
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)
 

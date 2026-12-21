@@ -67,7 +67,10 @@ def read_mirror(path):
         raw = f.read(MAX_MIRROR_BYTES + 1)
     if len(raw) > MAX_MIRROR_BYTES:
         raise ValueError("invalid backup mirror")
-    return json.loads(raw.decode("utf-8"))
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("invalid backup mirror") from None
 
 
 def backup_problems(health_dir, now, expected_instance, expected_mirrors):
