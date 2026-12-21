@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 import urllib.error
 from contextlib import nullcontext, redirect_stdout
@@ -304,18 +305,94 @@ class HeartbeatTests(unittest.TestCase):
     def test_bounded_readiness_attempt_releases_caller_and_keeps_backup_ping(self):
         self.write("s3.json", mirror(1, 60))
         server = Server()
-        with patch.object(heartbeat.threading, "Thread") as worker, patch.object(
-            heartbeat.threading, "Event"
-        ) as done, patch.object(heartbeat.time, "monotonic", return_value=0):
-            done.return_value.wait.return_value = False
+        actual_attempt = heartbeat.ready_attempt
+
+        def stalled_readiness(url, timeout):
+            with patch.object(heartbeat.threading, "Thread") as worker, patch.object(
+                heartbeat.threading, "Event"
+            ) as done, patch.object(heartbeat.time, "monotonic", return_value=0):
+                done.return_value.wait.return_value = False
+                result = actual_attempt(url, timeout)
+            worker.assert_called_once()
+            self.assertTrue(worker.call_args.kwargs["daemon"])
+            done.return_value.wait.assert_called_once_with(timeout)
+            self.assertLessEqual(timeout, 3)
+            return result
+
+        with patch.object(heartbeat, "ready_attempt", side_effect=stalled_readiness):
             self.assertEqual(self.run_once(server, retry=3), 0)
-        worker.assert_called_once()
-        self.assertTrue(worker.call_args.kwargs["daemon"])
-        done.return_value.wait.assert_called_once_with(3)
         self.assertEqual(server.pings, [
             ("/r/fail", "readyz did not answer 200"),
             ("/b", "offsite backups current"),
         ])
+
+    def test_ping_late_completion_is_not_retried(self):
+        def synchronous_thread(*, target, daemon):
+            self.assertTrue(daemon)
+            return SimpleNamespace(start=target)
+
+        with patch.object(heartbeat.threading, "Thread", side_effect=synchronous_thread), patch.object(
+            heartbeat.time, "monotonic", side_effect=[0, 4, 4]
+        ), patch.object(heartbeat.PING_OPENER, "open", return_value=nullcontext()) as send:
+            self.assertFalse(heartbeat.ping("https://example.invalid/ping", True, "ok", 3))
+        send.assert_called_once()
+
+    def test_pending_reachability_ping_does_not_prevent_the_independent_backup_ping(self):
+        self.write("s3.json", mirror(1, 60))
+        release = threading.Event()
+        exited = threading.Event()
+        server = Server()
+        with open(self.config, "w") as f:
+            json.dump({"reachability_ping_url": server.url + "/r",
+                       "backup_ping_url": server.url + "/b", **expectations("s3.json")}, f)
+
+        def send(request, timeout):
+            if request.selector == "/r":
+                try:
+                    release.wait(timeout=2)
+                finally:
+                    exited.set()
+            return server.ping(request, timeout)
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), patch.object(heartbeat, "ready", return_value=True), patch.object(
+            heartbeat.PING_OPENER, "open", side_effect=send
+        ) as opener:
+            try:
+                self.assertEqual(heartbeat.main(
+                    ["--config", self.config, "--health", self.health, "--readyz", server.url + "/readyz",
+                     "--timeout", "0.1"], now=NOW), 1)
+                self.assertFalse(exited.is_set())
+                self.assertEqual([record.args[0].selector for record in opener.call_args_list], ["/r", "/b"])
+            finally:
+                release.set()
+                self.assertTrue(exited.wait(timeout=2))
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["reachability"], {"ok": True, "sent": False})
+        self.assertEqual(report["backup"], {"ok": True, "problems": [], "sent": True})
+
+    def test_each_mirror_is_compared_after_its_own_read_and_future_is_still_rejected(self):
+        readings = iter([NOW, NOW + datetime.timedelta(seconds=1), NOW + datetime.timedelta(seconds=2)])
+        completed_at = NOW
+
+        def mirror_read(path):
+            nonlocal completed_at
+            completed_at = next(readings)
+            value = mirror(1, 60)
+            observed = completed_at
+            if os.path.basename(path) == "future.json":
+                observed += datetime.timedelta(seconds=1)
+            value["observed_at"] = observed.strftime("%Y-%m-%dT%H:%M:%SZ")
+            return value
+
+        with patch.object(heartbeat, "read_mirror", side_effect=mirror_read), patch.object(
+            heartbeat.datetime, "datetime", wraps=datetime.datetime
+        ) as clock:
+            clock.now.side_effect = lambda zone: completed_at
+            self.assertEqual(heartbeat.backup_problems(
+                self.health, None, INSTANCE, ["a.json", "b.json", "future.json"]
+            ), ["future: health mirror timestamp is in the future"])
+            self.assertEqual(clock.now.call_args_list, [call(datetime.timezone.utc)] * 3)
 
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)

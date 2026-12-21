@@ -84,6 +84,7 @@ def backup_problems(health_dir, now, expected_instance, expected_mirrors):
         name = filename[:-5]
         try:
             mirror = read_mirror(os.path.join(health_dir, filename))
+            compared_at = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
             if not isinstance(mirror, dict) or type(mirror.get("version")) is not int or mirror["version"] != 1:
                 raise ValueError("invalid backup mirror")
             if mirror.get("instance_id") != expected_instance:
@@ -93,17 +94,17 @@ def backup_problems(health_dir, now, expected_instance, expected_mirrors):
             if not isinstance(label, str) or not label or not label.isprintable() or len(label.encode("utf-8")) > 80:
                 label = name
             observed = parse_time(mirror["observed_at"])
-            if observed > now:
+            if observed > compared_at:
                 problems.append(name + ": health mirror timestamp is in the future")
                 continue
-            if (now - observed).total_seconds() > MIRROR_STALE_SECONDS:
+            if (compared_at - observed).total_seconds() > MIRROR_STALE_SECONDS:
                 problems.append(label[:40] + ": health mirror stale")
                 continue
             snapshot = parse_time(mirror["last_snapshot_at"])
             maximum = mirror["max_age_seconds"]
             if snapshot > observed or type(maximum) is not int or not 60 <= maximum <= 30 * 24 * 60 * 60:
                 raise ValueError("invalid backup age")
-            age = (now - snapshot).total_seconds()
+            age = (compared_at - snapshot).total_seconds()
             if age > maximum:
                 problems.append("%s: newest upload %d min old" % (label[:40], round(age / 60)))
         except FileNotFoundError:
@@ -120,20 +121,20 @@ def ready_once(url, timeout):
         return False
 
 
-def ready_attempt(url, timeout):
-    """Bound elapsed I/O, including DNS and HTTP headers, without delaying the pings.
+def elapsed_attempt(operation, timeout):
+    """Bound elapsed I/O through response headers as well as socket inactivity.
 
-    If urllib has not finished by the deadline, leave at most one daemon thread
-    to be reclaimed when the standalone process exits; do not start a retry.
+    None means no timely outcome. Never retry it: an outstanding daemon thread
+    can finish, but cannot delay the other check or standalone process exit.
     """
     finished = threading.Event()
-    result = False
+    result = None
     completed_at = None
 
     def probe():
         nonlocal result, completed_at
         try:
-            result = ready_once(url, timeout)
+            result = operation()
         except Exception:
             # Transport failures must not print a configured endpoint.
             pass
@@ -151,6 +152,10 @@ def ready_attempt(url, timeout):
         return None
     return result
 
+
+
+def ready_attempt(url, timeout):
+    return elapsed_attempt(lambda: ready_once(url, timeout), timeout)
 
 def ready(url, timeout, retry_seconds, interval):
     """Probe immediately, then bound retries and their socket timeouts by the window.
@@ -200,19 +205,30 @@ def ping(url, ok, body, timeout):
         target = url if ok else parsed._replace(path=parsed.path.rstrip("/") + "/fail").geturl()
     except ValueError:
         return False
-    for _ in range(2):
+    if not math.isfinite(timeout) or timeout <= 0:
+        return False
+    try:
+        request = urllib.request.Request(target, data=body.encode("utf-8")[:9000],
+                                         method="POST",
+                                         headers={"User-Agent": "firecontroller-heartbeat"})
+    except ValueError:
+        return False
+
+    def send():
         try:
-            request = urllib.request.Request(target, data=body.encode("utf-8")[:9000],
-                                             method="POST",
-                                             headers={"User-Agent": "firecontroller-heartbeat"})
             with PING_OPENER.open(request, timeout=timeout):
                 return True
         except ValueError:
-            return False
+            return None
         except (urllib.error.URLError, OSError, http.client.HTTPException):
-            continue
-    return False
+            return False
 
+    for _ in range(2):
+        outcome = elapsed_attempt(send, timeout)
+        if outcome is not False:
+            # A timeout leaves delivery unknown. Do not post a duplicate.
+            return outcome is True
+    return False
 
 def main(argv=None, now=None):
     p = argparse.ArgumentParser(description=__doc__)
@@ -240,8 +256,7 @@ def main(argv=None, now=None):
         failed = failed or not sent
     url = config.get("backup_ping_url", "")
     if url:
-        backup_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
-        problems = backup_problems(a.health, backup_now, config.get("backup_instance_id"),
+        problems = backup_problems(a.health, now, config.get("backup_instance_id"),
                                    config.get("backup_mirrors"))
         sent = ping(url, not problems, "\n".join(problems) or "offsite backups current", a.timeout)
         report["backup"] = {"ok": not problems, "problems": problems, "sent": sent}
