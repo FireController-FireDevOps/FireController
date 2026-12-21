@@ -16,8 +16,18 @@ INSTANCE = "instance_" + "a" * 32
 PROJECT = "project_" + "b" * 32
 TOKEN = "private-fixture-token"
 CURSOR = "private-fixture.cursor"
-INITIAL_EVENT = b"event: project-events\nid: private-stream-id\ndata: {\"items\":[]}\n\n"
 HEARTBEAT = b": keepalive\n\n"
+
+
+def event_frame(items=(), *, frame_id=CURSOR, page_cursor=CURSOR):
+    page = dict(items=list(items), event_cursor=page_cursor, has_more=bool(items))
+    return (b"event: project-events\nid: " + frame_id.encode("ascii")
+            + b"\ndata: " + json.dumps(page).encode() + b"\n\n")
+
+
+INITIAL_EVENT = event_frame()
+BUSY_ITEM = dict(event_type="job.updated", resource_id="private-fixture-resource",
+                 revision=2, event_cursor=CURSOR)
 
 
 class Response(io.BytesIO):
@@ -57,7 +67,7 @@ class ProbeTest(unittest.TestCase):
     def run_probe(self, opener):
         return browser_health.probe(ORIGIN, INSTANCE, PROJECT, TOKEN, opener=opener)
 
-    def test_checks_browser_query_and_requires_a_heartbeat(self):
+    def test_checks_browser_query_and_accepts_idle_heartbeat(self):
         fixture = self.fixture()
         result = self.run_probe(fixture)
         self.assertEqual(result["state"], "healthy")
@@ -99,13 +109,41 @@ class ProbeTest(unittest.TestCase):
 
     def test_200_stream_with_no_complete_heartbeat_fails(self):
         for stream in (INITIAL_EVENT, INITIAL_EVENT + b": keepalive\n",
-                       b"event: project-events\ndata: {}\n: keepalive\n\n", HEARTBEAT):
+                       INITIAL_EVENT[:-1] + b": keepalive\n\n", HEARTBEAT):
             with self.subTest(stream=stream):
                 result = self.run_probe(self.fixture(stream=Response(stream, "text/event-stream")))
                 self.assertEqual(result["state"], "unhealthy")
                 failure = result["stages"][-1]
                 self.assertEqual((failure["stage"], failure["status"], failure["reason"]),
                                  ("event_heartbeat", 200, "stream_ended_before_heartbeat"))
+
+    def test_complete_busy_event_does_not_require_idle_keepalive(self):
+        stream = Response(INITIAL_EVENT + event_frame((BUSY_ITEM,)), "text/event-stream")
+        result = self.run_probe(self.fixture(stream=stream))
+        self.assertEqual(result["state"], "healthy")
+        self.assertEqual(result["stages"][-1]["stage"], "event_heartbeat")
+        self.assertNotIn(BUSY_ITEM["resource_id"], json.dumps(result))
+
+    def test_incomplete_or_mismatched_busy_event_is_not_delivery_proof(self):
+        cases = [
+            (event_frame((BUSY_ITEM,))[:-1], "stream_ended_before_heartbeat"),
+            (event_frame((BUSY_ITEM,), frame_id="different.fixture"), "invalid_stream_event"),
+            (event_frame(({"unknown": TOKEN},)), "invalid_stream_event"),
+        ]
+        for stream, reason in cases:
+            with self.subTest(reason=reason):
+                result = self.run_probe(self.fixture(stream=Response(stream, "text/event-stream")))
+                self.assertEqual(result["state"], "unhealthy")
+                self.assertEqual(result["stages"][-1]["reason"], reason)
+                self.assertNotIn(TOKEN, json.dumps(result))
+
+    def test_hostname_encoding_failure_is_redacted_transport_failure(self):
+        opener = Mock(open=Mock(side_effect=UnicodeError(TOKEN)))
+        result = self.run_probe(opener)
+        self.assertEqual(result["state"], "unhealthy")
+        self.assertEqual([(item["stage"], item["reason"]) for item in result["stages"]],
+                         [("health", "transport_failed")])
+        self.assertNotIn(TOKEN, json.dumps(result))
 
     def test_event_error_and_oversized_frame_fail(self):
         for stream, reason in [
