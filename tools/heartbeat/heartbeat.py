@@ -3,7 +3,7 @@
 
 Every run sends two pings, each to its own check:
 
-- reachability: the public /readyz answered 200, so the host, its network,
+- reachability: the configured public /readyz answered 200 directly, so the host, its network,
   TLS, the proxy and the controller are up. Otherwise, after retrying for
   --ready-retry-seconds (a deploy's pod swap takes a few seconds), /fail.
 - backup: every offsite destination mirror is fresh and its newest uploaded
@@ -11,21 +11,35 @@ Every run sends two pings, each to its own check:
 
 When the host or its network is down no ping arrives, and the monitor alerts
 after its grace time. The configuration file holds the two ping URLs and is
-owner-private; without it the run does nothing. Ping URLs are never printed.
+owner-private; without it the run does nothing. Ping URLs must be direct
+HTTPS endpoints and are never printed. Redirects are not followed.
 No model or provider calls.
 """
 import argparse
 import datetime
 import glob
+import http.client
 import json
 import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 MIRROR_STALE_SECONDS = 15 * 60  # the backup-health publisher refreshes every minute
 SKIP_MIRRORS = {"restore-proof.json"}  # instance health owns the weekly proof
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Use only the direct result from the configured endpoint."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+READY_OPENER = urllib.request.build_opener(NoRedirect())
+PING_OPENER = urllib.request.build_opener(NoRedirect())
 
 
 def parse_time(value):
@@ -45,6 +59,8 @@ def backup_problems(health_dir, now):
         try:
             with open(path, encoding="utf-8") as f:
                 mirror = json.load(f)
+            if not isinstance(mirror, dict):
+                raise ValueError("backup mirror must be a JSON object")
             label = str(mirror.get("label") or name)[:40]
             if (now - parse_time(mirror["observed_at"])).total_seconds() > MIRROR_STALE_SECONDS:
                 problems.append(label + ": health mirror stale")
@@ -59,33 +75,63 @@ def backup_problems(health_dir, now):
 
 def ready_once(url, timeout):
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with READY_OPENER.open(url, timeout=timeout) as response:
             return response.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
 
 
 def ready(url, timeout, retry_seconds, interval):
-    """Retry within retry_seconds so a deploy's few-second pod swap is not an outage."""
+    """Probe immediately, then bound retries and their socket timeouts by the window.
+
+    When the next interval would exhaust the window, leave up to one probe timeout
+    (at most half the remaining window) for a final attempt. Do not accept even a
+    successful probe if it returns after the deadline.
+    """
+    if retry_seconds <= 0:
+        return ready_once(url, timeout)
+
     deadline = time.monotonic() + retry_seconds
+    final_attempt = False
     while True:
-        if ready_once(url, timeout):
-            return True
-        if time.monotonic() + interval > deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(interval)
+        if ready_once(url, min(timeout, remaining)):
+            return time.monotonic() <= deadline
+        remaining = deadline - time.monotonic()
+        if final_attempt or remaining <= 0:
+            return False
+        if interval >= remaining:
+            final_attempt = True
+            time.sleep(remaining - min(timeout, remaining / 2))
+        else:
+            time.sleep(interval)
 
 
 def ping(url, ok, body, timeout):
     """Send one ping; a failed ping is reported but the other check still runs."""
-    target = url if ok else url.rstrip("/") + "/fail"
-    request = urllib.request.Request(target, data=body.encode("utf-8")[:9000], method="POST",
-                                     headers={"User-Agent": "firecontroller-heartbeat"})
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment):
+            return False
+        _ = parsed.port  # Reject invalid port syntax before urllib opens a connection.
+        target = url if ok else parsed._replace(path=parsed.path.rstrip("/") + "/fail").geturl()
+    except ValueError:
+        return False
     for _ in range(2):
         try:
-            with urllib.request.urlopen(request, timeout=timeout):
+            request = urllib.request.Request(target, data=body.encode("utf-8")[:9000],
+                                             method="POST",
+                                             headers={"User-Agent": "firecontroller-heartbeat"})
+            with PING_OPENER.open(request, timeout=timeout):
                 return True
-        except (urllib.error.URLError, OSError, ValueError):
+        except ValueError:
+            return False
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
             continue
     return False
 
@@ -106,7 +152,6 @@ def main(argv=None, now=None):
     except FileNotFoundError:
         print(json.dumps({"state": "not_configured"}))
         return 0
-    now = now or datetime.datetime.now(datetime.timezone.utc)
     report = {}
     failed = False
     url = config.get("reachability_ping_url", "")
@@ -117,7 +162,8 @@ def main(argv=None, now=None):
         failed = failed or not sent
     url = config.get("backup_ping_url", "")
     if url:
-        problems = backup_problems(a.health, now)
+        backup_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        problems = backup_problems(a.health, backup_now)
         sent = ping(url, not problems, "\n".join(problems) or "offsite backups current", a.timeout)
         report["backup"] = {"ok": not problems, "problems": problems, "sent": sent}
         failed = failed or not sent

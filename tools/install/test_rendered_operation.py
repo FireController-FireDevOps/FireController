@@ -46,9 +46,18 @@ class TestRenderedOperation(unittest.TestCase):
         self.write('image-manifest.json', self.receipt)
         self.run_inspect()
     def test_tamper_and_manifest_pin(self):
-        (self.root / 'release/bin/fcd').write_bytes(b'changed')
+        binary = self.root / 'release/bin/fcd'
+        original = binary.read_bytes()
+        self.run_inspect()
+        binary.write_bytes(b'changed')
         with self.assertRaises(ValueError): self.run_inspect()
-        self.write('execution-hashes.json', {})
+
+        binary.write_bytes(original)
+        self.run_inspect()
+        manifest = self.root / 'execution-hashes.json'
+        manifest.write_text(json.dumps(self.hashes, indent=2))
+        self.assertEqual(json.loads(manifest.read_text()), self.hashes)
+        self.assertNotEqual(self.sha(manifest), self.digest)
         with self.assertRaises(ValueError): self.run_inspect()
     def test_path_escape_and_symlink(self):
         for name in ('../escape', '/absolute', 'release//bin/fcd'):
@@ -59,7 +68,10 @@ class TestRenderedOperation(unittest.TestCase):
         (self.root/'release/bin/fcd').symlink_to('/dev/null')
         with self.assertRaises(OSError): self.run_inspect()
     def test_duplicate_keys(self):
-        (self.root/'image-manifest.json').write_text('{"source":"a","source":"b"}')
+        self.run_inspect()
+        ordinary = json.dumps(self.receipt)
+        duplicate = ordinary[:-1] + ', "source": ' + json.dumps(self.receipt['source']) + '}'
+        (self.root / 'image-manifest.json').write_text(duplicate)
         with self.assertRaises(ValueError): self.run_inspect()
     def test_replaced_intermediate_directory(self):
         original = subject.member

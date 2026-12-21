@@ -10,7 +10,7 @@ Four actual packaged CLI/service/official Go SDK groups passed first-run in 18.8
 
 Invalid local CLI/raw MCP calls with missing credentials made zero HTTP requests. Revocation, scoped/instance failures, explicit restart and original-cursor replay, retention expiry and explicit fresh-snapshot recovery passed with no read-owned durable effects or acknowledgments. Eleven stream requests closed; provider/Git/review executable traps stayed at zero. All three independent packaged binaries match the full-build artifacts, and all 504 tracked source/assets remained identical throughout proof. Owned processes, listeners and fixture state were removed.
 
-These are local Linux transport/SDK observations. The intentional 17-second lifetime is separate from ordinary command latency; the slowest ordinary logged packaged subprocess was 55.914 ms on this developer machine. The former default 25-second idle lifetime and adversarial malformed/oversize streams have focused proof. Installed model-host sampling, cross-turn delivery, idle wakeup, native platforms, fleet throughput, installed QA and operational cutover remain separate boundaries.
+These are local Linux transport/SDK observations. The intentional 17-second lifetime is separate from ordinary command latency; the slowest ordinary logged packaged subprocess was 55.914 ms on this developer machine. The then-default 25-second idle lifetime and adversarial malformed/oversize streams have focused proof. Installed model-host sampling, cross-turn delivery, idle wakeup, native platforms, fleet throughput, installed QA and operational cutover remain separate boundaries.
 
 ## Historical shared input and budget proof
 
