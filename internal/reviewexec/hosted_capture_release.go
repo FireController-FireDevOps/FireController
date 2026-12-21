@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -63,10 +64,11 @@ const hostedTerminalAttemptStates = `('completed','failed','held','cancelled','r
 // Every capture of a finished attempt whose last transition is older than
 // HostedCaptureRetention, except while a Hosted continuation from it has not
 // yet started its child. Running and uncertain attempts are never selected.
-func releasableHostedCaptures(after bool) string {
-	seek := ""
-	if after {
-		seek = "\nAND (o.attempt_id,o.capture_sha256)>(?,?)"
+//
+// narrow limits both rules to some observations o; it may bind arguments.
+func releasableHostedCaptures(narrow string) string {
+	if narrow != "" {
+		narrow = "\nAND " + narrow
 	}
 	return `SELECT attempt_id,capture_sha256 FROM (
 SELECT o.attempt_id,o.capture_sha256 FROM review_hosted_observations o
@@ -76,13 +78,13 @@ WHERE o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l
 AND json_extract(e.body_json,'$.capture.hosted') IS NOT NULL
 AND o.capture_sha256<>json_extract(e.body_json,'$.capture.capture_sha256')
 AND json_extract(e.body_json,'$.recorded_at')<?
-AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=o.attempt_id AND c.capture_sha256=o.capture_sha256)` + seek + `
+AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=o.attempt_id AND c.capture_sha256=o.capture_sha256)` + narrow + `
 UNION
 SELECT o.attempt_id,o.capture_sha256 FROM review_hosted_observations o
 JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.state IN ` + hostedTerminalAttemptStates + `
 WHERE (SELECT max(julianday(t.created_at)) FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id)<julianday(?)
 AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=o.attempt_id AND c.child_operation IS NULL)
-AND NOT EXISTS(SELECT 1 FROM review_operations u WHERE u.id=o.operation_id AND ` + hostedUnreadUndecidedFor("u") + ` AND NOT ` + hostedPullClosedFor("u") + `)` + seek + `
+AND NOT EXISTS(SELECT 1 FROM review_operations u WHERE u.id=o.operation_id AND ` + hostedUnreadUndecidedFor("u") + ` AND NOT ` + hostedPullClosedFor("u") + `)` + narrow + `
 ) x WHERE NOT EXISTS(SELECT 1 FROM review_hosted_capture_releases r WHERE r.attempt_id=x.attempt_id AND r.capture_sha256=x.capture_sha256)
 ORDER BY attempt_id,capture_sha256 LIMIT ?`
 }
@@ -98,8 +100,10 @@ OR (a.state='completed' AND e.id IS NOT NULL AND o.capture_sha256<>json_extract(
 AND o.position<(SELECT max(position) FROM review_hosted_observations l WHERE l.attempt_id=r.attempt_id))`
 
 // ReleaseHostedCaptures durably records up to limit newly releasable captures
-// and returns them. Callers remove the files only after this commits; a crash
-// in between leaves a released file that a later sweep removes.
+// and returns them. The search visits every retained observation, so it runs on
+// a reader; the write only checks the found captures again. Callers remove the
+// files only after this commits; a crash in between leaves a released file that
+// a later sweep removes.
 func ReleaseHostedCaptures(ctx context.Context, store *core.Store, now time.Time, limit int) ([]ReleasedHostedCapture, error) {
 	return ReleaseHostedCapturesAfter(ctx, store, now, limit, nil)
 }
@@ -114,29 +118,49 @@ func ReleaseHostedCapturesAfter(ctx context.Context, store *core.Store, now time
 	}
 	cutoff := now.Add(-HostedCaptureReleaseGrace).UTC().Format(time.RFC3339Nano)
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		released = released[:0]
+	query := func(ctx context.Context, tx *sql.Tx, narrow string, bound ...any) ([]ReleasedHostedCapture, error) {
 		aged := now.Add(-captureRetention(ctx, tx)).UTC().Format(time.RFC3339Nano)
-		args := []any{cutoff, aged, limit}
-		if after != nil {
-			args = []any{cutoff, after.AttemptID, after.CaptureSHA256, aged, after.AttemptID, after.CaptureSHA256, limit}
-		}
-		rows, err := tx.QueryContext(ctx, releasableHostedCaptures(after != nil), args...)
+		args := append([]any{cutoff}, bound...)
+		args = append(append(args, aged), bound...)
+		rows, err := tx.QueryContext(ctx, releasableHostedCaptures(narrow), append(args, limit)...)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		defer rows.Close()
+		var out []ReleasedHostedCapture
 		for rows.Next() {
 			var r ReleasedHostedCapture
 			if err := rows.Scan(&r.AttemptID, &r.CaptureSHA256); err != nil {
-				rows.Close()
-				return err
+				return nil, err
 			}
-			released = append(released, r)
+			out = append(out, r)
 		}
-		if err := rows.Close(); err != nil {
-			return err
+		return out, rows.Err()
+	}
+	var found []ReleasedHostedCapture
+	err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		if after != nil {
+			found, err = query(ctx, tx, "(o.attempt_id,o.capture_sha256)>(?,?)", after.AttemptID, after.CaptureSHA256)
+		} else {
+			found, err = query(ctx, tx, "")
 		}
-		if err := rows.Err(); err != nil {
+		return err
+	})
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	keys := make([][2]string, len(found))
+	for i, r := range found {
+		keys[i] = [2]string{r.AttemptID, r.CaptureSHA256}
+	}
+	encoded, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	err = store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		released, err = query(ctx, tx, "(o.attempt_id,o.capture_sha256) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))", string(encoded))
+		if err != nil {
 			return err
 		}
 		for _, r := range released {

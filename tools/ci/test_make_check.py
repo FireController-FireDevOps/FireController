@@ -18,7 +18,7 @@ class MakeGatePreviewTest(unittest.TestCase):
             root = Path(tmp)
             shutil.copyfile(MAKEFILE, root / "Makefile")
             env = dict(os.environ)
-            for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS"):
+            for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS", "RACE_BASE"):
                 env.pop(name, None)
             # If make attempts any real command instead of showing the preview,
             # record it and fail; the recursive make process itself is real.

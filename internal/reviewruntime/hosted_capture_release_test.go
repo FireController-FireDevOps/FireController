@@ -2,6 +2,7 @@ package reviewruntime
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -64,8 +65,14 @@ func TestPruneHostedCapturesKeepsEvidenceLatestAndUnfinished(t *testing.T) {
 	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, later); err != nil || n != 1 || exists(held.Capture) {
 		t.Fatal("leftover released file not swept", n, err)
 	}
-	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, later); err != nil || n != 0 {
-		t.Fatal("repeat pass not idempotent", n, err)
+	// With nothing to release, a pass never needs the single writer.
+	if err := f.store.BackgroundWrite(t.Context(), func(context.Context, *sql.Tx) error {
+		if n, err := PruneHostedCaptures(t.Context(), f.store, captures, later); err != nil || n != 0 {
+			t.Error("repeat pass not idempotent, or it searched on the writer", n, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// Past the retention period the evidence capture goes too; rows stay.
 	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, aged); err != nil || n != 1 || exists(final.Capture) {
