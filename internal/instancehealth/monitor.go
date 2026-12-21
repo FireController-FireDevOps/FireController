@@ -83,6 +83,9 @@ type Monitor struct {
 	unknownSince         map[string]time.Time
 	memoryHigh           int
 	memoryLow            int
+	cpuLast              cpuSample
+	cpuHigh              int
+	cpuLow               int
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
 	normalPushAfter      string // process-local progress past held normal notices
@@ -131,7 +134,7 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.config.Now().UTC()
 	limits := readThresholds(ctx, m.store)
-	findings := []finding{m.offsite(now), m.disk(limits), m.memory(limits)}
+	findings := []finding{m.offsite(now), m.disk(limits), m.memory(limits), m.cpu(now)}
 	if m.config.RestoreProofFile != "" {
 		findings = append(findings, m.restoreProof(now, limits))
 	}

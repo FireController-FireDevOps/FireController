@@ -1,0 +1,68 @@
+package instancehealth
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestCgroupCPUReadsQuotaAndUsage(t *testing.T) {
+	for _, c := range []struct {
+		max, stat string
+		cores     float64
+		usage     uint64
+		ok        bool
+	}{
+		{"200000 100000\n", "usage_usec 272404051\nuser_usec 216960203\n", 2, 272404051, true},
+		{"50000 100000\n", "user_usec 1\nusage_usec 7\n", 0.5, 7, true},
+		{"max 100000\n", "usage_usec 7\n", 0, 0, false},
+		{"200000 100000\n", "user_usec 1\n", 0, 0, false},
+		{"200000\n", "usage_usec 7\n", 0, 0, false},
+	} {
+		dir := t.TempDir()
+		for name, value := range map[string]string{"cpu.max": c.max, "cpu.stat": c.stat} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cores, usage, err := cgroupCPUWithOpen(dir, nil)
+		if (err == nil) != c.ok || cores != c.cores || usage != c.usage {
+			t.Fatal(c.max, c.stat, cores, usage, err)
+		}
+	}
+	if _, _, err := cgroupCPUWithOpen(t.TempDir(), nil); err == nil {
+		t.Fatal("missing cgroup files must not be an observation")
+	}
+}
+
+// The 21 Dec 2026 outage ran at about 1.8 of 2 cores; it must open after two
+// high checks and clear only after two low ones.
+func TestCPUWarningNeedsSustainedSaturation(t *testing.T) {
+	var m Monitor
+	at := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+	var usage uint64
+	step := func(name string, cores float64, used time.Duration, available, ok, keep, problem bool) {
+		t.Helper()
+		at = at.Add(Tick)
+		usage += uint64(used.Microseconds())
+		f := m.cpuEstimate(at, cores, usage, available)
+		if f.ok != ok || f.keep[""] != keep || (len(f.problems) == 1) != problem {
+			t.Fatalf("%s: unexpected cpu finding: %+v", name, f)
+		}
+	}
+	busy, idle := 9*Tick/5, Tick/4 // 1.8 and 0.25 cores
+	step("baseline only", 2, 0, true, false, true, false)
+	step("first high", 2, busy, true, true, true, false)
+	step("second high opens", 2, busy, true, true, false, true)
+	step("third high stays open", 2, busy, true, true, false, true)
+	step("first low keeps", 2, idle, true, true, true, false)
+	step("high resets recovery", 2, busy, true, true, true, false)
+	step("second high opens again", 2, busy, true, true, false, true)
+	step("unavailable resets baseline", 0, 0, false, false, false, false)
+	step("new baseline keeps", 2, 0, true, false, true, false)
+	step("first low keeps", 2, idle, true, true, true, false)
+	step("second low clears", 2, idle, true, true, false, false)
+	usage = 0
+	step("counter reset is a new baseline", 2, 0, true, false, true, false)
+}
