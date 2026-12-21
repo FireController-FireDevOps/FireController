@@ -257,6 +257,33 @@ class OfflinePluginOutputTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"existing owner file")
 
 
+    def test_account_overlay_preserves_onboarding_and_app_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            existing = {
+                "name": "synthetic",
+                "version": "1.2.3",
+                "apps": "./.app.json",
+                "interface": {"icon": "./assets/icon.png"},
+                "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
+            }
+            base.write_text(json.dumps(existing))
+            output = Path(tmp) / "overlay.tar.gz"
+            payload = {"source.json": b'{"version":"0.1.42"}',
+                       "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
+            with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                clients.account_plugin_archive("a" * 40, base, output)
+            with tarfile.open(output) as archive:
+                root = json.load(archive.extractfile("plugin.json"))
+                legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                for key in ("apps", "interface", "onboardingSkill"):
+                    self.assertEqual(root["extensions"]["com.openai"][key], existing[key])
+                    self.assertEqual(legacy[key], existing[key])
+                self.assertEqual(
+                    set(archive.getnames()),
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                )
+
     def test_account_overlay_preserves_labels_and_refuses_version_regression(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
