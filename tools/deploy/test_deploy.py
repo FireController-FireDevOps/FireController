@@ -839,12 +839,26 @@ class ReviewCatalogCheck(unittest.TestCase):
     def test_a_rejected_catalog_stops_the_deploy(self):
         with tempfile.TemporaryDirectory() as d:
             fcd = Path(d) / "fcd"
-            fcd.write_text("#!/bin/sh\n[ \"$3\" = good ] && exit 0\necho invalid >&2; exit 1\n")
+            fcd.write_text("")
             fcd.chmod(0o755)
-            h.check_review_catalog(fcd, "good")
-            h.check_review_catalog(fcd, None)
-            with self.assertRaisesRegex(h.DeployError, "rejects the live review catalog"):
-                h.check_review_catalog(fcd, "bad")
+            self.assertIsNone(h.check_review_catalog(fcd, None))
+            live = Path(d) / "catalog.json"
+            live.write_text("live")
+            fcd.write_text("#!/bin/sh\ngrep -q good \"$3\" && exit 0\necho invalid >&2; exit 1\n")
+            with self.assertRaisesRegex(h.DeployError, "rejects the review catalog"):
+                h.check_review_catalog(fcd, live)
+            live.write_text("good")
+            self.assertIsNone(h.check_review_catalog(fcd, live))
+            staged = Path(d) / "catalog.json.next"
+            staged.write_text("bad next")
+            with self.assertRaisesRegex(h.DeployError, "catalog.json.next"):
+                h.check_review_catalog(fcd, live)
+            staged.write_text("good next")
+            self.assertEqual(h.check_review_catalog(fcd, live), staged)
+            h.switch_review_catalog(live, staged)
+            self.assertEqual(live.read_text(), "good next")
+            self.assertEqual((Path(d) / "catalog.json.previous").read_text(), "good")
+            self.assertFalse(staged.exists())
 
 
 class MigrationPause(unittest.TestCase):

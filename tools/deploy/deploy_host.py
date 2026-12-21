@@ -350,16 +350,31 @@ def host_review_catalog(deployment):
 
 
 def check_review_catalog(fcd, catalog, custody_fds=()):
-    """Load the live review catalog with the new release before rollout. A
-    catalog the new daemon refuses would crash-loop the replacement pod
-    (21 Dec 2026), so it stops the deploy with the old pod still serving."""
+    """Load the review catalog the new pod will read with the new release
+    before rollout: `<catalog>.next` when an operator staged one, else the live
+    file. A catalog the new daemon refuses would crash-loop the replacement pod
+    (21 Dec 2026), so it stops the deploy with the old pod still serving.
+    Returns the staged file to switch in at rollout, or None."""
     if catalog is None:
-        return
-    p = subprocess.run([str(fcd), "catalog-check", "--review-catalog", str(catalog)], capture_output=True, text=True,
+        return None
+    staged = catalog.with_name(catalog.name + ".next")
+    target = staged if staged.exists() else catalog
+    p = subprocess.run([str(fcd), "catalog-check", "--review-catalog", str(target)], capture_output=True, text=True,
                        timeout=60, pass_fds=custody_fds)
     if p.returncode != 0:
-        raise DeployError("the new release rejects the live review catalog %s; live service unchanged. Fix the catalog or the release first: %s"
-                          % (catalog, p.stderr[-300:].strip()))
+        raise DeployError("the new release rejects the review catalog %s; live service unchanged. Fix the catalog or the release first: %s"
+                          % (target, p.stderr[-300:].strip()))
+    return staged if target is staged else None
+
+
+def switch_review_catalog(catalog, staged):
+    """Put a checked `<catalog>.next` in place just before rollout. The old
+    daemon keeps the catalog it loaded at startup; the previous file stays as
+    `<catalog>.previous` for a rollback."""
+    if staged is None:
+        return
+    shutil.copy2(catalog, catalog.with_name(catalog.name + ".previous"))
+    os.replace(staged, catalog)
 
 
 def _atomic_replace(path, content, mode, uid, gid):
@@ -1060,8 +1075,8 @@ def main(argv=None):
         rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors)
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
         catalog = host_review_catalog(before)
-        check_review_catalog(a.fcd, catalog, custody_fds=lock_descriptors)
-        log("review_catalog_checked", path=str(catalog) if catalog else "")
+        staged_catalog = check_review_catalog(a.fcd, catalog, custody_fds=lock_descriptors)
+        log("review_catalog_checked", path=str(catalog) if catalog else "", staged=bool(staged_catalog))
         pause = migration_pause_seconds(rehearsal)
         if pause > MIGRATION_PAUSE_BUDGET_SECONDS and not a.accept_migration_pause:
             raise DeployError("the schema change would hold requests for %.1f s during the handover (budget %.0f s); live service unchanged. "
@@ -1072,6 +1087,7 @@ def main(argv=None):
         staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS,
                                          selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK)
         log("helpers_staged", wrappers_updated=staged, seconds=round(time.monotonic() - started, 2))
+        switch_review_catalog(catalog, staged_catalog)
 
         instance = INSTANCE_FILE.read_text().strip()
         rollout_cmd = [sys.executable, "-I", str(payload / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
