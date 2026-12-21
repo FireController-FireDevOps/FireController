@@ -3,10 +3,30 @@ import { expect, it } from 'vitest';
 
 const readAsset = (path) => readFileSync(new URL('../public/assets/' + path, import.meta.url));
 
+// index.html uses a static, double-quoted head. Refuse other structures
+// rather than searching inert templates or script text for asset links.
+function hasHeadLink(document, rel, href) {
+  const head = document.replace(/<!--[\s\S]*?-->/g, '').match(/<head>([\s\S]*?)<\/head>/i)?.[1];
+  if (!head || /<(?!\/?(?:meta|link|title)\b)/i.test(head)) return false;
+  const withoutTitle = head.replace(/<title>[^<]*<\/title>/gi, '');
+  return [...withoutTitle.matchAll(/<link\b((?:\s+[\w-]+="[^"<>]*")*)\s*\/?>/gi)].some(([, tag]) => {
+    const pairs = [...tag.matchAll(/\s+([\w-]+)="([^"<>]*)"/g)];
+    const attrs = new Map(pairs.map(([, key, value]) => [key.toLowerCase(), value]));
+    return attrs.size === pairs.length && attrs.get('rel') === rel && attrs.get('href') === href;
+  });
+}
+
+it('requires an active matching link in the head', () => {
+  const href = '/assets/site.webmanifest';
+  expect(hasHeadLink('<head><link href="/assets/site.webmanifest" rel="manifest" /></head>', 'manifest', href)).toBe(true);
+  expect(hasHeadLink('<head><!-- <link rel="manifest" href="/assets/site.webmanifest" /> --></head>', 'manifest', href)).toBe(false);
+  expect(hasHeadLink('<head><link rel="icon" href="/assets/site.webmanifest" /></head>', 'manifest', href)).toBe(false);
+});
+
 it('ships the actual local bookmark icons named by the document and manifest', () => {
   const document = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  expect(document).toContain('href="/assets/site.webmanifest"');
-  expect(document).toContain('href="/assets/apple-touch-icon.png"');
+  expect(hasHeadLink(document, 'manifest', '/assets/site.webmanifest')).toBe(true);
+  expect(hasHeadLink(document, 'apple-touch-icon', '/assets/apple-touch-icon.png')).toBe(true);
   const manifest = JSON.parse(readAsset('site.webmanifest').toString('utf8'));
   expect(manifest.icons).toEqual([
     { src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' },

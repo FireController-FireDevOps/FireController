@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The primary-job API, typed client, CLI and MCP adapters are implemented. Focused public API, adapter and backup/restore race tests pass. Full combined validation and actual packaged proof pass at the source checkpoint recorded below. Existing job statuses, [updates and checklists](job-progress.md), and [checkpoints](job-checkpoints.md) remain independent.
+The primary-job API, typed client, CLI and MCP adapters are implemented. The [historical proof record](records/worker-focus.md#executed-proof-and-limits) documents the original validation checkpoint. Existing job statuses, [updates and checklists](job-progress.md), and [checkpoints](job-checkpoints.md) remain independent.
 
 ## Focus and assignment
 
@@ -35,6 +35,8 @@ CLI reads are `jobs primary` and `jobs primary-history`, bound to the profile's 
 Required proof covers several simultaneously active jobs with one optional focus, same-job no-op, switch/clear, independent job statuses and histories, reassignment/unassignment atomic clears, stale/racing writes, changed-key conflict, original-key replay after later changes and restart, denied/revoked/cross-project access, attribution, bound pagination and overflow rollback. Backup inspection and inactive restore retain focus and history without reviving credentials or provider work. Packaged CLI/MCP proof must exercise the actual API; implementation tests alone do not establish model-host resume behavior. Worker pause, deferred notes and a combined resume packet are separate slices.
 
 ## Executed proof and limits
+
+This historical summary describes the implementation checkpoint, not current release or deployment proof. See the [original validation record](records/worker-focus.md#executed-proof-and-limits).
 
 At clean source `93ad696dbd09d46506e4f6a4ebe3e891e170e957`, full `make check build` passed: browser type/format/lint checks and 182 tests, all Go race tests, vet, documentation checks and 19 link-checker tests, generated browser assets and all three binaries. The built binaries matched those used in the separate actual packaged proof.
 
