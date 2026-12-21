@@ -13,11 +13,17 @@ from unittest.mock import call, patch
 import heartbeat
 
 NOW = datetime.datetime(2026, 12, 6, 0, 0, tzinfo=datetime.timezone.utc)
+INSTANCE = "instance_" + "1" * 32
+OTHER_INSTANCE = "instance_" + "2" * 32
+
+
+def expectations(*files):
+    return {"backup_instance_id": INSTANCE, "backup_mirrors": list(files)}
 
 
 def mirror(observed_min_ago, snapshot_min_ago, max_age=10800, label="S3"):
     at = lambda m: (NOW - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
-    return {"version": 1, "label": label, "observed_at": at(observed_min_ago), "last_snapshot_at": at(snapshot_min_ago), "max_age_seconds": max_age}
+    return {"version": 1, "instance_id": INSTANCE, "label": label, "observed_at": at(observed_min_ago), "last_snapshot_at": at(snapshot_min_ago), "max_age_seconds": max_age}
 
 
 class Server:
@@ -51,10 +57,12 @@ class HeartbeatTests(unittest.TestCase):
     def write(self, name, value):
         with open(os.path.join(self.health, name), "w") as f:
             json.dump(value, f)
+        os.chmod(os.path.join(self.health, name), 0o600)
 
-    def run_once(self, server, retry=0):
+    def run_once(self, server, retry=0, files=("s3.json",)):
         with open(self.config, "w") as f:
-            json.dump({"reachability_ping_url": server.url + "/r", "backup_ping_url": server.url + "/b"}, f)
+            json.dump({"reachability_ping_url": server.url + "/r", "backup_ping_url": server.url + "/b",
+                       **expectations(*files)}, f)
         with patch.object(heartbeat.READY_OPENER, "open", side_effect=server.ready), patch.object(
             heartbeat.PING_OPENER, "open", side_effect=server.ping
         ):
@@ -71,7 +79,7 @@ class HeartbeatTests(unittest.TestCase):
         self.write("s3.json", mirror(1, 200))
         self.write("google.json", mirror(30, 10, label="Google Drive"))
         server = Server(ready_status=503)
-        self.assertEqual(self.run_once(server), 0)
+        self.assertEqual(self.run_once(server, files=("s3.json", "google.json")), 0)
         pings = dict(server.pings)
         self.assertIn("/r/fail", pings)
         self.assertEqual(pings["/b/fail"], "Google Drive: health mirror stale\nS3: newest upload 200 min old")
@@ -80,6 +88,7 @@ class HeartbeatTests(unittest.TestCase):
         config_urls = {
             "reachability_ping_url": "https://example.invalid/r",
             "backup_ping_url": "https://example.invalid/b",
+            **expectations("malformed.json", "z-healthy.json", "z-stale.json"),
         }
         with open(self.config, "w") as f:
             json.dump(config_urls, f)
@@ -110,7 +119,8 @@ class HeartbeatTests(unittest.TestCase):
                 server.pings.clear()
                 with open(os.path.join(self.health, "malformed.json"), "w") as f:
                     f.write(template.replace('"age-placeholder"', number))
-                self.assertEqual(self.run_once(server), 0)
+                os.chmod(os.path.join(self.health, "malformed.json"), 0o600)
+                self.assertEqual(self.run_once(server, files=("malformed.json", "z-healthy.json", "z-stale.json")), 0)
                 self.assertEqual(server.pings, [
                     ("/r", "readyz ok"),
                     ("/b/fail", "malformed: unreadable mirror\nSecond destination: health mirror stale"),
@@ -135,7 +145,7 @@ class HeartbeatTests(unittest.TestCase):
         invalid = "https://example.invalid:bad/redacted-endpoint"
         with open(self.config, "w") as f:
             json.dump({"reachability_ping_url": invalid,
-                       "backup_ping_url": "https://example.invalid/b"}, f)
+                       "backup_ping_url": "https://example.invalid/b", **expectations("s3.json")}, f)
         self.write("s3.json", mirror(1, 60))
         report = io.StringIO()
         with patch.object(heartbeat, "ready", return_value=True), patch.object(
@@ -178,8 +188,8 @@ class HeartbeatTests(unittest.TestCase):
         check.assert_called_once_with(endpoint, timeout=1)
 
     def test_backup_freshness_uses_clock_after_readiness_unless_injected(self):
-        # Fourteen minutes old when readiness starts; stale by the time it completes.
-        self.write("s3.json", mirror(14, 60))
+        # Four minutes old when readiness starts; stale by the time it completes.
+        self.write("s3.json", mirror(4, 60))
         server = Server()
         advanced = NOW + datetime.timedelta(minutes=2)
         for injected_now, expected_path in ((None, "/b/fail"), (NOW, "/b")):
@@ -187,7 +197,7 @@ class HeartbeatTests(unittest.TestCase):
                 server.pings.clear()
                 with open(self.config, "w") as f:
                     json.dump({"reachability_ping_url": server.url + "/r",
-                               "backup_ping_url": server.url + "/b"}, f)
+                               "backup_ping_url": server.url + "/b", **expectations("s3.json")}, f)
                 with patch.object(heartbeat.datetime, "datetime", wraps=datetime.datetime) as clock:
                     def extended_readiness(*args):
                         clock.now.return_value = advanced
@@ -217,7 +227,7 @@ class HeartbeatTests(unittest.TestCase):
 
         with patch.object(heartbeat.time, "monotonic", side_effect=lambda: elapsed), patch.object(
             heartbeat.time, "sleep", side_effect=sleep
-        ) as timer, patch.object(heartbeat, "ready_once", side_effect=[False, True]) as probe:
+        ) as timer, patch.object(heartbeat, "ready_attempt", side_effect=[False, True]) as probe:
             self.assertTrue(heartbeat.ready(endpoint, timeout=10, retry_seconds=4, interval=15))
         timer.assert_called_once_with(2)
         self.assertEqual(probe.call_args_list, [call(endpoint, 4), call(endpoint, 2)])
@@ -231,7 +241,7 @@ class HeartbeatTests(unittest.TestCase):
             with self.subTest(arrivals=arrivals):
                 with patch.object(heartbeat.time, "monotonic", side_effect=arrivals), patch.object(
                     heartbeat.time, "sleep"
-                ) as timer, patch.object(heartbeat, "ready_once", side_effect=responses) as probe:
+                ) as timer, patch.object(heartbeat, "ready_attempt", side_effect=responses) as probe:
                     self.assertFalse(heartbeat.ready(endpoint, 10, 4, 15))
                 self.assertEqual(probe.call_args_list, expected_calls)
                 timer.assert_called_once_with(2)
@@ -241,11 +251,71 @@ class HeartbeatTests(unittest.TestCase):
         for status in (False, True):
             with self.subTest(status=status):
                 with patch.object(heartbeat.time, "sleep") as timer, patch.object(
-                    heartbeat, "ready_once", return_value=status
+                    heartbeat, "ready_attempt", return_value=status
                 ) as probe:
                     self.assertEqual(heartbeat.ready(endpoint, 10, 0, 15), status)
                 probe.assert_called_once_with(endpoint, 10)
                 timer.assert_not_called()
+
+    def test_backup_checks_exact_configured_set_and_instance(self):
+        self.write("s3.json", mirror(1, 60))
+        self.write("unlisted.json", mirror(1, 60))
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "second.json"]),
+                         ["second: health mirror missing"])
+        self.write("second.json", {**mirror(1, 60), "instance_id": OTHER_INSTANCE})
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "second.json"]),
+                         ["second: wrong backup instance"])
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json"]), [])
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, None, ["s3.json"]),
+                         ["backup instance not configured or invalid"])
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["../s3.json"]),
+                         ["backup mirrors not configured or invalid"])
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "s3.json"]),
+                         ["backup mirrors not configured or invalid"])
+
+    def test_backup_mirror_freshness_matches_five_minute_boundary(self):
+        for when, expected in (
+            (NOW - datetime.timedelta(minutes=5), []),
+            (NOW - datetime.timedelta(minutes=5, seconds=1), ["S3: health mirror stale"]),
+            (NOW + datetime.timedelta(seconds=1), ["s3: health mirror timestamp is in the future"]),
+        ):
+            with self.subTest(when=when):
+                self.write("s3.json", {**mirror(1, 60), "observed_at": when.strftime("%Y-%m-%dT%H:%M:%SZ")})
+                self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json"]), expected)
+
+    def test_only_private_regular_expected_mirrors_are_read(self):
+        self.write("s3.json", mirror(1, 60))
+        source = os.path.join(self.health, "s3.json")
+        os.symlink(source, os.path.join(self.health, "linked.json"))
+        os.chmod(source, 0o644)
+        self.assertEqual(heartbeat.backup_problems(self.health, NOW, INSTANCE, ["s3.json", "linked.json"]),
+                         ["linked: unreadable mirror", "s3: unreadable mirror"])
+
+    def test_bounded_attempt_rejects_late_success_even_if_result_is_already_set(self):
+        def synchronous_thread(*, target, daemon):
+            self.assertTrue(daemon)
+            return SimpleNamespace(start=target)
+
+        with patch.object(heartbeat.threading, "Thread", side_effect=synchronous_thread), patch.object(
+            heartbeat.time, "monotonic", side_effect=[0, 4, 4]
+        ), patch.object(heartbeat, "ready_once", return_value=True):
+            self.assertIsNone(heartbeat.ready_attempt("https://example.invalid/readyz", 3))
+
+    def test_bounded_readiness_attempt_releases_caller_and_keeps_backup_ping(self):
+        self.write("s3.json", mirror(1, 60))
+        server = Server()
+        with patch.object(heartbeat.threading, "Thread") as worker, patch.object(
+            heartbeat.threading, "Event"
+        ) as done, patch.object(heartbeat.time, "monotonic", return_value=0):
+            done.return_value.wait.return_value = False
+            self.assertEqual(self.run_once(server, retry=3), 0)
+        worker.assert_called_once()
+        self.assertTrue(worker.call_args.kwargs["daemon"])
+        done.return_value.wait.assert_called_once_with(3)
+        self.assertEqual(server.pings, [
+            ("/r/fail", "readyz did not answer 200"),
+            ("/b", "offsite backups current"),
+        ])
 
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)

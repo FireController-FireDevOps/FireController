@@ -176,12 +176,27 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn('private-corrupt-content', run.stdout + run.stderr)
         self.assertEqual(run.stderr, '')
 
-    def test_dbstat_shadow_cannot_expose_row_values(self):
-        with sqlite3.connect(self.path) as db:
-            db.execute('CREATE TABLE dbstat (name TEXT, pgsize INTEGER, payload INTEGER, unused INTEGER)')
-            db.execute("INSERT INTO dbstat VALUES ('secret-row-value',1,1,1)")
-        with self.assertRaises(sqlite3.Error):
-            inventory.inspect(self.path)
+    def test_ambiguous_statistics_name_is_refused_before_reading_pages(self):
+        connection = Mock()
+
+        def execute(sql):
+            if sql.startswith("PRAGMA ") and "=" in sql:
+                return Mock()
+            counters = {"PRAGMA page_size": 4096, "PRAGMA page_count": 1, "PRAGMA freelist_count": 0}
+            if sql in counters:
+                return Mock(fetchone=lambda: (counters[sql],))
+            if "FROM main.sqlite_schema" in sql:
+                return Mock(fetchone=lambda: (1,))
+            self.fail("inventory consulted page metadata after ambiguous name resolution")
+
+        connection.execute.side_effect = execute
+        with (
+            patch.object(inventory, "identity", return_value=(1, 2, 4096, 3, 4)),
+            patch.object(inventory.sqlite3, "connect", return_value=connection),
+        ):
+            with self.assertRaisesRegex(inventory.Refuse, "statistics source is unqualified"):
+                inventory.inspect(self.path)
+        connection.close.assert_called_once_with()
 
     def test_dangling_sidecar_symlink_refuses(self):
         for suffix in ('-wal', '-shm', '-journal'):

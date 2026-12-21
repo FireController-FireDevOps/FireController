@@ -64,6 +64,12 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
             raise Refuse('snapshot page totals are unqualified')
         if type(page_size) is not int or page_size not in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536) or pages * page_size != before[2]:
             raise Refuse('snapshot file size is unqualified')
+        # Use only schema metadata to reject ambiguous name resolution, never
+        # invoke a snapshot-defined object in place of SQLite's statistics.
+        if connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='dbstat' COLLATE NOCASE)"
+        ).fetchone() == (1,):
+            raise Refuse('snapshot statistics source is unqualified')
         rows = connection.execute('''SELECT d.name, COUNT(*), SUM(d.pgsize), SUM(d.payload), SUM(d.unused),
             CASE WHEN d.name='sqlite_schema' THEN 'sqlite_schema' ELSE s.tbl_name END,
             CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END,
