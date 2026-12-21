@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import artifact_retention as retention
-import artifact_schedule as inspector
+import artifact_inspect as inspector
 
 
 def entry(path, recovery):

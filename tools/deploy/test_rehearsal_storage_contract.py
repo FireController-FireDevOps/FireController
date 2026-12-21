@@ -15,6 +15,66 @@ from rehearsal_storage_contract import (publish_scoped_launch_failure, validate_
 from artifact_retention import Refuse
 
 
+class MockedReportPublicationOrderingTests(unittest.TestCase):
+    def test_post_link_directory_sync_returns_before_staged_removal_and_completion(self):
+        work = Path("/synthetic-report-ordering")
+        output = work / "output"
+        staged = output / "rehearsal.json"
+        canonical = work / "rehearsal.json"
+        present = {work, output, staged}
+        order = []
+        hashes = ("report-fixture-digest", "semantic-fixture-digest")
+
+        def read_stat(path):
+            if path not in present:
+                raise FileNotFoundError(path)
+            directory = path in (work, output)
+            inode = 1 if path == work else 2 if path == output else 3
+            links = 2 if directory else int(staged in present) + int(canonical in present)
+            mode = 0o40700 if directory else 0o100600
+            return os.stat_result((mode, inode, 10, links, 0, 0, 0, 0, 0, 0))
+
+        def link_report(source, target, *, follow_symlinks):
+            self.assertEqual((source, target, follow_symlinks), (staged, canonical, False))
+            self.assertNotIn(canonical, present)
+            present.add(canonical)
+            order.append("canonical-link")
+
+        def sync_directory(directory):
+            if directory == work and {staged, canonical} <= present:
+                # This callback returns synchronously at the simulated successful fsync boundary.
+                order.append("post-link-work-sync-returned")
+
+        def remove_staged(path):
+            self.assertEqual(path, staged)
+            self.assertEqual(order, ["canonical-link", "post-link-work-sync-returned"])
+            present.remove(path)
+            order.append("staged-removed")
+
+        def remove_output(path):
+            self.assertEqual(path, output)
+            present.remove(path)
+
+        with (patch.object(Path, "lstat", read_stat),
+              patch.object(Path, "is_mount", return_value=False),
+              patch.object(Path, "unlink", remove_staged),
+              patch.object(Path, "rmdir", remove_output),
+              patch("rehearsal_storage_contract.os.link", side_effect=link_report),
+              patch("rehearsal_storage_contract._exact_scoped_inventory", return_value=True),
+              patch.object(op, "checked_report", return_value=hashes),
+              patch.object(op, "sync_directory", side_effect=sync_directory)):
+            result = resume_report_handoff(
+                work, "a" * 40, work_identity=(10, 1), output_identity=(10, 2),
+                report_identity=(10, 3), report_hashes=hashes, require_current=lambda: None,
+            )
+            order.append("completion")
+        self.assertEqual(result, hashes)
+        self.assertEqual(present, {work, canonical})
+        self.assertEqual(order, [
+            "canonical-link", "post-link-work-sync-returned", "staged-removed", "completion",
+        ])
+
+
 class ReportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -66,6 +126,33 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.target.stat().st_ino, original.st_ino)
         self.assertEqual(self.target.stat().st_nlink, 1)
         self.assertFalse(self.staged.parent.exists())
+
+    def test_report_link_is_directory_synced_before_real_staged_unlink(self):
+        sync_directory, unlink = op.sync_directory, Path.unlink
+        synced = []
+        staged_removals = []
+
+        def observe_successful_sync(directory):
+            sync_directory(directory)
+            if directory == self.root and self.staged.exists() and self.target.exists():
+                synced.append(self.target.stat())
+
+        def check_staged_removal(path, *args, **kwargs):
+            if path == self.staged:
+                self.assertEqual(len(synced), 1)
+                current = self.staged.stat()
+                self.assertEqual((synced[0].st_dev, synced[0].st_ino, synced[0].st_nlink),
+                                 (current.st_dev, current.st_ino, 2))
+                staged_removals.append(path)
+            return unlink(path, *args, **kwargs)
+
+        with (patch.object(op, "sync_directory", side_effect=observe_successful_sync),
+              patch.object(Path, "unlink", check_staged_removal)):
+            self._publish_through_owner_handoff(self.revision)
+
+        self.assertEqual(staged_removals, [self.staged])
+        self.assertEqual(self.target.stat().st_nlink, 1)
+        self.assertFalse(self.staged.exists())
 
     def test_existing_report_not_overwritten(self):
         self.target.write_text("original")
