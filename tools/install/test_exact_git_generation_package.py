@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
+from deploy_helper_package import git_repository_env
 import generation_package
 from test_generation_package import HOST_FILES, IMAGE, digest, elf
 
@@ -13,9 +14,10 @@ from test_generation_package import HOST_FILES, IMAGE, digest, elf
 class ExactGitGenerationPackageTest(unittest.TestCase):
     def test_current_git_helpers_assemble_verify_and_materialize(self):
         repository = Path(__file__).resolve().parents[2]
+        env = git_repository_env()
         source = subprocess.check_output(
             ["git", "--no-replace-objects", "-C", str(repository), "rev-parse", "HEAD^{commit}"],
-            text=True, timeout=30,
+            text=True, timeout=30, env=env,
         ).strip()
         # Header-only executable fixtures: no Docker image, downloads or helper execution.
         with tempfile.TemporaryDirectory() as temporary:
@@ -45,6 +47,6 @@ class ExactGitGenerationPackageTest(unittest.TestCase):
             for name in HOST_FILES:
                 exact_bytes = subprocess.check_output(
                     ["git", "--no-replace-objects", "-C", str(repository), "show", f"{source}:tools/deploy/{name}"],
-                    timeout=30,
+                    timeout=30, env=env,
                 )
                 self.assertEqual((output / name).read_bytes(), exact_bytes)

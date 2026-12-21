@@ -197,7 +197,8 @@ class DeployCustody(unittest.TestCase):
             self.event("waiting_for_custody")
             self.until(self.mirror.exists)
             self.assertEqual(json.loads(self.mirror.read_text())["pid"], os.getpid())
-            self.assertGreaterEqual(self.output.read_text().count('"event": "waiting_for_custody"'), 2)
+            # The mirror and progress messages have independent deadlines.
+            self.until(lambda: self.output.read_text().count('"event": "waiting_for_custody"') >= 2)
             self.assertFalse((self.stage / "bulk").exists())
         self.event("deploy_upload_ready")
         self.assertFalse(self.mirror.exists())

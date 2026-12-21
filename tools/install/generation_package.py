@@ -134,6 +134,9 @@ def _verified_members(stream, expected_sha256, source, image):
         with archive.extractfile(members[HELPERS]) as file:
             helpers = file.read()
         deploy_helper_consumer.verify(helpers, hashes[HELPERS], source)
+        inventory = {name + ".py" for name in deploy_helper_package.module_inventory(source)}
+        if not set(HOST_MODULES).issubset(inventory):
+            raise Invalid("generation package source does not supply required host modules")
         yield archive, members, helpers, hashes
 
 
@@ -345,6 +348,10 @@ def _assemble_payload(repository, source, image, executables, output):
             return receipt
         finally:
             temporary.unlink(missing_ok=True)
+    except KeyboardInterrupt as error:
+        if linked_receipt is not None:
+            raise PublicationUncertain(linked_receipt) from error
+        raise
     except (OSError, tarfile.TarError) as error:
         if linked_receipt is not None:
             # The path could have changed since link(); never remove it on a failed sync.

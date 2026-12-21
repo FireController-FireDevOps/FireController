@@ -49,7 +49,7 @@ class DriverFailures(unittest.TestCase):
         self.assertFalse((self.work/'supervisor-observed.json').exists())
 
     def test_main_failure_does_not_qualify_until_descendant_cgroup_stopped(self):
-        command=self.command("import fcntl,os,sys,time\nfrom pathlib import Path\nf=open(sys.argv[1],'r+')\nfcntl.flock(f,fcntl.LOCK_EX)\npid=os.fork()\nif pid==0:\n os.setsid()\n Path(sys.argv[2]+'/descendant.pid').write_text(str(os.getpid()))\n time.sleep(8)\n os._exit(0)\ntime.sleep(.4)\nraise SystemExit(7)\n")
+        command=self.command("import fcntl,os,select,sys,time\nfrom pathlib import Path\nf=open(sys.argv[1],'r+')\nfcntl.flock(f,fcntl.LOCK_EX)\nreader,writer=os.pipe()\npid=os.fork()\nif pid==0:\n os.close(reader)\n os.setsid()\n Path(sys.argv[2]+'/descendant.pid').write_text(str(os.getpid()))\n os.write(writer,b'1')\n os.close(writer)\n time.sleep(8)\n os._exit(0)\nos.close(writer)\ntry:\n if not select.select([reader],[],[],3)[0] or os.read(reader,1)!=b'1':\n  raise SystemExit(8)\nfinally:\n os.close(reader)\nraise SystemExit(7)\n")
         code,observed=driver.run_observed(self.work,self.lease,driver.ident(self.lease),command,timeout=5)
         self.assertEqual(code,7);self.assertIsNotNone(observed)
         descendant=int((self.parent/'descendant.pid').read_text())

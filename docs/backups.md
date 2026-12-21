@@ -85,6 +85,12 @@ Commands use explicit local filesystem authority, bounded execution and compact 
 
 Use a short private destination path. The bundled SQLite VFS imposes a smaller database-path limit than the filesystem; the hidden staging directory, database filename and SQLite journal suffix all consume that space. Bundle creation and new managed configuration validate the complete staging pathname against the compiled default VFS before creating the destination, including any longer resolved directory alias. Stored backup history remains readable independently of that local path limit. An unsupported destination cannot produce a successful backup.
 
+### Automated restore proof limits
+
+The automated restore probe is narrower than ordinary inactive restore. Its representative-read check expects at least one retained job; a valid empty installation can therefore return `restored_jobs_missing` without proving that the bundle is invalid. Inspect the original bundle with the matching reader and verify the expected source contents separately. Do not add sample rows or change a backup to make the probe pass.
+
+The proof reports cleanup for its own scratch directory. A later successful attempt does not show that scratch from an earlier `scratch_cleanup_failed` attempt was removed. Keep that failure visible for the installation owner to reconcile using evidence of run ownership; a `run-` prefix alone is not proof of ownership.
+
 ## Managed scheduling and retention
 
 Optional [offsite transfer](offsite-backups.md) runs separately over completed bundles. Local backup success does not establish an independently stored cloud copy, and cloud retention does not mirror local pruning.

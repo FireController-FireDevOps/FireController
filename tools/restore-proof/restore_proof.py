@@ -239,7 +239,7 @@ def main(argv=None):
         report["reason"] = failure.reason
     except ProofInterrupted:
         mirror["state"], mirror["reason"] = "failed", "proof_interrupted"
-        report["reason"] = "proof_interrupted"
+        report.update(state="failed", reason="proof_interrupted")
     except Exception:  # noqa: BLE001 - every unexpected failure must still publish a failed state
         mirror["state"], mirror["reason"] = "failed", "unexpected_error"
         report["reason"] = "unexpected_error"

@@ -365,6 +365,14 @@ def running_image_digests(pods, container):
     return digests
 
 
+def require_compatible_prestop(containers):
+    expected = {"sleep": {"seconds": PRE_STOP_SECONDS}}
+    for container in containers:
+        lifecycle = container.get("lifecycle", {})
+        if not isinstance(lifecycle, dict) or ("preStop" in lifecycle and lifecycle["preStop"] != expected):
+            raise RuntimeError("unsupported existing container preStop handler; live admission is unchanged")
+
+
 def main():
     artifact_lease_options()  # Refuse invalid enrollment before any rollout action.
     custody_fds = rollout_custody_fds()
@@ -446,6 +454,7 @@ def main():
     containers = deployment["spec"]["template"]["spec"]["containers"]
     if sum(c["name"] == args.container for c in containers) != 1:
         p.error("selected controller container is unavailable")
+    require_compatible_prestop(containers)
     selected = next(c for c in containers if c["name"] == args.container)
     tmp_volume = (controller_tmp_empty_dir(deployment["spec"]["template"]["spec"], args.container)
                   if args.tmp_size_limit is not None else None)
@@ -550,7 +559,7 @@ def main():
             deployment["spec"]["strategy"] = {"type": "Recreate"}
         for c in containers:
             # Every container keeps serving until the ingress drops the pod.
-            c.setdefault("lifecycle", {})["preStop"] = {"sleep": {"seconds": PRE_STOP_SECONDS}}
+            c.setdefault("lifecycle", {}).setdefault("preStop", {"sleep": {"seconds": PRE_STOP_SECONDS}})
             if c["name"] == args.container:
                 c["image"] = args.image
                 c["imagePullPolicy"] = "IfNotPresent"
@@ -631,7 +640,7 @@ def main():
                    "rollout": "handover" if beside else "recreate", "daemon_lock": target_locks,
                    "old_daemon_shutdown": shutdowns}
         if handover and not beside:
-            receipt["recreate_reason"] = "running image without the daemon lock" if not running_lock else "target image without the daemon lock"
+            receipt["recreate_reason"] = "target image without the daemon lock" if not target_locks else "running image without the daemon lock"
         if args.recover_crashloop:
             receipt["recovered_crashloop"] = True
         print(json.dumps(receipt))

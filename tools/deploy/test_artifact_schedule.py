@@ -1,4 +1,4 @@
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 import fcntl
 import io
 import json
@@ -129,6 +129,18 @@ raise AssertionError('FIFO was not refused')
                     self.execute()
                 collect.assert_not_called()
 
+    def test_missing_headroom_result_field_saves_refused(self):
+        for key in ("free_bytes", "headroom_alert"):
+            with self.subTest(key=key):
+                detail = self.detail()
+                del detail[key]
+                with patch.object(schedule, "collect_locked", return_value=detail), self.assertRaises(KeyError):
+                    self.execute()
+                result = json.loads((self.results / "latest.json").read_text())
+                self.assertEqual(result["state"], "refused")
+                self.assertIn("finished_at", result)
+                self.assertNotIn(key, result)
+
     def test_unavailable_headroom_records_refusal_without_inventing_a_measurement(self):
         detail = self.detail()
         del detail["free_bytes"], detail["headroom_alert"]
@@ -257,35 +269,42 @@ raise AssertionError('FIFO was not refused')
         ready = self.base / "consumer-ready"
         # Close the input after reading it: the shared lease must still protect it
         # for the rest of the foreground consumer's lifetime, not only open FDs.
-        consumer = subprocess.Popen([
-            sys.executable, str(Path(artifact_operation.__file__)),
-            "--root", str(self.root), "--lock-file", str(self.lock), "--consumer", "--",
-            sys.executable, "-c",
-            "import select,sys; from pathlib import Path; "
-            "assert Path('copy').read_bytes() == " + repr(payload) + "; "
-            "Path(sys.argv[1]).write_text('read'); "
-            "assert select.select([sys.stdin], [], [], 10)[0]; assert sys.stdin.read(1) == 'x'",
-            str(ready)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            deadline = time.monotonic()+5
-            while not ready.exists() and consumer.poll() is None and time.monotonic() < deadline:
-                time.sleep(.01)
-            self.assertTrue(ready.exists(), "consumer did not reach the actual read barrier")
-            self.assertIsNone(consumer.poll())
-            self.data["apply"] = True
-            self.write()
-            # No process-inventory mock on this path: refusal must precede collection.
-            with patch.object(schedule, "collect_locked") as collect:
-                with self.assertRaises(BlockingIOError):
-                    self.execute()
-            collect.assert_not_called()
-            self.assertEqual(list(self.results.iterdir()), [])
-            self.assertEqual((self.root/"copy").read_bytes(), payload)
-            self.assertEqual((self.root/"terminal.json").read_bytes(), receipt)
-        finally:
-            output, error = consumer.communicate(b"x", timeout=15)
-        self.assertEqual(consumer.returncode, 0, error)
-        self.assertEqual(json.loads(output)["state"], "consumer_finished")
+        def reap_fixture_consumer(child):
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=5)
+
+        with ExitStack() as cleanup:
+            consumer = subprocess.Popen([
+                sys.executable, str(Path(artifact_operation.__file__)),
+                "--root", str(self.root), "--lock-file", str(self.lock), "--consumer", "--",
+                sys.executable, "-c",
+                "import select,sys; from pathlib import Path; "
+                "assert Path('copy').read_bytes() == " + repr(payload) + "; "
+                "Path(sys.argv[1]).write_text('read'); "
+                "assert select.select([sys.stdin], [], [], 10)[0]; assert sys.stdin.read(1) == 'x'",
+                str(ready)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            cleanup.callback(reap_fixture_consumer, consumer)
+            try:
+                deadline = time.monotonic()+5
+                while not ready.exists() and consumer.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(ready.exists(), "consumer did not reach the actual read barrier")
+                self.assertIsNone(consumer.poll())
+                self.data["apply"] = True
+                self.write()
+                # No process-inventory mock on this path: refusal must precede collection.
+                with patch.object(schedule, "collect_locked") as collect:
+                    with self.assertRaises(BlockingIOError):
+                        self.execute()
+                collect.assert_not_called()
+                self.assertEqual(list(self.results.iterdir()), [])
+                self.assertEqual((self.root/"copy").read_bytes(), payload)
+                self.assertEqual((self.root/"terminal.json").read_bytes(), receipt)
+            finally:
+                output, error = consumer.communicate(b"x", timeout=15)
+            self.assertEqual(consumer.returncode, 0, error)
+            self.assertEqual(json.loads(output)["state"], "consumer_finished")
         # Process-inventory behavior has separate tests. This fixture controls only
         # local lease custody; it does not claim a production host inventory.
         with patch("artifact_retention.active_paths", return_value=[]):
