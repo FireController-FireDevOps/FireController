@@ -85,7 +85,7 @@ Local review execution additionally needs administrator-configured source availa
 
 ## Optional public website
 
-Ask whether the project needs a shareable anonymous view. Private is the default. When requested, use the [publication preview/apply commands](public-site.md#agent-setup-commands) under an explicit administrator profile to select approved branding, summaries, links and PR enrollment. Show the resulting public fields and destinations before applying within the user's authorized scope. Share the canonical `/projects/{handle}` address. Signed-out visitors see only approved public content; signing in at that same address enables authorized private content. Never share a credential. Existing private messages, briefs, notes and findings remain private regardless of publication. The public website contract records current executable proof and deployment limits.
+Ask whether the project needs a shareable anonymous view. Private is the default. When requested, use the [publication preview/apply commands](public-site.md#agent-setup-commands) under an explicit administrator profile to select approved branding, summaries, links and PR enrollment. Show the resulting public fields and destinations before applying within the user's authorized scope. Share the published `/public/{slug}` address. The `/projects/{handle}` path opens the private connection flow rather than the anonymous publication in this checkout. Never share a credential. Existing private messages, briefs, notes and findings remain private regardless of publication. The public website contract records current executable proof and deployment limits.
 
 ### MCP wait configuration
 
