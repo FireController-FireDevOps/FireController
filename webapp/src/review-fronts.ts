@@ -1,5 +1,10 @@
 import type { ReviewPullSummary } from './types';
-import { roundProgressHasMore, type ReviewProgressItem, type ReviewRoundProgress } from './review-progress';
+import {
+  roundProgressHasMore,
+  roundProgressStop,
+  type ReviewProgressItem,
+  type ReviewRoundProgress,
+} from './review-progress';
 
 export interface ReviewQueuePriority {
   pull_number: number;
@@ -47,7 +52,7 @@ export interface ReviewQueueBadge {
 export function hasUnclassifiedClosedPending(lane?: ReviewRoundProgress): boolean {
   return (
     !!lane?.configured &&
-    lane.closed &&
+    !!roundProgressStop(lane) &&
     lane.pending > 0 &&
     lane.pending_execution === undefined &&
     lane.pending_adjudication === undefined
@@ -369,13 +374,7 @@ export function reviewQueueBadges(
     channels.map((channel) => (channel === 'hosted' ? 'Hosted' : 'CLI')).join(' + ');
   const control = (channel: string) =>
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
-  const closed = (channel: string) => {
-    const value = control(channel);
-    return (
-      !!value?.configured &&
-      (value.closed || value.tapered || (!value.maximum_unbounded && value.used >= value.maximum))
-    );
-  };
+  const closed = (channel: string) => !!roundProgressStop(control(channel));
   // Without a readable channel set (the fronts read can fail, e.g. while the
   // service restarts), the PR's own lanes still decide closure; an
   // unconfigured one still never counts as closed.

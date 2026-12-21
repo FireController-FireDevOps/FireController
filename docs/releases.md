@@ -12,6 +12,8 @@ Apply only to a user home or repository scope whose destination directories and 
 
 In default copy mode, apply replaces checked files individually, not as one bundle. Apply only one verified bundle at a time to a given scope. If apply stops partway through, stop consuming guidance from that scope until a complete apply of the intended verified bundle succeeds without another writer.
 
+A successful copy-mode apply updates only the files in the incoming bundle. It does not remove companion files retired by a newer release, because they cannot be distinguished from host-local resources. If retired guidance must not remain readable, use a fresh trusted scope. Do not delete files from an existing scope on the basis of absence from the new bundle alone.
+
 Managed installation updates each eligible skill link separately. If apply stops partway through, keep the verified predecessor generation available, verify that the active path still selects the intended revision, and rerun the same install before retiring the predecessor. If verification fails, stop rather than forcing the remaining link.
 
 For offline plugin preparation from exact source, see [Prepare an offline skills plugin](plugin.md).

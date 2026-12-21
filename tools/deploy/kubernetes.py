@@ -78,7 +78,14 @@ def artifact_lease_options(custody_fds=()):
 def wait_for_drain(read_status, timeout, sleep=time.sleep, clock=time.monotonic):
     deadline = clock() + timeout
     while True:
-        status = read_status()
+        try:
+            status = read_status()
+        except ConnectionError:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise RuntimeError("controller did not reconfirm its deployment drain within the verification window") from None
+            sleep(min(2, remaining))
+            continue
         if status.get("draining") is not True or type(status.get("active_dispatches")) is not int or status["active_dispatches"] < 0:
             raise ValueError("controller did not confirm its deployment drain")
         if status["active_dispatches"] == 0:
@@ -98,7 +105,8 @@ def wait_for_recovery(read_status, expected_instance, timeout=30, sleep=time.sle
                 raise ValueError("replacement has an unexpected instance identity")
             if drain.get("draining") is False:
                 return
-        except OperatorUnavailable:
+        except (OperatorUnavailable, ConnectionError):
+            # Retrying this read does not count a lost response as recovery.
             pass
         remaining = deadline - clock()
         if remaining <= 0:
