@@ -36,7 +36,11 @@ class HeartbeatPackagingTests(unittest.TestCase):
             health = Path(work, "not-provisioned")
             for backup_url in ("", backup):
                 with self.subTest(backup_configured=bool(backup_url)):
-                    config.write_text(json.dumps({"reachability_ping_url": reach, "backup_ping_url": backup_url}))
+                    config.write_text(json.dumps({
+                        "reachability_ping_url": reach, "backup_ping_url": backup_url,
+                        "backup_instance_id": "instance_" + "1" * 32,
+                        "backup_mirrors": ["expected.json"],
+                    }))
                     with patch.object(heartbeat, "ready", return_value=True), patch.object(
                         heartbeat, "ping", return_value=True
                     ) as ping:
@@ -46,6 +50,6 @@ class HeartbeatPackagingTests(unittest.TestCase):
                         ), 0)
                     expected = [call(reach, True, "readyz ok", 10)]
                     if backup_url:
-                        expected.append(call(backup, False, "no offsite mirrors", 10))
+                        expected.append(call(backup, False, "expected: health mirror missing", 10))
                     self.assertEqual(ping.call_args_list, expected)
                     self.assertFalse(health.exists())
