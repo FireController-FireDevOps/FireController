@@ -172,11 +172,17 @@ provider work and 5 seconds of local overhead). A short TTL or an earlier
 existing expiry can therefore return `429 overloaded` below the count limit.
 This reserves nominal scheduling capacity, not a wall-clock guarantee during
 provider cooldown, outages or controller downtime. A scheduled provider read
-honors a proven service-unavailable retry floor on the shared named reader
-cooldown; a response without proven timing adds no such floor. Expiry sends no
-notice. Enrollment and success
-also require GitHub's explicit association of the run with this PR's exact
-head and base.
+honors a proven service-unavailable retry floor on the instance's shared named
+reader cooldown, not a separate cooldown for each GitHub reader account. A
+response without proven timing adds no such floor. Expiry sends no notice.
+Enrollment and success also require GitHub's explicit association of the run
+with this PR's exact head and base.
+
+Replacing a connector does not transfer its existing watch or release its
+reservation immediately. An equivalent enrollment for the same worker can
+return `409 conflict` until the original watch expires, even if the old
+connector is no longer eligible for success notices. Use the ordinary read-only CI wait
+for current status in the meantime; it does not replace the durable notice.
 
 The one bounded instance-local supervisor can resume eligible work after
 a daemon restart on the same instance. It rechecks the original connector

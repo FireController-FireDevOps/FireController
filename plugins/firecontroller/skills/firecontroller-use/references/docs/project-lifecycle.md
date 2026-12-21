@@ -34,6 +34,8 @@ Setup calls in the new project use the same credential. `fc` and MCP address it 
 
 `GET /api/v1/projects/{project_id}/credentials` lists active grants for a manager: ID, label, `kind` (`personal` or `connector`), permissions, connector worker IDs, OAuth app name, whether it is the caller, and the handles of the credential's other projects that the caller can also read. Credentials carry no secrets or labels in this list.
 
+This is a bounded list of up to 32 credentials. Pass its top-level `cursor` as the next request's cursor; an absent cursor means the list is finished. A credential can show up to 32 shared project handles at once. If its item has `other_projects_cursor`, use the same GET with `credential_id` set to that item's ID and `cursor` set to that item's cursor. This returns only that credential, with the next shared handles and a new `other_projects_cursor` when more remain. Omission means the visible list is complete. The CLI accepts `--cursor` and `--credential-id`; MCP accepts `cursor` and `credential_id`. All pages recheck the current grants, so pages are not a frozen snapshot. A removed credential is unavailable rather than exposing its former shared projects.
+
 A browser sign-in fixes its project list when it signs in, so it sees a newly added project after signing in again. A connector sees it on its next call through `connector_projects`.
 
 ## Changing access

@@ -62,7 +62,9 @@ The PR work-waiting detector uses this same schedule and type (`review_blocked`,
 Operator clients can opt into paging with `GET .../health/issues?pagination=cursor-v1`.
 The existing `state=open|all` and `limit` (1–100) apply. Pass `page.next_cursor` as
 `cursor` on the next request with the same state; stop when `page.has_more` is
-false. The cursor is opaque and cannot be reused across project or principal
+false. With the CLI, start with `fc health list --page`, then run
+`fc health list --cursor TOKEN` with the same state filter, copying `TOKEN`
+from `page.next_cursor`. Each command reads only one page. The cursor is opaque and cannot be reused across project or principal
 scopes. Ordering is descending by state, last seen time, and issue ID. This is
 a live view; if issues move while paging, restart from the first page for a
 fresh view. Keep `stuck_work=true` on a separate, unpaged request. Legacy
@@ -74,7 +76,9 @@ The same project display includes [stalled reviews](#detectors) (`stuck_review_o
 
 ## Notices and pushes
 
-On open each operator gets one Controller message (key `health:<issue>:open`). While the issue stays open a reminder follows 24 hours after the last notice (`health:<issue>:reminder:<n>`), at most 3. Each newer notice takes the older ones for that issue out of the recipient's pending inbox; on resolve every pending notice for the issue is superseded and no resolved notice is sent, because it needs no action and every message wakes its recipient. The issue list keeps the resolution. With no operator configured issues are still recorded and critical ones still pushed. A notice gained after operators are configured is sent on the next check.
+On open each operator gets one Controller message (key `health:<issue>:open`). While the issue stays open a reminder follows 24 hours after the last notice (`health:<issue>:reminder:<n>`), at most 3. Each newer notice takes the older ones for that issue out of the recipient's pending inbox; on resolve every pending notice for the issue is superseded and no resolved notice is sent, because it needs no action and every message wakes its recipient. The issue list keeps the resolution. With no operator configured, issues are still recorded and critical ones still pushed. Once operators are configured, the next eligible check can send the opening notice for an issue that has not already been notified.
+
+Replacing the operations home or its operator roster does not replay notices or reset an open issue’s reminder count. The incoming operators should open **Health → Open issues** (CLI: `fc health list`; MCP: `health_issues_list`) as part of the handoff, even if their Inbox is empty. An issue can remain open after the previous operators received its last reminder.
 
 Deploys keep instance health on without a flag: `tools/deploy/deploy_host.py` enables it when both staged host files exist (`operator-hosted-v1/health-push.url`, `operator-health/restore-proof.json`) or the controller already has it, and refuses when it is enabled and a file is missing. To turn it off, remove the staged push URL file and deploy with `--instance-health-mode disable`. `--health-push-url-file` names an owner-private file with one `https` ntfy topic URL. The URL is never logged or returned. A critical open issue is pushed with priority `urgent`, then at most once a day while it stays open; a cleared issue that was pushed gets one push at default priority. A failed push leaves `last_push_at` unchanged and is retried on the next check, with a 10-second timeout.
 
