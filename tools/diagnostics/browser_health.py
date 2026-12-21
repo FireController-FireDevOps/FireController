@@ -199,8 +199,7 @@ def probe(origin, instance, project, token, *, opener=None):
         read("readiness", "/readyz", lambda response: ready(response, "ready"))
         pulls = read("active_queue", f"{prefix}/reviews/queue/active?limit={QUEUE_LIMIT}", active_page, auth)
         if pulls:
-            query = urlencode(dict(pull_numbers=",".join(map(str, pulls)), view="stages",
-                                   include_activity_evidence="true", include_source_retry="true"))
+            query = urlencode(dict(pull_numbers=",".join(map(str, pulls)), view="stages"))
             read("round_progress", f"{prefix}/reviews/rounds/progress?{query}",
                  lambda response: progress(response, pulls),
                  {**auth, "X-FC-Review-Start": "v2", "X-FC-Operation-Wait": "5",

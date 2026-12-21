@@ -21,6 +21,9 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
-ReadOnlyPaths=/var/lib/firecontroller/operator-heartbeat /var/lib/firecontroller/operator-health
-InaccessiblePaths=/var/lib/firecontroller/data /var/lib/firecontroller/managed-backups /var/lib/firecontroller/operator-offsite-v1
+# Hide private state and backup roots even if they appear after startup.
+TemporaryFileSystem=/var/lib/firecontroller:ro
+BindReadOnlyPaths=/var/lib/firecontroller/operator-heartbeat/heartbeats.json
+BindReadOnlyPaths=/var/lib/firecontroller/operator-health-tools/heartbeat.py
+BindReadOnlyPaths=-/var/lib/firecontroller/operator-health:/var/lib/firecontroller/operator-health:norbind
 ExecStart=/usr/bin/python3 -I /var/lib/firecontroller/operator-health-tools/heartbeat.py --config /var/lib/firecontroller/operator-heartbeat/heartbeats.json --health /var/lib/firecontroller/operator-health --readyz https://controller.example.net/readyz

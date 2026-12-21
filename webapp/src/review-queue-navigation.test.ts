@@ -28,7 +28,7 @@ afterEach(() => {
   hooks.effect = undefined;
 });
 
-function fixture(desktop: boolean, merged = true, previousTop = 500, headerBottom = 68) {
+function fixture(desktop: boolean, merged = true, previousTop = 500, headerBottom = 68, targetTop = previousTop + 180) {
   const scrollIntoView = vi.fn(),
     scrollBy = vi.fn(),
     dispatchEvent = vi.fn();
@@ -38,9 +38,13 @@ function fixture(desktop: boolean, merged = true, previousTop = 500, headerBotto
   };
   const row = {
     scrollIntoView,
+    dataset: { readingAnchor: 'review-pr-2' },
+    getBoundingClientRect: () => ({ top: targetTop }),
+    querySelector: () => ({ getBoundingClientRect: () => ({ bottom: targetTop + 36 }) }),
     closest: () => ({ querySelectorAll: () => [previous, row] }),
   } as unknown as HTMLElement;
-  vi.stubGlobal('window', { matchMedia: () => ({ matches: desktop }), scrollBy, dispatchEvent });
+  vi.stubGlobal('window', { matchMedia: () => ({ matches: desktop }), scrollBy, dispatchEvent, innerHeight: 800 });
+  vi.stubGlobal('getComputedStyle', () => ({ scrollMarginTop: '80px' }));
   vi.stubGlobal('document', { querySelector: () => ({ getBoundingClientRect: () => ({ bottom: headerBottom }) }) });
   return { row, scrollIntoView, scrollBy, dispatchEvent };
 }
@@ -58,6 +62,14 @@ describe('review queue jump context', () => {
       expect(f.scrollIntoView).not.toHaveBeenCalled();
       expect(f.dispatchEvent).toHaveBeenCalledTimes(1);
     }
+  });
+  it('clips tall merged context and retains the visible target offset', () => {
+    const f = fixture(true, true, 500, 68, 1550);
+    scrollToReviewQueueTarget(f.row);
+    expect(f.scrollBy).toHaveBeenCalledWith({ top: 798, left: 0, behavior: 'instant' });
+    expect(f.dispatchEvent.mock.calls[1]?.[0]).toMatchObject({
+      detail: { anchor: 'review-pr-2', offset: 752 },
+    });
   });
   it('preserves the existing mobile target and native scroll margin', () => {
     const f = fixture(false);
@@ -144,6 +156,7 @@ describe('current queue head navigation', () => {
     });
     vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
     const find = vi.fn(() => f.row);
+    vi.stubGlobal('getComputedStyle', () => ({ scrollMarginTop: '80px' }));
     vi.stubGlobal('document', { getElementById: find });
     const render = (
       value: ReviewQueue | undefined,

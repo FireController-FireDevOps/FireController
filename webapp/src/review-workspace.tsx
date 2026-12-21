@@ -3146,7 +3146,7 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
       </span>
     );
   }
-  const counts = run.accepted_severity;
+  const counts = run.current_accepted_severity?.complete ? run.current_accepted_severity : run.accepted_severity;
   if (!counts?.complete)
     return (
       <span

@@ -758,18 +758,22 @@ def publish_account_plugin(source, plugin_id):
     with tempfile.TemporaryDirectory(prefix="fc-account-plugin-") as work:
         archive = Path(work) / "skills-update.tar.gz"
         command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "account-plugin-archive",
-                   "--source", source, "--base-manifest", str(manifests[-1]), "--output", str(archive)]
+                   "--source", source, "--base-manifest", str(manifests[-1])]
         previous = state.get(plugin_id)
         if isinstance(previous, dict):
             published_source = previous.get("source")
             release_id = previous.get("release_id")
             if (isinstance(published_source, str) and RELEASE_DIR.fullmatch(published_source)
                     and isinstance(release_id, str) and release_id):
-                comparison = subprocess.run(command + ["--published-source", published_source], cwd=REPO, capture_output=True)
-                if comparison.returncode == 0 and hashlib.sha256(archive.read_bytes()).hexdigest() == previous.get("sha256"):
+                comparison_archive = Path(work) / "comparison.tar.gz"
+                comparison = subprocess.run(
+                    command + ["--output", str(comparison_archive), "--published-source", published_source],
+                    cwd=REPO, capture_output=True,
+                )
+                if comparison.returncode == 0 and hashlib.sha256(comparison_archive.read_bytes()).hexdigest() == previous.get("sha256"):
                     print("account plugin unchanged", flush=True)
                     return
-        subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(command + ["--output", str(archive)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if plugin_id in state:
             # An interrupted upload may already have replaced the previous release.
@@ -825,24 +829,29 @@ def _publish_plugin(source, branch, remote):
     elif "couldn't find remote ref" not in fetched.stderr:
         raise ValueError(fetched.stderr.strip()[-300:])
     with tempfile.TemporaryDirectory(prefix="fc-plugin-") as work:
-        tree_dir, index = Path(work) / "tree", Path(work) / "index"
+        root = Path(work)
         command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "build-plugin",
-                   "--source", source, "--output", str(tree_dir)]
+                   "--source", source]
         git_dir = subprocess.check_output(git + ["rev-parse", "--absolute-git-dir"], text=True).strip()
-        env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index), "GIT_WORK_TREE": str(tree_dir)}
 
-        def built_tree():
+        def built_tree(tree_dir, index):
+            env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index), "GIT_WORK_TREE": str(tree_dir)}
             subprocess.run(["git", "add", "-A", "."], env=env, check=True, cwd=tree_dir)
             return subprocess.check_output(["git", "write-tree"], env=env, cwd=tree_dir, text=True).strip()
 
         if parent:
             published_source = plugin_branch_source(git, parent)
             if published_source:
-                comparison = subprocess.run(command + ["--published-source", published_source], cwd=REPO, capture_output=True)
-                if comparison.returncode == 0 and built_tree() == out(git + ["rev-parse", parent + "^{tree}"]):
+                comparison_dir = root / "comparison"
+                comparison = subprocess.run(
+                    command + ["--output", str(comparison_dir), "--published-source", published_source],
+                    cwd=REPO, capture_output=True,
+                )
+                if comparison.returncode == 0 and built_tree(comparison_dir, root / "comparison-index") == out(git + ["rev-parse", parent + "^{tree}"]):
                     return None
-        subprocess.run(command, cwd=REPO, check=True, stdout=subprocess.DEVNULL)
-        tree = built_tree()
+        tree_dir = root / "tree"
+        subprocess.run(command + ["--output", str(tree_dir)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        tree = built_tree(tree_dir, root / "index")
     command = git + ["commit-tree", tree, "-m", "Plugin for FireController %s" % source]
     if parent:
         command[4:4] = ["-p", parent]

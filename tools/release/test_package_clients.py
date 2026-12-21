@@ -68,7 +68,7 @@ class InstalledGuidanceTests(unittest.TestCase):
 
         def build_metadata(command, **kwargs):
             if command[:3] == ["go", "version", "-m"]:
-                return "vcs.revision=" + revision + "\nvcs.modified=false\n"
+                return "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n\tbuild\tvcs.revision=" + revision + "\n\tbuild\tvcs.modified=false\n"
             return check_output(command, **kwargs)
 
         with tempfile.TemporaryDirectory(prefix="fc guidance with spaces ") as temporary:
@@ -83,6 +83,20 @@ class InstalledGuidanceTests(unittest.TestCase):
                 clients.package(binaries, "linux-amd64", temporary / "out", revision)
             package = temporary / "release"
             bundle = temporary / "out/firecontroller-linux-amd64.tar.gz"
+            original = bundle.read_bytes()
+            checksum_path = bundle.with_name(bundle.name + ".sha256")
+            old_checksum = checksum_path.read_bytes()
+            package_args = (binaries, "linux-amd64", bundle.parent, revision)
+            with patch.object(clients.subprocess, "check_output", side_effect=build_metadata):
+                with self.assertRaises(FileExistsError):
+                    clients.package(*package_args)
+                with patch.object(clients.tarfile.TarFile, "addfile", side_effect=OSError("synthetic writer failure")):
+                    with self.assertRaisesRegex(OSError, "synthetic writer failure"):
+                        clients.package(binaries, "linux-amd64", temporary / "failed", revision)
+            self.assertEqual(bundle.read_bytes(), original)
+            self.assertEqual(checksum_path.read_bytes(), old_checksum)
+            self.assertEqual(set(bundle.parent.iterdir()), {bundle, checksum_path})
+            self.assertEqual(list((temporary / "failed").iterdir()), [])
             checksum = hashlib.sha256(bundle.read_bytes()).hexdigest()
             with tarfile.open(bundle) as archive:
                 archive.extractall(package, filter="data")
@@ -136,6 +150,65 @@ class InstalledGuidanceTests(unittest.TestCase):
         # Generated documentation differs only in link destinations.
         normalize = lambda body: re.sub(r"(?<=\]\()[^\s)]+", "LINK", body)
         self.assertEqual(normalize(scheduling.read_text()), normalize((package / "docs/review-scheduling.md").read_text()))
+
+
+class BundleTargetTests(unittest.TestCase):
+    def test_non_native_targets_are_read_as_go_build_settings(self):
+        for target in (("darwin", "arm64"), ("windows", "amd64"), ("linux", "arm64")):
+            with self.subTest(target=target):
+                self.assertEqual(clients.build_target(
+                    'fixture: go1.27.5\n\tbuild\t-ldflags="-s -w"\n'
+                    f"\tbuild\tGOOS={target[0]}\n\tbuild\tGOARCH={target[1]}\n"), target)
+
+    def test_inaccurate_target_never_reaches_archive_or_output_creation(self):
+        revision = "a" * 40
+        for settings in (
+            "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=arm64\n",
+            "\tbuild\tGOOS=windows\n\tbuild\tGOARCH=amd64\n",
+            "\tpath\tGOOS=linux\n\tmod\tGOARCH=amd64\n",
+            "\tbuild\tGOOS=linux\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n",
+        ):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as temp:
+                destination = Path(temp) / "out"
+                metadata = f"\tbuild\tvcs.revision={revision}\n\tbuild\tvcs.modified=false\n" + settings
+                with patch.object(clients.subprocess, "check_output", side_effect=[revision, metadata]) as run:
+                    with self.assertRaisesRegex(ValueError, "build target"):
+                        clients.package(Path(temp) / "bin", "linux-amd64", destination, revision)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse(destination.exists())
+
+
+class OfflinePluginOutputTests(unittest.TestCase):
+    def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
+        root = Path(__file__).resolve().parents[2]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            output = Path(tmp) / "marketplace"
+            clients.build_plugin(revision, output)
+            self.assertEqual(json.loads((output / "source.json").read_text())["source_revision"], revision)
+            for path in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
+                         "plugins/firecontroller/.codex-plugin/plugin.json",
+                         "plugins/firecontroller/.claude-plugin/plugin.json"):
+                self.assertTrue((output / path).is_file(), path)
+            packaged_readme = output / "README.md"
+            self.assertIn("/blob/" + revision + "/docs/plugin.md", packaged_readme.read_text())
+            marker = output / "unrelated.txt"
+            marker.write_text("keep this")
+            with self.assertRaises(FileExistsError):
+                clients.build_plugin(revision, output)
+            self.assertEqual(marker.read_text(), "keep this")
+
+    def test_account_overlay_refuses_to_truncate_existing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            base.write_text('{"name":"synthetic","version":"1.2.3"}')
+            output = Path(tmp) / "overlay.tar.gz"
+            output.write_bytes(b"existing owner file")
+            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            with patch.object(clients, "plugin_files", return_value=synthetic_plugin):
+                with self.assertRaises(FileExistsError):
+                    clients.account_plugin_archive("a" * 40, base, output)
+            self.assertEqual(output.read_bytes(), b"existing owner file")
 
 
 class InstallSkillBoundaryTests(unittest.TestCase):
@@ -252,10 +325,6 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.assertEqual((usage / "SKILL.md").read_text(), "Local modification.\n")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ArtifactLeaseTests(unittest.TestCase):
     def test_absent_environment_preserves_legacy_options(self):
         import os
@@ -301,3 +370,6 @@ class ArtifactLeaseTests(unittest.TestCase):
                 clients.package("unused", "linux-amd64", "unused", "a" * 40)
             run.assert_not_called()
             output.assert_not_called()
+
+if __name__ == "__main__":
+    unittest.main()

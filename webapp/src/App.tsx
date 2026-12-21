@@ -156,15 +156,22 @@ async function verifyProjectSwitchLocked(
   return target.connectWithPresentation(signal);
 }
 
-// The predecessor sign-out belongs to this document, even after the target
-// becomes current or the private workspace unmounts during navigation.
-export async function withPredecessorSignOutGuard(finish: () => Promise<void>): Promise<void> {
+// Session cleanup belongs to this document even after connection state clears
+// or the private workspace unmounts during navigation.
+function holdBrowserSessionCleanup(): () => void {
   const release = guardBrowserUpdate(() => true);
+  return () => {
+    release();
+    notifyBrowserUpdateSafety();
+  };
+}
+
+export async function withBrowserSessionCleanupGuard(finish: () => Promise<void>): Promise<void> {
+  const release = holdBrowserSessionCleanup();
   try {
     await finish();
   } finally {
     release();
-    notifyBrowserUpdateSafety();
   }
 }
 
@@ -251,7 +258,10 @@ function PrivateApp() {
       setSwitchNotice('');
       const expiring = pending.current?.api ?? current.current?.api;
       if (end !== 'none' && !serverConfirmed) {
-        if (expiring) void expiring.endBrowserSession(undefined, end === 'everywhere').catch(() => {});
+        if (expiring)
+          void withBrowserSessionCleanupGuard(() =>
+            expiring.endBrowserSession(undefined, end === 'everywhere').catch(() => {}),
+          );
         else if (saved.current) expireBinding(saved.current);
       }
       if (end === 'everywhere') {
@@ -561,6 +571,8 @@ function PrivateApp() {
       !controller.signal.aborted &&
       route.current.key === attempt.routeKey;
     let adopted = false;
+    // Acquire before cancellation can clear the switch ref.
+    const releaseCleanup = holdBrowserSessionCleanup();
     try {
       await withBrowserCookieLock(controller.signal, async (lease) => {
         try {
@@ -599,32 +611,30 @@ function PrivateApp() {
             actions: new BrowserActionMemory(),
             renewalAttemptAt: performance.now(),
           };
-          await withPredecessorSignOutGuard(async () => {
-            // No source worker, draft, query identity, route suffix, search or hash
-            // crosses the handoff. Late source callbacks lose their current owner.
-            switching.current = null;
-            current.current = next;
-            adopted = true;
-            saved.current = binding;
-            setResumable(binding);
-            old.controller.abort();
-            old.projectController.abort();
-            old.api.close();
-            void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
-            queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
-            appearanceAcceptor.current = createAppearanceAcceptor(
-              project.id,
-              () => current.current?.api === api && !controller.signal.aborted,
-              setAppearance,
-            );
-            appearanceAcceptor.current(presentationSnapshot.presentation);
-            setMetadataStatus('connecting');
-            setSession(next);
-            setSwitchBusy(false);
-            setNotice('');
-            navigate(projectHome(project), { replace: true });
-            await old.api.endBrowserSession(undefined, false, lease).catch(() => {});
-          });
+          // No source worker, draft, query identity, route suffix, search or hash
+          // crosses the handoff. Late source callbacks lose their current owner.
+          switching.current = null;
+          current.current = next;
+          adopted = true;
+          saved.current = binding;
+          setResumable(binding);
+          old.controller.abort();
+          old.projectController.abort();
+          old.api.close();
+          void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
+          queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
+          appearanceAcceptor.current = createAppearanceAcceptor(
+            project.id,
+            () => current.current?.api === api && !controller.signal.aborted,
+            setAppearance,
+          );
+          appearanceAcceptor.current(presentationSnapshot.presentation);
+          setMetadataStatus('connecting');
+          setSession(next);
+          setSwitchBusy(false);
+          setNotice('');
+          navigate(projectHome(project), { replace: true });
+          await old.api.endBrowserSession(undefined, false, lease).catch(() => {});
         } catch (error) {
           // Target refusal is not a source-session logout. Keep the readable
           // source and its cookie; any uncertain target is cleaned up below.
@@ -653,6 +663,8 @@ function PrivateApp() {
         switching.current = null;
         setSwitchBusy(false);
       }
+    } finally {
+      releaseCleanup();
     }
   }
   function selectWorker(worker: Worker | null) {
@@ -1112,10 +1124,12 @@ export function JobSummaryPanel({ jobId, jobRevision }: { jobId: string; jobRevi
 
 function expireBinding(binding: BrowserSessionBinding): void {
   const api = Api.resume(binding.projectID, binding.sessionID, binding.instanceID);
-  void api
-    .endBrowserSession()
-    .catch(() => {})
-    .finally(() => api.close());
+  void withBrowserSessionCleanupGuard(() =>
+    api
+      .endBrowserSession()
+      .catch(() => {})
+      .finally(() => api.close()),
+  );
 }
 export async function restoredWorker(
   api: Pick<Api, 'worker'>,

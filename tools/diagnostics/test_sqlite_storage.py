@@ -6,7 +6,7 @@ import sys
 import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import sqlite_storage as inventory
 
@@ -31,6 +31,105 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn('secret-row-value', str(report))
         self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), self.before)
         self.assertEqual(sorted(Path(self.temp.name).iterdir()), before_files)
+
+    def test_auto_vacuum_metadata_is_separate_from_objects_and_free_pages(self):
+        path = self.path.parent / 'autovacuum.sqlite'
+        with sqlite3.connect(path) as db:
+            db.execute('PRAGMA page_size=4096')
+            db.execute('PRAGMA auto_vacuum=INCREMENTAL')
+            db.execute('CREATE TABLE retained (value TEXT)')
+            db.executemany('INSERT INTO retained VALUES (?)', [('v' * 3500,) for _ in range(12)])
+            db.execute('DELETE FROM retained')
+        before = path.read_bytes()
+        report = inventory.inspect(path)
+        self.assertEqual(report['metadata_pages'], 1)
+        self.assertEqual(report['metadata_bytes'], 4096)
+        self.assertGreater(report['free_pages'], 0)
+        self.assertEqual(report['object_bytes'] + report['free_bytes'] + report['metadata_bytes'], len(before))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_overlapping_page_totals_refuse_complete_report(self):
+        connection = Mock()
+        counters = {"PRAGMA page_count": 3, "PRAGMA freelist_count": 1, "PRAGMA page_size": 4096}
+
+        def execute(sql, _params=()):
+            if "FROM dbstat" in sql:
+                return Mock(fetchall=lambda: [("retained", 3, 12288, 10, 20, "retained", "table", 0)])
+            return Mock(fetchone=lambda: (counters.get(sql),))
+
+        connection.execute.side_effect = execute
+        with (
+            patch.object(inventory, "identity", return_value=(1, 2, 12288, 3, 4)),
+            patch.object(inventory.sqlite3, "connect", return_value=connection),
+        ):
+            with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                inventory.inspect(self.path)
+        connection.close.assert_called_once_with()
+
+    def test_metadata_layout_uses_independent_sqlite_page_counts(self):
+        self.assertEqual(inventory.expected_metadata_pages(700, 4096, 1), 1)
+        self.assertEqual(inventory.expected_metadata_pages(822, 4096, 1), 2)
+        with self.assertRaisesRegex(inventory.Refuse, 'metadata layout is unsupported'):
+            inventory.expected_metadata_pages(800, 4096, 1)
+        lock = (1 << 30) // 4096 + 1
+        self.assertEqual(inventory.expected_metadata_pages(lock - 1, 4096, 0), 0)
+        self.assertEqual(inventory.expected_metadata_pages(lock, 4096, 0), 1)
+
+    def test_unexplained_positive_residual_refuses_complete_report(self):
+        connection = Mock()
+        counters = {"PRAGMA page_count": 3, "PRAGMA freelist_count": 0,
+                    "PRAGMA page_size": 4096, "PRAGMA auto_vacuum": 0}
+        connection.execute.side_effect = lambda sql, _params=(): Mock(
+            fetchone=lambda: (counters.get(sql),),
+            fetchall=lambda: [("sqlite_schema", 2, 8192, 10, 20, "sqlite_schema", "table", 0)],
+        )
+        with (
+            patch.object(inventory, "identity", return_value=(1, 2, 12288, 3, 4)),
+            patch.object(inventory.sqlite3, "connect", return_value=connection),
+        ):
+            with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                inventory.inspect(self.path)
+
+    def test_unknown_dbstat_page_type_refuses_complete_report(self):
+        connection = Mock()
+        connect = sqlite3.connect
+
+        def execute(sql, _params=()):
+            if "FROM dbstat" not in sql:
+                return Mock(fetchone=lambda: ({"PRAGMA page_size": 4096,
+                                              "PRAGMA page_count": 2,
+                                              "PRAGMA freelist_count": 0}.get(sql),))
+            # Exercise the real aggregation expression against only synthetic
+            # dbstat metadata, not against modified SQLite file pages.
+            expression = sql.split("MAX(CASE", 1)[1].split("FROM dbstat", 1)[0].strip()
+            with connect(":memory:") as db:
+                unknown = db.execute(
+                    "SELECT MAX(CASE " + expression
+                    + " FROM (SELECT 'leaf' AS pagetype UNION ALL SELECT 'unknown') AS d"
+                ).fetchone()[0]
+            return Mock(fetchall=lambda: [("retained", 2, 8192, 10, 20, "retained", "table", unknown)])
+
+        connection.execute.side_effect = execute
+        with patch.object(inventory, "identity", return_value=(1, 2, 8192, 3, 4)), \
+                patch.object(inventory.sqlite3, "connect", return_value=connection):
+            with self.assertRaisesRegex(inventory.Refuse, "page accounting is unqualified"):
+                inventory.inspect(self.path)
+        connection.close.assert_called_once_with()
+
+    def test_impossible_freelist_totals_refuse_before_page_accounting(self):
+        for pages, free in ((4, 4), (4, 5), (4, -1), (0, 0)):
+            with self.subTest(pages=pages, free=free):
+                connection = Mock()
+                counters = {"PRAGMA page_count": pages, "PRAGMA freelist_count": free}
+                connection.execute.side_effect = lambda sql: Mock(fetchone=lambda: (counters.get(sql, 4096),))
+                with (
+                    patch.object(inventory, "identity", return_value=(1, 2, 16384, 3, 4)),
+                    patch.object(inventory.sqlite3, "connect", return_value=connection),
+                ):
+                    with self.assertRaisesRegex(inventory.Refuse, "page totals are unqualified"):
+                        inventory.inspect(self.path)
+                self.assertEqual(connection.execute.call_count, 5)
+                connection.close.assert_called_once_with()
 
     def test_sidecars_refuse_without_removal(self):
         for suffix in ('-wal', '-shm', '-journal'):
@@ -77,12 +176,27 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn('private-corrupt-content', run.stdout + run.stderr)
         self.assertEqual(run.stderr, '')
 
-    def test_dbstat_shadow_cannot_expose_row_values(self):
-        with sqlite3.connect(self.path) as db:
-            db.execute('CREATE TABLE dbstat (name TEXT, pgsize INTEGER, payload INTEGER, unused INTEGER)')
-            db.execute("INSERT INTO dbstat VALUES ('secret-row-value',1,1,1)")
-        with self.assertRaises(sqlite3.Error):
-            inventory.inspect(self.path)
+    def test_ambiguous_statistics_name_is_refused_before_reading_pages(self):
+        connection = Mock()
+
+        def execute(sql):
+            if sql.startswith("PRAGMA ") and "=" in sql:
+                return Mock()
+            counters = {"PRAGMA page_size": 4096, "PRAGMA page_count": 1, "PRAGMA freelist_count": 0}
+            if sql in counters:
+                return Mock(fetchone=lambda: (counters[sql],))
+            if "FROM main.sqlite_schema" in sql:
+                return Mock(fetchone=lambda: (1,))
+            self.fail("inventory consulted page metadata after ambiguous name resolution")
+
+        connection.execute.side_effect = execute
+        with (
+            patch.object(inventory, "identity", return_value=(1, 2, 4096, 3, 4)),
+            patch.object(inventory.sqlite3, "connect", return_value=connection),
+        ):
+            with self.assertRaisesRegex(inventory.Refuse, "statistics source is unqualified"):
+                inventory.inspect(self.path)
+        connection.close.assert_called_once_with()
 
     def test_dangling_sidecar_symlink_refuses(self):
         for suffix in ('-wal', '-shm', '-journal'):

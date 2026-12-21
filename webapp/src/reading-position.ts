@@ -184,11 +184,14 @@ export function useReadingPosition(
       }
       if (point) {
         const region = point.anchor.startsWith('review-') ? 'reviews' : 'delivery';
-        if (
-          pendingRestore &&
-          element.querySelector(`[data-reading-region="${region}"]`)?.getAttribute('data-reading-ready') !== 'true'
-        )
-          return;
+        if (pendingRestore) {
+          const renderedRegion =
+            element.querySelector(`[data-reading-region="${region}"]`) ??
+            (region === 'reviews' ? element.querySelector('[data-reading-region="delivery"]') : null);
+          // The queue and delivery advertise readiness even while loading. A route
+          // with neither marker does not own an asynchronous region restore.
+          if (renderedRegion && renderedRegion.getAttribute('data-reading-ready') !== 'true') return;
+        }
         const delta = readingCorrection(point, items, edge());
         if (delta === undefined && (pendingRestore || followingTarget)) {
           // A completed window can legitimately lose every retained landmark

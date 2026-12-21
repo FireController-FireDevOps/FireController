@@ -21,6 +21,29 @@ def identity(path):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def expected_metadata_pages(pages, page_size, auto_vacuum):
+    # SQLite file format §1.4 and §1.8. At an exact collision, a
+    # pointer-map page moves one page past the lock-byte page.
+    lock_page = (1 << 30) // page_size + 1
+    lock_count = int(pages >= lock_page)
+    if type(auto_vacuum) is not int or auto_vacuum not in (0, 1, 2):
+        raise Refuse('snapshot metadata layout is unsupported')
+    if auto_vacuum == 0 or pages < 2:
+        return lock_count
+
+    last = pages - (pages == lock_page)
+    # The PRAGMA does not expose reserved bytes. Prove the same count
+    # for every usable size allowed by the file header, or refuse.
+    def pointer_maps(usable):
+        return 0 if last < 2 else 1 + (last - 2) // (usable // 5 + 1)
+
+    low = pointer_maps(page_size)
+    high = pointer_maps(max(480, page_size - 255))
+    if low != high:
+        raise Refuse('snapshot metadata layout is unsupported')
+    return lock_count + low
+
+
 def inspect(path, *, timeout=5.0, max_objects=1024):
     if not 0 < timeout <= 30 or type(max_objects) is not int or not 1 <= max_objects <= 1024:
         raise Refuse('invalid inspection budget')
@@ -37,13 +60,34 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         page_size = connection.execute('PRAGMA page_size').fetchone()[0]
         pages = connection.execute('PRAGMA page_count').fetchone()[0]
         free = connection.execute('PRAGMA freelist_count').fetchone()[0]
+        if type(pages) is not int or type(free) is not int or not 0 <= free < pages:
+            raise Refuse('snapshot page totals are unqualified')
+        if type(page_size) is not int or page_size not in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536) or pages * page_size != before[2]:
+            raise Refuse('snapshot file size is unqualified')
+        # Use only schema metadata to reject ambiguous name resolution, never
+        # invoke a snapshot-defined object in place of SQLite's statistics.
+        if connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='dbstat' COLLATE NOCASE)"
+        ).fetchone() == (1,):
+            raise Refuse('snapshot statistics source is unqualified')
         rows = connection.execute('''SELECT d.name, COUNT(*), SUM(d.pgsize), SUM(d.payload), SUM(d.unused),
             CASE WHEN d.name='sqlite_schema' THEN 'sqlite_schema' ELSE s.tbl_name END,
-            CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END
+            CASE WHEN d.name='sqlite_schema' THEN 'table' ELSE s.type END,
+            MAX(CASE WHEN d.pagetype IN ('internal','leaf','overflow') THEN 0 ELSE 1 END)
             FROM dbstat('main') AS d LEFT JOIN sqlite_schema AS s ON s.name=d.name AND s.type IN ('table','index')
             GROUP BY d.name ORDER BY d.name LIMIT ?''', (max_objects + 1,)).fetchall()
         if len(rows) > max_objects:
             raise Refuse('snapshot object budget exceeded')
+        if any(row[7] != 0 for row in rows):
+            raise Refuse('snapshot page accounting is unqualified')
+        if not rows or any(type(row[1]) is not int or row[1] <= 0 or row[2] != row[1] * page_size for row in rows):
+            raise Refuse('snapshot page accounting is unqualified')
+        object_pages = sum(row[1] for row in rows)
+        metadata_pages = pages - free - object_pages
+        if metadata_pages < 0 or metadata_pages != expected_metadata_pages(
+            pages, page_size, connection.execute('PRAGMA auto_vacuum').fetchone()[0],
+        ):
+            raise Refuse('snapshot page accounting is unqualified')
         if time.monotonic() - started >= timeout:
             raise Refuse('snapshot inspection deadline exceeded')
         if identity(path) != before:
@@ -62,7 +106,9 @@ def inspect(path, *, timeout=5.0, max_objects=1024):
         tables = sorted(owners.values(), key=lambda item: (-item['total_bytes'], item['table']))
         return dict(state='complete', source_kind='offline_snapshot', file_bytes=before[2], page_size=page_size,
                     pages=pages, free_pages=free, free_bytes=free * page_size, objects=objects,
-                    object_bytes=sum(r['allocated_bytes'] for r in objects), tables=tables, unattributed_bytes=unattributed,
+                    object_bytes=object_pages * page_size, tables=tables, unattributed_bytes=unattributed,
+                    # dbstat omits the pointer map and lock-byte page as well as free pages.
+                    metadata_pages=metadata_pages, metadata_bytes=metadata_pages * page_size,
                     note='Unused page bytes are not a safe deletion or VACUUM recommendation.')
     finally:
         connection.close()

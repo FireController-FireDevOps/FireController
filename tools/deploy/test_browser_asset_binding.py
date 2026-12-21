@@ -8,11 +8,41 @@ class BrowserBindingTests(unittest.TestCase):
     def test_qualified_new_assets_not_previous_literals(self):
         html=b'<script src="/assets/new.js"></script><link rel="stylesheet" href="/assets/new.css">'
         data={"/assets/new.js":b"new js", "/assets/new.css":b"new css"}
-        binding={"source":"a"*40,"assets":{p:hashlib.sha256(b).hexdigest() for p,b in data.items()}}
+        binding={"source":"a"*40,"index_sha256":hashlib.sha256(html).hexdigest(),"assets":{p:hashlib.sha256(b).hexdigest() for p,b in data.items()}}
         self.assertEqual(verify_live(binding,"a"*40,html,data.__getitem__),sorted(data))
+        with self.assertRaisesRegex(Refuse, "entry HTML bytes differ"):
+            verify_live(binding, "a"*40, b"<title>Different title</title>" + html, lambda _: self.fail("unexpected fetch"))
+        with self.assertRaisesRegex(Refuse, "regenerate the binding"):
+            verify_live({"source": binding["source"], "assets": binding["assets"]}, "a"*40, html, lambda _: self.fail("unexpected fetch"))
         with self.assertRaisesRegex(Refuse, "source binding differs"):verify_live(binding,"b"*40,html,data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset paths differ from qualified source"):verify_live(binding,"a"*40,html.replace(b"new.js",b"old.js"),data.__getitem__)
         with self.assertRaisesRegex(Refuse, "served asset bytes differ from qualified source"):verify_live(binding,"a"*40,html,lambda p:b"wrong")
+    def test_live_refuses_base_elements_before_fetching_assets(self):
+        html = b'<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">'
+        data = {"/assets/app.js": b"js", "/assets/app.css": b"css"}
+        revision = "a" * 40
+        binding = {"source": revision, "index_sha256": hashlib.sha256(html).hexdigest(), "assets": {path: hashlib.sha256(body).hexdigest() for path, body in data.items()}}
+        self.assertEqual(verify_live(binding, revision, html, data.__getitem__), sorted(data))
+
+        def unexpected_fetch(path):
+            self.fail("asset fetch occurred before rejecting unsupported HTML")
+
+        for base in (b'<base href="/">', b'<BASE>'):
+            with self.subTest(base=base), self.assertRaisesRegex(Refuse, "base elements are not supported"):
+                verify_live(binding, revision, base + html, unexpected_fetch)
+
+    def test_duplicate_asset_attributes_are_refused(self):
+        script = b'<script src="/assets/app.js"></script>'
+        style = b'<link rel="stylesheet" href="/assets/app.css">'
+        self.assertEqual(asset_paths(script + style), ["/assets/app.css", "/assets/app.js"])
+        for html in (
+            b'<script src="/assets/app.js" SRC="/assets/app.js"></script>' + style,
+            script + b'<link rel="stylesheet" href="/assets/app.css" href="/assets/app.css">',
+            script + b'<link rel="stylesheet" rel="stylesheet" href="/assets/app.css">',
+        ):
+            with self.subTest(html=html), self.assertRaisesRegex(Refuse, "duplicate attribute"):
+                asset_paths(html)
+
     def test_unsafe_missing_duplicate_refused(self):
         for html, reason in [(b'', 'missing executable or style asset'),
                              (b'<script src="https://other/a.js"></script>', 'unexpected executable/style asset path'),
@@ -29,6 +59,7 @@ class BrowserBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(Refuse, r"built browser asset missing: assets/a\.css"):source_binding(root,"a"*40)  # a.css missing
             (root/"assets"/"a.css").write_bytes(b"css")
             self.assertEqual(source_binding(root,"a"*40)["source"],"a"*40)
+            self.assertEqual(source_binding(root,"a"*40)["index_sha256"], hashlib.sha256((root/"index.html").read_bytes()).hexdigest())
             self.assertEqual(source_binding(root,"a"*40)["assets"],{"/assets/a.css":hashlib.sha256(b"css").hexdigest(),"/assets/a.js":hashlib.sha256(b"js").hexdigest()})
             with self.assertRaisesRegex(Refuse, "full immutable source revision required"):source_binding(root,"HEAD")
 

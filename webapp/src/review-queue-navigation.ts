@@ -56,13 +56,20 @@ export function scrollToReviewQueueTarget(element: HTMLElement): void {
     if (anchor) retainReadingTarget(anchor, parseFloat(getComputedStyle(element).scrollMarginTop) || 0);
     return;
   }
-  // Merged cards have variable heights. A fixed margin on the current head
-  // can clip their title or history; align the actual preceding card instead.
+  // Keep as much merged context as fits without putting the target title
+  // below the viewport. When clipped, retain the target at that exact offset.
   const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+  const previousTop = previous.getBoundingClientRect().top;
+  const targetTop = element.getBoundingClientRect().top;
+  const headingBottom = element.querySelector('.review-pull-heading h3')?.getBoundingClientRect().bottom ?? targetTop;
+  const contextScroll = previousTop - edge;
+  const titleScroll = Math.min(targetTop - edge, headingBottom - (window.innerHeight - 12));
+  const top = Math.max(contextScroll, titleScroll);
   notifyReadingNavigation();
-  window.scrollBy({ top: previous.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
-  const anchor = previous.dataset?.readingAnchor;
-  if (anchor) retainReadingTarget(anchor, edge);
+  window.scrollBy({ top, left: 0, behavior: 'instant' });
+  const target = top === contextScroll ? previous : element;
+  const anchor = target.dataset?.readingAnchor;
+  if (anchor) retainReadingTarget(anchor, (target === previous ? previousTop : targetTop) - top);
 }
 
 type MergeHead =

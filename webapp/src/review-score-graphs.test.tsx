@@ -82,6 +82,17 @@ describe('review score graphs', () => {
     expect(roundScores([changed], 'cli', 1)[0].score).toBe(1);
   });
 
+  it('does not score a superseded capture split when the current split is incomplete', () => {
+    const changed = {
+      ...run('a', '2026-12-01T00:00:00Z', severity(2, 0, 0)),
+      accepted: 2,
+      current_accepted: 1,
+      current_accepted_severity: severity(0, 0, 0, false),
+    };
+    expect(roundScores([changed], 'cli', 1)[0].score).toBeUndefined();
+    expect(roundScores([{ ...changed, current_accepted: 2 }], 'cli', 1)[0].score).toBe(6);
+  });
+
   it('renders one graph per CodeRabbit lane', () => {
     const html = renderToStaticMarkup(
       <ReviewScoreGraphs

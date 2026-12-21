@@ -232,7 +232,7 @@ export function reviewChannelPosition(
     const lead = front.pull_number ? fronts.queue.indexOf(front.pull_number) : -1;
     if (front.pull_number && lead >= 0 && lead < here) {
       const first = front.state === 'ready' || (front.state === 'held' && front.reason === 'local_queue_position');
-      if (!first) return undefined;
+      if (!first || front.selection === 'manual' || front.selection === 'retained') return undefined;
       const name = channel === 'cli' ? 'CLI' : 'Hosted';
       return {
         text: 'Queued',
@@ -319,6 +319,10 @@ export function currentReviewFronts(
         state: 'unknown',
         reason: 'visible_source_changed',
         queued_priority: channel.queued_priority,
+        // Account-level waits survive invalidation of one PR comparison.
+        account_wait: channel.account_wait,
+        account_retry_at: channel.account_retry_at,
+        busy_pull_number: channel.busy_pull_number,
       };
     }),
   };

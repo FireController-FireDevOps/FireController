@@ -189,6 +189,101 @@ describe('reading position across layout changes', () => {
     }
   });
 
+  it.each(['delivery', 'reviews', 'no region', 'no landmarks'])(
+    'uses the available layout for a legacy review anchor (%s)',
+    (layout) => {
+      const reviewsPresent = layout === 'reviews';
+      const deliveryPresent = reviewsPresent || layout === 'delivery';
+      const hasLandmark = layout !== 'no landmarks';
+      let deliveryReady = false;
+      let reviewsReady = false;
+      let resize = () => {};
+      let frame: FrameRequestCallback | undefined;
+      const scrollBy = vi.fn();
+      vi.stubGlobal('window', Object.assign(new EventTarget(), { innerHeight: 800, scrollY: 0, scrollBy }));
+      vi.stubGlobal('history', { scrollRestoration: 'auto' });
+      vi.stubGlobal('document', { documentElement: { style: { overflowAnchor: '' } }, querySelector: () => null });
+      vi.stubGlobal('sessionStorage', {
+        getItem: () =>
+          JSON.stringify([
+            {
+              scope: 'legacy',
+              point: { anchor: 'review-missing', offset: 30, y: 750, before: [], after: ['inbox-neighbor'] },
+            },
+          ]),
+        setItem: vi.fn(),
+      });
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frame = callback;
+        return 1;
+      });
+      vi.stubGlobal('cancelAnimationFrame', () => {
+        frame = undefined;
+      });
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = callback;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const row = {
+        dataset: { readingAnchor: 'inbox-neighbor' },
+        getBoundingClientRect: () => ({ top: 1100, bottom: 1700, height: 600 }),
+      };
+      const readiness = (ready: boolean) => ({
+        getAttribute: (name: string) => (name === 'data-reading-ready' ? String(ready) : null),
+      });
+      const root = {
+        querySelector: (selector: string) => {
+          if (selector === '[data-reading-region="reviews"]') return reviewsPresent ? readiness(reviewsReady) : null;
+          if (selector === '[data-reading-region="delivery"]') return deliveryPresent ? readiness(deliveryReady) : null;
+          return selector === '[data-reading-anchor]' ? row : null;
+        },
+        querySelectorAll: (selector: string) => (selector === '[data-reading-anchor]' && hasLandmark ? [row] : []),
+      } as unknown as HTMLElement;
+      useReadingPosition({ current: root }, 'legacy', true);
+      const cleanup = hooks.effect!();
+      try {
+        frame?.(1000);
+        if (!deliveryPresent) {
+          resize();
+          if (hasLandmark) {
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 1088, left: 0, behavior: 'instant' });
+          } else {
+            expect(scrollBy).not.toHaveBeenCalled();
+            expect(history.scrollRestoration).toBe('auto');
+            expect(document.documentElement.style.overflowAnchor).toBe('');
+          }
+          expect(sessionStorage.setItem).not.toHaveBeenCalled();
+          return;
+        }
+        expect(scrollBy).not.toHaveBeenCalled();
+        deliveryReady = true;
+        resize();
+        if (reviewsPresent) {
+          expect(scrollBy).not.toHaveBeenCalled();
+          reviewsReady = true;
+          resize();
+        }
+        expect(scrollBy).toHaveBeenCalledTimes(1);
+        expect(scrollBy).toHaveBeenCalledWith({ top: 1088, left: 0, behavior: 'instant' });
+      } finally {
+        if (typeof cleanup === 'function') cleanup();
+      }
+    },
+  );
+
   it.each([false, true])('holds a clamped queue offset as content loads (restore: %s)', (restore) => {
     const events = new EventTarget();
     let nextFrame = 0,

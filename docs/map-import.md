@@ -2,7 +2,11 @@
 
 ## Implementation status
 
-The service implements additive prepared map import with profile-bound CLI preview/apply and private provenance/history reads. Focused API, client, migration and backup/restore checks, full repository validation and actual packaged CLI integration pass at the checkpoints below. Historical provider collection and public website approval are separate boundaries.
+The service implements additive prepared map import with profile-bound CLI preview/apply and private provenance/history reads. Focused API, client, migration and backup/restore checks, full repository validation and actual packaged CLI integration pass at the checkpoints below. Packaged CLI checks cover private-file validation, but injecting a lost committed response or a failed output write in the packaged process and replaying with the original key remains outstanding. Historical provider collection and public website approval are separate boundaries.
+
+## Acceptance
+
+Verify private preview conservation, source/project/worker binding, normalized wire bounds, original-key retry after later edits or restart, prevention of new-key duplicates, manual-edit conflicts, retained phases, additive omission, provenance and inference preservation, isolation from unrelated job, message, review and public state, and rollback of all map and provenance writes on failure. Packaged CLI acceptance includes private-file validation and exact recovery after a lost committed response or failed output write. Backup inspection and inactive restore must preserve canonical provenance and refuse resealed malformed mappings or history. Historical collection and installed migration require separate proof.
 
 ## Approved input and scope
 

@@ -50,5 +50,11 @@ class PlatformTests(unittest.TestCase):
             binary.write_bytes(b'fixture')
             binary.chmod(0o555)
             (Path(root) / 'alias').symlink_to(directory, target_is_directory=True)
-            with self.assertRaises((p.Invalid, OSError)):
+            with self.assertRaises(p.Invalid):
                 p.executable_pin(str(Path(root) / 'alias/binary'), hashlib.sha256(b'fixture').hexdigest())
+
+    def test_missing_parent_has_same_public_result_as_missing_executable(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'not-present' / 'selected-tool'
+            with self.assertRaisesRegex(p.Invalid, '^executable unavailable or unsupported$'):
+                p.executable_pin(str(path), '0' * 64)

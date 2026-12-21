@@ -112,6 +112,20 @@ def installed_skill_guidance(files, revision, *, published_source=None):
     return result
 
 
+def build_target(metadata):
+    """Read the target from Go build settings without executing the binary."""
+    target = {}
+    for line in metadata.splitlines():
+        if not line.startswith("\tbuild\t"):
+            continue
+        key, _, value = line.removeprefix("\tbuild\t").partition("=")
+        if key in ("GOOS", "GOARCH"):
+            if key in target:
+                raise ValueError("binary has ambiguous Go build target")
+            target[key] = value
+    return target.get("GOOS"), target.get("GOARCH")
+
+
 def package(binary_dir, platform, destination, revision):
     artifact_lease_options()  # Refuse invalid enrollment before packaging writes.
     root = Path(__file__).resolve().parents[2]
@@ -122,13 +136,16 @@ def package(binary_dir, platform, destination, revision):
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, **artifact_lease_options()).strip()
     if actual != revision:
         raise ValueError("package revision does not match this checkout")
-    suffix = ".exe" if platform.startswith("windows-") else ""
+    expected_target = tuple(platform.split("-"))
+    suffix = ".exe" if expected_target[0] == "windows" else ""
     binaries = {}
     for name in ("fc", "fcd", "fcmcp"):
         path = Path(binary_dir) / (name + suffix)
         metadata = subprocess.check_output(["go", "version", "-m", str(path)], text=True, **artifact_lease_options())
         if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
             raise ValueError("binary does not identify a clean build of the selected revision: " + name)
+        if build_target(metadata) != expected_target:
+            raise ValueError("binary does not identify the selected Go build target: " + name)
         binaries[name + suffix] = path.read_bytes()
     public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, **artifact_lease_options())
     destination = Path(destination)
@@ -139,30 +156,35 @@ def package(binary_dir, platform, destination, revision):
         "platform": platform,
         "binary_sha256": {name: hashlib.sha256(body).hexdigest() for name, body in binaries.items()},
     }
-    with tarfile.open(archive, "x:gz") as out:
-        for name, body in binaries.items():
-            info = tarfile.TarInfo("bin/" + name)
-            info.mode, info.size = 0o755, len(body)
-            out.addfile(info, io.BytesIO(body))
-        body = (json.dumps(metadata, indent=2) + "\n").encode()
-        info = tarfile.TarInfo("source.json")
-        info.mode, info.size = 0o644, len(body)
-        out.addfile(info, io.BytesIO(body))
-        with tarfile.open(fileobj=io.BytesIO(public)) as source:
-            files = {}
-            for info in source:
-                if not (info.isdir() or info.isfile()):
-                    raise ValueError("public guidance contains a non-regular member")
-                if info.isfile():
-                    files[info.name] = source.extractfile(info).read()
-            generated = installed_skill_guidance(files, revision)
-            for name, body in generated.items():
-                info = source.getmember(name) if name in files else tarfile.TarInfo(name)
-                if name not in files:
-                    info.mode = 0o644
-                info.size = len(body)
+    # Stage in the destination filesystem so linking the complete archive
+    # publishes one name atomically and cannot replace an existing artifact.
+    with tempfile.TemporaryDirectory(prefix=".fc-client-", dir=destination) as temporary:
+        staged = Path(temporary) / archive.name
+        with tarfile.open(staged, "x:gz") as out:
+            for name, body in binaries.items():
+                info = tarfile.TarInfo("bin/" + name)
+                info.mode, info.size = 0o755, len(body)
                 out.addfile(info, io.BytesIO(body))
-    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            body = (json.dumps(metadata, indent=2) + "\n").encode()
+            info = tarfile.TarInfo("source.json")
+            info.mode, info.size = 0o644, len(body)
+            out.addfile(info, io.BytesIO(body))
+            with tarfile.open(fileobj=io.BytesIO(public)) as source:
+                files = {}
+                for info in source:
+                    if not (info.isdir() or info.isfile()):
+                        raise ValueError("public guidance contains a non-regular member")
+                    if info.isfile():
+                        files[info.name] = source.extractfile(info).read()
+                generated = installed_skill_guidance(files, revision)
+                for name, body in generated.items():
+                    info = source.getmember(name) if name in files else tarfile.TarInfo(name)
+                    if name not in files:
+                        info.mode = 0o644
+                    info.size = len(body)
+                    out.addfile(info, io.BytesIO(body))
+        checksum = hashlib.sha256(staged.read_bytes()).hexdigest()
+        os.link(staged, archive)
     archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n")
     print(archive)
 
@@ -414,23 +436,15 @@ def plugin_files(revision, *, root=None, published_source=None):
     result["source.json"] = dump({"source_revision": label, "version": version})
     result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + label +
                            " by tools/release/package-clients.py build-plugin. Do not edit; see "
-                           "[installing the plugin](" + REPOSITORY + "/blob/develop/docs/plugin.md).\n").encode()
+                           "[installing the plugin](" + REPOSITORY + "/blob/" + label + "/docs/plugin.md).\n").encode()
     return result
 
 
 def build_plugin(revision, output, *, published_source=None):
-    """Write the plugin tree into an empty or previously generated directory."""
+    """Create a plugin tree at a new path without replacing existing files."""
     files = plugin_files(revision, published_source=published_source)
     output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
-    for path in sorted(output.rglob("*"), reverse=True):
-        relative = path.relative_to(output)
-        if relative.parts[0] == ".git":
-            continue
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-        elif path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+    output.mkdir(parents=True, exist_ok=False)
     for name, body in files.items():
         path = output / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -469,7 +483,7 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     members = {"plugin.json": root, ".codex-plugin/plugin.json": legacy}
     prefix = "plugins/" + PLUGIN + "/skills/"
     output = Path(output)
-    with output.open("wb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed, \
+    with output.open("xb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed, \
             tarfile.open(fileobj=compressed, mode="w") as out:
         for name, body in sorted(members.items()):
             data = (json.dumps(body, indent=2, sort_keys=True) + "\n").encode()
@@ -487,7 +501,7 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
 def build_plugin_command(arguments):
     parser = argparse.ArgumentParser(
         prog="package-clients.py build-plugin",
-        description="Write the Claude Code / Codex plugin marketplace for one revision (replaces the directory's files, keeps .git).",
+        description="Write the Claude Code / Codex plugin marketplace for one revision in a new output directory.",
     )
     parser.add_argument("--source", required=True, help="full source revision")
     parser.add_argument("--published-source", help="reuse the previous release labels for a payload comparison")

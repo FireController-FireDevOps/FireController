@@ -284,6 +284,23 @@ describe('per-PR inline retained review history', () => {
       'Accepted: 2 (was 3) · Routed: 1',
     );
   });
+  it('uses complete current accepted severities without a count-change annotation', () => {
+    const value = {
+      ...run('reclassified'),
+      current_accepted: 1,
+      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      current_accepted_severity: { critical: 0, major: 0, minor: 1, trivial: 0, unknown: 0, complete: true },
+    };
+    const html = markup(<ReviewAcceptedCounts run={value} />);
+    expect(html).toContain('Accepted: <strong>0/1/0</strong>');
+    expect(html).not.toContain('(was 1)');
+    const fallback = markup(
+      <ReviewAcceptedCounts
+        run={{ ...value, current_accepted_severity: { ...value.current_accepted_severity, complete: false } }}
+      />,
+    );
+    expect(fallback).toContain('Accepted: <strong>1/0/0</strong>');
+  });
   it('withholds interim accepted totals and severity partitions until finalization while preserving found counts', () => {
     const value = {
       ...run('interim'),

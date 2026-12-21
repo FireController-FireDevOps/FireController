@@ -22,9 +22,10 @@ def executable_pin(path, expected_sha256):
     parsed = PurePosixPath(path)
     if not parsed.is_absolute() or str(parsed) != path or '..' in parsed.parts or parsed.name in ('', '/'):
         raise Invalid('canonical executable path required')
-    parent = open_directory(str(parsed.parent))
+    parent = None
     source = None
     try:
+        parent = open_directory(str(parsed.parent))
         source = os.open(parsed.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         before = os.fstat(source)
         if (not stat.S_ISREG(before.st_mode) or not before.st_mode & 0o111
@@ -58,7 +59,8 @@ def executable_pin(path, expected_sha256):
     finally:
         if source is not None:
             os.close(source)
-        os.close(parent)
+        if parent is not None:
+            os.close(parent)
 
 
 def inspect(declarations):

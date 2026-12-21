@@ -16,6 +16,7 @@ export interface RoundScore {
 function severityOf(run: ReviewRunSummary): ReviewAcceptedSeverity | undefined {
   const current = run.current_accepted_severity;
   if (current?.complete) return current;
+  if (run.current_accepted !== undefined && run.current_accepted !== run.accepted) return undefined;
   return run.accepted_severity?.complete ? run.accepted_severity : undefined;
 }
 

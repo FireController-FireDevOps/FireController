@@ -3,7 +3,7 @@
 
 Every run sends two pings, each to its own check:
 
-- reachability: the public /readyz answered 200, so the host, its network,
+- reachability: the configured public /readyz answered 200 directly, so the host, its network,
   TLS, the proxy and the controller are up. Otherwise, after retrying for
   --ready-retry-seconds (a deploy's pod swap takes a few seconds), /fail.
 - backup: every offsite destination mirror is fresh and its newest uploaded
@@ -11,21 +11,42 @@ Every run sends two pings, each to its own check:
 
 When the host or its network is down no ping arrives, and the monitor alerts
 after its grace time. The configuration file holds the two ping URLs and is
-owner-private; without it the run does nothing. Ping URLs are never printed.
+owner-private; without it the run does nothing. Ping URLs must be direct
+HTTPS endpoints and are never printed. Redirects are not followed.
 No model or provider calls.
 """
 import argparse
 import datetime
-import glob
+import http.client
 import json
+import math
 import os
+import re
+import stat
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-MIRROR_STALE_SECONDS = 15 * 60  # the backup-health publisher refreshes every minute
+MIRROR_STALE_SECONDS = 5 * 60  # same as backuphealth.ReporterMaxAge
+MAX_MIRRORS = 8
+MAX_MIRROR_BYTES = 8 << 10
+INSTANCE_ID = re.compile(r"instance_[0-9a-f]{32}")
+MIRROR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,122}\.json")
 SKIP_MIRRORS = {"restore-proof.json"}  # instance health owns the weekly proof
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Use only the direct result from the configured endpoint."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+READY_OPENER = urllib.request.build_opener(NoRedirect())
+PING_OPENER = urllib.request.build_opener(NoRedirect())
 
 
 def parse_time(value):
@@ -34,58 +55,161 @@ def parse_time(value):
     return parsed + datetime.timedelta(microseconds=int((frac + "000000")[:6]) if frac else 0)
 
 
-def backup_problems(health_dir, now):
-    """Short labels for stale or missing offsite destinations; empty when healthy."""
+def read_mirror(path):
+    # Like backuphealth.ReadMirror, accept only bounded, private regular files.
+    # A configured basename must not be able to escape via a symlink or block on a FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+                or info.st_size > MAX_MIRROR_BYTES):
+            raise ValueError("invalid backup mirror")
+        raw = f.read(MAX_MIRROR_BYTES + 1)
+    if len(raw) > MAX_MIRROR_BYTES:
+        raise ValueError("invalid backup mirror")
+    return json.loads(raw.decode("utf-8"))
+
+
+def backup_problems(health_dir, now, expected_instance, expected_mirrors):
+    """Short labels for unhealthy configured destinations, never directory discovery."""
+    if not isinstance(expected_instance, str) or not INSTANCE_ID.fullmatch(expected_instance):
+        return ["backup instance not configured or invalid"]
+    if (not isinstance(expected_mirrors, list) or not 1 <= len(expected_mirrors) <= MAX_MIRRORS
+            or any(not isinstance(name, str) or not MIRROR_NAME.fullmatch(name)
+                   or name in SKIP_MIRRORS for name in expected_mirrors)
+            or len(set(expected_mirrors)) != len(expected_mirrors)):
+        return ["backup mirrors not configured or invalid"]
     problems = []
-    paths = sorted(p for p in glob.glob(os.path.join(health_dir, "*.json")) if os.path.basename(p) not in SKIP_MIRRORS)
-    if not paths:
-        return ["no offsite mirrors"]
-    for path in paths:
-        name = os.path.basename(path)[:-5]
+    for filename in sorted(expected_mirrors):
+        name = filename[:-5]
         try:
-            with open(path, encoding="utf-8") as f:
-                mirror = json.load(f)
-            label = str(mirror.get("label") or name)[:40]
-            if (now - parse_time(mirror["observed_at"])).total_seconds() > MIRROR_STALE_SECONDS:
-                problems.append(label + ": health mirror stale")
+            mirror = read_mirror(os.path.join(health_dir, filename))
+            if not isinstance(mirror, dict) or type(mirror.get("version")) is not int or mirror["version"] != 1:
+                raise ValueError("invalid backup mirror")
+            if mirror.get("instance_id") != expected_instance:
+                problems.append(name + ": wrong backup instance")
                 continue
-            age = (now - parse_time(mirror["last_snapshot_at"])).total_seconds()
-            if age > int(mirror["max_age_seconds"]):
-                problems.append("%s: newest upload %d min old" % (label, round(age / 60)))
-        except (OSError, ValueError, KeyError, TypeError):
+            label = mirror.get("label")
+            if not isinstance(label, str) or not label or not label.isprintable() or len(label.encode("utf-8")) > 80:
+                label = name
+            observed = parse_time(mirror["observed_at"])
+            if observed > now:
+                problems.append(name + ": health mirror timestamp is in the future")
+                continue
+            if (now - observed).total_seconds() > MIRROR_STALE_SECONDS:
+                problems.append(label[:40] + ": health mirror stale")
+                continue
+            snapshot = parse_time(mirror["last_snapshot_at"])
+            maximum = mirror["max_age_seconds"]
+            if snapshot > observed or type(maximum) is not int or not 60 <= maximum <= 30 * 24 * 60 * 60:
+                raise ValueError("invalid backup age")
+            age = (now - snapshot).total_seconds()
+            if age > maximum:
+                problems.append("%s: newest upload %d min old" % (label[:40], round(age / 60)))
+        except FileNotFoundError:
+            problems.append(name + ": health mirror missing")
+        except (OSError, ValueError, OverflowError, KeyError, TypeError):
             problems.append(name + ": unreadable mirror")
     return problems
 
-
 def ready_once(url, timeout):
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with READY_OPENER.open(url, timeout=timeout) as response:
             return response.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
 
 
+def ready_attempt(url, timeout):
+    """Bound elapsed I/O, including DNS and HTTP headers, without delaying the pings.
+
+    If urllib has not finished by the deadline, leave at most one daemon thread
+    to be reclaimed when the standalone process exits; do not start a retry.
+    """
+    finished = threading.Event()
+    result = False
+    completed_at = None
+
+    def probe():
+        nonlocal result, completed_at
+        try:
+            result = ready_once(url, timeout)
+        except Exception:
+            # Transport failures must not print a configured endpoint.
+            pass
+        finally:
+            completed_at = time.monotonic()
+            finished.set()
+
+    deadline = time.monotonic() + timeout
+    try:
+        threading.Thread(target=probe, daemon=True).start()
+    except RuntimeError:
+        return None
+    if (not finished.wait(max(0, deadline - time.monotonic()))
+            or completed_at > deadline):
+        return None
+    return result
+
+
 def ready(url, timeout, retry_seconds, interval):
-    """Retry within retry_seconds so a deploy's few-second pod swap is not an outage."""
+    """Probe immediately, then bound retries and their socket timeouts by the window.
+
+    When the next interval would exhaust the window, leave up to one probe timeout
+    (at most half the remaining window) for a final attempt. Do not accept even a
+    successful probe if it returns after the deadline.
+    """
+    if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(retry_seconds):
+        return False
+    if not math.isfinite(interval) or interval < 0:
+        return False
+    if retry_seconds <= 0:
+        return ready_attempt(url, timeout) is True
+
     deadline = time.monotonic() + retry_seconds
+    final_attempt = False
     while True:
-        if ready_once(url, timeout):
-            return True
-        if time.monotonic() + interval > deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(interval)
+        outcome = ready_attempt(url, min(timeout, remaining))
+        if outcome is None:
+            return False
+        if outcome:
+            return time.monotonic() <= deadline
+        remaining = deadline - time.monotonic()
+        if final_attempt or remaining <= 0:
+            return False
+        if interval >= remaining:
+            final_attempt = True
+            time.sleep(remaining - min(timeout, remaining / 2))
+        else:
+            time.sleep(interval)
 
 
 def ping(url, ok, body, timeout):
     """Send one ping; a failed ping is reported but the other check still runs."""
-    target = url if ok else url.rstrip("/") + "/fail"
-    request = urllib.request.Request(target, data=body.encode("utf-8")[:9000], method="POST",
-                                     headers={"User-Agent": "firecontroller-heartbeat"})
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment):
+            return False
+        _ = parsed.port  # Reject invalid port syntax before urllib opens a connection.
+        target = url if ok else parsed._replace(path=parsed.path.rstrip("/") + "/fail").geturl()
+    except ValueError:
+        return False
     for _ in range(2):
         try:
-            with urllib.request.urlopen(request, timeout=timeout):
+            request = urllib.request.Request(target, data=body.encode("utf-8")[:9000],
+                                             method="POST",
+                                             headers={"User-Agent": "firecontroller-heartbeat"})
+            with PING_OPENER.open(request, timeout=timeout):
                 return True
-        except (urllib.error.URLError, OSError, ValueError):
+        except ValueError:
+            return False
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
             continue
     return False
 
@@ -106,7 +230,6 @@ def main(argv=None, now=None):
     except FileNotFoundError:
         print(json.dumps({"state": "not_configured"}))
         return 0
-    now = now or datetime.datetime.now(datetime.timezone.utc)
     report = {}
     failed = False
     url = config.get("reachability_ping_url", "")
@@ -117,7 +240,9 @@ def main(argv=None, now=None):
         failed = failed or not sent
     url = config.get("backup_ping_url", "")
     if url:
-        problems = backup_problems(a.health, now)
+        backup_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        problems = backup_problems(a.health, backup_now, config.get("backup_instance_id"),
+                                   config.get("backup_mirrors"))
         sent = ping(url, not problems, "\n".join(problems) or "offsite backups current", a.timeout)
         report["backup"] = {"ok": not problems, "problems": problems, "sent": sent}
         failed = failed or not sent
