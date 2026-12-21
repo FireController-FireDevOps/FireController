@@ -64,9 +64,10 @@ def interrupted(signum, frame):
 def read_mirror(path):
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+            value = json.load(f)
+    except (OSError, ValueError, RecursionError):
         return {}
+    return value if isinstance(value, dict) else {}
 
 
 def write_mirror(path, uid, value):
@@ -102,7 +103,13 @@ def fcd(fds, *args, timeout):
         except (ValueError, KeyError, IndexError, TypeError):
             code = "command_failed"
         raise Failure(re.sub(r"[^a-z0-9_]", "_", str(code).lower())[:60] or "command_failed")
-    return json.loads(result.stdout)
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        raise Failure("invalid_helper_output") from None
+    if not isinstance(value, dict):
+        raise Failure("invalid_helper_output")
+    return value
 
 
 def clear_scratch(path):
@@ -206,10 +213,12 @@ def main(argv=None):
             try:
                 summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
                 break
-            except (Failure, subprocess.TimeoutExpired):
+            except (Failure, subprocess.TimeoutExpired) as failure:
                 clear_scratch(fetched)
                 if attempt == a.fetch_attempts:
-                    raise Failure("fetch_failed")
+                    if isinstance(failure, Failure) and failure.reason == "invalid_helper_output":
+                        raise
+                    raise Failure("fetch_failed") from None
                 time.sleep(a.retry_seconds)
         bundle = summary["path"]
         if summary.get("source_instance_id") != instance:
