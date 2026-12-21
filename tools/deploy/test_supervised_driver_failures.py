@@ -55,9 +55,13 @@ class DriverFailures(unittest.TestCase):
         descendant=int((self.parent/'descendant.pid').read_text())
         # setsid escapes the leader process group, not the unit's cgroup.
         proc=Path('/proc')/str(descendant)
-        if proc.exists():
+        try:
+            stat = (proc/'stat').read_text()
+        except FileNotFoundError:
+            pass  # The descendant was already reaped.
+        else:
             # A dead zombie holds no descriptors and is not a running writer.
-            self.assertEqual((proc/'stat').read_text().split(') ',1)[1].split()[0],'Z')
+            self.assertEqual(stat.rsplit(') ',1)[1].split()[0],'Z')
         with self.lease.open('r+') as consumer:
             fcntl.flock(consumer,fcntl.LOCK_EX|fcntl.LOCK_NB)
             self.assertEqual(driver.qualify_failure(self.work,self.lease,consumer,observed,code)['state'],'known_failed_unit')

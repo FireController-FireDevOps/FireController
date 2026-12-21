@@ -56,6 +56,29 @@ class InstalledGuidanceTests(unittest.TestCase):
         self.assertEqual(generated["skills/firecontroller-reviews/references/docs/source-inventory.json"], b"{}\n")
         self.assertEqual({p for p in generated if p.endswith("/SKILL.md")}, {p for p in original if p.endswith("/SKILL.md")})
 
+    def test_keeps_footnotes_and_fenced_code_literal_but_rewrites_real_prose_links(self):
+        literal = (
+            b"[^1]: See the design note.\n"
+            b"  ````markdown\n"
+            b"[example]: missing-reference.md\n"
+            b"```\n"
+            b"[example](../../docs/missing-inline.md)\n"
+            b"~~~~\n"
+            b"  `````\n"
+            b"~~~text\n"
+            b"[example]: missing-reference.md\n"
+            b"~~~ not a closer\n"
+            b"[example](../../docs/missing-inline.md)\n"
+            b"~~~\n"
+        )
+        guide = b"[guide]: ../../docs/guide.md#heading\n"
+        footnote = b"[^note]: See the [guide](../../docs/guide.md#heading).\n"
+        files = {"skills/test/SKILL.md": literal + guide + footnote, "docs/guide.md": b"# Heading\n"}
+        generated = clients.installed_skill_guidance(files, "a" * 40)
+        self.assertEqual(generated["skills/test/SKILL.md"], literal
+                         + b"[guide]: references/docs/guide.md#heading\n"
+                         + b"[^note]: See the [guide](references/docs/guide.md#heading).\n")
+
     def test_missing_docs_and_generated_namespace_collision_refuse_packaging(self):
         for files in [
             {"skills/test/SKILL.md": b"[missing](../../docs/missing.md)"},
@@ -218,6 +241,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
             for message in ("first", "second"):
                 subprocess.run(
                     ["git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                     "-c", "commit.gpgsign=false",
                      "commit", "-qm", message, "--allow-empty"],
                     check=True,
                 )
@@ -228,7 +252,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
 
     def test_builds_both_marketplaces_at_exact_fixture_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
-        tracked = ("LICENSE", "docs", "skills")
+        tracked = ("LICENSE", "NOTICE", "docs", "skills")
         # The comparison checkout can be shallow; this archive reads only
         # its committed tree. The new repository has complete fixture history.
         archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root)
@@ -256,6 +280,8 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 self.assertTrue((output / path).is_file(), path)
             packaged_readme = output / "README.md"
             self.assertIn("/blob/" + revision + "/docs/plugin.md", packaged_readme.read_text())
+            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=fixture)
+            self.assertEqual((output / "plugins/firecontroller/NOTICE").read_bytes(), original_notice)
             marker = output / "unrelated.txt"
             marker.write_text("keep this")
             with self.assertRaises(FileExistsError):
@@ -335,7 +361,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.bundle = self.root / "current.tar.gz"
         self.files = {
             "source.json": json.dumps({"source_revision": self.revision}).encode(),

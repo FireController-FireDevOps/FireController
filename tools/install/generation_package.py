@@ -40,6 +40,21 @@ LIMITS = {
 }
 
 
+class PublicationUncertain(Invalid):
+    """The no-clobber link succeeded but completed publication was not confirmed."""
+
+    def __init__(self, verified):
+        super().__init__("generation package publication was not confirmed after the output link")
+        self.recovery = {
+            "status": "publication_uncertain",
+            "source": verified["source"],
+            "image": verified["image"],
+            "package_sha256": verified["package_sha256"],
+            "installation_ready": False,
+            "action": "Verify the requested output against these pins before reuse, or select a new output path.",
+        }
+
+
 def _validate_pins(source, image, *digests):
     if not isinstance(source, str) or not SOURCE.fullmatch(source):
         raise Invalid("full Git source revision required")
@@ -301,6 +316,7 @@ def _assemble_payload(repository, source, image, executables, output):
                    HELPERS: hashlib.sha256(helpers).hexdigest()},
     }
     manifest_bytes = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    linked_receipt = None
     try:
         descriptor, name = tempfile.mkstemp(prefix="." + output.name + ".", dir=output.parent)
         temporary = Path(name)
@@ -320,6 +336,7 @@ def _assemble_payload(repository, source, image, executables, output):
                 stream.seek(0)
                 receipt = _verify_payload(stream, digest, source, image)
             os.link(temporary, output, follow_symlinks=False)
+            linked_receipt = receipt
             parent = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(parent)
@@ -329,6 +346,9 @@ def _assemble_payload(repository, source, image, executables, output):
         finally:
             temporary.unlink(missing_ok=True)
     except (OSError, tarfile.TarError) as error:
+        if linked_receipt is not None:
+            # The path could have changed since link(); never remove it on a failed sync.
+            raise PublicationUncertain(linked_receipt) from error
         raise Invalid("cannot publish generation package at the requested path") from error
 
 
@@ -356,6 +376,8 @@ def main(argv=None):
             result = verify(args.package, args.package_sha256, args.source, args.image)
         else:
             result = materialize(args.package, args.package_sha256, args.source, args.image, args.output)
+    except PublicationUncertain as error:
+        parser.exit(1, json.dumps(error.recovery, sort_keys=True) + "\n")
     except Invalid as error:
         parser.exit(1, "generation package: " + str(error) + "\n")
     print(json.dumps(result, sort_keys=True))
