@@ -2,11 +2,11 @@
 
 ## Implementation status
 
-The service implements additive prepared map import with profile-bound CLI preview/apply and private provenance/history reads. Focused API, client, migration and backup/restore checks, full repository validation and actual packaged CLI integration pass at the checkpoints below. Packaged CLI checks cover private-file validation, but injecting a lost committed response or a failed output write in the packaged process and replaying with the original key remains outstanding. Historical provider collection and public website approval are separate boundaries.
+The service implements additive administrator HTTP preview/apply and private provenance/history reads for prepared map imports. The packaged CLI proof in [historical checkpoints](records/map-import.md) describes earlier builds, not a CLI workflow in this checkout. Historical provider collection and public website approval are separate boundaries.
 
 ## Acceptance
 
-Verify private preview conservation, source/project/worker binding, normalized wire bounds, original-key retry after later edits or restart, prevention of new-key duplicates, manual-edit conflicts, retained phases, additive omission, provenance and inference preservation, isolation from unrelated job, message, review and public state, and rollback of all map and provenance writes on failure. Packaged CLI acceptance includes private-file validation and exact recovery after a lost committed response or failed output write. Backup inspection and inactive restore must preserve canonical provenance and refuse resealed malformed mappings or history. Historical collection and installed migration require separate proof.
+Verify private preview conservation, source/project/worker binding, normalized wire bounds, original-key retry after later edits or restart, prevention of new-key duplicates, manual-edit conflicts, retained phases, additive omission, provenance and inference preservation, isolation from unrelated job, message, review and public state, and rollback of all map and provenance writes on failure. Use exact-key recovery through the documented API after an uncertain apply result. Backup inspection and inactive restore must preserve canonical provenance and refuse resealed malformed mappings or history. Historical collection and installed migration require separate proof.
 
 ## Approved input and scope
 
@@ -28,9 +28,9 @@ Stable source mappings also prevent duplicates when identical input is deliberat
 
 `GET /api/v1/projects/{project_id}/map/imports/{source_key}` is an explicit administrator read of the latest source document and item mappings. `/history` is a bounded cursor-paged source revision list; `/history/{revision}` reads one immutable approved import record. Each bounded record contains only the selected document’s mappings; omitted items retain their prior source revision in the mapping table. Apply conflicts return a compact conflict count; obtain the full plan by explicitly previewing again. These provenance records are private and never flow into the public publication DTO. Backups must preserve and validate them alongside the original map history.
 
-## Agent commands
+## Client availability
 
-The deliberately selected administrator profile uses `fc map import-preview --file ABSOLUTE_PATH`, `fc map import-apply --file ABSOLUTE_PATH --preview-sha256 HASH --key KEY`, `fc map import-read SOURCE_KEY`, `fc map import-history SOURCE_KEY [--limit N] [--cursor CURSOR]` and `fc map import-revision SOURCE_KEY REVISION`. File admission happens before credentials/network access, uses the established private regular-file protections and ensures the normalized apply wrapper fits. Ordinary five-second service budgets apply; these are local transactions and return useful results directly. Setup commands are not added to routine job/message output or the MCP inventory.
+Prepared map import is an administrator HTTP workflow through the routes above. The `fc map import-preview`, `import-apply`, `import-read`, `import-history` and `import-revision` commands are not available in this release, and these operations are not exposed by MCP. Keep any prepared document owner-private and retain the exact document, approved fingerprint, idempotency key and binding for an uncertain apply result. Use the same authenticated instance/project/worker binding for preview and apply.
 
 ## Proof records
 
