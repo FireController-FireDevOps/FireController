@@ -257,6 +257,32 @@ class OfflinePluginOutputTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"existing owner file")
 
 
+    def test_account_overlay_preserves_labels_and_refuses_version_regression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
+                for index, base_version, expected in (
+                        (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),
+                        (2, "1.2.42", "1.2.42"), (3, "1.2.42-rc.1+metadata", "1.2.42"),
+                        (4, "1.2.500", None)):
+                    with self.subTest(base_version=base_version):
+                        manifest = {"name": "synthetic"}
+                        if base_version is not None:
+                            manifest["version"] = base_version
+                        base.write_text(json.dumps(manifest))
+                        output = Path(tmp) / f"overlay-{index}.tar.gz"
+                        if expected is None:
+                            with self.assertRaisesRegex(ValueError, "would lower"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output, published_source="b" * 40)
+                        with tarfile.open(output) as archive:
+                            for path in ("plugin.json", ".codex-plugin/plugin.json"):
+                                self.assertEqual(json.load(archive.extractfile(path))["version"], expected)
+
+
 class InstallSkillBoundaryTests(unittest.TestCase):
     revision = "a" * 40
     predecessor = "b" * 40

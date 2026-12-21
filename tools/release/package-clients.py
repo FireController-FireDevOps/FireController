@@ -501,7 +501,14 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
         raise ValueError("base manifest must be a plugin.json object with a name")
     files = plugin_files(revision, published_source=published_source)
     count = json.loads(files["source.json"])["version"].rsplit(".", 1)[1]
-    major, minor = (base.get("version") or "1.0.0").split(".")[:2]
+    base_version = base.get("version") or "1.0.0"
+    core = re.split(r"[-+]", base_version, maxsplit=1)[0] if isinstance(base_version, str) else ""
+    match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", core)
+    if not match:
+        raise ValueError("base manifest version must have a semantic version core")
+    major, minor, base_patch = match.groups()
+    if int(count) < int(base_patch):
+        raise ValueError("source commit count would lower the account plugin version")
     version = "%s.%s.%s" % (major, minor, count)
     openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id") if key in base}
     if "interface" in base:
