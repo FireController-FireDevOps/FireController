@@ -17,7 +17,15 @@ class _Assets(HTMLParser):
         if tag in {"script", "link"} and len({name for name, _ in attrs}) != len(attrs):
             raise Refuse("duplicate attribute on browser asset element")
         a = dict(attrs)
-        value = a.get("src") if tag == "script" else a.get("href") if tag == "link" and a.get("rel") == "stylesheet" else None
+        value = None
+        if tag == "script":
+            value = a.get("src")
+        elif tag == "link":
+            # HTML relation keywords are case-insensitive and split only at
+            # HTML ASCII whitespace, not at arbitrary Unicode whitespace.
+            relations = re.split(r"[\t\n\f\r ]+", (a.get("rel") or "").lower())
+            if "stylesheet" in relations:
+                value = a.get("href")
         if value is not None:
             if not re.fullmatch(r"/assets/[A-Za-z0-9_.-]+\.(js|css)", value):
                 raise Refuse("unexpected executable/style asset path")

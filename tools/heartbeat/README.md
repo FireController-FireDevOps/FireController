@@ -26,7 +26,9 @@ backup settings. A configured backup heartbeat fails if its expectations
 are missing or invalid, if any expected mirror is missing, from another
 instance, more than five minutes old, or dated in the future. Unlisted
 mirrors cannot substitute for an expected one. This does not suppress the
-reachability check or report private configuration values.
+reachability check or report private configuration values. Both the local report
+and the ping body identify failed destinations only by their one-based position
+in the configured list, without mirror basenames or publisher labels.
 
 The service hides the application's state directory behind a read-only
 temporary filesystem. It binds back only the exact configuration and script,
