@@ -69,7 +69,7 @@ Archiving does not stop provider work that is already running. Pause review exec
 
 1. Writes a full database snapshot with SQLite `VACUUM INTO` to `<data dir>/project-deletions/<handle>-<UTC time>.sqlite` (owner-private, newest five kept).
 2. Deletes, in one transaction, every row in any table with a `project_id` column, plus child rows without one that reference those rows, then the project. Retention triggers that forbid deletes are dropped and recreated with their exact SQL inside the same transaction.
-3. Revokes credentials left with no active grant anywhere.
+3. Revokes affected non-administrator credentials only if no remaining project grant gives them read, write or manage access. A retained grant on an archived project still keeps the credential; archiving restricts project writes without removing the grant.
 
 The repository is free again afterwards. The receipt (`id`, `handle`, `rows_removed`, `snapshot`) is stored outside the deleted project, so an exact retry after success returns it. The deletion continues if the client stops waiting, and it may take minutes on a large database. Deleting the project that receives instance health alerts is refused with `project_is_operations_home`.
 
@@ -96,7 +96,7 @@ Then choose one credential path:
 - **Create a new connector credential** for this project:
 
   ```sh
-  fc credentials grant --project PROJECT_ID --credential-file /private/worker.token --permission read --permission write --key KEY
+  fc credentials grant --project PROJECT_ID --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
   ```
 
 - **Reuse an existing connector credential** from another project you manage. Find its ID in that project, then add it to the new project only if it does not already have access there:
@@ -105,5 +105,7 @@ Then choose one credential path:
   fc credentials list --project SOURCE_PROJECT_ID
   fc credentials add CREDENTIAL_ID --project PROJECT_ID --permission read --permission write --worker WORKER_ID --key KEY
   ```
+
+Use the same credential file in the profile. In the linked example, the relative path resolves to the file passed to the grant command.
 
 Then create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands), and let only its designated long-running chat claim wakes if its launcher has not already done so.
