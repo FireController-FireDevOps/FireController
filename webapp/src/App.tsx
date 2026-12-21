@@ -64,9 +64,9 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
   return matchPath('/projects/:projectId/*', pathname)?.params.projectId !== projectId;
 }
 
-// The predecessor sign-out belongs to this document, even after the target
-// becomes current or the private workspace unmounts during navigation.
-export async function withPredecessorSignOutGuard(finish: () => Promise<void>): Promise<void> {
+// Session cleanup belongs to this document even after connection state clears
+// or the private workspace unmounts during navigation.
+export async function withBrowserSessionCleanupGuard(finish: () => Promise<void>): Promise<void> {
   const release = guardBrowserUpdate(() => true);
   try {
     await finish();
@@ -131,7 +131,7 @@ function PrivateApp() {
     switching.current = null; setSwitchBusy(false); setSwitchNotice('');
     const expiring = current.current?.api;
     if (revoke) {
-      if (expiring) void expiring.endBrowserSession().catch(() => {});
+      if (expiring) void withBrowserSessionCleanupGuard(() => expiring.endBrowserSession().catch(() => {}));
       else if (saved.current) expireBinding(saved.current);
     }
     clearBrowserSession(); saved.current = null; setResumable(null);
@@ -241,7 +241,8 @@ function PrivateApp() {
       !controller.signal.aborted && route.current.key === attempt.routeKey;
     const api = Api.resume(target, selector, old.instanceId);
     try {
-      await withBrowserCookieLock(controller.signal, async lease => {
+      // Hold the document guard before cancellation can clear the switch ref.
+      await withBrowserSessionCleanupGuard(() => withBrowserCookieLock(controller.signal, async lease => {
         if (!active()) return;
         let dispatched = false;
         let adopted = false;
@@ -283,28 +284,26 @@ function PrivateApp() {
             binding,
             actions: new BrowserActionMemory(),
           };
-          await withPredecessorSignOutGuard(async () => {
-            switching.current = null;
-            current.current = next;
-            adopted = true;
-            saved.current = binding;
-            setResumable(binding);
-            old.controller.abort();
-            old.projectController.abort();
-            old.api.close();
-            void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
-            queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
-            setAppearance(presentationSnapshot.presentation);
-            setMetadataStatus('connecting');
-            setSession(next);
-            setSwitchBusy(false);
-            navigate(`/projects/${encodeURIComponent(project.id)}`, { replace: true });
-            await old.api.endBrowserSession(undefined, lease).catch(() => {});
-          });
+          switching.current = null;
+          current.current = next;
+          adopted = true;
+          saved.current = binding;
+          setResumable(binding);
+          old.controller.abort();
+          old.projectController.abort();
+          old.api.close();
+          void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
+          queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
+          setAppearance(presentationSnapshot.presentation);
+          setMetadataStatus('connecting');
+          setSession(next);
+          setSwitchBusy(false);
+          navigate(`/projects/${encodeURIComponent(project.id)}`, { replace: true });
+          await old.api.endBrowserSession(undefined, lease).catch(() => {});
         } finally {
           if (!adopted && dispatched) await api.endBrowserSession(undefined, lease).catch(() => {});
         }
-      });
+      }));
     } catch (error) {
       if (active()) setSwitchNotice(terminal(error)
         ? 'Could not switch projects. If your session ended, reconnect and try again.'
@@ -415,7 +414,7 @@ function PrivateApp() {
 
 function expireBinding(binding: BrowserSessionBinding): void {
   const api = Api.resume(binding.projectID, binding.sessionID, binding.instanceID);
-  void api.endBrowserSession().catch(() => {}).finally(() => api.close());
+  void withBrowserSessionCleanupGuard(() => api.endBrowserSession().catch(() => {}).finally(() => api.close()));
 }
 export async function restoredWorker(api: Pick<Api, 'worker'>, workerID: string, signal: AbortSignal): Promise<Worker | null> {
   try {

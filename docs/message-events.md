@@ -61,6 +61,8 @@ The browser consumes this endpoint through its own TypeScript fetch client. The 
 
 ## Proof and limits
 
+This historical summary describes the original event transport checks, not a current release or deployment result. See the [message-events proof record](records/message-events.md#proof-and-limits).
+
 Focused race tests cover scoped cursors, filtered gaps, pagination, expiry, commit/wait registration order, failed writes, exact replay, cancellation, capacity release and revocation. A deterministic interleaving commits a public API message while a read snapshot remains open, verifies inbox and watermark exclude that commit, then retrieves it through replay. Actual Linux `fcd` HTTP checks cover project/worker/grant bootstrap, snapshot, send/replay and wait delivery. Provider bootstrap uses a read-only GitHub repository lookup; message events perform no provider work.
 
 An isolated SQLite probe with one million synthetic project events measured a current-cursor store replay median of 0.092 ms after replacing the full-history retention aggregate (370.838 ms before). Replaying a large recent backlog still cost 161.588 ms in that probe. These are store-call measurements on one machine, excluding HTTP/client costs; they do not establish fleet throughput.

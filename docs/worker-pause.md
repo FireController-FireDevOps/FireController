@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The worker-pause API, storage, typed client, CLI and MCP adapters are implemented. Focused normal/race tests, full combined validation and actual packaged proof pass at the checkpoints below. Read-only [worker browser views](browser-coordination.md) expose current pause and explicit history; that owner records their separate proof. [Primary focus](worker-focus.md) and ordinary job status already work independently.
+The worker-pause API, storage, typed client, CLI and MCP adapters are implemented. The [historical proof record](records/worker-pause.md#focused-proof-status) documents the original validation checkpoints. Read-only [worker browser views](browser-coordination.md) expose current pause and explicit history; that owner records their separate proof. [Primary focus](worker-focus.md) and ordinary job status already work independently.
 
 ## Explicit state
 
@@ -38,11 +38,15 @@ Functional proof covers default state, pause/reason correction/resume, no-op, st
 
 ## Focused proof status
 
+The results here are historical and apply to the original worker-pause checkpoint. See the [focused validation record](records/worker-pause.md#focused-proof-status).
+
 Public API tests cover lifecycle and independent state, unchanged jobs/focus/inbox/review policy, paused assignments and progress, replay, races, rollback, guards, authorization, cursor binding and schema-four migration/restart. All jobs normal/race tests passed. Actual bundle tests preserve pause/history, accept older jobs schemas one through four, and reject sixteen rehashed malformed current/history table shapes before restore writes. Focused backup race tests and vet passed.
 
 Typed-client, CLI and official-SDK MCP normal/race tests pass against the actual API, including zero-revision conflict details, a lost committed response with original-key recovery, strict pre-credential validation, bounded paging, cancellation and the aggregate five-second budget. Current reads have an 8 KiB wire budget to accommodate JSON escaping of a valid 1024-byte reason. Discovery exposed fifty-six tools at that checkpoint. Packaged execution is recorded below; later [browser pause views](browser-coordination.md) and [installed pause defaults/history](hosting.md#appearance-and-coordination-qa-upgrade) have separate executed proof. These client checks do not establish model-host behavior.
 
 ## Packaged and combined proof
+
+This historical summary does not establish current release or deployment status. See the [packaged validation record](records/worker-pause.md#packaged-and-combined-proof).
 
 At clean source `c9df4624dd41e9b08fb7066d3548b59ebf9b1632`, full `make check build` passed: browser checks and 182 tests, all Go race tests, vet, documentation checks and 19 link-checker tests, generated assets and all three binaries. Their hashes exactly matched the independent private packaged build.
 
