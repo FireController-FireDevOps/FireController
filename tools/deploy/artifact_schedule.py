@@ -123,7 +123,7 @@ def execute(config, lock_path, results):
                 result.update(state="refused", removal_failed=True)
         except Exception:
             # Never retain arbitrary exception strings, private paths or captures.
-            result["finished_at"] = time.time()
+            result.update(state="refused", finished_at=time.time())
             if safe_to_save:
                 save_result(results, result)
             raise
