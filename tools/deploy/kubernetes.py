@@ -338,6 +338,33 @@ def detached_coderabbit_bindings(template_spec, container_name, volume_name):
             [v for v in volumes if v["name"] != volume_name])
 
 
+def running_image_digests(pods, container):
+    """Return only pullable digest identities for the selected live containers."""
+    digests = set()
+    for pod in pods:
+        status = pod.get("status") or {}
+        if status.get("phase") in ("Succeeded", "Failed"):
+            continue
+        entries = [entry for entry in (status.get("containerStatuses") or [])
+                   if entry.get("name") == container]
+        if status.get("phase") != "Running" or len(entries) != 1:
+            return set()
+        selected = entries[0]
+        if not isinstance((selected.get("state") or {}).get("running"), dict):
+            return set()
+        image = selected.get("imageID")
+        if not isinstance(image, str):
+            return set()
+        image = image.removeprefix("docker-pullable://")
+        # A bare runtime content ID is not necessarily a registry manifest.
+        if not re.fullmatch(r"(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?/)?"
+                            r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*"
+                            r"(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*@sha256:[a-f0-9]{64}", image):
+            return set()
+        digests.add(image)
+    return digests
+
+
 def main():
     artifact_lease_options()  # Refuse invalid enrollment before any rollout action.
     custody_fds = rollout_custody_fds()
@@ -492,12 +519,10 @@ def main():
     # A successor may start beside the old pod only if both daemons take the
     # lock. Check what actually runs, not the template: a manual rollback
     # (kubectl rollout undo) can leave an older image under the rolling strategy.
-    running_lock = True
-    if handover:
-        running = {c.get("image") for pod in pods for c in pod.get("spec", {}).get("containers", []) if c.get("name") == args.container}
-        if not running or None in running:
-            raise RuntimeError("could not identify the running Controller image; live admission is unchanged")
-        running_lock = all(target_locks if image == args.image else check_image(image, "true") for image in sorted(running))
+    running_lock = False
+    if handover and target_locks:
+        running = running_image_digests(pods, args.container)
+        running_lock = bool(running) and all(check_image(image, "true") for image in sorted(running))
     beside = handover and target_locks and running_lock
     seconds = {"image_preflight": round(time.monotonic() - started, 2)}
     began, replacing = False, False

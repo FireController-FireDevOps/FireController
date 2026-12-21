@@ -529,7 +529,16 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     if int(count) < int(base_patch):
         raise ValueError("source commit count would lower the account plugin version")
     version = "%s.%s.%s" % (major, minor, count)
+    extensions = base.get("extensions", {})
+    if not isinstance(extensions, dict) or not isinstance(extensions.get("com.openai", {}), dict):
+        raise ValueError("base manifest extensions.com.openai must be an object")
+    existing = extensions.get("com.openai", {})
     openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id", "onboardingSkill") if key in base}
+    # The portable manifest replaces the compatibility settings. Preserve the
+    # supported nested metadata without promoting arbitrary extension fields.
+    for key in ("onboardingSkill", "review", "publication"):
+        if key in existing:
+            openai[key] = existing[key]
     if "interface" in base:
         openai["interface"] = base["interface"]
     root = {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}
