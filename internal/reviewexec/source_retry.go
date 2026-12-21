@@ -565,10 +565,29 @@ func (e *Engine) recordedSourceRetry(ctx context.Context, project, operationID, 
 	}) == nil
 }
 
+// retryTransitionsOwnedByAttempt checks the attempt-level link before the
+// operation-level reconstruction can otherwise use a valid older retry.
+func retryTransitionsOwnedByAttempt(ctx context.Context, q EvidenceQuery) (bool, error) {
+	var detached bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM review_execution_transitions t
+ JOIN review_execution_attempts a ON a.id=t.attempt_id
+ WHERE t.reason=? AND NOT EXISTS(
+  SELECT 1 FROM review_source_retries r WHERE r.attempt_id=a.id AND r.operation_id=a.operation_id
+ ))`, sourceRetryReason).Scan(&detached)
+	return !detached && err == nil, err
+}
+
 // ValidateSourceRetriesSnapshot rejects fabricated clocks, detached ownership,
 // missing evidence and changed history before a backup may be restored.
 func ValidateSourceRetriesSnapshot(ctx context.Context, tx *sql.Tx) error {
-	var err error
+	owned, err := retryTransitionsOwnedByAttempt(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return waitUnavailable()
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT o.project_id,r.operation_id FROM review_source_retries r LEFT JOIN review_operations o ON o.id=r.operation_id UNION SELECT project_id,id FROM review_operations WHERE reason=? UNION SELECT a.project_id,a.operation_id FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id WHERE t.reason=?`, sourceRetryReason, sourceRetryReason)
 	if err != nil {
 		return err

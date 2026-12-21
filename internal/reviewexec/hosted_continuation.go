@@ -66,6 +66,12 @@ func (e *Engine) validateHostedContinuation(ctx context.Context, tx *sql.Tx, c *
 	}
 	a, err := readAttempt(ctx, tx, c.Project, c.Root)
 	if err != nil {
+		var missing *core.Error
+		if errors.As(err, &missing) && missing.Code == "not_found" && missing.Status == 404 {
+			// The retained receipt still owns its pull; missing local evidence
+			// is not proof that the continuation was superseded.
+			return waitUnavailable()
+		}
 		return err
 	}
 	o, err := readOperationBase(ctx, tx, c.Project, c.Operation)

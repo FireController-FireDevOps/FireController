@@ -16,6 +16,8 @@ One acquisition step reads one explicitly selected resource page, plus stable re
 
 Selection contains at most 100 distinct PR numbers per operation. This bounds selected work, not retained project history: later operations can select more PRs. Each provider page retains existing response, text, item and deadline limits. Oversized or invalid source data stops explicitly; no silent truncation or invented successful import is allowed. Completed earlier captures remain inspectable when a later request fails.
 
+The operation and pending-work limits are not a retained-byte budget. Cancelling a collection stops further acquisition but does not reclaim pages already captured. Before enabling acquisition on shared storage, qualify the expected retained growth and backup and restore costs against an operator-owned capacity and retention plan. Keep acquisition disabled while that plan remains unverified; existing retained reads still work.
+
 Provider pagination is not an atomic historical snapshot. A completed collection means its selected resource passes reached terminal pages; it does not assert a complete repository census or native evidence coverage. Duplicate stable IDs within a pass refuse conflicting facts rather than counting another record. On interrupted or explicit resumption, restart the unfinished resource from its first page in a new retained pass, preserving the preceding captures. Do not continue an old page number against a possibly shifted collection and call the result complete.
 
 ## Durable service behavior

@@ -39,6 +39,7 @@ For a release that changes a policy field or a required response field, also qua
 
 For changes to Hosted evidence, qualify each required path separately on a private retained copy:
 
+- Read one final capture containing both a file finding and a pathless finding with each supported CLI and MCP build. Verify both findings are returned from the original capture. An operation status that says evidence is ready does not qualify the full evidence reader.
 - Recover an admitted attempt before publication using its original operation and capture. An exact replay of an already-published attempt does not qualify first publication from an older retained capture. If the first publication refuses a retained timestamp or another retained field, preserve the original capture and matching recovery build for qualification rather than editing the evidence or starting a replacement review.
 - Refresh the publication already owned by an external observer, where applicable, without treating a stored display as a successful refresh.
 - Re-derive the completed comparison proof after settlement. A successful recovery of an unpublished attempt does not prove this read.
