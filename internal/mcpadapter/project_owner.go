@@ -13,7 +13,7 @@ import (
 
 type ownerManagementInvocation struct {
 	name, key, id         string
-	project               string
+	project, cursor       string
 	archived              bool
 	effectiveReviewPolicy bool
 	confirm               string
@@ -119,7 +119,21 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		args.ownerManagement = in
 		return args, nil
 	}
-	if name == "project_credentials_list" || name == "project_watched_branches_read" {
+	if name == "project_credentials_list" {
+		var input struct {
+			TargetProject string `json:"target_project"`
+			CredentialID  string `json:"credential_id"`
+			Cursor        string `json:"cursor"`
+		}
+		if !ownerDecode(raw, &input) || input.TargetProject != "" && !validID(input.TargetProject) ||
+			len(input.Cursor) > 4096 || input.CredentialID != "" && (!validID(input.CredentialID) || input.Cursor == "") {
+			return args, invalidArguments()
+		}
+		in.project, in.id, in.cursor = input.TargetProject, input.CredentialID, input.Cursor
+		args.ownerManagement = in
+		return args, nil
+	}
+	if name == "project_watched_branches_read" {
 		var input struct {
 			TargetProject string `json:"target_project"`
 		}
@@ -249,7 +263,7 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 	case "project_delete":
 		return c.DeleteProject(ctx, in.key, in.confirm)
 	case "project_credentials_list":
-		return c.ProjectCredentials(ctx)
+		return c.ProjectCredentialPage(ctx, in.id, in.cursor)
 	case "project_watched_branches_read":
 		return c.WatchedBranches(ctx)
 	case "project_credential_add":
@@ -352,7 +366,7 @@ func ownerManagementDefinitions() []definition {
 	add("project_archive", "Project manager: hide a project and make it read-only for everyone, keeping all data and its repository. project_restore undoes it.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")
 	add("project_restore", "Project manager: make an archived project visible and writable again.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")
 	add("project_delete", "Project manager: permanently delete a project and every record in it, freeing its repository. confirm_handle must equal the project's handle. The server snapshots the whole database first. Credentials left with no project are revoked.", map[string]any{"idempotency_key": key, "confirm_handle": text(63), "target_project": target}, "idempotency_key", "confirm_handle")
-	add("project_credentials_list", "Project manager: list active credential grants (kind personal or connector, permissions, connector workers, OAuth app, other shared projects) to find a credential_id.", map[string]any{"target_project": target})
+	add("project_credentials_list", "Project manager: read one page of active credential grants. Use the returned cursor for more grants. With a credential_id, use its other_projects_cursor to read more shared projects.", map[string]any{"target_project": target, "cursor": map[string]any{"type": "string", "maxLength": 4096}, "credential_id": text(128)})
 	add("project_credential_add", "Project manager: give an existing login or connector (including an OAuth app) access to this project, keeping its token. Allowed for your own credential or one in another project you manage. A connector needs worker_ids (or [\"*\"] for all workers); a personal login takes none.", map[string]any{"idempotency_key": key, "credential_id": text(128), "permissions": permissions, "worker_ids": workerList, "target_project": target}, "idempotency_key", "credential_id", "permissions")
 	add("project_credential_label", "Project manager: set a display label (1-80 characters, empty clears it) on a login or connector that has access here, so it can be told apart in project_credentials_list. Shared across projects; grants nothing.", map[string]any{"idempotency_key": key, "credential_id": text(128), "label": text(80), "target_project": target}, "idempotency_key", "credential_id", "label")
 	add("worker_restore", "Project writer: undo a worker retirement if no active worker has its name.", map[string]any{"idempotency_key": key, "worker_id": text(128), "target_project": target}, "idempotency_key", "worker_id")
