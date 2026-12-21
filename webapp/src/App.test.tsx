@@ -1,8 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
+import { browserUpdateSafe } from './browser-update';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, MemoryRouter } from 'react-router';
-import { ArchivedHostedAttemptControl, HostedAttemptDetails, CapturedComparisonRefusal, CapturedComparisonResult, JobOwnerAttribution, projectOptionLabels, restoredWorker, WorkspaceHealthStatus, forwardTerminalHealthFailure, readJobPanel, restoreReviewQueuePage, restoreReviewQueueScroll, saveReviewQueuePage, scheduleReviewQueueScroll } from './App';
+import {
+  ArchivedHostedAttemptControl,
+  HostedAttemptDetails,
+  CapturedComparisonRefusal,
+  CapturedComparisonResult,
+  JobOwnerAttribution,
+  projectOptionLabels,
+  restoredWorker,
+  WorkspaceHealthStatus,
+  forwardTerminalHealthFailure,
+  readJobPanel,
+  restoreReviewQueuePage,
+  restoreReviewQueueScroll,
+  saveReviewQueuePage,
+  scheduleReviewQueueScroll,
+  withBrowserSessionCleanupGuard,
+} from './App';
 
 describe('health poll session ownership', () => {
   it('forwards an authoritative terminal failure only to the active owner', () => {
@@ -412,4 +429,73 @@ describe('review queue scroll restoration', () => {
       expect(view.finish).toHaveBeenCalledExactlyOnceWith(false);
     });
   });
+});
+
+it.each([false, true])('keeps reload parked until document-owned session cleanup settles (failure=%s)', async (fails) => {
+  const root = { visibilityState: 'visible', querySelector: () => null, activeElement: null } as unknown as Document;
+  const target = new EventTarget();
+  const safety = vi.fn();
+  target.addEventListener('firecontroller:browser-update-safety', safety);
+  vi.stubGlobal('window', target);
+  let finish!: () => void;
+  let fail!: (reason: Error) => void;
+  const logout = new Promise<void>((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  });
+  try {
+    expect(browserUpdateSafe(root)).toBe(true);
+    const settled = withBrowserSessionCleanupGuard(async () => {
+      expect(browserUpdateSafe(root)).toBe(false);
+      await logout;
+    });
+    expect(browserUpdateSafe(root)).toBe(false);
+    expect(safety).not.toHaveBeenCalled();
+    if (fails) {
+      const failure = new Error('inert sign-out failure');
+      const rejected = expect(settled).rejects.toBe(failure);
+      fail(failure);
+      await rejected;
+    } else {
+      finish();
+      await settled;
+    }
+    expect(browserUpdateSafe(root)).toBe(true);
+    expect(safety).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps reload parked when canceled-switch and connection-clear cleanup overlap', async () => {
+  const root = { visibilityState: 'visible', querySelector: () => null, activeElement: null } as unknown as Document;
+  const target = new EventTarget();
+  const observedSafety: boolean[] = [];
+  target.addEventListener('firecontroller:browser-update-safety', () => {
+    observedSafety.push(browserUpdateSafe(root));
+  });
+  vi.stubGlobal('window', target);
+  let finishSwitch!: () => void;
+  let finishClear!: () => void;
+  const switchCleanup = new Promise<void>(resolve => { finishSwitch = resolve; });
+  const clearCleanup = new Promise<void>(resolve => { finishClear = resolve; });
+  const canceledSwitch = withBrowserSessionCleanupGuard(() => switchCleanup);
+  const clearedConnection = withBrowserSessionCleanupGuard(() => clearCleanup);
+  try {
+    expect(browserUpdateSafe(root)).toBe(false);
+    finishSwitch();
+    await canceledSwitch;
+    expect(browserUpdateSafe(root)).toBe(false);
+    expect(observedSafety).toEqual([false]);
+
+    finishClear();
+    await clearedConnection;
+    expect(browserUpdateSafe(root)).toBe(true);
+    expect(observedSafety).toEqual([false, true]);
+  } finally {
+    finishSwitch();
+    finishClear();
+    await Promise.all([canceledSwitch, clearedConnection]);
+    vi.unstubAllGlobals();
+  }
 });

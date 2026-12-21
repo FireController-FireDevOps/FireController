@@ -263,8 +263,8 @@ func editorialFailureLabel(line []byte) (string, string, bool) {
 		}
 	case "project-editorial":
 		switch failure.Checkpoint {
-		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "canvas-markdown",
-			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-automatic-restart", "mounted-editorial-cursorless-retry", "closed-catalogue", "mounted-editorial-idle-reinvalidation", "catalogue-detail", "disconnect":
+		case "ordered-content", "section-count", "section-order", "markdown", "no-markdown-images", "private-editorial-content", "read-count", "surface-markdown",
+			"layout-1440", "layout-390", "layout-320", "section-anchor-1440", "section-anchor-390", "section-anchor-320", "live-update", "mounted-editorial-continuation", "mounted-editorial-overlap", "mounted-editorial-cursorless-retry", "closed-catalogue", "mounted-editorial-idle-reinvalidation", "catalogue-detail", "disconnect":
 			return failure.Phase, failure.Checkpoint, true
 		}
 	case "public-editorial":
@@ -283,7 +283,7 @@ func TestEditorialFailureLabel(t *testing.T) {
 		{"project-editorial", "section-count"}, {"project-editorial", "section-order"},
 		{"project-editorial", "markdown"}, {"project-editorial", "no-markdown-images"},
 		{"project-editorial", "private-editorial-content"}, {"project-editorial", "read-count"},
-		{"project-editorial", "mounted-editorial-continuation"}, {"project-editorial", "mounted-editorial-automatic-restart"},
+		{"project-editorial", "mounted-editorial-continuation"}, {"project-editorial", "mounted-editorial-overlap"},
 		{"project-editorial", "mounted-editorial-cursorless-retry"},
 		{"public-editorial", "public-request-privacy"},
 	}
@@ -295,6 +295,7 @@ func TestEditorialFailureLabel(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
+		`{"state":"FAIL","phase":"project-editorial","checkpoint":"mounted-editorial-automatic-restart"}`,
 		"SYNTHETIC_SECRET",
 		`{"state":"FAIL","phase":"project-editorial","checkpoint":"section-count SYNTHETIC_SECRET"}`,
 		`{"state":"FAIL","phase":"public-editorial","checkpoint":"section-count"}`,

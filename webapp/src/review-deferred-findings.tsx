@@ -126,7 +126,7 @@ function DeferredList({ number }: { number?: number }) {
   const page = query.data;
   const busy = query.isFetching || refresh.isPending;
   const notice = error && (
-    <p className="notice" role="status">
+    <p className="notice" role="status" data-browser-window-unsafe={terminal ? paging.number > 1 : undefined}>
       Deferred findings could not be loaded: {errorText(error)}
     </p>
   );
@@ -157,6 +157,7 @@ function DeferredList({ number }: { number?: number }) {
     {!open && notice}
     <details
       className="panel review-routed-findings review-deferred-findings"
+      data-browser-window-unsafe={paging.number > 1}
       open={open}
       onToggle={(event) => {
         if (event.target === event.currentTarget) setOpen(event.currentTarget.open);

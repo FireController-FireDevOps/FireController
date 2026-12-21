@@ -1,3 +1,5 @@
+import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
+import { useReadingPosition } from './reading-position';
 import { ReviewAttemptBadge } from './review-attempt-badge';
 import { reviewAttemptStatus, visibleReviewOperationWait } from './review-attempt-status';
 import { useMinuteRefresh } from './relative-time';
@@ -62,13 +64,28 @@ export function leavesActionProject(projectId: string, pathname: string): boolea
   return matchPath('/projects/:projectId/*', pathname)?.params.projectId !== projectId;
 }
 
+// Session cleanup belongs to this document even after connection state clears
+// or the private workspace unmounts during navigation.
+export async function withBrowserSessionCleanupGuard(finish: () => Promise<void>): Promise<void> {
+  const release = guardBrowserUpdate(() => true);
+  try {
+    await finish();
+  } finally {
+    release();
+    notifyBrowserUpdateSafety();
+  }
+}
+
 export { projectOptionLabels } from './project-workspace';
 
 export default function App() {
   const location = useLocation();
   if (location.pathname === '/oauth/authorize') return <OAuthConsent key={location.key} />;
   if (location.pathname === '/oauth/apps') return <ConnectedApps />;
-  return location.pathname === '/public' || location.pathname.startsWith('/public/') ? <PublicSiteRouter /> : <PrivateApp />;
+  return <>
+    <BrowserUpdate />
+    {location.pathname === '/public' || location.pathname.startsWith('/public/') ? <PublicSiteRouter /> : <PrivateApp />}
+  </>;
 }
 
 function PrivateApp() {
@@ -93,6 +110,19 @@ function PrivateApp() {
   const [reconnect, setReconnect] = useState(0);
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
+  // The deployment indicator may not reload while connection recovery is in
+  // flight or an action's original result is still unknown in this tab.
+  useEffect(() => {
+    const release = guardBrowserUpdate(() =>
+      Boolean(pending.current || switching.current || disconnecting.current || current.current?.actions.unresolved));
+    return release;
+  }, []);
+  useEffect(() => {
+    const unsubscribe = session?.actions.subscribe(notifyBrowserUpdateSafety);
+    notifyBrowserUpdateSafety();
+    return unsubscribe;
+  }, [session, connecting, switchBusy, disconnectBusy]);
+
   const [appearance, setAppearance] = useState<Presentation>();
   const [metadataStatus, setMetadataStatus] = useState<LiveStatus>('connecting');
   const [metadataRetry, setMetadataRetry] = useState<{ lifetime: AbortController; attempt: number }>();
@@ -101,7 +131,7 @@ function PrivateApp() {
     switching.current = null; setSwitchBusy(false); setSwitchNotice('');
     const expiring = current.current?.api;
     if (revoke) {
-      if (expiring) void expiring.endBrowserSession().catch(() => {});
+      if (expiring) void withBrowserSessionCleanupGuard(() => expiring.endBrowserSession().catch(() => {}));
       else if (saved.current) expireBinding(saved.current);
     }
     clearBrowserSession(); saved.current = null; setResumable(null);
@@ -211,7 +241,8 @@ function PrivateApp() {
       !controller.signal.aborted && route.current.key === attempt.routeKey;
     const api = Api.resume(target, selector, old.instanceId);
     try {
-      await withBrowserCookieLock(controller.signal, async lease => {
+      // Hold the document guard before cancellation can clear the switch ref.
+      await withBrowserSessionCleanupGuard(() => withBrowserCookieLock(controller.signal, async lease => {
         if (!active()) return;
         let dispatched = false;
         let adopted = false;
@@ -230,30 +261,49 @@ function PrivateApp() {
           const verified = api.browserSession;
           if (!verified) throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
           const binding: BrowserSessionBinding = {
-            version: 1, projectID: project.id, instanceID: old.instanceId, sessionID: selector,
-            expiresAt: verified.expires_at, selectedworkerID: '',
+            version: 1,
+            projectID: project.id,
+            instanceID: old.instanceId,
+            sessionID: selector,
+            expiresAt: verified.expires_at,
+            selectedworkerID: '',
           };
           if (!saveBrowserSession(binding)) {
             saveBrowserSession(old.binding);
             throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
           }
           const next: Session = {
-            api, project, instanceId: old.instanceId, nonce: nonce(), controller: new AbortController(),
-            projectController: controller, presentationSnapshot, worker: null, binding, actions: new BrowserActionMemory(),
+            api,
+            project,
+            instanceId: old.instanceId,
+            nonce: nonce(),
+            controller: new AbortController(),
+            projectController: controller,
+            presentationSnapshot,
+            worker: null,
+            binding,
+            actions: new BrowserActionMemory(),
           };
-          switching.current = null; current.current = next; adopted = true;
-          saved.current = binding; setResumable(binding);
-          old.controller.abort(); old.projectController.abort(); old.api.close();
+          switching.current = null;
+          current.current = next;
+          adopted = true;
+          saved.current = binding;
+          setResumable(binding);
+          old.controller.abort();
+          old.projectController.abort();
+          old.api.close();
           void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
           queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
-          setAppearance(presentationSnapshot.presentation); setMetadataStatus('connecting');
-          setSession(next); setSwitchBusy(false);
+          setAppearance(presentationSnapshot.presentation);
+          setMetadataStatus('connecting');
+          setSession(next);
+          setSwitchBusy(false);
           navigate(`/projects/${encodeURIComponent(project.id)}`, { replace: true });
           await old.api.endBrowserSession(undefined, lease).catch(() => {});
         } finally {
           if (!adopted && dispatched) await api.endBrowserSession(undefined, lease).catch(() => {});
         }
-      });
+      }));
     } catch (error) {
       if (active()) setSwitchNotice(terminal(error)
         ? 'Could not switch projects. If your session ended, reconnect and try again.'
@@ -364,7 +414,7 @@ function PrivateApp() {
 
 function expireBinding(binding: BrowserSessionBinding): void {
   const api = Api.resume(binding.projectID, binding.sessionID, binding.instanceID);
-  void api.endBrowserSession().catch(() => {}).finally(() => api.close());
+  void withBrowserSessionCleanupGuard(() => api.endBrowserSession().catch(() => {}).finally(() => api.close()));
 }
 export async function restoredWorker(api: Pick<Api, 'worker'>, workerID: string, signal: AbortSignal): Promise<Worker | null> {
   try {
@@ -459,6 +509,17 @@ export function WorkspaceHealthStatus({ list, projectID, failed, accessEnded = f
 
 function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWorker, disconnect, fail }: { session: Session; metadataStatus: LiveStatus; reconnectProjectUpdates(): void; selectWorker(worker: Worker): void; disconnect(): void; fail(error: unknown): void }) {
   const presentation = usePresentation();
+  const inboxReading = useMatch('/projects/:projectId/inbox');
+  const readingRoot = useRef<HTMLElement>(null);
+  const location = useLocation();
+  const sameTabReload = useRef(performance.getEntriesByType?.('navigation').some(
+    entry => (entry as PerformanceNavigationTiming).type === 'reload'
+  ) ?? false);
+  useReadingPosition(
+    readingRoot,
+    JSON.stringify([session.instanceId, session.project.id, session.worker?.id ?? '', location.pathname]),
+    sameTabReload.current && Boolean(inboxReading?.params.projectId === session.project.id),
+  );
   const health = useHealthBannerIssues(session, true);
   const healthRoute = useMatch('/projects/:projectId/health/:issueId?');
   const healthStatusParam = useSearchParams()[0].get('status');
@@ -528,7 +589,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   }
   const value = useMemo(() => ({ session, key, home, selectWorker, fail: onFailure, ready }), [session, key, home, selectWorker, onFailure, ready]);
   const liveLabel = !session.worker ? 'Choose a worker' : live === 'live' ? 'Live inbox connected' : live === 'reconnecting' ? 'Reconnecting inbox…' : live === 'closed' ? 'Inbox disconnected' : 'Connecting inbox…';
-  return <WorkspaceContext.Provider value={value}><main className="workspace">
+  return <WorkspaceContext.Provider value={value}><main className="workspace" ref={inboxReading ? readingRoot : undefined}>
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
       <div className="hero-side"><div className="connection-card"><span className="eyebrow">{heroEyebrow}</span><strong>{heroTitle}</strong><p>{heroDescription}</p><div className="hero-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh visible data'}</button><button className="quiet-button" type="button" onClick={disconnect}>Disconnect</button></div></div></div></section>
     <nav className="navigation" aria-label="Project navigation"><NavLink to={home} end>{jobsHeading}</NavLink><NavLink to={`${home}/workers`}>{workersHeading}</NavLink><NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink><NavLink to={`${home}/reviews`}>{reviewsHeading}</NavLink><NavLink to={`${home}/map`}>{mapHeading}</NavLink><NavLink to={`${home}/notes`}>{notesHeading}</NavLink>{!healthAccessEnded && healthVisible(health.data, session.project.id) && <NavLink to={`${home}/health`}>Health</NavLink>}<NavLink to={`${home}/settings`}>Settings</NavLink>{connectedAppsAvailable() && <a className="connection-note" href="/oauth/apps" target="_blank" rel="noopener">Connected apps</a>}</nav>
@@ -576,7 +637,7 @@ function JobList({ filters }: { filters: JobFilters }) {
   const { session, key, home } = useWorkspace();
   const paging = usePaging();
   const query = useQuery({ queryKey: [...key, 'jobs', status, workerID, paging.cursor], queryFn: ({ signal }) => session.api.jobs({ limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}), ...(status ? { status } : {}), ...(workerID ? { worker_id: workerID } : {}) }, signalFor(session, signal)), staleTime: Infinity });
-  return <section className="panel"><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><ul className="job-list">{query.data?.items.map(job => <li key={job.id}><div><span className={`badge status-${job.status}`}>{job.status}</span><Link className="job-title" to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>{job.title}</Link><p className="item-meta">{job.worker_id || 'Unassigned'}<span>Revision {job.revision}</span></p></div><Link className="detail-link" aria-label={`Read job ${job.title}`} to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>Read job <span aria-hidden="true">→</span></Link></li>)}</ul></ReadState><Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} /></section>;
+  return <section className="panel" data-browser-window-unsafe={Boolean(paging.cursor)}><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><ul className="job-list">{query.data?.items.map(job => <li key={job.id}><div><span className={`badge status-${job.status}`}>{job.status}</span><Link className="job-title" to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>{job.title}</Link><p className="item-meta">{job.worker_id || 'Unassigned'}<span>Revision {job.revision}</span></p></div><Link className="detail-link" aria-label={`Read job ${job.title}`} to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>Read job <span aria-hidden="true">→</span></Link></li>)}</ul></ReadState><Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} /></section>;
 }
 export function JobOwnerAttribution({ workerId, home }: { workerId: string; home: string }) {
   if (workerId === '') return <>Unassigned</>;
@@ -694,10 +755,10 @@ function InboxPage() {
   const { session, key, home, ready } = useWorkspace();
   const paging = usePaging();
   const query = useQuery({ queryKey: [...key, 'inbox', paging.cursor], queryFn: ({ signal }) => session.api.inbox(session.worker!.id, { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) }, signalFor(session, signal)), enabled: ready, staleTime: Infinity });
-  return <section className="panel"><ReadState error={query.error} loading={!ready || query.isPending} empty={!query.data?.items.length}><ul className="inbox-list">{query.data?.items.map(item => <InboxRow key={item.id} item={item} home={home} />)}</ul></ReadState><Pager paging={paging} page={query.data} label="inbox" busy={query.isFetching || !ready} /></section>;
+  return <section className="panel" data-reading-region="delivery" data-reading-ready={ready && !query.isPending} data-browser-window-unsafe={Boolean(paging.cursor)}><ReadState error={query.error} loading={!ready || query.isPending} empty={!query.data?.items.length}><ul className="inbox-list">{query.data?.items.map(item => <InboxRow key={item.id} item={item} home={home} />)}</ul></ReadState><Pager paging={paging} page={query.data} label="inbox" busy={query.isFetching || !ready} /></section>;
 }
 function InboxRow({ item, home }: { item: InboxItem; home: string }) {
-  return <li><div className="message-top"><strong>{item.sender_worker_id}</strong><time dateTime={item.created_at}>{time(item.created_at)}</time></div><Link className="message-preview" aria-label={`Read conversation from ${item.sender_worker_id}`} to={`${home}/inbox/${encodeURIComponent(item.conversation_id)}`}>{item.preview || 'Open conversation'}{item.preview_truncated ? '…' : ''}</Link><div className="item-meta"><span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span><span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span></div><RecipientActions item={item} /></li>;
+  return <li data-reading-anchor={`inbox-${item.id}`}><div className="message-top"><strong>{item.sender_worker_id}</strong><time dateTime={item.created_at}>{time(item.created_at)}</time></div><Link className="message-preview" aria-label={`Read conversation from ${item.sender_worker_id}`} to={`${home}/inbox/${encodeURIComponent(item.conversation_id)}`}>{item.preview || 'Open conversation'}{item.preview_truncated ? '…' : ''}</Link><div className="item-meta"><span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span><span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span></div><RecipientActions item={item} /></li>;
 }
 function Conversation() {
   const { session, home } = useWorkspace();
@@ -922,7 +983,7 @@ export function ReviewQueuePage({ entry, finished, selectedView }: {entry: strin
     }
     setSeekHead(true);
   }
-  return <><div className="page-heading"><p className="eyebrow">Review workspace</p><h2>{view === 'merged' ? 'Merged pull requests' : finished ? 'Finished pull requests' : label}</h2><p>{historical ? 'Retained pull request history.' : 'Stored queue, review rounds and finding evidence.'}</p>
+  return <><div className="page-heading" data-browser-window-unsafe={Boolean(cursor)}><p className="eyebrow">Review workspace</p><h2>{view === 'merged' ? 'Merged pull requests' : finished ? 'Finished pull requests' : label}</h2><p>{historical ? 'Retained pull request history.' : 'Stored queue, review rounds and finding evidence.'}</p>
     <div className="review-queue-controls"><Link to={finished ? `${home}/reviews` : `${home}/reviews?view=finished`}>{finished ? 'Active review queue' : 'Finished PR history'}</Link>
     {view === 'active' && <Link to={`${home}/reviews?view=recent`}>Recent queue and merges</Link>}
     {view === 'recent' && <Link to={`${home}/reviews`}>Active review queue</Link>}

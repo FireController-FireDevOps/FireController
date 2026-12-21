@@ -5,6 +5,8 @@ import { presentationDefaults, type ThemeToken } from './presentation';
 import flameEmber from './flame-ember.svg?no-inline';
 import './public-site.css';
 import { EditorialMarkdown } from './editorial-markdown';
+import { PublicWorkerLanes } from './public-worker-lanes';
+import { PublicHistorySkeleton, PublicProjectSkeleton } from './public-loading';
 
 export function PublicSiteRouter() {
   return <Routes><Route path="/public/:slug" element={<PublicProjectSite />} /><Route path="/public/:slug/history/:revision" element={<PublicProjectSite />} /><Route path="*" element={<PublicUnavailable />} /></Routes>;
@@ -29,7 +31,7 @@ export function PublicSnapshotView({ snapshot, historical = false, status = 'liv
     <nav className="public-navigation" aria-label="Public project sections">{content.project_map.length > 0 && <a href="#project-map">{presentation.headings.map ?? 'Project'}</a>}{content.progress.length > 0 && <a href="#progress">Progress</a>}<a href="#worker-lanes">{presentation.headings.workers ?? 'Worker lanes'}</a><a href="#reviews">{presentation.headings.reviews ?? 'Reviews'}</a><a href="#published-history">Published history</a></nav>
     {content.description && <section className="public-section"><h2>About {presentation.name}</h2><EditorialMarkdown passiveLinks headingBase={3}>{content.description}</EditorialMarkdown></section>}
     <Cards title={presentation.headings.map ?? 'Project'} cards={content.project_map} anchor="project-map" empty="No project map entries have been published." /><Cards title="Progress" cards={content.progress} anchor="progress" empty="No progress summaries have been published." />
-    <section id="worker-lanes" className="public-section"><h2>{presentation.headings.workers ?? 'Worker lanes'}</h2>{content.worker_lanes.length ? <div className="public-card-grid">{content.worker_lanes.map(lane => <article className="panel public-card" key={lane.key}><div className="item-meta"><span>{lane.status}</span></div><h3>{lane.label}</h3>{lane.headline && <p>{lane.headline}</p>}{lane.milestones.length > 0 && <ul className="public-milestones">{lane.milestones.map((milestone, i) => <li key={i}>{milestone}</li>)}</ul>}</article>)}</div> : <p className="muted">No worker lanes have been published.</p>}</section>
+    <section id="worker-lanes" className="public-section"><h2>{presentation.headings.workers ?? 'Worker lanes'}</h2><PublicWorkerLanes lanes={content.worker_lanes} /></section>
     <section id="reviews" className="public-section"><h2>{presentation.headings.reviews ?? 'Reviews'}</h2><p className="muted">Finalized historical summaries. Counts are found / accepted / routed; these summaries do not establish current review coverage or merge readiness.</p>{content.reviews.length ? <ul className="panel review-queue public-review-queue">{content.reviews.map(review => <li key={review.number}><div className="review-pull-heading"><a className="review-number" href={review.url} target="_blank" rel="noreferrer noopener">#{review.number}</a><h3><a href={review.url} target="_blank" rel="noreferrer noopener">{review.title}</a></h3><span className={`public-status public-lifecycle-${review.lifecycle}`}>{review.lifecycle === 'unknown' ? 'Lifecycle unknown' : review.lifecycle}</span></div><div className="review-lanes"><Rounds title="Hosted" rounds={review.hosted} hasMore={review.hosted_has_more} /><Rounds title="CLI" rounds={review.cli} hasMore={review.cli_has_more} /></div></li>)}</ul> : <p className="muted">No pull requests have been selected for publication.</p>}</section>
     <section id="published-history" className="public-section"><h2>Published history</h2>{history ?? <p className="muted">Only explicitly published revisions are available.</p>}</section></main><footer className="footer"><span>Powered by <a href="https://github.com/benhook1013/FireController" target="_blank" rel="noreferrer noopener">FireController</a></span><span>Public project website</span></footer></div>;
 }
@@ -59,11 +61,26 @@ function PublicProjectBinding({ slug, revision, generation }: { slug: string; re
     return () => { document.title = oldTitle; for (const [key, value] of previous) { if (value) root.style.setProperty(key, value); else root.style.removeProperty(key); } };
   }, [snapshot]);
   if (failed) return <PublicUnavailable />;
+  if (!snapshot && !notice) return <PublicProjectSkeleton />;
   if (!snapshot) return <main className="public-unavailable"><img className="flame" src={flameEmber} alt="" /><h1>Loading published project…</h1>{notice && <p role="alert">{notice}</p>}<button onClick={() => setRefresh(n => n + 1)}>Try again</button><Link to="/">Sign in</Link></main>;
   return <><PublicSnapshotView snapshot={snapshot} historical={revision !== undefined} status={status} refreshing={refreshing} refresh={() => setRefresh(n => n + 1)} history={<PublishedHistory key={snapshot.generation} api={api} snapshot={snapshot} />} />{notice && <div className="public-notice" role="alert">{notice}</div>}</>;
 }
 function PublishedHistory({ api, snapshot }: { api: PublicSiteApi; snapshot: PublicSnapshot }) {
   const [page, setPage] = useState<PublicHistory | null>(null), [error, setError] = useState(false), [requested, setRequested] = useState(false), [cursor, setCursor] = useState<string>();
   useEffect(() => { if (!requested) return; const controller = new AbortController(); setError(false); void api.history(controller.signal, snapshot.generation, cursor).then(value => { if (!controller.signal.aborted) setPage(value); }).catch(() => { if (!controller.signal.aborted) setError(true); }); return () => controller.abort(); }, [api, snapshot, requested, cursor]);
-  return <>{!requested ? <button onClick={() => setRequested(true)}>Browse published revisions</button> : error ? <p role="alert">Published history is unavailable. Return to the current project view to reconnect.</p> : !page ? <p className="muted">Loading published history…</p> : <><ul className="public-history">{page.items.map(item => <li key={item.revision}><Link to={`/public/${snapshot.slug}/history/${item.revision}?generation=${snapshot.generation}`}>Revision {item.revision}</Link> <time dateTime={item.published_at}>{date(item.published_at)}</time></li>)}</ul><div className="public-history-controls">{cursor && <button onClick={() => setCursor(undefined)}>Newest published revisions</button>}{page.has_more && <button onClick={() => setCursor(page.cursor)}>Older published revisions</button>}</div></>}</>;
+  return <PublishedHistoryView requested={requested} error={error} page={page} cursor={cursor} snapshot={snapshot} request={() => setRequested(true)} selectCursor={setCursor} />;
+}
+
+export function PublishedHistoryView({ requested, error, page, cursor, snapshot, request, selectCursor }: {
+  requested: boolean;
+  error: boolean;
+  page: PublicHistory | null;
+  cursor?: string;
+  snapshot: PublicSnapshot;
+  request: () => void;
+  selectCursor: (cursor?: string) => void;
+}) {
+  // This panel and its cursor are local state, unlike a frozen revision URL.
+  // Keep the marker through loading and successful pages, but not terminal failure.
+  return <div data-browser-window-unsafe={requested && !error ? true : undefined}>{!requested ? <button onClick={() => request()}>Browse published revisions</button> : error ? <p role="alert">Published history is unavailable. Return to the current project view to reconnect.</p> : !page ? <PublicHistorySkeleton /> : <><ul className="public-history">{page.items.map(item => <li key={item.revision}><Link to={`/public/${snapshot.slug}/history/${item.revision}?generation=${snapshot.generation}`}>Revision {item.revision}</Link> <time dateTime={item.published_at}>{date(item.published_at)}</time></li>)}</ul><div className="public-history-controls">{cursor && <button onClick={() => selectCursor(undefined)}>Newest published revisions</button>}{page.has_more && <button onClick={() => selectCursor(page.cursor)}>Older published revisions</button>}</div></>}</div>;
 }

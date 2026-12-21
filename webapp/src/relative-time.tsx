@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { retainedTimestampForParse, retainedTimestampMillis } from './retained-timestamp';
 
+export function formatDurationMinutes(minutes: number): string {
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
+}
+
 export function relativeAge(value: string, now = Date.now()): string {
   const stamp = retainedTimestampMillis(value);
   return relativeAgeFromStamp(stamp, now);
@@ -13,9 +19,7 @@ function relativeAgeFromStamp(stamp: number, now: number): string {
   // Sub-minute client/server clock differences are ordinary display skew.
   const minutes = Math.floor(Math.max(0, elapsed) / 60000);
   if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
-  return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h ago`;
+  return `${formatDurationMinutes(minutes)} ago`;
 }
 
 /** Re-renders the caller once a minute while active, for times written into labels. */
@@ -38,7 +42,13 @@ export function RelativeTime({ value, label }: { value: string; label?: string }
   const age = relativeAgeFromStamp(stamp, Date.now());
   const title = label ? `${label}: ${age}` : undefined;
   const dateTime = Number.isFinite(stamp) ? htmlDateTime(value, stamp) : undefined;
-  return dateTime ? <time dateTime={dateTime} title={title}>{age}</time> : <span title={title}>{age}</span>;
+  return dateTime ? (
+    <time dateTime={dateTime} title={title}>
+      {age}
+    </time>
+  ) : (
+    <span title={title}>{age}</span>
+  );
 }
 
 function htmlDateTime(value: string, stamp: number): string | undefined {
@@ -48,6 +58,11 @@ function htmlDateTime(value: string, stamp: number): string | undefined {
   // HTML local years must be positive, even when the corresponding UTC year
   // is zero. Preserve an ordinary offset spelling for that same instant.
   const local = retainedTimestampForParse(value).replace(/(\.\d{3})\d+(?=[+-])/u, '$1');
-  if (/^(?!0000-)\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?[+-](?:[01]\d|2[0-3]):[0-5]\d(?![\s\S])/u.test(local) &&
-      Date.parse(local) === stamp) return local;
+  if (
+    /^(?!0000-)\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?[+-](?:[01]\d|2[0-3]):[0-5]\d(?![\s\S])/u.test(
+      local,
+    ) &&
+    Date.parse(local) === stamp
+  )
+    return local;
 }

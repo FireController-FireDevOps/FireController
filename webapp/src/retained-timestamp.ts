@@ -15,7 +15,7 @@ export function retainedWideOffset(value: string): { local: string; offset: numb
   if (!zone) return undefined;
   const hours = Number(zone[2]);
   const minutes = Number(zone[3]);
-  if (hours > 24 || minutes > 60 || hours < 24 && minutes < 60) return undefined;
+  if (hours > 24 || minutes > 60 || (hours < 24 && minutes < 60)) return undefined;
   return { local: value.slice(0, -6) + 'Z', offset: (zone[1] === '+' ? 1 : -1) * (hours * 60 + minutes) * 60000 };
 }
 
