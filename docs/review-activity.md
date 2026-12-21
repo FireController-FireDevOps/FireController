@@ -11,7 +11,7 @@ The MCP equivalent is `review_activity_read`. The HTTP endpoint is `GET /api/v1/
 
 ## Window and output
 
-The default window is the preceding 24 hours in UTC. Select an integer `hours` from 1 through 168, or supply both RFC3339 `since` and `until` timestamps for a window of at most seven days. These forms cannot be combined. The CLI and MCP reject an explicit `until` more than two minutes ahead of the local clock before sending the request. `timezone` accepts an IANA name for bucket labels; it does not change which instants belong to the window. An optional PR filter narrows the same read.
+The default window is the preceding 24 hours in UTC. Select an integer `hours` from 1 through 168, or supply both RFC3339 `since` and `until` timestamps for a window of at most seven days. These forms cannot be combined. The CLI and MCP reject an explicit `until` more than two minutes ahead of the local clock before sending the request. That is only a client-side check; the service rejects an `until` more than five seconds ahead of its own read time. To avoid clock-skew refusals, choose an `until` that has already passed. `timezone` accepts an IANA name for bucket labels; it does not change which instants belong to the window. An optional PR filter narrows the same read.
 
 The response contains Hosted and CLI totals, averages per elapsed hour, chronological hourly buckets, separate ended-attempt diagnostics and explicit coverage limits. Buckets align to UTC hours and clip to the selected window. Local labels include their UTC offset, so repeated daylight-saving hours remain distinguishable. A partial bucket is marked explicitly; averages use the full selected elapsed duration rather than the number of bucket rows.
 
