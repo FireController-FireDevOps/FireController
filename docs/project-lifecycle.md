@@ -71,7 +71,7 @@ A new project has no review execution configuration. Ask the instance administra
 
 ## Onboarding a project end to end
 
-Have the administrator register the project, then create the first worker separately as above. For ordinary project-client access, use a management-capable profile bound to the **target project**:
+Have the administrator register the project, then create the first worker separately as above. If no target-project management profile exists, have the instance administrator register the first client credential through the [scoped setup API](../skills/firecontroller-onboard/SKILL.md#new-installation-or-project); project registration alone does not grant that credential. Once a management-capable profile is bound to the **target project**, use it for ordinary project-client grants:
 
 ```sh
 fc --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
