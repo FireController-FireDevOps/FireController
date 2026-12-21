@@ -16,9 +16,9 @@ This is local packaged behavior, not installed hosting, human GUI acceptance, ge
 
 The combined checkpoint `265af4a5bc48f354516ee73bc578e586f4d2fcde` passed full `make check build`, including all 222 browser tests, Go race tests, vet, documentation checks, generated assets and three binaries. The resulting bytes exactly matched the inputs that passed the canonical packaged and Chromium lifecycle smoke targets. The separate full browser matrix above establishes coordination behavior; the narrow lifecycle smoke does not replace it.
 
-## Historical contextual pending-note proof
+## Contextual pending-note proof
 
-The [original implementation record](https://github.com/FireController-FireDevOps/FireController/blob/2127fb596884bc86ad6b29c767f8368227958038/docs/browser-coordination.md#L44-L48) describes the run below. It does not retain a separate tested-binary revision. At [the reviewed branch checkpoint](https://github.com/FireController-FireDevOps/FireController/blob/c135e716f0be587cf80d120dc2e881ca3c16982b/webapp/src/App.tsx#L658-L669), job detail instead opens a filtered Notes view via **Notes for this job**; the historical inline panel proof does not qualify that branch.
+This checkpoint records the historical inline note panel. It is not proof for a later checkout that routes job detail to a filtered Notes view.
 
 The integrated GUI batch passes TypeScript and 340 browser tests. All four affected Go packages pass their full race suites; focused backup checks preserve note state and immutable history. Two earlier context fixtures that created phase-only notes were corrected without changing the new admission rule: the domain fixture now seeds its deliberately retained historical row and matching revision, while the client fixture attaches its unrelated note to the other existing worker.
 
