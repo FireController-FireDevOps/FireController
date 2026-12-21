@@ -493,6 +493,12 @@ class DropIns(unittest.TestCase):
         g.write_record(self.selector, old, previous, access_from=self.phase_lock)
         return old, new
 
+    @staticmethod
+    def _reap_fixture_child(child):
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=5)
+
     def test_helper_started_under_exclusive_custody_reads_only_after_switch(self):
         old, new = self._prepare_process_generations()
         attempt = self.root / "lock-attempted"
@@ -512,19 +518,21 @@ def signal_lock(fd, op):
 g.fcntl.flock = signal_lock
 g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4])
 """
-        process = subprocess.Popen([sys.executable, "-c", code, str(attempt), str(self.selector),
-                                    str(self.releases), self._launch_command()[-1],
-                                    str(Path(g.__file__).resolve().parent)], env=env,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            self._wait_for_file(attempt, process)
-            self.assertFalse(selected.exists())
-            g.write_record(self.selector, new, old)
-        finally:
-            os.close(lease_fd)
-        _, stderr = process.communicate(timeout=5)
-        self.assertEqual(process.returncode, 0, stderr)
-        self.assertEqual(selected.read_text(), NEW)
+        with contextlib.ExitStack() as cleanup:
+            try:
+                process = subprocess.Popen([sys.executable, "-c", code, str(attempt), str(self.selector),
+                                            str(self.releases), self._launch_command()[-1],
+                                            str(Path(g.__file__).resolve().parent)], env=env,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                cleanup.callback(self._reap_fixture_child, process)
+                self._wait_for_file(attempt, process)
+                self.assertFalse(selected.exists())
+                g.write_record(self.selector, new, old)
+            finally:
+                os.close(lease_fd)
+            _, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+            self.assertEqual(selected.read_text(), NEW)
 
     def test_execed_helper_retains_shared_lease_until_process_exit(self):
         old, _ = self._prepare_process_generations()
@@ -533,19 +541,21 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         env["FC_HELPER_STARTED"] = str(started)
         env["FC_HELPER_RELEASE"] = str(release)
         env["FC_OFFSITE_BATCH_ACTIVE_TIMEOUT"] = "75m"
-        process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
-        try:
-            self._wait_for_file(started, process)
-            with g.lease_path(self.selector).open("r+") as lease:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        finally:
-            release.write_text("finish")
-        _, stderr = process.communicate(timeout=5)
-        self.assertEqual(process.returncode, 0, stderr)
-        lease_fd = g.acquire_generation_exclusive(self.selector)
-        os.close(lease_fd)
+        with contextlib.ExitStack() as cleanup:
+            process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+            cleanup.callback(self._reap_fixture_child, process)
+            try:
+                self._wait_for_file(started, process)
+                with g.lease_path(self.selector).open("r+") as lease:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                release.write_text("finish")
+            _, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+            lease_fd = g.acquire_generation_exclusive(self.selector)
+            os.close(lease_fd)
 
     def test_batch_retry_releases_custody_and_reselects_the_helper(self):
         old, new = self._prepare_process_generations()
