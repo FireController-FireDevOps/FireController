@@ -71,8 +71,9 @@ def replacement_base(manifest, config, get_blob):
             if 'sha256:' + hashlib.sha256(plain).hexdigest() != diffs[-1]:
                 raise ValueError('daemon overlay diff identity mismatch')
             with tarfile.open(fileobj=io.BytesIO(plain), mode='r:') as archive:
-                # Match the independent prepared-image reader without importing
-                # its operation-scoped module into the standalone producer.
+                # Same rule as prepared_image_content.verify_binary_layer; the
+                # standalone producer cannot import it. test_overlay_rule_parity
+                # drives both with one table so the copies cannot drift.
                 member = archive.next()
                 if (member is None or member.name != 'fcd' or not member.isreg()
                         or member.type != tarfile.REGTYPE or member.mode != 0o555

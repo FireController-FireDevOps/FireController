@@ -1,0 +1,664 @@
+import importlib.util
+import contextlib
+import copy
+import io
+import json
+import os
+import subprocess
+import tempfile
+from unittest import mock
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location("deployment", Path(__file__).with_name("kubernetes.py"))
+deployment = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(deployment)
+
+
+class CrashLoopRecoveryTests(unittest.TestCase):
+    def test_only_confirmed_crashloop_with_unavailable_api_can_replace(self):
+        pod = {"metadata": {"ownerReferences": [{"kind": "ReplicaSet", "controller": True, "uid": "fixture-rs"}]},
+               "status": {"containerStatuses": [{"name": "controller", "ready": False, "restartCount": 3,
+                           "state": {"waiting": {"reason": "CrashLoopBackOff"}}, "lastState": {"terminated": {}}}]}}
+        unavailable = mock.Mock(side_effect=deployment.OperatorUnavailable("fixture 503"))
+        deployment.require_crashloop(unavailable, {}, [pod], "controller")
+        with self.assertRaisesRegex(RuntimeError, "responds"):
+            deployment.require_crashloop(mock.Mock(return_value={}), {}, [pod], "controller")
+        for deployment_state, pods in (({"status": {"readyReplicas": 1}}, [pod]), ({}, [pod, pod]), ({}, [])):
+            with self.assertRaisesRegex(RuntimeError, "exactly one unready"):
+                deployment.require_crashloop(unavailable, deployment_state, pods, "controller")
+        pod["status"]["containerStatuses"][0]["state"] = {"running": {}}
+        with self.assertRaisesRegex(RuntimeError, "CrashLoopBackOff"):
+            deployment.require_crashloop(unavailable, {}, [pod], "controller")
+
+
+class RetentionArgumentTests(unittest.TestCase):
+    def test_explicit_dry_run_and_enable_preserve_unrelated_args(self):
+        now = ["--data-dir", "/data", "--backup-phase-lease=/backup/phase.lock",
+               "--retention-dry-run=false", "-retention-dry-run=true", "--retention-interval=6h"]
+        expected = now[:3] + now[-1:]
+        self.assertEqual(deployment.retention_args(now, None), now)
+        self.assertEqual(deployment.retention_args(now, "dry-run"), expected + ["--retention-dry-run"])
+        self.assertEqual(deployment.retention_args(now, "enabled"), expected)
+        with self.assertRaises(ValueError):
+            deployment.retention_args(now, "unknown-mode")
+        with self.assertRaises(ValueError):
+            deployment.retention_args("--data-dir=/data", "dry-run")
+
+
+class BackupBudgetArgumentTests(unittest.TestCase):
+    def test_sets_one_budget_and_preserves_unrelated_args(self):
+        now = ["--backup-destination", "/managed-backups", "--backup-max-bytes", "5368709120",
+               "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m"]
+        expected = ["--backup-destination", "/managed-backups", "--backup-keep", "24", "--backup-timeout", "10m"]
+        self.assertEqual(deployment.backup_max_bytes_args(now, None), now)
+        self.assertEqual(deployment.backup_max_bytes_args(now, 16106127360), expected + ["--backup-max-bytes", "16106127360"])
+        self.assertEqual(deployment.backup_max_bytes_args(expected, 7), expected + ["--backup-max-bytes", "7"])
+        for bad in (0, -1, True, (1 << 40) + 1):
+            with self.assertRaises(ValueError):
+                deployment.backup_max_bytes_args(now, bad)
+        with self.assertRaises(ValueError):
+            deployment.backup_max_bytes_args(["--backup-max-bytes"], 5)
+
+
+class InstanceHealthArgumentTests(unittest.TestCase):
+    def test_enable_replaces_existing_spellings_and_disable_removes(self):
+        unrelated = ["--data-dir", "/data", "--backup-offsite-health-file", "/operator-health/s3.json"]
+        enabled = unrelated + ["--health-push-url-file", "/operator/health-push.url",
+                               "--restore-proof-health-file", "/operator-health/restore-proof.json"]
+        for existing in ([], ["--health-push-url-file", "/old"], ["-restore-proof-health-file=/old"]):
+            now = unrelated[:2] + existing + unrelated[2:]
+            with self.subTest(existing=existing):
+                self.assertIs(deployment.instance_health_args(now, None), now)
+                self.assertEqual(deployment.instance_health_args(now, "enable"), enabled)
+                self.assertEqual(deployment.instance_health_args(now, "disable"), unrelated)
+        with self.assertRaises(ValueError):
+            deployment.instance_health_args(["--health-push-url-file"], "enable")
+
+
+class MergeGateArgumentTests(unittest.TestCase):
+    def test_enable_replaces_existing_spellings_and_disable_removes(self):
+        unrelated = ["--data-dir", "/data", "--review-catalog", "/operator/catalog.json"]
+        enabled = unrelated + ["--merge-gate-config", "/operator/merge-gate.json"]
+        for existing in ([], ["--merge-gate-config", "/old"], ["-merge-gate-config=/old"]):
+            now = unrelated[:2] + existing + unrelated[2:]
+            with self.subTest(existing=existing):
+                self.assertIs(deployment.merge_gate_args(now, None), now)
+                self.assertEqual(deployment.merge_gate_args(now, "enable"), enabled)
+                self.assertEqual(deployment.merge_gate_args(now, "disable"), unrelated)
+        with self.assertRaises(ValueError):
+            deployment.merge_gate_args(["--merge-gate-config"], "enable")
+
+
+class RemoteMCPArgumentTests(unittest.TestCase):
+    ORIGIN = "https://controller.example"
+    UNRELATED = ["--data-dir", "/data", "--remote-mcp-allowed-origin=https://client.example",
+                 "--retention-dry-run", "--retention-interval=6h", "--listen=127.0.0.1:8081"]
+
+    def test_omitted_enabled_disabled_and_all_existing_spellings(self):
+        for existing in ([], ["--remote-mcp-origin", "https://old.example"],
+                         ["--remote-mcp-origin=https://old.example"],
+                         ["-remote-mcp-origin", "https://old.example"],
+                         ["-remote-mcp-origin=https://old.example"]):
+            now = self.UNRELATED[:2] + existing + self.UNRELATED[2:]
+            before = now[:]
+            with self.subTest(existing=existing):
+                self.assertIs(deployment.remote_mcp_args(now, None, self.ORIGIN), now)
+                self.assertEqual(deployment.remote_mcp_args(now, "enable", self.ORIGIN + "/"),
+                                 self.UNRELATED + ["--remote-mcp-origin", self.ORIGIN])
+                self.assertEqual(deployment.remote_mcp_args(now, "disable", self.ORIGIN), self.UNRELATED)
+                self.assertEqual(now, before)
+
+    def test_malformed_and_duplicate_selectors_refuse_without_mutating_input(self):
+        invalid = [["--remote-mcp-origin"], ["--remote-mcp-origin", "--listen=:8081"],
+                   ["--remote-mcp-origin="], ["-remote-mcp-origin", ""],
+                   ["--remote-mcp-origin=https://one.example", "-remote-mcp-origin", self.ORIGIN]]
+        invalid += [["--remote-mcp-origin=" + value] for value in
+                    ("http://localhost", "https://user@host", "https://host/path", "https://host?x=1",
+                     "https://host#fragment", "https://host:", "https://host:bad", "https://host:99999",
+                     "https://host/ ", "https://[broken", "https://")]
+        for now in invalid:
+            self.assertIs(deployment.remote_mcp_args(now, None, self.ORIGIN), now)
+            for mode in ("enable", "disable"):
+                with self.subTest(now=now, mode=mode), self.assertRaises(ValueError):
+                    deployment.remote_mcp_args(now, mode, self.ORIGIN)
+        for now in ("--remote-mcp-origin=bad", [None]):
+            with self.assertRaises(ValueError):
+                deployment.remote_mcp_args(now, "enable", self.ORIGIN)
+
+    def test_enable_requires_https_but_disable_allows_loopback_http_service(self):
+        with self.assertRaises(ValueError):
+            deployment.remote_mcp_args([], "enable", "http://localhost")
+        self.assertEqual(deployment.remote_mcp_args([], "disable", "http://localhost"), [])
+        with self.assertRaises(ValueError):
+            deployment.remote_mcp_args(["--"], "enable", self.ORIGIN)
+        with self.assertRaises(ValueError):
+            deployment.remote_mcp_args([], "enabled", self.ORIGIN)
+
+    def test_http_enable_refuses_before_credentials_or_external_actions(self):
+        argv = ["kubernetes.py", "--image", "example/controller@sha256:" + "a" * 64,
+                "--source-revision", "b" * 40, "--url", "http://localhost", "--instance-id", "fixture",
+                "--credential-file", "/not-read", "--remote-mcp-mode", "enable"]
+        with mock.patch("sys.argv", argv), mock.patch.object(Path, "read_text") as read, mock.patch.object(deployment.subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                deployment.main()
+            read.assert_not_called()
+            run.assert_not_called()
+
+
+class RemoteMCPForwardingTests(unittest.TestCase):
+    def assert_mode(self, command, mode):
+        if mode is None:
+            self.assertNotIn("--remote-mcp-mode", command)
+        else:
+            self.assertEqual(command[command.index("--remote-mcp-mode") + 1], mode)
+
+    def test_local_wrapper_forwards_only_explicit_mode(self):
+        import deploy
+        import browser_asset_binding
+        import shlex
+        revision = "b" * 40
+        digest = "sha256:" + "a" * 64
+        package_sha = "c" * 64
+        stage = deploy.REMOTE_ROOT + "/" + revision + ".Ab12Cd34"
+
+        def run_command(args, **kwargs):
+            if "archive" in args:
+                self.assertIn(revision, args)
+                Path(args[args.index("--output") + 1]).touch()
+            if args[:2] == ["docker", "save"]:
+                Path(args[args.index("--output") + 1]).write_bytes(b"image-fixture")
+            if "--metadata-file" in args:
+                Path(args[args.index("--metadata-file") + 1]).write_text(
+                    json.dumps({"containerimage.digest": digest})
+                )
+
+        cases = [(None, 0, False), ("enable", 0, False), ("disable", 0, False), (None, 1, False), (None, 0, True)]
+        for mode, result, dry_run in cases:
+            with self.subTest(mode=mode, result=result, dry_run=dry_run), contextlib.ExitStack() as stack:
+                # Run as the pinned child that main() starts after validating the checkout.
+                wrapper_run = stack.enter_context(mock.patch.object(deploy, "run", side_effect=run_command))
+                outputs = [revision, "fixture-container", "e" * 64, json.dumps({"package_sha256": package_sha})]
+                if not dry_run:
+                    outputs.extend([revision, stage])
+                stack.enter_context(mock.patch.object(deploy, "out", side_effect=outputs))
+                stages = mock.Mock()
+                stages.send.return_value = result
+                send = stack.enter_context(mock.patch.object(deploy, "send_release", stages.send))
+                stack.enter_context(mock.patch.object(Path, "read_bytes", return_value=b"fixture-binary"))
+                stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
+                for operation in ("prepare_local_clients", "prepare_wake_helper", "refresh_local_clients",
+                                  "refresh_wake_helper", "publish_plugin"):
+                    stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
+                lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
+                tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                (tmp / "generation.tar").write_bytes(b"package-fixture")
+                settings = tmp / "local-settings.json"
+                stack.enter_context(mock.patch.dict(os.environ, {
+                    deploy.PINNED_ENV: revision, deploy.WORK_ENV: str(tmp), deploy.PHASE_ENV: "build",
+                }))
+                settings.write_text(json.dumps({"host": "root@fc.example.net", "url": "https://fc.example.net",
+                                                "instance_file": "/srv/fc/instance"}))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                argv = ["--dry-run"] if dry_run else []
+                if mode is not None:
+                    argv.extend(["--remote-mcp-mode", mode])
+                self.assertEqual(deploy.main(argv), 0)
+                if not dry_run:
+                    os.environ[deploy.PHASE_ENV] = "host"
+                    self.assertEqual(deploy.main(argv), result)
+                operations = [] if dry_run else ["prepare_local_clients", "prepare_wake_helper", "send"]
+                if not dry_run and result == 0:
+                    operations.extend(["refresh_local_clients", "refresh_wake_helper", "publish_plugin"])
+                self.assertEqual([call[0] for call in stages.mock_calls], operations)
+                lock.assert_not_called()
+                commands = [call.args[0] for call in wrapper_run.call_args_list]
+                if dry_run:
+                    self.assertTrue(all(command[0] != "ssh" for command in commands))
+                    self.assertIn("materialize", commands[-1])
+                    self.assertFalse(any(command[:2] == ["docker", "save"] for command in commands))
+                    send.assert_not_called()
+                else:
+                    bootstrap = next(command for command in commands if command[0] == "scp")
+                    files = ("generation.tar", "assets.json", "image.tar")
+                    self.assertFalse(any(str(tmp / name) in bootstrap for name in files))
+                    command, payload = send.call_args.args
+                    self.assertEqual(payload, tuple(tmp / name for name in files))
+                    host = shlex.split(command[-1])
+                    self.assertEqual(host[2], stage + "/deploy_host.py")
+                    self.assertIn(package_sha, host)
+                    self.assert_mode(host, mode)
+
+    def test_host_wrapper_forwards_only_explicit_mode(self):
+        import deploy_host
+        revision, digest = "b" * 40, "a" * 64
+        before = {"spec": {"template": {"metadata": {}, "spec": {"containers": [
+            {"name": "controller", "image": "localhost/firecontroller@sha256:" + "c" * 64}]}}}}
+        for mode in (None, "enable", "disable"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+                root = Path(directory)
+                instance = root / "instance"
+                instance.write_text("fixture-instance")
+                snap = root / "snapshot"
+                snap.write_bytes(b"fixture-snapshot")
+                stack.enter_context(mock.patch.object(deploy_host, "DEPLOY_LOCK", root / "deploy.lock"))
+                stack.enter_context(mock.patch.object(deploy_host, "_ensure_helper_generation_lease", return_value=root / "helper.lease"))
+                stack.enter_context(mock.patch.object(deploy_host, "INSTANCE_FILE", instance))
+                stack.enter_context(mock.patch.object(deploy_host, "URL", "https://fc.example.net"))
+                stack.enter_context(mock.patch.object(deploy_host, "sha256", return_value=digest))
+                held = [contextlib.nullcontext(mock.Mock(fileno=lambda fd=fd: fd)) for fd in (10, 11, 12)]
+                acquire = stack.enter_context(mock.patch.object(deploy_host, "flock_wait", side_effect=held))
+                stack.enter_context(mock.patch.object(deploy_host, "kubectl_json", return_value=before))
+                stack.enter_context(mock.patch.object(deploy_host, "snapshot", return_value=snap))
+                stack.enter_context(mock.patch.object(deploy_host, "rehearse_migration", return_value={}))
+                stack.enter_context(mock.patch.object(deploy_host, "_install_helpers_locked"))
+                stack.enter_context(mock.patch.object(deploy_host, "_reconcile_pending_helpers_locked", return_value=False))
+                stack.enter_context(mock.patch.object(deploy_host, "_begin_helper_rollout_locked"))
+                stack.enter_context(mock.patch.object(deploy_host, "verify", return_value={}))
+                stack.enter_context(mock.patch.object(deploy_host, "verify_assets"))
+                stack.enter_context(mock.patch.object(deploy_host, "_select_verified_helper_generation_locked",
+                                                      return_value={"current": {"source": revision}}))
+                stack.enter_context(mock.patch.object(deploy_host, "prune_after_deploy", return_value={}))
+                stack.enter_context(mock.patch.object(deploy_host, "log"))
+                run = stack.enter_context(mock.patch.object(deploy_host.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}")))
+                argv = ["--source", revision, "--image", "localhost/firecontroller@sha256:" + digest,
+                        "--fcd", str(root / "fcd"), "--fcd-sha256", digest]
+                if mode is not None:
+                    argv.extend(["--remote-mcp-mode", mode])
+                self.assertEqual(deploy_host.main(argv), 0)
+                self.assertEqual([call.args for call in acquire.call_args_list], [
+                    (root / "deploy.lock",),
+                    (root / "helper.lease",),
+                    (deploy_host.PHASE_LOCK,),
+                ])
+                command = run.call_args.args[0]
+                self.assert_mode(command, mode)
+                self.assertEqual(command[-3:], ["--kubectl", "k3s", "kubectl"])
+                self.assertEqual(run.call_args.kwargs["pass_fds"], (10, 11, 12))
+                self.assertEqual(run.call_args.kwargs["env"]["FC_ROLLOUT_CUSTODY_FDS"], "10,11,12")
+
+
+class DrainDeadlineTests(unittest.TestCase):
+    def test_waits_only_until_local_dispatch_finishes(self):
+        for active, expected_sleeps in (([0], []), ([1, 1, 0], [2, 2])):
+            with self.subTest(active=active):
+                states = iter(active)
+                clock, sleeps = [0], []
+
+                def sleep(seconds):
+                    sleeps.append(seconds)
+                    clock[0] += seconds
+
+                forced = deployment.wait_for_drain(
+                    lambda: {"draining": True, "active_dispatches": next(states)},
+                    600, sleep, lambda: clock[0],
+                )
+                self.assertFalse(forced)
+                self.assertEqual(sleeps, expected_sleeps)
+
+    def test_ten_minute_default_and_short_override_have_a_hard_deadline(self):
+        self.assertEqual(deployment.DEFAULT_DRAIN_SECONDS, 600)
+        clock = [0]
+        def sleep(seconds):
+            clock[0] += seconds
+        self.assertTrue(deployment.wait_for_drain(lambda: {"draining": True, "active_dispatches": 1}, 3, sleep, lambda: clock[0]))
+        self.assertEqual(clock[0], 3)
+
+    def test_invalid_or_cleared_drain_never_looks_safe(self):
+        for state in [{}, {"draining": False, "active_dispatches": 0}, {"draining": True, "active_dispatches": -1}, {"draining": True, "active_dispatches": False}]:
+            with self.subTest(state=state), self.assertRaises(ValueError):
+                deployment.wait_for_drain(lambda: state, 0)
+
+
+class RecoveryWindowTests(unittest.TestCase):
+    def test_transient_gateway_failure_is_rechecked_without_another_replace(self):
+        clock = [0]
+        calls = [0]
+        def read():
+            calls[0] += 1
+            if calls[0] < 3:
+                raise deployment.OperatorUnavailable("HTTP 503")
+            return {"instance_id": "original"}, {"draining": False}
+        def sleep(seconds):
+            clock[0] += seconds
+        deployment.wait_for_recovery(read, "original", 3, sleep, lambda: clock[0])
+        self.assertEqual(calls[0], 3)
+        self.assertEqual(clock[0], 2)
+
+    def test_wrong_instance_fails_immediately_and_closed_admission_is_bounded(self):
+        with self.assertRaises(ValueError):
+            deployment.wait_for_recovery(lambda: ({"instance_id": "different"}, {"draining": False}), "original", 0)
+        with self.assertRaises(RuntimeError):
+            deployment.wait_for_recovery(lambda: ({"instance_id": "original"}, {"draining": True}), "original", 0)
+
+
+class RolloutSequenceTests(unittest.TestCase):
+    def exercise(self, forced=False, preflight_failure=False, replace_failure=False, memory=None,
+                 remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
+                 retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
+                 tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
+                 target_lock=True, running_image="old", running_lock=True):
+        image = "ghcr.io/example/controller@sha256:" + "a" * 64
+        revision = "b" * 40
+        original = {"metadata": {"resourceVersion": "7"}, "spec": {
+            "replicas": 1, "strategy": copy.deepcopy(strategy or {"type": "Recreate"}), "selector": {"matchLabels": {"app": "fixture"}},
+            "template": {"metadata": {"annotations": {"firecontroller.dev/binary-sha256": "old"}}, "spec": {
+                "containers": [{"name": "controller", "image": "old", "volumeMounts": [{"name": "private", "mountPath": "/data"}]}, {"name": "proxy", "image": "proxy"}],
+                "volumes": [{"name": "private", "hostPath": {"path": "/private"}}]}}}}
+        if tmp_size is not None:
+            spec = original["spec"]["template"]["spec"]
+            spec["containers"][0]["volumeMounts"].append({"name": "scratch", "mountPath": "/tmp"})
+            spec["volumes"].append({"name": "scratch", "emptyDir": {"sizeLimit": "512Mi"}})
+        current = copy.deepcopy(original)
+        if controller_args is not None:
+            original["spec"]["template"]["spec"]["containers"][0]["args"] = controller_args[:]
+            current = copy.deepcopy(original)
+        actions, http = [], []
+        checks = {}
+        beside = strategy == deployment.HANDOVER_STRATEGY and target_lock and (running_lock or running_image == image)
+        state = {"draining": False, "active_dispatches": 1 if forced else 0}
+
+        class Opener:
+            def open(self, request, timeout):
+                method, path = request.get_method(), request.full_url.rsplit("/", 1)[-1]
+                http.append((method, path))
+                if path == "instance":
+                    return io.BytesIO(json.dumps({"instance_id": "instance-fixture"}).encode())
+                project = "project_" + "a" * 32
+                if path.startswith("projects?"):
+                    return io.BytesIO(json.dumps({"items": [{"id": project}], "has_more": False}).encode())
+                if path.startswith("operations?"):
+                    items = [{"id": "pending", "state": "active", "channel": "hosted"}] if hosted_pending else []
+                    return io.BytesIO(json.dumps({"project_id": project, "items": items, "has_more": False}).encode())
+                if method == "POST": state["draining"] = True
+                if method == "DELETE": state["draining"] = False
+                return io.BytesIO(json.dumps(state).encode())
+
+        class Follower:
+            def communicate(self, timeout=None):
+                return 'noise\n2026/12/19 12:53:01 INFO daemon_shutdown {"total_ms":1200,"phases_ms":{"http":3}}\n', None
+
+        def follow(command, **kwargs):
+            self.assertEqual(command[command.index("-n") + 2:][:2], ["logs", "-f"])
+            self.assertEqual(kwargs.get("pass_fds", ()), artifact_fds)
+            return Follower()
+
+        def run(command, **kwargs):
+            nonlocal current
+            args = command[command.index("-n") + 2:]
+            expected_fds = replacement_fds if args[0] == "replace" else artifact_fds
+            self.assertEqual(kwargs.get("pass_fds", ()), expected_fds)
+            actions.append(args)
+            if args[:2] == ["get", "deployment"]:
+                return subprocess.CompletedProcess(command, 0, json.dumps(current))
+            if args[:2] == ["get", "pods"]:
+                return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"metadata": {"name": "old-pod"}, "spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running"}}]}))
+            if args[0] == "logs":
+                checked = checks[args[1].removeprefix("pod/")]
+                locks = target_lock if checked == image else running_lock
+                return subprocess.CompletedProcess(command, 0, "git version\n" + deployment.LOCK_MARK + ("1" if locks else "0") + "\n")
+            if args[0] == "create":
+                pod = json.loads(kwargs["input"])
+                self.assertNotIn("volumes", pod["spec"])
+                self.assertNotIn("env", pod["spec"]["containers"][0])
+                self.assertFalse(pod["spec"]["automountServiceAccountToken"])
+                self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_image))
+                self.assertIn("/fcd " + deployment.DAEMON_LOCK_CAPABILITY, pod["spec"]["containers"][0]["command"][-1])
+                checks[pod["metadata"]["name"]] = pod["spec"]["containers"][0]["image"]
+                return subprocess.CompletedProcess(command, int(preflight_failure), "")
+            if args[0] == "replace":
+                self.assertIn(("POST", "deployment-drain"), http)
+                changed = json.loads(kwargs["input"])
+                self.assertEqual(changed["metadata"]["resourceVersion"], "7")
+                expected_volumes = copy.deepcopy(original["spec"]["template"]["spec"]["volumes"])
+                if tmp_size is not None:
+                    expected_volumes[1]["emptyDir"]["sizeLimit"] = tmp_size
+                self.assertEqual(changed["spec"]["template"]["spec"]["volumes"], expected_volumes)
+                pre_stop = {"preStop": {"sleep": {"seconds": deployment.PRE_STOP_SECONDS}}}
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][1], dict(original["spec"]["template"]["spec"]["containers"][1], lifecycle=pre_stop))
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0]["lifecycle"], pre_stop)
+                self.assertEqual(changed["spec"]["strategy"], original["spec"]["strategy"] if beside else {"type": "Recreate"})
+                self.assertEqual(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/source-commit"], revision)
+                self.assertNotIn("firecontroller.dev/binary-sha256", changed["spec"]["template"]["metadata"]["annotations"])
+                self.assertRegex(changed["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/rollout-id"], r"^[0-9a-f]{32}$")
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0].get("resources", {}).get("limits", {}).get("memory"), memory)
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0]["terminationMessagePolicy"], "FallbackToLogsOnError")
+                self.assertNotIn("terminationMessagePolicy", changed["spec"]["template"]["spec"]["containers"][1])
+                expected_args = controller_args or []
+                if remote_mode is not None:
+                    expected_args = deployment.remote_mcp_args(expected_args, remote_mode, "https://controller.example")
+                if retention_mode is not None:
+                    expected_args = deployment.retention_args(expected_args, retention_mode)
+                self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0].get("args", []), expected_args)
+                current = changed
+                if observed_args is not None:
+                    current["spec"]["template"]["spec"]["containers"][0]["args"] = observed_args
+                state["draining"] = False
+                return subprocess.CompletedProcess(command, int(replace_failure), "")
+            return subprocess.CompletedProcess(command, 0, "")
+
+        with tempfile.TemporaryDirectory() as directory:
+            credential = Path(directory) / "admin.token"
+            credential.write_text("fixture-administrator")
+            argv = ["kubernetes.py", "--image", image, "--source-revision", revision, "--url", "https://controller.example", "--instance-id", "instance-fixture", "--credential-file", str(credential), "--drain-seconds", "0"] + (["--memory-limit", memory] if memory else [])
+            if tmp_size is not None:
+                argv.extend(["--tmp-size-limit", tmp_size])
+            if require_idle:
+                argv.append("--require-idle")
+            if remote_mode is not None:
+                argv.extend(["--remote-mcp-mode", remote_mode])
+            if retention_mode is not None:
+                argv.extend(["--retention-mode", retention_mode])
+            output = io.StringIO()
+            with (mock.patch("sys.argv", argv),
+                  mock.patch.dict(os.environ, lease_environment or {}, clear=True),
+                  mock.patch.object(deployment.subprocess, "run", side_effect=run),
+                  mock.patch.object(deployment.subprocess, "Popen", side_effect=follow),
+                  mock.patch.object(deployment.urllib.request, "build_opener", return_value=Opener()),
+                  contextlib.redirect_stdout(output)):
+                if invalid_strategy:
+                    with self.assertRaises(SystemExit): deployment.main()
+                elif invalid_args:
+                    with self.assertRaises(ValueError): deployment.main()
+                elif preflight_failure or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
+                    with self.assertRaises(RuntimeError): deployment.main()
+                else:
+                    deployment.main()
+                    result = json.loads(output.getvalue())
+                    self.assertEqual(result["state"], "deployed")
+                    self.assertEqual(result["drain_deadline_reached"], forced)
+                    self.assertEqual(result["rollout"], "handover" if beside else "recreate")
+                    self.assertEqual(result["daemon_lock"], target_lock)
+                    self.assertEqual([event["total_ms"] for event in result["old_daemon_shutdown"]], [1200])
+        return actions, http
+
+    def test_first_lock_image_rolls_by_recreate_then_enables_handover(self):
+        actions, _ = self.exercise()
+        patches = [action for action in actions if action[0] == "patch"]
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(json.loads(patches[0][patches[0].index("-p") + 1]), {"spec": {"strategy": deployment.HANDOVER_STRATEGY}})
+        replace = next(i for i, action in enumerate(actions) if action[0] == "replace")
+        rollout = next(i for i, action in enumerate(actions) if action[0] == "rollout")
+        self.assertLess(rollout, actions.index(patches[0]), "strategy changed before the lock-taking image was verified")
+        self.assertLess(replace, rollout)
+
+    def test_handover_strategy_rolls_beside_the_old_pod_without_patching(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY)
+        self.assertFalse(any(action[0] == "patch" for action in actions))
+        self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+
+    def test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, target_lock=False)
+        self.assertFalse(any(action[0] == "patch" for action in actions), "rolling strategy restored for a lockless image")
+
+    def test_running_image_without_the_lock_is_never_run_beside(self):
+        actions, _ = self.exercise(strategy=deployment.HANDOVER_STRATEGY, running_lock=False)
+        checked = [action for action in actions if action[0] == "create"]
+        self.assertEqual(len(checked), 2, "the running image was not checked")
+        # The lock-taking target restores the rolling strategy after its Recreate rollout.
+        self.assertEqual(sum(action[0] == "patch" for action in actions), 1)
+
+    def test_running_image_is_checked_only_under_the_rolling_strategy(self):
+        actions, _ = self.exercise(running_lock=False)
+        self.assertEqual(sum(action[0] == "create" for action in actions), 1)
+
+    def test_unknown_strategy_refuses_before_any_change(self):
+        for strategy in ({"type": "RollingUpdate"}, {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 1}}):
+            with self.subTest(strategy=strategy):
+                actions, http = self.exercise(strategy=strategy, invalid_strategy=True)
+                self.assertEqual([action[0] for action in actions], ["get"])
+                self.assertEqual(http, [])
+
+    def test_same_digest_rollout_preserves_private_bindings_and_reports_deadline(self):
+        self.exercise()
+        self.exercise(forced=True)
+
+    def test_legacy_cli_detaches_only_the_exact_mount_and_rejects_shared_volume(self):
+        legacy = {"name": "legacy-cli", "mountPath": "/coderabbit", "readOnly": True}
+        data = {"name": "data", "mountPath": "/data"}
+        old_volume = {"name": "legacy-cli", "hostPath": {"path": "/legacy", "type": "File"}}
+        data_volume = {"name": "data", "hostPath": {"path": "/persisted"}}
+        spec = {
+            "containers": [{"name": "controller", "volumeMounts": [legacy, data]}],
+            "volumes": [old_volume, data_volume],
+        }
+        self.assertEqual(deployment.detached_coderabbit_bindings(spec, "controller", "legacy-cli"),
+                         ([data], [data_volume]))
+        self.assertEqual(spec["containers"][0]["volumeMounts"], [legacy, data])
+        spec["initContainers"] = [{"name": "bootstrap", "volumeMounts": [legacy]}]
+        with self.assertRaises(ValueError):
+            deployment.detached_coderabbit_bindings(spec, "controller", "legacy-cli")
+
+    def test_idle_rollout_applies_only_controller_tmp_limit_with_image(self):
+        actions, http = self.exercise(tmp_size="1Gi", require_idle=True)
+        self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+        self.assertTrue(any(path.startswith("operations?") for _, path in http))
+
+    def test_idle_rollout_aborts_local_timeout_or_pending_hosted_and_reopens(self):
+        for args in ({"forced": True}, {"hosted_pending": True}):
+            with self.subTest(**args):
+                actions, http = self.exercise(require_idle=True, **args)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+                self.assertIn(("DELETE", "deployment-drain"), http)
+
+    def test_memory_limit_is_applied_with_the_image(self):
+        self.exercise(memory="1Gi")
+
+    def test_remote_mcp_uses_the_guarded_rollout_and_preserves_sibling_settings(self):
+        now = RemoteMCPArgumentTests.UNRELATED + ["-remote-mcp-origin=https://old.example"]
+        for mode in (None, "enable", "disable"):
+            with self.subTest(mode=mode):
+                actions, _ = self.exercise(remote_mode=mode, controller_args=now)
+                self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+        self.exercise(remote_mode="enable", controller_args=now, memory="1Gi", retention_mode="enabled")
+
+    def test_remote_mcp_checks_actually_observed_args_and_never_replaces_twice(self):
+        for mode, observed in (("enable", []), ("disable", ["--remote-mcp-origin=https://old.example"]),
+                               ("enable", ["--remote-mcp-origin=https://wrong.example"])):
+            with self.subTest(mode=mode, observed=observed):
+                actions, http = self.exercise(remote_mode=mode, observed_args=observed)
+                self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+                self.assertNotIn(("DELETE", "deployment-drain"), http)
+
+    def test_invalid_remote_mcp_selector_refuses_before_preflight_or_drain(self):
+        for now in (["--remote-mcp-origin="], ["--remote-mcp-origin=https://one.example", "-remote-mcp-origin=https://two.example"]):
+            actions, http = self.exercise(remote_mode="enable", controller_args=now, invalid_args=True)
+            self.assertEqual([action[0] for action in actions], ["get"])
+            self.assertEqual(http, [])
+
+    def test_failed_image_check_never_drains_and_removes_its_owned_pod(self):
+        actions, http = self.exercise(preflight_failure=True)
+        self.assertNotIn(("POST", "deployment-drain"), http)
+        self.assertTrue(any(action[0] == "delete" for action in actions))
+        self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_uncertain_replacement_does_not_reopen_old_admission(self):
+        _, http = self.exercise(replace_failure=True)
+        self.assertNotIn(("DELETE", "deployment-drain"), http)
+
+    @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
+    def test_only_replace_inherits_rollout_custody_and_merges_artifact_lease(self):
+        with contextlib.ExitStack() as stack:
+            fds = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(4))
+            custody, separate = fds[:3], fds[3]
+            for artifact, replacement in ((None, custody), (separate, custody + (separate,)),
+                                          (custody[1], custody)):
+                with self.subTest(artifact=artifact):
+                    environment = {"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}
+                    if artifact is not None:
+                        environment["FC_ARTIFACT_LEASE_FD"] = str(artifact)
+                    self.exercise(lease_environment=environment, replacement_fds=replacement,
+                                  artifact_fds=() if artifact is None else (artifact,))
+
+    @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
+    def test_invalid_rollout_custody_refuses_before_credentials_or_external_actions(self):
+        with tempfile.TemporaryFile() as first, tempfile.TemporaryFile() as second:
+            reader, writer = os.pipe()
+            self.addCleanup(os.close, reader)
+            self.addCleanup(os.close, writer)
+            with tempfile.TemporaryFile() as file:
+                closed = file.fileno()
+            prefix = f"{first.fileno()},{second.fileno()},"
+            for raw in ("", "3,4", "3,4,5,6", prefix + " 5", prefix + "2", prefix + "9999999999",
+                        prefix + str(first.fileno()), prefix + str(reader), prefix + str(closed)):
+                with (self.subTest(raw=raw),
+                      mock.patch.dict(os.environ, {"FC_ROLLOUT_CUSTODY_FDS": raw}, clear=True),
+                      mock.patch.object(Path, "read_text") as read,
+                      mock.patch.object(deployment.subprocess, "run") as run,
+                      mock.patch.object(deployment.urllib.request, "build_opener") as opener):
+                    with self.assertRaisesRegex(ValueError, "rollout custody"):
+                        deployment.main()
+                    read.assert_not_called()
+                    run.assert_not_called()
+                    opener.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ArtifactLeaseTests(unittest.TestCase):
+    def test_absent_environment_preserves_legacy_options(self):
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(deployment.artifact_lease_options(), {})
+
+    def test_invalid_or_closed_descriptor_refuses(self):
+        import os
+        from unittest.mock import patch
+        for value in ("", "0", "2", "-1", "abc", "3.0", "999999999999999"):
+            with self.subTest(value=value), patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":value}), self.assertRaises(ValueError):
+                deployment.artifact_lease_options()
+        with tempfile.TemporaryFile() as file:
+            closed = file.fileno()
+        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(closed)}), self.assertRaises(ValueError):
+            deployment.artifact_lease_options()
+
+    @unittest.skipUnless(__import__("os").name == "posix", "inherited POSIX lease")
+    def test_real_child_inherits_descriptor(self):
+        import os
+        import sys
+        from unittest.mock import patch
+        with tempfile.TemporaryFile() as file, patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(file.fileno())}):
+            options = deployment.artifact_lease_options()
+            self.assertEqual(options, {"pass_fds":(file.fileno(),)})
+            child = subprocess.run([sys.executable, "-c", "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD']))"], **options)
+            self.assertEqual(child.returncode,0)
+
+    def test_all_direct_subprocess_sites_preserve_lease(self):
+        import ast
+        tree=ast.parse(Path(deployment.__file__).read_text())
+        calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
+        self.assertEqual(len(calls),4)
+        for call in calls:
+            self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
+
+    def test_invalid_lease_refuses_before_any_external_action(self):
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":"invalid"}), patch.object(deployment.subprocess,"run") as run, patch.object(deployment.subprocess,"check_output") as output:
+            with self.assertRaises(ValueError):
+                deployment.main()
+            run.assert_not_called()
+            output.assert_not_called()

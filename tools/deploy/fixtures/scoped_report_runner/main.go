@@ -135,16 +135,13 @@ func main() {
 		deadline := time.Now().Add(15 * time.Second)
 		for {
 			v, err := os.ReadFile(release)
-			if !time.Now().Before(deadline) {
-				panic("fixture observer did not release the original invocation")
-			}
 			if err == nil && string(v) == "release" {
 				require(os.Remove(ready))
 				require(os.Remove(release))
 				writeReport(*report)
 				return
 			}
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
+			if !errors.Is(err, os.ErrNotExist) && err != nil || time.Now().After(deadline) {
 				panic("fixture observer did not release the original invocation")
 			}
 			time.Sleep(25 * time.Millisecond)
@@ -212,6 +209,11 @@ func main() {
 				if marker == nil || !errors.As(insertErr, &sqliteErr) || sqliteErr.Code()&255 != 13 {
 					panic(insertErr)
 				}
+				// SQLite can release space on rollback. The oversized-request
+				// control below shows that the same volume reports insufficient
+				// space, not merely a separate quota limit. It does not
+				// independently establish that SQLite's preceding write
+				// exhausted that volume.
 				if count == 257 {
 					// Only the independent tracer can establish a write errno.
 					sum(map[string]any{"state": "sqlite_full", "mode": mode,
@@ -219,9 +221,6 @@ func main() {
 						"blocked_parent_write": true, "blocked_outside_write": true}, marker)
 					os.Exit(45)
 				}
-				// This oversized-request control shows that the same volume
-				// reports insufficient space, not merely a separate quota limit.
-				// It does not establish the cause of SQLite's preceding error.
 				var fs syscall.Statfs_t
 				require(syscall.Statfs(*data, &fs))
 				hardErr := syscall.Fallocate(int(probe.Fd()), 0, 0, 48*1024*1024)

@@ -363,14 +363,16 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
                     supervisor.revalidate_qualified_failure(work, self.lease, held[-1][1], witness, 42)
 
             proof = bounded_failure_provenance(self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1])
+            if not supervised:
+                def current():
+                    self.assertEqual(bounded_failure_provenance(
+                        self.root, data, fd, bounded.report_custody(self.root, held), held[-1][1]), proof)
             unlink = Path.unlink
             def interrupted(target, *args, **kwargs):
                 if target == launcher:
                     raise OSError("fixture interrupted before launcher removal")
                 return unlink(target, *args, **kwargs)
-            with (patch.object(Path, "unlink", interrupted),
-                  patch.object(supervisor, "properties", return_value=manager),
-                  self.assertRaisesRegex(Refuse, "scoped failure cleanup remains unresolved")):
+            with patch.object(Path, "unlink", interrupted), patch.object(supervisor, "properties", return_value=manager), self.assertRaisesRegex(Refuse, "scoped failure cleanup remains unresolved"):
                 publish_scoped_launch_failure(work, sha, evidence, recovery=proof, require_current=current)
         self.assertTrue((work / "scoped-failure-intent.json").is_file())
         self.assertTrue(launcher.is_file())
@@ -668,7 +670,7 @@ class BoundedTests(BoundedFixture, unittest.TestCase):
 
     def test_failed_output_blocks_next(self):
         self.set_runner(self.code+'\nraise SystemExit(1)\n')
-        with self.assertRaisesRegex(Refuse, 'rehearsal failed'):
+        with self.assertRaisesRegex(Refuse, "rehearsal failed"):
             self.bounded()
         with self.assertRaisesRegex(Refuse, 'explicit disposition'):
             self.bounded(operation='second')
@@ -732,7 +734,7 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         policy = dict(root=str(self.root), budget_lease=str(self.budget),
                       source_lease=str(self.source_lock), source_lease_uid=os.geteuid(),
                       source_owner_uid=os.geteuid(), lease=str(self.lease))
-        with self.assertRaisesRegex(Refuse, 'explicit bounded inputs or schema-unchanged mode required'):
+        with self.assertRaisesRegex(Refuse, "explicit bounded inputs or schema-unchanged mode required"):
             prepare_rehearsal.render({}, policy, self.base)
         config = {k:str(self.args[k]) for k in prepare_rehearsal.INPUTS}
         supply_scoped_policy(self.base, policy, config['runner_sha256'])
@@ -793,7 +795,7 @@ for lease in {list(map(str, (self.source_lock, self.budget)))!r}:
         (package/'manifest.json').write_text(json.dumps(manifest))
         target = self.base/'new'
         target.mkdir()
-        with self.assertRaisesRegex(Refuse, 'explicit bounded inputs or schema-unchanged mode required'):
+        with self.assertRaisesRegex(Refuse, "explicit bounded inputs or schema-unchanged mode required"):
             prepare_successor.prepare(package,target,{})
         self.assertEqual(list(target.iterdir()), [])
         proof=dict(state='passed',storage_schema_unchanged=True,new_populated_rehearsal=False)

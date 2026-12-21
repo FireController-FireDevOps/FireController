@@ -101,6 +101,65 @@ class ScopeMatrixTests(unittest.TestCase):
             self.assertFalse(fixture.known_foreground_pressure(
                 fixture.operation.KnownForegroundFailure(evidence)))
 
+    def test_traced_foreground_refuses_logical_full_without_kernel_write(self):
+        from scoped_sqlite_trace import ScopedTracePin, ScopedTraceReceipt, qualify_scoped_capture
+
+        root = Path("/fixture")
+        for kind in ("wal", "temp"):
+            work = root / f"fg-{kind}-full-kernel-write"
+            process = SimpleNamespace(pid=31, returncode=None)
+            evidence = {"state": "failed_foreground_reaped", "exit_code": 45}
+            refusal = fixture.ScopedFailureOutputUnresolved("scoped failure output remains unresolved")
+            refusal.__cause__ = fixture.operation.KnownForegroundFailure(evidence)
+            self.assertTrue(fixture.known_foreground_pressure(refusal))
+
+            def logical_full(pid, pidfd, private_work, _deadline, cancelled, **_kwargs):
+                self.assertEqual((pid, pidfd, private_work), (31, 17, work))
+                self.assertFalse(cancelled())
+                return qualify_scoped_capture(
+                    ScopedTracePin((pid, 2), (3, 4), 3, (5, 6)),
+                    ScopedTraceReceipt(sqlite_code=fixture.sqlite3.SQLITE_FULL),
+                    read_events=lambda _pin: (),
+                    require_current_pin=lambda _pin: None,
+                )
+
+            def fake_reap(child, _timeout, cancelled):
+                self.assertIs(child, process)
+                self.assertTrue(cancelled())
+                child.returncode = 45
+                return child.returncode
+
+            def fake_execute(**_kwargs):
+                with self.assertRaisesRegex(RuntimeError, "disposable foreground trace refused") as observed:
+                    fixture.operation.wait_foreground(process, 5, lambda: False)
+                self.assertIsInstance(observed.exception.__cause__, ValueError)
+                self.assertEqual(str(observed.exception.__cause__), "no qualifying scoped SQLite capacity write")
+                raise refusal
+
+            with (
+                self.subTest(kind=kind),
+                patch.object(fixture, "_prepare_launch_fixture", return_value=({}, None, None, None)),
+                patch.object(fixture, "require_unmounted_case") as check_scope,
+                patch.object(fixture, "trace_owned_foreground", side_effect=logical_full) as observe,
+                patch.object(fixture.operation, "execute", side_effect=fake_execute),
+                patch.object(fixture.operation, "wait_foreground", side_effect=fake_reap) as reap,
+                patch.object(fixture.os, "getpgid", return_value=31),
+                patch.object(fixture.os, "pidfd_open", return_value=17, create=True),
+                patch.object(fixture.os, "close"),
+                patch.object(Path, "read_bytes") as read_marker,
+                patch.object(fixture, "reclaim_case") as reclaim,
+                self.assertRaises(fixture.ScopedFailureOutputUnresolved) as caught,
+            ):
+                fixture.launch(root, None, None, None, supervised=False, kind=kind,
+                               pressure=True, trace_observer=True)
+            self.assertIs(caught.exception, refusal)
+            self.assertEqual(process.returncode, 45)
+            check_scope.assert_called_once_with(root, work)
+            observe.assert_called_once()
+            reap.assert_called_once()
+            read_marker.assert_not_called()
+            reclaim.assert_not_called()
+
     def test_fresh_trace_is_rejected_without_creating_fixture_files(self):
         with TemporaryDirectory() as scratch:
             outside = Path(scratch)

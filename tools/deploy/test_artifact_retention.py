@@ -802,6 +802,7 @@ class LeaseSafetyTests(unittest.TestCase):
 
     def test_invalid_lease_stops_all_entrypoints_before_actions(self):
         from unittest.mock import patch
+        import artifact_inspect
         import artifact_operation
         import artifact_schedule
         self.lock.chmod(0o666)
@@ -814,7 +815,15 @@ class LeaseSafetyTests(unittest.TestCase):
             patch.object(artifact_schedule, "collect_locked") as collect,
             self.assertRaises(ValueError),
         ):
-            artifact_schedule.inspect(self.root / "absent-config", self.lock)
+            artifact_schedule.execute(self.root / "absent-config", self.lock, results)
+        read_config.assert_not_called()
+        collect.assert_not_called()
+        with (
+            patch.object(artifact_inspect, "configuration") as read_config,
+            patch.object(artifact_inspect, "collect_locked") as collect,
+            self.assertRaises(ValueError),
+        ):
+            artifact_inspect.inspect(self.root / "absent-config", self.lock)
         read_config.assert_not_called()
         collect.assert_not_called()
         argv=["retention","--root",str(self.root),"--manifest",str(self.root/"absent"),"--lock-file",str(self.lock),"--current-revision","a"*40,"--verified-rollback-revision","b"*40,"--apply"]

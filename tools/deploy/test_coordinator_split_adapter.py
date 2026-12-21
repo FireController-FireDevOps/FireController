@@ -13,6 +13,7 @@ from artifact_test_fixtures import temporary_directory
 import coordinator_split_adapter as adapter
 from prepared_image_content import MAX_METADATA
 from test_image_layers import layer as build_layer
+from artifact_test_fixtures import temporary_directory
 
 class AdapterTest(unittest.TestCase):
     def test_operational_context_preserves_exact_bindings(self):

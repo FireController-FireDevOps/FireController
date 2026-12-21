@@ -15,7 +15,6 @@ from artifact_test_fixtures import captured_report, temporary_root
 
 import artifact_operation as operation
 import artifact_retention as retention
-import artifact_schedule as schedule
 import artifact_inspect as inspector
 from artifact_retention import Refuse
 
@@ -49,7 +48,7 @@ class OperationTests(unittest.TestCase):
             (retention, ["--root", ".", "--lock-file", "lease", "--manifest", "manifest",
                          "--current-revision", "current", "--verified-rollback-revision", "rollback",
                          "--apply"], "open_lease"),
-            (schedule, ["--lock-file", "lease", "--config", "config"], "inspect"),
+            (inspector, ["--lock-file", "lease", "--config", "config"], "inspect"),
         )
         for module, args, effect in cli:
             for failed_fd, name, swapped in ((0, "stdin", os.O_WRONLY),
@@ -73,16 +72,16 @@ class OperationTests(unittest.TestCase):
                                 raise
 
                         guard_reason = []
-                        error = SystemExit if module is schedule else Refuse
+                        error = SystemExit if module is inspector else Refuse
                         with (captured_report() as report, patch.object(sys, "argv", [module.__name__, *args]),
-                              patch.object(sys, "stderr", io.StringIO() if module is schedule else None) as diagnostic,
+                              patch.object(sys, "stderr", io.StringIO() if module is inspector else None) as diagnostic,
                               patch.object(fcntl, "fcntl", side_effect=flags),
-                              patch.object(schedule, "require_entrypoint_stdio", side_effect=capture_guard),
+                              patch.object(inspector, "require_entrypoint_stdio", side_effect=capture_guard),
                               patch.object(module, effect) as mutation,
                               patch.object(operation.subprocess, "Popen") as launch):
                             with self.assertRaises(error) as refused:
                                 module.main()
-                            if module is schedule:
+                            if module is inspector:
                                 self.assertEqual(refused.exception.code, 1)
                                 self.assertEqual(len(guard_reason), 1)
                                 self.assertIn(name, guard_reason[0])
@@ -128,40 +127,6 @@ class OperationTests(unittest.TestCase):
               patch.object(fcntl, "fcntl", side_effect=lambda fd, _: os.O_RDONLY if fd == 0 else os.O_WRONLY),
               patch.object(inspector, "inspect", return_value=result) as inspect):
             inspector.main()
-            report.seek(0)
-            self.assertEqual(json.load(report), result)
-        self.assertEqual(diagnostic.getvalue(), "")
-        inspect.assert_called_once_with(Path("config"), Path("lease"))
-
-    def test_schedule_refusal_does_not_write_to_unproven_report_stream(self):
-        args = ["artifact_schedule", "--lock-file", "lease", "--config", "config"]
-        with (captured_report() as report, patch.object(sys, "argv", args),
-              patch.object(sys, "stderr", io.StringIO()) as diagnostic,
-              patch.object(schedule, "inspect") as inspect):
-            report_fd = report.fileno()
-            self.assertNotIn(report_fd, (0, 1, 2))
-
-            def flags(fd, _):
-                if fd in (0, report_fd):
-                    raise OSError("fixture descriptor unavailable")
-                return os.O_WRONLY
-
-            with patch.object(fcntl, "fcntl", side_effect=flags), self.assertRaises(SystemExit) as caught:
-                schedule.main()
-            self.assertEqual(caught.exception.code, 1)
-            report.seek(0)
-            self.assertEqual(report.read(), "")
-        self.assertIn("readable stdin required", diagnostic.getvalue())
-        inspect.assert_not_called()
-
-    def test_schedule_with_valid_standard_descriptors_reaches_inspection(self):
-        args = ["artifact_schedule", "--lock-file", "lease", "--config", "config"]
-        result = {"headroom_alert": False}
-        with (captured_report() as report, patch.object(sys, "argv", args),
-              patch.object(sys, "stderr", io.StringIO()) as diagnostic,
-              patch.object(fcntl, "fcntl", side_effect=lambda fd, _: os.O_RDONLY if fd == 0 else os.O_WRONLY),
-              patch.object(schedule, "inspect", return_value=result) as inspect):
-            schedule.main()
             report.seek(0)
             self.assertEqual(json.load(report), result)
         self.assertEqual(diagnostic.getvalue(), "")
