@@ -1,6 +1,7 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { InfiniteData } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Pager,
   ReadState,
@@ -16,6 +17,7 @@ import { notifyReadingNavigation } from "./reading-position";
 import { isEditorialChainInvalidated, refreshEditorialFirstPage, subscribeEditorialInvalidation } from "./project-metadata";
 import type {
   JobWorkstream,
+  Page,
   ProjectMapEntry,
   ProjectMapKind,
   ProjectMapSummary,
@@ -90,6 +92,9 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
   );
 }
 
+type EditorialPage = Page<ProjectMapEntry> & { restartCursor?: string };
+type EditorialData = InfiniteData<EditorialPage, string | undefined>;
+
 function ProjectEditorial() {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
@@ -100,19 +105,46 @@ function ProjectEditorial() {
     isInvalidated,
     isInvalidated,
   );
+  const refreshOnReturn = useRef(invalidated);
   const query = useInfiniteQuery({
     queryKey,
+    refetchOnMount: false,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) =>
+    queryFn: ({ pageParam, signal }): Promise<EditorialPage> =>
       session.api.projectMapEditorial(
         { limit: 5, ...(pageParam ? { cursor: pageParam } : {}) },
         signalFor(session, signal),
       ),
-    getNextPageParam: (page) => (page.has_more ? page.cursor : undefined),
+    getNextPageParam: (page, _pages, _param, pageParams) =>
+      page.has_more && !page.restartCursor && !pageParams.includes(page.cursor) ? page.cursor : undefined,
+    structuralSharing: (old, fetched) => {
+      const data = fetched as EditorialData;
+      const seen = new Set<string>();
+      const cursors = new Set<string>();
+      for (const [index, page] of data.pages.entries()) {
+        const cursor = data.pageParams[index];
+        if (cursor !== undefined) cursors.add(cursor);
+        const overlaps = page.items.some(item => seen.has(item.id));
+        const repeatsCursor = page.has_more && page.cursor !== undefined && cursors.has(page.cursor);
+        const unsafeCursor = overlaps ? cursor : repeatsCursor ? page.cursor : undefined;
+        if (unsafeCursor !== undefined) {
+          // Drop an overlapping response, or keep its unique rows but
+          // never reuse a cursor the response points back to.
+          const pages = data.pages.slice(0, index + (overlaps ? 0 : 1));
+          const last = pages.length - 1;
+          pages[last] = { ...pages[last], restartCursor: unsafeCursor };
+          return replaceEqualDeep(old, { pages, pageParams: data.pageParams.slice(0, pages.length) });
+        }
+        for (const item of page.items) seen.add(item.id);
+      }
+      return replaceEqualDeep(old, data);
+    },
     staleTime: Infinity,
   });
   // A later page can repeat an entry that moved after the cursor. Keep its
   // first position and title until the query refreshes, without changing cursors.
+  const restartCursor = query.data?.pages.at(-1)?.restartCursor;
+  const attemptedRestart = useRef<string | undefined>(undefined);
   const seen = new Set<string>();
   const entries = (query.data?.pages ?? []).flatMap((page) =>
     page.items.filter((entry) => {
@@ -127,11 +159,27 @@ function ProjectEditorial() {
     entries.length > 0 &&
     cachedQueryError instanceof ApiError &&
     terminalBrowserSession(cachedQueryError);
-  const stale = invalidated || (query.isRefetchError && !query.isFetchNextPageError);
+  const terminalInitialError =
+    query.isLoadingError && query.error instanceof ApiError && terminalBrowserSession(query.error);
+  const stale =
+    invalidated || restartCursor !== undefined || query.isLoadingError || (query.isRefetchError && !query.isFetchNextPageError);
   const idle = () => client.getQueryState(queryKey)?.fetchStatus === "idle";
   useEffect(() => {
     if (terminalCachedQueryError) fail(cachedQueryError);
   }, [fail, cachedQueryError, terminalCachedQueryError]);
+  useEffect(() => {
+    if (restartCursor === undefined) attemptedRestart.current = undefined;
+    if (query.fetchStatus !== "idle" || terminalCachedQueryError || terminalInitialError) return;
+    const restart = restartCursor !== undefined && attemptedRestart.current !== restartCursor;
+    const returning = refreshOnReturn.current && isEditorialChainInvalidated(client, queryKey);
+    refreshOnReturn.current = false;
+    if (restartCursor !== undefined ? !restart : !returning) return;
+    if (restart) attemptedRestart.current = restartCursor;
+    const signal = session.projectController.signal;
+    void refreshEditorialFirstPage(client, queryKey, signal).catch((error) => {
+      if (!signal.aborted) fail(error);
+    });
+  }, [client, fail, query.fetchStatus, queryKey, restartCursor, session, terminalCachedQueryError, terminalInitialError]);
   return (
     <>
       {entries.length > 1 && (
@@ -170,7 +218,7 @@ function ProjectEditorial() {
         empty={false}
       >
         {entries.length ? (
-          <div className="project-editorial-body">
+          <div className="project-editorial-body" data-browser-window-unsafe={(query.data?.pages.length ?? 0) > 1}>
             {entries.map((entry) => (
               <ProjectEditorialEntry key={entry.id} entry={entry} />
             ))}
@@ -181,7 +229,7 @@ function ProjectEditorial() {
           </p>
         )}
       </ReadState>
-      {!terminalCachedQueryError && stale && (
+      {!terminalCachedQueryError && !terminalInitialError && stale && (
         <div className="editorial-more">
           <button
             type="button"
@@ -203,7 +251,7 @@ function ProjectEditorial() {
             disabled={query.isFetching}
             onClick={() => {
               const current = client.getQueryState(queryKey);
-              if (current?.fetchStatus !== "idle" || isInvalidated()) return;
+              if (current?.fetchStatus !== "idle" || current.data !== query.data || isInvalidated()) return;
               void query.fetchNextPage({ cancelRefetch: false });
             }}
           >
@@ -213,7 +261,7 @@ function ProjectEditorial() {
           </button>
         </div>
       )}
-      {query.isFetchNextPageError && !terminalCachedQueryError && (
+      {query.isFetchNextPageError && !stale && !terminalCachedQueryError && (
         <p className="notice" role="alert">
           More Project content could not be loaded. Try again.
         </p>
