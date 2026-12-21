@@ -68,3 +68,13 @@ func acquireDaemonLock(ctx context.Context, dataDir string) (release func(), wai
 		return nil, true, core.Fail("shutdown_requested", "The daemon stopped while waiting for the previous instance.", 503)
 	}
 }
+
+// daemonLockHeld reports whether another daemon serves from this directory.
+func daemonLockHeld(dataDir string) bool {
+	fd, err := unix.Open(filepath.Join(dataDir, daemonLockName), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	return errors.Is(unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK)
+}

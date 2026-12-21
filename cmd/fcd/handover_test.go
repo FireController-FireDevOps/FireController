@@ -171,6 +171,44 @@ func TestSuccessorWaitsForDaemonLockAndServesHeldRequests(t *testing.T) {
 	}
 }
 
+func TestSuccessorWithUnusableOperatorFileLeavesPredecessorServing(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("daemon lock needs flock")
+	}
+	dir := filepath.Join(t.TempDir(), "private")
+	ctx, stop := context.WithCancel(t.Context())
+	stdout := &output{ready: make(chan struct{})}
+	stderr := &output{ready: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"--data-dir", dir, "--listen", "127.0.0.1:0"}, stdout, stderr) }()
+	select {
+	case <-stdout.ready:
+	case code := <-done:
+		t.Fatalf("first daemon stopped: %d %s", code, stderr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("first daemon did not start", stderr.String())
+	}
+	for _, option := range []string{"--review-catalog", "--github-token-file", "--github-webhook-secret-file"} {
+		out := &output{ready: make(chan struct{})}
+		diagnostics := &output{ready: make(chan struct{})}
+		attempt, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		code := run(attempt, []string{"--data-dir", dir, "--listen", "127.0.0.1:0", option, filepath.Join(t.TempDir(), "unreadable")}, out, diagnostics)
+		if code != 3 || attempt.Err() != nil || diagnostics.String() == "" {
+			t.Errorf("%s: successor did not refuse before the handover: %d %s", option, code, diagnostics.String())
+		}
+		cancel()
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("first daemon stopped: %d %s", code, stderr.String())
+	default:
+	}
+	stop()
+	if code := <-done; code != 0 {
+		t.Fatalf("first daemon exit %d: %s", code, stderr.String())
+	}
+}
+
 // The deploy helper runs `fcd daemon-lock-v1` in a disposable pod; an image
 // that answers takes the daemon lock, an older one refuses the argument.
 func TestDaemonLockCapabilityAnswersWithoutState(t *testing.T) {

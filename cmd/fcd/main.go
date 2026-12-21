@@ -208,6 +208,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		sourceValidated = err == nil
 		validateAfterServing = errors.Is(err, backup.ErrSnapshotSchemaOutdated)
 	}
+	if daemonLockHeld(*dataDir) {
+		// A predecessor still serves. Read the operator files now, as this
+		// pod's own user through its own mounts: one it cannot use must stop
+		// this daemon before the predecessor is stopped. They load for real
+		// after the lock, where a daemon without a predecessor is refused.
+		_, err = loadGitHubWebhookSecret(*githubWebhookSecretFile)
+		if err == nil {
+			_, err = reviewruntime.LoadCatalog(*reviewCatalog)
+		}
+		if err == nil {
+			_, err = server.GitHubResolver(*tokenFile)
+		}
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+	}
 	gate.standby()
 	// The lock is taken just before the first database open: after the
 	// predecessor exits, and after a new installation's credential checks.
