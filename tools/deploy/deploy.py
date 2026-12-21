@@ -101,6 +101,7 @@ def main(argv=None):
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--managed-coderabbit-cli", action="store_true", help="build the private image with managed CodeRabbit CLI")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
+    p.add_argument("--redeploy", action="store_true", help="roll out again although the selected commit is already live")
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
@@ -120,6 +121,9 @@ def main(argv=None):
     missing = [k for k in ("host",) + REQUIRED_HOST_SETTINGS if not (a.host if k == "host" else settings.get(k))]
     if missing and not a.dry_run:
         raise SystemExit("deploy settings %s must set: %s (see docs/hosting.md)" % (a.settings, ", ".join(missing)))
+    # Asking for the managed image on the command line may change a live image
+    # that lacks it. The saved setting only repeats what is already live.
+    a.redeploy = a.redeploy or a.managed_coderabbit_cli
     a.managed_coderabbit_cli = a.managed_coderabbit_cli or settings.get("managed_coderabbit_cli", False)
     if a.detach_coderabbit_mount and not (a.managed_coderabbit_cli and a.require_idle):
         p.error("detaching CodeRabbit requires the private managed image and an idle rollout")
@@ -187,7 +191,7 @@ def deploy_queue(a):
 
 def may_skip_rollout(a):
     return not (a.dry_run or a.recover_crashloop
-                or a.managed_coderabbit_cli
+                or a.redeploy
                 or a.retention_mode is not None or a.backup_max_bytes is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
                 or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)

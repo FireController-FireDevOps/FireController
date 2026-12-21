@@ -1271,6 +1271,36 @@ class DeployQueue(unittest.TestCase):
         self.assertEqual(deploy.newest_green([tip, green], {green, tip}, exact), tip)
         self.assertIsNone(deploy.newest_green([tip, running], {running}, exact))
 
+    def test_a_live_commit_is_not_rolled_out_again_unless_asked(self):
+        def options(*argv, managed):
+            with tempfile.TemporaryDirectory() as tmp:
+                settings = Path(tmp) / "deploy.json"
+                settings.write_text(json.dumps({"host": "root@host", "url": "https://fc.example.net", "instance_file": "/instance",
+                                                "managed_coderabbit_cli": managed}))
+                with patch.object(deploy, "require_clean_develop", return_value=NEW), \
+                        patch.object(deploy, "deploy_queue", return_value=contextlib.nullcontext()), \
+                        patch.object(deploy, "run_pinned", return_value=0) as pinned:
+                    deploy.main(["--settings", str(settings), *argv])
+            return pinned.call_args.args[0]
+        # The saved setting describes the live image, so it asks for nothing new.
+        saved = options(managed=True)
+        self.assertTrue(saved.managed_coderabbit_cli)
+        self.assertTrue(deploy.may_skip_rollout(saved))
+        self.assertFalse(deploy.may_skip_rollout(options("--managed-coderabbit-cli", managed=False)))
+        self.assertFalse(deploy.may_skip_rollout(options("--redeploy", managed=True)))
+        # An older green commit than the live one is skipped as well, never rolled back to.
+        a = SimpleNamespace(dry_run=False, settings_values={})
+        with patch.object(deploy, "may_skip_rollout", return_value=True), \
+                patch.object(deploy, "develop_after_wait", return_value=NEW), \
+                patch.object(deploy, "read_live_source", return_value=OLD), \
+                patch.object(deploy, "require_develop_ci", return_value=OLD), \
+                patch.object(deploy, "already_live", side_effect=lambda source, live: source == live), \
+                patch.object(deploy, "local_machine_lock", return_value=Mock(held=lambda _: contextlib.nullcontext())), \
+                patch.object(deploy, "postflight_complete", return_value=True), \
+                patch.object(deploy, "run_phase") as phase, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.run_pinned(a, NEW, [], Mock()), 0)
+        phase.assert_not_called()
+
     def test_after_the_wait_deploys_newest_develop_that_contains_this_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             origin, clone = Path(tmp) / "origin.git", Path(tmp) / "clone"
@@ -1410,7 +1440,7 @@ class Postflight(unittest.TestCase):
 
     def test_already_live_source_without_receipts_runs_only_postflight(self):
         source = "a" * 40
-        a = SimpleNamespace(dry_run=False, recover_crashloop=False, managed_coderabbit_cli=False,
+        a = SimpleNamespace(dry_run=False, recover_crashloop=False, redeploy=False,
                             retention_mode=None, backup_max_bytes=None, remote_mcp_mode=None, instance_health_mode=None,
                             merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
         queued = Mock()
