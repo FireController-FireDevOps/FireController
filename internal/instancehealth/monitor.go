@@ -646,23 +646,44 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	unread.Close()
-	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at`+stuckOperationFrom+`
- WHERE `+reviewexec.FaultStopSQL("o")+` AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
+	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at`+stuckOperationFrom+`
+ WHERE (`+reviewexec.FaultStopSQL("o")+` OR `+reviewexec.FaultRetryOverdueSQL("o")+`) AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
  AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
- ORDER BY o.updated_at,o.id`, candidates, stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopMaxAge)))
+ ORDER BY o.updated_at,o.id`, candidates, stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopMaxAge)))
 	if err != nil {
 		return f, err
 	}
 	defer faults.Close()
+	type faultStop struct {
+		id, projectID, project, channel, state, reason, updated string
+		pull                                                    int64
+	}
+	var stops []faultStop
 	for faults.Next() {
-		var id, project, channel, state, reason, updated string
-		var pull int64
-		if err = faults.Scan(&id, &project, &pull, &channel, &state, &reason, &updated); err != nil {
+		var s faultStop
+		if err = faults.Scan(&s.id, &s.projectID, &s.project, &s.pull, &s.channel, &s.state, &s.reason, &s.updated); err != nil {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", project, pull, channelName(channel), ago(now, updated), state, reason)})
+		stops = append(stops, s)
 	}
-	return f, faults.Err()
+	if err = errors.Join(faults.Err(), faults.Close()); err != nil {
+		return f, err
+	}
+	for _, s := range stops {
+		detail := fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.state, s.reason)
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id, severity: "warning", detail: detail})
+		// Automatic retries have run out (or never applied), so the PR's
+		// owner hears too: operators alone left lanes on "Tried this commit"
+		// unnoticed by the agents working the PR (21 Dec 2026, #225).
+		owner, err := reviews.FollowerNoticeRecipient(ctx, tx, s.projectID, s.pull, false)
+		if err != nil {
+			return f, err
+		}
+		if owner != "" {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id + " owner", severity: "warning", detail: detail + " Automatic retries have stopped; request the review again once the cause is fixed.", project: s.projectID, recipient: owner})
+		}
+	}
+	return f, nil
 }
 
 // blockedReviews turns review lanes held on an owner-fixed reason into owned

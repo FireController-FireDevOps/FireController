@@ -263,7 +263,65 @@ func automaticPullBasisWithWorkspace(ctx context.Context, tx *sql.Tx, project st
 	h.Write([]byte("dependencies"))
 	h.Write([]byte{0})
 	h.Write([]byte(encoded(dependencies)))
+	// Written only while a retry is due, so every other basis is unchanged.
+	retry, err := faultRetryDue(ctx, tx, project, pull, channel)
+	if err != nil {
+		return "", err
+	}
+	if retry != "" {
+		h.Write([]byte("fault_retry\x00" + retry))
+		h.Write([]byte{0})
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// faultRetryWindow bounds how old a fault stop can be and still retry, so a
+// deploy never wakes a burst of long-abandoned lanes; an older one has
+// already alerted (FaultStopSQL).
+const faultRetryWindow = 24 * time.Hour
+
+// faultRetryDue names the newest operation on a PR lane when it is a
+// retryable fault stop whose step on unusedPreparationRetrySchedule has
+// passed. The name joins the lane's automatic basis, so the earlier intent
+// no longer covers it and normal selection, with every guard, reviews the
+// PR again. The retried operation is newer, so the name drops out again.
+func faultRetryDue(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string) (string, error) {
+	var id, updated string
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT o.id,o.updated_at,`+faultRetryCountSQL("o")+` FROM review_operations o
+ WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND `+faultRetryableSQL("o")+`
+ AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
+ ORDER BY o.created_at DESC,o.id DESC LIMIT 1`, project, pull, channel).Scan(&id, &updated, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || count < 1 || count > len(unusedPreparationRetrySchedule) {
+		return "", err
+	}
+	at, valid := attemptRecordedTime(updated)
+	now := schedulingNow(ctx)
+	if !valid || now.Before(at.Add(unusedPreparationRetrySchedule[count-1])) || now.After(at.Add(faultRetryWindow)) {
+		return "", nil
+	}
+	return id, nil
+}
+
+type schedulingNowKey struct{}
+
+// withSchedulingNow carries the engine's scheduling clock to basis reads,
+// which are plain functions of a transaction.
+func (e *Engine) withSchedulingNow(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(schedulingNowKey{}).(time.Time); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, schedulingNowKey{}, e.sampleExecutionTime())
+}
+
+func schedulingNow(ctx context.Context) time.Time {
+	if now, ok := ctx.Value(schedulingNowKey{}).(time.Time); ok {
+		return now
+	}
+	return time.Now()
 }
 
 func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, fact automaticBasisFact) error {
@@ -488,6 +546,7 @@ func automaticHostedPendingPullChannel(ctx context.Context, tx *sql.Tx, project 
 }
 
 func (e *Engine) automaticPullSuppressed(ctx context.Context, tx *sql.Tx, r Run, plan *SourcePlan) (bool, error) {
+	ctx = e.withSchedulingNow(ctx)
 	if r.ID == "" {
 		// Lane diagnostics deliberately have no selection identity.
 		return false, nil
@@ -551,6 +610,7 @@ func (e *Engine) automaticPullSuppressed(ctx context.Context, tx *sql.Tx, r Run,
 	return seen, err
 }
 func (e *Engine) settleAutomaticBasis(ctx context.Context, tx *sql.Tx, r Run, pull int64, acceptedOnly bool) error {
+	ctx = e.withSchedulingNow(ctx)
 	var automatic bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE selection_id=? AND project_id=?)`, r.ID, r.ProjectID).Scan(&automatic); err != nil {
 		return err
@@ -703,6 +763,7 @@ type automaticProjectPlan struct {
 }
 
 func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, channel string, readers map[string]TargetReader) (*automaticProjectPlan, error) {
+	ctx = e.withSchedulingNow(ctx)
 	var restored bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&restored); err != nil {
 		return nil, err

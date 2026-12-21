@@ -70,6 +70,7 @@ type FrontChannel struct {
 // ReadFronts reuses the admission evaluator against current local policy and
 // obligations in one authorized transaction. It never refreshes provider facts.
 func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapshot, error) {
+	ctx = e.withSchedulingNow(ctx)
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(scope.ProjectID) {
 		return FrontSnapshot{}, invalid()
 	}

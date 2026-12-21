@@ -70,6 +70,7 @@ func unusedRetrySQL(o, reason string) string {
 // The retained front nominates work. The driver must still read fresh source
 // and allowance and pass normal admission and dispatch guards.
 func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx, project string, c Configuration, channel string) (*Operation, error) {
+	ctx = e.withSchedulingNow(ctx)
 	queue, err := json.Marshal(c.Queue)
 	if err != nil {
 		return nil, err

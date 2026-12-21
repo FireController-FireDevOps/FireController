@@ -503,10 +503,20 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 		}
 		return open
 	}
-	if open := check(); len(open) != 3 || !open["op-fault"] || !open["op-chat-stuck"] || !open["op-untimed"] {
-		t.Fatal("only the fault stops should alert", open)
+	// A fault stop whose automatic retry is not yet due waits for it.
+	insert("op-retry-due", 11, "failed", "cli_restart_settled", at(15*time.Minute+30*time.Second))
+	if _, err := f.store.DB().Exec(`INSERT INTO review_pr_followers(project_id,pull_number,worker_id,mode,revision,updated_at) VALUES(?,1,?,'auto',1,?)`, f.home, worker, at(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if open := check(); len(open) != 4 || !open["op-fault"] || !open["op-chat-stuck"] || !open["op-untimed"] || !open["op-fault owner"] {
+		t.Fatal("only the fault stops should alert, and the PR's owner hears too", open)
+	}
+	var recipient, project string
+	if err := f.store.DB().QueryRow(`SELECT recipient,project_id FROM instance_health_issues WHERE subject='op-fault owner' AND state='open'`).Scan(&recipient, &project); err != nil || recipient != worker || project != f.home {
+		t.Fatal("owner notice not addressed to the PR's review owner", recipient, project, err)
 	}
 	insert("op-retry", 1, "active", "", now.Format(time.RFC3339Nano))
+	insert("op-retry-11", 11, "active", "", now.Format(time.RFC3339Nano))
 	insert("op-retry-9", 9, "active", "", now.Format(time.RFC3339Nano))
 	insert("op-retry-10", 10, "active", "", now.Format(time.RFC3339Nano))
 	if open := check(); len(open) != 0 {

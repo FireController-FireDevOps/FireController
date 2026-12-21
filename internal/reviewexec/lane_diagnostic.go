@@ -64,6 +64,7 @@ func (e *Engine) ReadLaneDiagnosticSelection(ctx context.Context, scope core.Sco
 }
 
 func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, channel string, includeSelection bool) (LaneDiagnostic, error) {
+	ctx = e.withSchedulingNow(ctx)
 	if !validChannel(channel) {
 		return LaneDiagnostic{}, invalid()
 	}

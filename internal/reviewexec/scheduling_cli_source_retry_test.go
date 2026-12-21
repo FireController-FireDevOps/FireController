@@ -214,3 +214,72 @@ func TestAutomaticTransientSourceRetryBothLanesUntilScheduleEnds(t *testing.T) {
 		})
 	}
 }
+
+// A stop no wait or retry owns is a fault but not proven permanent: a deploy
+// cut off FireController #225's CLI review on 21 Dec 2026 and its lane sat on
+// "Tried this commit". Automatic scheduling reviews the PR again, as a new
+// request, on the shared schedule; once that runs out the stop alerts.
+func TestAutomaticFaultStopRetriesUntilScheduleEnds(t *testing.T) {
+	for _, lane := range []struct{ channel, state, reason string }{
+		{"cli", "failed", CLIRestartSettlementReason}, {"cli", "held", "unclassified_fault"}, {"hosted", "held", "unclassified_fault"},
+	} {
+		t.Run(lane.channel+"/"+lane.state+"/"+lane.reason, func(t *testing.T) {
+			enable, generate := schedulingLaneHelpers(lane.channel)
+			f := schedulingFixtureWithQueue(t, []int64{2})
+			enable(t, f, 0, true)
+			now := time.Now()
+			f.e.schedulingNow = func() time.Time { return now }
+			generate(t, f, true)
+			selectionNext(t, f, &refreshTestReader{})
+			o := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+			faulty := func(id string) bool {
+				var n int
+				if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations o WHERE o.id=? AND `+FaultStopSQL("o"), id).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n == 1
+			}
+			stop := func(o Operation) time.Time {
+				a := f.start(t, attemptProject, Receipt{ID: o.ID})
+				if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, lane.state, lane.reason, ""); err != nil {
+					t.Fatal(err)
+				}
+				at, _ := attemptRecordedTime(cliWaitRead(t, f, o.ID).UpdatedAt)
+				return at
+			}
+			for i, delay := range unusedPreparationRetrySchedule {
+				at := stop(o)
+				if faulty(o.ID) {
+					t.Fatal("retrying fault stop alerted as stuck", i)
+				}
+				now = at.Add(delay - time.Nanosecond)
+				generate(t, f, false)
+				now = at.Add(delay)
+				generate(t, f, true)
+				selectionNext(t, f, &refreshTestReader{})
+				next := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+				if next.ID == o.ID || next.PullNumber != 2 || next.State != "queued" || next.HeadSHA != o.HeadSHA {
+					t.Fatal("fault stop did not retry as a new request", i, next)
+				}
+				o = next
+			}
+			stop(o)
+			now = now.Add(2 * time.Hour)
+			generate(t, f, false)
+			if !faulty(o.ID) {
+				t.Fatal("exhausted fault retries did not alert")
+			}
+		})
+	}
+	// Normal stops keep their own waits and owners.
+	f := schedulingFixtureWithQueue(t, []int64{2})
+	schedulingCLIEnable(t, f, 0, true)
+	now := time.Now()
+	f.e.schedulingNow = func() time.Time { return now }
+	schedulingCLIGenerate(t, f, true)
+	selectionNext(t, f, &refreshTestReader{})
+	o := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+	holdAutomaticCLISource(t, f, o, "pull_draft")
+	now = now.Add(time.Hour)
+	schedulingCLIGenerate(t, f, false)
+}

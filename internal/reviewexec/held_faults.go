@@ -34,20 +34,14 @@ var normalStopReasons = []string{
 
 // FaultStopSQL matches a held or failed operation, aliased o, whose stop is
 // not a normal wait. A reply-pending hold whose wait chain ended without a
-// replacement is an owned condition instead (BlockedPulls), not a fault.
+// replacement is an owned condition instead (BlockedPulls), not a fault. A
+// stop still on a retry schedule is waiting, not stuck: it alerts once that
+// schedule has run out.
 func FaultStopSQL(o string) string {
-	quoted := make([]string, len(normalStopReasons))
-	for i, reason := range normalStopReasons {
-		quoted[i] = "'" + reason + "'"
-	}
 	// A transient hold still on its retry schedule is waiting, not stuck.
 	retrying := unusedRetrySQL(o, o+".reason") + ` AND (SELECT count(*) FROM review_execution_attempts old
  JOIN review_execution_transitions t ON t.attempt_id=old.id AND t.revision=2 WHERE old.operation_id=` + o + `.id AND old.id<>` + o + `.attempt_id
  AND ` + unusedRetrySQL(o, "t.reason") + `)<` + strconv.Itoa(len(unusedPreparationRetrySchedule))
-	// A lane its owner has closed expects no more reviews, so its last stop
-	// waits on nobody; the same deliberate close normalStopReasons lists, seen
-	// after the stop (11 Dec 2026, #140 closed while preparing).
-	closedLane := `EXISTS(SELECT 1 FROM review_round_controls rc WHERE rc.project_id=` + o + `.project_id AND rc.pull_number=` + o + `.pull_number AND rc.channel=` + o + `.channel AND rc.closed=1)`
 	// An automatic request the chat cooldown stopped before posting anything
 	// retries by itself when it is the lane's front again; until then it
 	// waits on the queue like any later PR, however long earlier PRs or a
@@ -57,5 +51,53 @@ func FaultStopSQL(o string) string {
  AND EXISTS(SELECT 1 FROM review_selections s JOIN review_automatic_selections r ON r.selection_id=s.id AND r.project_id=s.project_id WHERE s.operation_id=` + o + `.id AND s.project_id=` + o + `.project_id)
  AND EXISTS(SELECT 1 FROM review_execution_attempts ca WHERE ca.id=` + o + `.attempt_id AND ca.state='held' AND ca.revision=2 AND ca.anchor_json='null' AND ca.intent='' AND ca.external_id=''
   AND NOT EXISTS(SELECT 1 FROM review_hosted_preflight p WHERE p.attempt_id=ca.id) AND NOT EXISTS(SELECT 1 FROM review_hosted_allowance_queries q WHERE q.attempt_id=ca.id))`
-	return `(` + o + `.state IN ('held','failed') AND NOT (` + retrying + `) AND NOT (` + cooling + `) AND NOT ` + closedLane + ` AND ` + o + `.reason NOT IN (` + strings.Join(quoted, ",") + `))`
+	faultRetrying := faultRetryableSQL(o) + ` AND ` + faultRetryCountSQL(o) + `<=` + strconv.Itoa(len(unusedPreparationRetrySchedule))
+	return `(` + faultStateSQL(o) + ` AND NOT (` + retrying + `) AND NOT (` + cooling + `) AND NOT (` + faultRetrying + `))`
+}
+
+// faultStateSQL matches a held or failed operation, aliased o, whose stop is
+// not a normal wait and whose lane is still open.
+func faultStateSQL(o string) string {
+	quoted := make([]string, len(normalStopReasons))
+	for i, reason := range normalStopReasons {
+		quoted[i] = "'" + reason + "'"
+	}
+	// A lane its owner has closed expects no more reviews, so its last stop
+	// waits on nobody; the same deliberate close normalStopReasons lists, seen
+	// after the stop (11 Dec 2026, #140 closed while preparing).
+	closedLane := `EXISTS(SELECT 1 FROM review_round_controls rc WHERE rc.project_id=` + o + `.project_id AND rc.pull_number=` + o + `.pull_number AND rc.channel=` + o + `.channel AND rc.closed=1)`
+	return o + `.state IN ('held','failed') AND NOT ` + closedLane + ` AND ` + o + `.reason NOT IN (` + strings.Join(quoted, ",") + `)`
+}
+
+// faultRetryableSQL matches a fault stop, aliased o, that no dedicated retry
+// or hold owns: a restart cutting off a running review, an unexpected
+// provider or capture failure, any new reason nobody has classified yet.
+// None is proven permanent, so automatic scheduling retries each on
+// unusedPreparationRetrySchedule (faultRetryDue) before it alerts. Before
+// this a stop like that left the lane on "Tried this commit" until someone
+// noticed (21 Dec 2026: a deploy cut off FireController #225's CLI review).
+// An unread Hosted review keeps its lane hold (fc-hosted-unread-import-hold).
+func faultRetryableSQL(o string) string {
+	return `(` + faultStateSQL(o) + ` AND NOT (` + unusedRetrySQL(o, o+".reason") + `) AND ` + o + `.reason<>'` + hostedChatGateHold + `'
+ AND NOT (` + hostedUnreadUndecidedFor(o) + `))`
+}
+
+// faultRetryCountSQL counts the retryable fault stops on operation o's PR,
+// lane and head, o included. A new push starts the count again.
+func faultRetryCountSQL(o string) string {
+	f := o + "_fr"
+	return `(SELECT count(*) FROM review_operations ` + f + ` WHERE ` + f + `.project_id=` + o + `.project_id AND ` + f + `.pull_number=` + o + `.pull_number
+ AND ` + f + `.channel=` + o + `.channel AND ` + f + `.head_sha=` + o + `.head_sha AND ` + faultRetryableSQL(f) + `)`
+}
+
+// FaultRetryOverdueSQL matches a retryable fault stop, aliased o, whose next
+// automatic retry should have run before the one time parameter: automatic
+// scheduling is off for the lane, or the retry itself is stuck. It alerts like
+// any fault stop instead of waiting on a retry that will not come.
+func FaultRetryOverdueSQL(o string) string {
+	var delays strings.Builder
+	for i, delay := range unusedPreparationRetrySchedule {
+		delays.WriteString(" WHEN " + strconv.Itoa(i+1) + " THEN " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64))
+	}
+	return `(` + faultRetryableSQL(o) + ` AND julianday(` + o + `.updated_at)+(CASE ` + faultRetryCountSQL(o) + delays.String() + ` ELSE 0 END)/86400.0<julianday(?))`
 }

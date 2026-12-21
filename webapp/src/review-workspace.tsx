@@ -2272,7 +2272,7 @@ export function notScheduledReason(
     };
   return {
     text: 'Tried this commit',
-    description: `Automatic ${name} already tried this commit and the attempt stopped${stop ? ` (${formatReviewReason(stop)})` : ''} before a review started. It runs again after a new push or a review state change, or request a review.`,
+    description: `Automatic ${name} already tried this commit and the attempt stopped${stop ? ` (${formatReviewReason(stop)})` : ''} without a finished review. If that stop was not a normal wait, FireController retries it automatically after 1, 2, 5, 10, 20 and 30 minutes and then alerts the PR's owner. It also runs again after a new push or a review state change, or request a review.`,
   };
 }
 
