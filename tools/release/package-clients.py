@@ -112,6 +112,20 @@ def installed_skill_guidance(files, revision, *, published_source=None):
     return result
 
 
+def build_target(metadata):
+    """Read the target from Go build settings without executing the binary."""
+    target = {}
+    for line in metadata.splitlines():
+        if not line.startswith("\tbuild\t"):
+            continue
+        key, _, value = line.removeprefix("\tbuild\t").partition("=")
+        if key in ("GOOS", "GOARCH"):
+            if key in target:
+                raise ValueError("binary has ambiguous Go build target")
+            target[key] = value
+    return target.get("GOOS"), target.get("GOARCH")
+
+
 def package(binary_dir, platform, destination, revision):
     artifact_lease_options()  # Refuse invalid enrollment before packaging writes.
     root = Path(__file__).resolve().parents[2]
@@ -122,13 +136,16 @@ def package(binary_dir, platform, destination, revision):
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, **artifact_lease_options()).strip()
     if actual != revision:
         raise ValueError("package revision does not match this checkout")
-    suffix = ".exe" if platform.startswith("windows-") else ""
+    expected_target = tuple(platform.split("-"))
+    suffix = ".exe" if expected_target[0] == "windows" else ""
     binaries = {}
     for name in ("fc", "fcd", "fcmcp"):
         path = Path(binary_dir) / (name + suffix)
         metadata = subprocess.check_output(["go", "version", "-m", str(path)], text=True, **artifact_lease_options())
         if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
             raise ValueError("binary does not identify a clean build of the selected revision: " + name)
+        if build_target(metadata) != expected_target:
+            raise ValueError("binary does not identify the selected Go build target: " + name)
         binaries[name + suffix] = path.read_bytes()
     public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, **artifact_lease_options())
     destination = Path(destination)
