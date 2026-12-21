@@ -906,6 +906,23 @@ class HelperCandidateDurability(unittest.TestCase):
 
 
 class ReviewCatalogCheck(unittest.TestCase):
+    def test_switch_checked_catalog_with_or_without_a_previous_file(self):
+        for present in (True, False):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as d:
+                catalog = Path(d) / "catalog.json"
+                staged = catalog.with_name("catalog.json.next")
+                previous = catalog.with_name("catalog.json.previous")
+                if present:
+                    catalog.write_text('{"label":"old"}')
+                staged.write_text('{"label":"new"}')
+                h.switch_review_catalog(catalog, staged)
+                self.assertEqual(catalog.read_text(), '{"label":"new"}')
+                self.assertFalse(staged.exists())
+                if present:
+                    self.assertEqual(previous.read_text(), '{"label":"old"}')
+                else:
+                    self.assertFalse(previous.exists())
+
     def deployment(self, args):
         return {"spec": {"template": {"spec": {
             "containers": [{"name": "controller", "args": args,

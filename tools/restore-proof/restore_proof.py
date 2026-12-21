@@ -23,6 +23,8 @@ import time
 
 INSTANCE = re.compile(r"^instance_[0-9a-f]{32}$")
 INVOCATION = re.compile(r"[0-9a-f]{32}")
+MIRROR_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z")
+MAX_MIRROR_BUNDLE_BYTES = (1 << 63) - 1  # daemon mirror schema uses int64
 MIN_FREE_FACTOR = 3  # fetched archive + bundle + restored copy, with margin
 
 
@@ -68,6 +70,32 @@ def read_mirror(path):
     except (OSError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def mirror_timestamp_key(value):
+    match = MIRROR_TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    second, fraction = match.groups()
+    if second == "0001-01-01T00:00:00" and not (fraction or "").strip("0"):
+        return None
+    try:
+        datetime.datetime.fromisoformat(second)
+    except ValueError:
+        return None
+    return second, (fraction or "").ljust(9, "0")
+
+
+def retain_mirror_metadata(previous, mirror):
+    if previous.get("instance_id") != mirror["instance_id"]:
+        return
+    last_success = previous.get("last_success_at")
+    success_key = mirror_timestamp_key(last_success)
+    if success_key is not None and success_key <= mirror_timestamp_key(mirror["observed_at"]):
+        mirror["last_success_at"] = stamp(last_success)
+    bundle_bytes = previous.get("bundle_bytes")
+    if type(bundle_bytes) is int and 0 <= bundle_bytes <= MAX_MIRROR_BUNDLE_BYTES:
+        mirror["bundle_bytes"] = bundle_bytes
 
 
 def write_mirror(path, uid, value):
@@ -191,10 +219,7 @@ def main(argv=None):
     mirror = {"version": 2, "instance_id": instance, "attempt_id": invocation,
               "custody_acquired_at": custody, "attempt_deadline_at": deadline,
               "observed_at": stamp(now()), "state": "running", "last_attempt_at": custody}
-    if previous.get("instance_id") == instance:
-        for field in ("last_success_at", "bundle_bytes"):
-            if field in previous:
-                mirror[field] = previous[field]
+    retain_mirror_metadata(previous, mirror)
     report = {"state": "failed"}
     scratch = None
     try:
@@ -204,7 +229,7 @@ def main(argv=None):
         scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
         stat = os.statvfs(a.work)
         free = stat.f_bavail * stat.f_frsize
-        expected = int(mirror.get("bundle_bytes") or 0)
+        expected = mirror.get("bundle_bytes", 0)
         report["free_bytes_before"] = free
         if expected and free < expected * MIN_FREE_FACTOR:
             raise Failure("insufficient_disk")

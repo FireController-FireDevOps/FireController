@@ -413,10 +413,15 @@ def check_review_catalog(fcd, catalog, custody_fds=()):
 def switch_review_catalog(catalog, staged):
     """Put a checked `<catalog>.next` in place just before rollout. The old
     daemon keeps the catalog it loaded at startup; the previous file stays as
-    `<catalog>.previous` for a rollback."""
+    `<catalog>.previous` for a rollback if it exists."""
     if staged is None:
         return
-    shutil.copy2(catalog, catalog.with_name(catalog.name + ".previous"))
+    try:
+        catalog.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        shutil.copy2(catalog, catalog.with_name(catalog.name + ".previous"))
     os.replace(staged, catalog)
 
 
