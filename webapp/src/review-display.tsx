@@ -100,7 +100,7 @@ export function ReviewRowFrame({
       className={`review-queue-row review-row-${lifecycle}${rail ? '' : ' review-row-without-order'} ${className}`}
     >
       {rail && (
-        <span className="review-queue-position" aria-label={positionLabel}>
+        <span className="review-queue-position" role={positionLabel ? 'img' : undefined} aria-label={positionLabel}>
           {position}
         </span>
       )}
@@ -198,5 +198,5 @@ export function ReviewRoundPillDisplay({
       </>
     ),
   };
-  return wrap ? <>{wrap(content)}</> : <span {...content} />;
+  return wrap ? <>{wrap(content)}</> : <span {...content} role="img" />;
 }

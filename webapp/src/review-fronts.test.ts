@@ -72,6 +72,11 @@ describe('current review position badges', () => {
     expect(reviewChannelPosition(pull(3), snapshot, channel, v)?.text).toBe('Up next');
     const pushed = { ...pull(2), head_sha: 'c'.repeat(40) };
     expect(reviewChannelPosition(pushed, snapshot, channel, v)?.text).not.toBe('Too many files');
+    const movedFront = { ...pull(3), head_sha: 'd'.repeat(40) };
+    const current = currentReviewFronts(snapshot, [pull(2), movedFront], v);
+    expect(current?.channels[0]?.state).toBe('unknown');
+    expect(reviewChannelPosition(pull(2), snapshot, channel, current)?.text).toBe('Too many files');
+    expect(reviewChannelPosition(pushed, snapshot, channel, current)?.text).not.toBe('Too many files');
   });
 
   it('keeps the PR queue label independent of lane work; incoming findings replace only Review closed', () => {
