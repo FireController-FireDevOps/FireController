@@ -63,6 +63,7 @@ class DeployCiSeamTest(unittest.TestCase):
                     develop_after_wait=lambda head: head,
                     read_live_source=read_live,
                     already_live=lambda candidate, live: candidate == live,
+                    postflight_complete=lambda options, live: True,
                     tempfile=SimpleNamespace(TemporaryDirectory=temporary),
                     Path=MagicMock(),
                     local_machine_lock=lambda: SimpleNamespace(held=lambda _: nullcontext()),
