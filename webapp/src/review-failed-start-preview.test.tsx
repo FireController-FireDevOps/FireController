@@ -171,6 +171,26 @@ describe('completed round previews retain failed-start history separately', () =
     expect(reads).toBe(2);
     expect(page.items).toHaveLength(8);
     expect(page.items.every((item) => item.outcome === 'completed')).toBe(true);
+    expect(page.previewLimited).toBe(true);
+    expect(page.cursor).toBeUndefined();
+  });
+  it('marks dropped completed runs as limited without returning a cursor that skips them', async () => {
+    for (const hasMore of [true, false]) {
+      const page = await readCompletedRunPreview(
+        async () => ({
+          ...metadata,
+          items: [run(3), run(2), run(1)],
+          has_more: hasMore,
+          ...(hasMore ? { cursor: 'past_hidden_round' } : {}),
+        }),
+        new AbortController().signal,
+        2,
+      );
+      expect(page.items.map((item) => item.id)).toEqual([run(3).id, run(2).id]);
+      expect(page.previewLimited).toBe(true);
+      expect(page.has_more).toBe(true);
+      expect(page.cursor).toBeUndefined();
+    }
   });
   it('stops after eighteen raw records and marks the preview limited instead of walking growing history', async () => {
     let reads = 0;

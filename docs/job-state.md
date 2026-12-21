@@ -28,7 +28,7 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 
 Only the three kinds above can be added. GitHub `ci` and `pr_merged` waits are unavailable in this checkout. Use a person or text blocker when a job needs a recorded wait for an external check or merge; clear it explicitly after verification. [GitHub observation](github-observation.md) is separate from creating job blockers.
 
-A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing a prerequisite releases that wait without removing the dependency. Reopening the prerequisite blocks active dependents again. When the last live wait clears or is satisfied, the blocked job returns to active and becomes ready for its current assignee. If the job is unassigned, it still becomes active but no worker receives an unblock notice. Individual clears keep the remaining waits and do not make the job ready. Parked and completed work stays stopped.
+A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing a prerequisite releases that wait without removing the dependency. Reopening the prerequisite blocks active dependents again. When the last live wait is satisfied, the blocked job returns to active and becomes ready for its current assignee. An explicit clear of the last wait automatically resumes the job only when the request omits `status`; explicit `status: "blocked"` keeps it blocked. If the job is unassigned, it still becomes active but no worker receives an unblock notice. Individual clears keep the remaining waits and do not make the job ready. Parked and completed work stays stopped.
 
 ## Blocker notices
 

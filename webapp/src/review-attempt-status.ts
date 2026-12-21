@@ -378,16 +378,16 @@ export function reviewAttemptStatus(
   if (attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)) {
     return activeAttemptStatus(attempt, progress, now);
   }
+  if (hasUnclassifiedClosedPending(progress) && !progress?.fixes_pending)
+    return {
+      text: 'Pending',
+      description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
+    };
   if (progress?.configured && progress.closed) {
     if ((progress.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
     if (progress.fixes_pending) return reviewFixesPending;
     if (roundStop === 'exhausted') return exhaustedRounds;
     if (roundStop === 'tapered') return taperStop(progress);
-    if (hasUnclassifiedClosedPending(progress))
-      return {
-        text: 'Pending',
-        description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
-      };
     return { text: 'Closed' };
   }
   if (!roundStop && progress?.source_retry && !progress.wait?.paused) return { text: 'Queued' };
