@@ -32,6 +32,8 @@ class SupervisedDispositionLeaseBindingTest(unittest.TestCase):
                       patch.object(equivalent, 'inventory') as inventory):
                     if valid:
                         equivalent.verify_disposed(work)
+                        if version == 2:
+                            self.assertTrue(bindings.called)
                         inventory.assert_called_once_with(work, removed=True)
                     else:
                         with self.assertRaisesRegex(equivalent.Refuse, 'retained supervised consumer lease changed'):

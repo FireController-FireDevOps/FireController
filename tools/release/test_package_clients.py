@@ -33,6 +33,7 @@ class InstalledGuidanceTests(unittest.TestCase):
             "skills/firecontroller-reviews/SKILL.md": b"[schedule](../../docs/review-scheduling.md#control) [ops](references/operations.md)\n",
             "skills/firecontroller-reviews/references/operations.md": ("[current](" + clients.REPOSITORY + "/blob/main/docs/review-scheduling.md#control) [old](" + historical + ")\n").encode(),
             "docs/review-scheduling.md": b"# Control\n[details](more.md) [worker](../skills/firecontroller-use/SKILL.md) [source](../internal/example.go)\n",
+            "docs/plugin.md": b"# Plugin\n",
             "docs/more.md": b"# Details\n[json](source-inventory.json)\n",
             "docs/source-inventory.json": b"{}\n",
         }
@@ -43,6 +44,8 @@ class InstalledGuidanceTests(unittest.TestCase):
         installed = generated["skills/firecontroller-use/SKILL.md"]
         self.assertEqual(installed.split(opening)[1].split(closing)[0], usage_skill.split(opening)[1].split(closing)[0])
         self.assertIn(b"../firecontroller-reviews/SKILL.md", installed)
+        self.assertIn(b"references/docs/plugin.md", installed)
+        self.assertEqual(generated["skills/firecontroller-use/references/docs/plugin.md"], b"# Plugin\n")
         self.assertIn(b"references/docs/review-scheduling.md#control", generated["skills/firecontroller-reviews/SKILL.md"])
         operations = generated["skills/firecontroller-reviews/references/operations.md"].decode()
         self.assertIn("docs/review-scheduling.md#control", operations)
@@ -206,6 +209,23 @@ class BundleTargetTests(unittest.TestCase):
 
 
 class OfflinePluginOutputTests(unittest.TestCase):
+    def test_plugin_rejects_a_locally_shallow_checkout_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            shallow = root / "shallow"
+            subprocess.run(["git", "init", "-q", source], check=True)
+            for message in ("first", "second"):
+                subprocess.run(
+                    ["git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                     "commit", "-qm", message, "--allow-empty"],
+                    check=True,
+                )
+            subprocess.run(["git", "clone", "-q", "--depth=1", source.as_uri(), shallow], check=True)
+            revision = subprocess.check_output(["git", "-C", shallow, "rev-parse", "HEAD"], text=True).strip()
+            with self.assertRaisesRegex(ValueError, "requires a complete, non-shallow Git checkout"):
+                clients.plugin_files(revision, root=shallow)
+
     def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -236,6 +256,59 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     clients.account_plugin_archive("a" * 40, base, output)
             self.assertEqual(output.read_bytes(), b"existing owner file")
+
+
+    def test_account_overlay_preserves_onboarding_and_app_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            existing = {
+                "name": "synthetic",
+                "version": "1.2.3",
+                "apps": "./.app.json",
+                "interface": {"icon": "./assets/icon.png"},
+                "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
+            }
+            base.write_text(json.dumps(existing))
+            output = Path(tmp) / "overlay.tar.gz"
+            payload = {"source.json": b'{"version":"0.1.42"}',
+                       "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic skill"}
+            with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                clients.account_plugin_archive("a" * 40, base, output)
+            with tarfile.open(output) as archive:
+                root = json.load(archive.extractfile("plugin.json"))
+                legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                for key in ("apps", "interface", "onboardingSkill"):
+                    self.assertEqual(root["extensions"]["com.openai"][key], existing[key])
+                    self.assertEqual(legacy[key], existing[key])
+                self.assertEqual(
+                    set(archive.getnames()),
+                    {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md"},
+                )
+
+    def test_account_overlay_preserves_labels_and_refuses_version_regression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            synthetic_plugin = {"source.json": b'{"version":"0.1.42"}'}
+            with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
+                for index, base_version, expected in (
+                        (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),
+                        (2, "1.2.42", "1.2.42"), (3, "1.2.42-rc.1+metadata", "1.2.42"),
+                        (4, "1.2.500", None)):
+                    with self.subTest(base_version=base_version):
+                        manifest = {"name": "synthetic"}
+                        if base_version is not None:
+                            manifest["version"] = base_version
+                        base.write_text(json.dumps(manifest))
+                        output = Path(tmp) / f"overlay-{index}.tar.gz"
+                        if expected is None:
+                            with self.assertRaisesRegex(ValueError, "would lower"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output, published_source="b" * 40)
+                        with tarfile.open(output) as archive:
+                            for path in ("plugin.json", ".codex-plugin/plugin.json"):
+                                self.assertEqual(json.load(archive.extractfile(path))["version"], expected)
 
 
 class InstallSkillBoundaryTests(unittest.TestCase):
@@ -405,7 +478,7 @@ class ArtifactLeaseTests(unittest.TestCase):
         import ast
         tree=ast.parse(Path(clients.__file__).read_text())
         calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),5)
+        self.assertEqual(len(calls),6)
         for call in calls:
             self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
 

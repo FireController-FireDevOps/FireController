@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit single-writer rollout of an already published image, with bounded drain."""
 import argparse
+from contextlib import suppress
 import uuid
 import json
 import os
@@ -137,6 +138,8 @@ def retention_args(current, mode):
         raise ValueError("invalid existing controller arguments")
     if mode not in ("dry-run", "enabled"):
         raise ValueError("invalid Controller retention mode")
+    if "--" in current:
+        raise ValueError("cannot change Controller retention after an argument terminator")
     args = [value for value in current
             if value.split("=", 1)[0] not in ("--retention-dry-run", "-retention-dry-run")]
     return args + (["--retention-dry-run"] if mode == "dry-run" else [])
@@ -232,6 +235,8 @@ def backup_max_bytes_args(current, value):
         raise ValueError("invalid existing controller arguments")
     if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= MAX_BACKUP_BUDGET:
         raise ValueError("invalid managed backup byte budget")
+    if "--" in current:
+        raise ValueError("cannot set a backup byte budget after an argument terminator")
     args, skip = [], False
     for item in current:
         if skip:
@@ -496,6 +501,7 @@ def main():
     beside = handover and target_locks and running_lock
     seconds = {"image_preflight": round(time.monotonic() - started, 2)}
     began, replacing = False, False
+    followers = []
     try:
         started = time.monotonic()
         if args.recover_crashloop:
@@ -541,7 +547,6 @@ def main():
         annotations.pop("firecontroller.dev/binary-sha256", None)  # Old locally built binary provenance cannot describe this image.
         # The old daemon's stop is inside the handover pause; keep its timing
         # line, which leaves with the old pod's logs.
-        followers = []
         for pod in pods:
             try:
                 followers.append(subprocess.Popen(k + ["logs", "-f", "pod/" + pod["metadata"]["name"], "-c", args.container, "--since=1s"],
@@ -584,7 +589,7 @@ def main():
                 out, _ = follower.communicate(timeout=10)
             except subprocess.TimeoutExpired:
                 follower.kill()
-                out, _ = follower.communicate()
+                out, _ = follower.communicate(timeout=10)
             for line in (out or "").splitlines():
                 _, marker, rest = line.partition(" INFO daemon_shutdown ")
                 try:
@@ -602,6 +607,16 @@ def main():
             receipt["recovered_crashloop"] = True
         print(json.dumps(receipt))
     finally:
+        for follower in followers:
+            # Log collection is optional, but each follower owns an inherited lease.
+            with suppress(OSError):
+                if follower.poll() is None:
+                    follower.kill()
+            with suppress(OSError, subprocess.TimeoutExpired):
+                follower.wait(timeout=10)
+            if follower.stdout is not None:
+                with suppress(OSError):
+                    follower.stdout.close()
         if began and not replacing:
             api("DELETE", "/api/v1/operator/deployment-drain")
 

@@ -17,8 +17,8 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | [Settings registry](#settings-registry) | 41 | Settings page, `fc settings`, MCP `setting_*`. Live. |
 | [Per-PR, worker and role records](#per-pr-worker-and-role-records) | 8 | Each has its own page, CLI command and MCP tool. Live. Not settings of a project or instance; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
-| [Fixed in code](#fixed-in-code) | 25 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27; F33 was removed. |
-| **Total** | **92** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 10 rows marked NEW. |
+| [Fixed in code](#fixed-in-code) | 24 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27. F33 is shown only as a removal record and is not counted. |
+| **Total** | **91** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 10 rows marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 

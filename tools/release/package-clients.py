@@ -413,13 +413,19 @@ def plugin_files(revision, *, root=None, published_source=None):
 
     Returns {relative path: bytes}. The skills are the same release-matched,
     self-contained copies the client bundle installs, so their doc links work
-    without the repository. The version counts commits so every new revision
-    is a newer version for hosts that compare versions.
+    without the repository. Complete history keeps the commit count stable
+    for a revision and increasing along its descendants.
     """
     root = Path(root or Path(__file__).resolve().parents[2])
     label = published_source or revision
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (revision, label)):
         raise ValueError("revision must be a full Git commit")
+    shallow = subprocess.check_output(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=root, text=True, **artifact_lease_options(),
+    ).strip()
+    if shallow != "false":
+        raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
     public = subprocess.check_output(["git", "archive", revision, "LICENSE", "docs", "skills"], cwd=root, **artifact_lease_options())
     count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, **artifact_lease_options()).strip()
@@ -487,17 +493,25 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     already carries the MCP connector) keeps its name, app and interface from
     base_manifest, its current `.codex-plugin/plugin.json`. The archive adds a
     portable root manifest, the same metadata synchronized into the legacy
-    manifest, and the release-matched skills. Upload overlays the current
-    release, so the app files stay as they are.
+    manifest, and the release-matched skills. Plugin Creator's update tool
+    overlays these files on the current release and retains omitted app files
+    and assets. This is not a complete ZIP for dashboard submission.
     """
     base = json.loads(Path(base_manifest).read_text())
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
         raise ValueError("base manifest must be a plugin.json object with a name")
     files = plugin_files(revision, published_source=published_source)
     count = json.loads(files["source.json"])["version"].rsplit(".", 1)[1]
-    major, minor = (base.get("version") or "1.0.0").split(".")[:2]
+    base_version = base.get("version") or "1.0.0"
+    core = re.split(r"[-+]", base_version, maxsplit=1)[0] if isinstance(base_version, str) else ""
+    match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", core)
+    if not match:
+        raise ValueError("base manifest version must have a semantic version core")
+    major, minor, base_patch = match.groups()
+    if int(count) < int(base_patch):
+        raise ValueError("source commit count would lower the account plugin version")
     version = "%s.%s.%s" % (major, minor, count)
-    openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id") if key in base}
+    openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id", "onboardingSkill") if key in base}
     if "interface" in base:
         openai["interface"] = base["interface"]
     root = {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}

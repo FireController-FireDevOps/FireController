@@ -116,6 +116,14 @@ def validate_generation_lease(selector, phase_gid=None):
     return path
 
 
+def _fsync_publication_directory(path):
+    directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def _publish_new(path, content, mode, group):
     fd, temporary_name = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
     temporary = Path(temporary_name)
@@ -127,11 +135,7 @@ def _publish_new(path, content, mode, group):
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, path, follow_symlinks=False)
-        directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        _fsync_publication_directory(path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -145,13 +149,20 @@ def ensure_generation_lease(selector, phase_lock):
         fence_path = manager_fence_path(selector)
         if fence_path.exists() or fence_path.is_symlink():
             raise GenerationError("fenced helper installation is missing its stable lease; refusing to recreate it")
+    existing = False
     try:
-        _publish_new(path, b"", LEASE_MODE, phase.st_gid)
-    except FileExistsError:
-        pass
+        try:
+            _publish_new(path, b"", LEASE_MODE, phase.st_gid)
+        except FileExistsError:
+            existing = True
+        validated = validate_generation_lease(selector, phase.st_gid)
+        if existing:
+            # A visible name from an earlier publication is not proof that its
+            # directory entry was synced. Keep the stable inode and sync its parent.
+            _fsync_publication_directory(validated)
+        return validated
     except OSError as error:
         raise GenerationError("could not provision helper generation lease: " + str(error)) from error
-    return validate_generation_lease(selector, phase.st_gid)
 
 
 def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False, on_backup_acquired=None):
@@ -227,12 +238,15 @@ def write_manager_fence(selector, phase_lock):
     path = manager_fence_path(selector)
     _check_selector_directory(path)
     phase = _phase_lock_info(phase_lock)
+    existing = False
     try:
         _publish_new(path, MANAGER_FENCE_CONTENT, 0o440, phase.st_gid)
     except FileExistsError:
-        pass
+        existing = True
     if not manager_fenced(selector, phase_lock):
         raise GenerationError("helper manager fence was not retained")
+    if existing:
+        _fsync_publication_directory(path)
 
 
 def sha256(path):
@@ -256,20 +270,28 @@ def _generation(value, label):
 
 
 def make_record(current, previous=None, pending=None):
+    current = _generation(current, "current")
     if pending is not None:
-        if not isinstance(pending, dict) or set(pending) != {"candidate", "image", "old_image"}:
+        legacy = {"candidate", "image", "old_image"}
+        if not isinstance(pending, dict) or set(pending) not in (legacy, legacy | {"prior_controller"}):
             raise GenerationError("pending helper rollout has an unsupported shape")
         if not all(isinstance(pending[key], str) and IMAGE_REFERENCE.fullmatch(pending[key])
                    for key in ("image", "old_image")):
             raise GenerationError("pending helper rollout must bind both exact images")
         pending = {**pending, "candidate": _generation(pending["candidate"], "candidate")}
-    record = {
+        if "prior_controller" in pending:
+            prior = _generation(pending["prior_controller"], "prior controller")
+            if prior["source"] == current["source"]:
+                raise GenerationError("prior controller must differ from the selected helper source")
+            if prior["source"] == pending["candidate"]["source"] and prior != pending["candidate"]:
+                raise GenerationError("one controller source cannot name two helper hashes")
+            pending["prior_controller"] = prior
+    return {
         "version": 1,
-        "current": _generation(current, "current"),
+        "current": current,
         "previous": None if previous is None else _generation(previous, "previous"),
         "pending": pending,
     }
-    return record
 
 
 def _decode_record(data):

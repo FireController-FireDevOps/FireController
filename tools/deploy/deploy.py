@@ -181,6 +181,7 @@ def deploy_queue(a):
 
 def may_skip_rollout(a):
     return not (a.dry_run or a.recover_crashloop or a.confirm_prior_outcome
+                or a.managed_coderabbit_cli
                 or a.retention_mode is not None or a.backup_max_bytes is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
                 or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
@@ -621,6 +622,10 @@ def prepare_local_clients(source, tmp, settings):
         print("local clients NOT refreshed: %s" % error, flush=True)
 
 
+class LocalClientRefreshIncomplete(Exception):
+    """The new local release is selected, but a follow-up did not finish."""
+
+
 def refresh_local_clients(source, tmp, settings):
     """Bring this machine's fc, fcd, fcmcp, launchers and skills to the deployed source.
 
@@ -629,7 +634,8 @@ def refresh_local_clients(source, tmp, settings):
     launchers that pinned an older release are moved to `current`; skills are
     installed for the configured scopes; old releases are pruned to `keep`.
     Open chats keep their running fcmcp and loaded skills until restarted.
-    A failure is reported and leaves `current` where it was.
+    A failure before the switch leaves `current` where it was. A later
+    failure reports the active source and the incomplete follow-up.
     """
     archive = tmp / "local-clients" / LOCAL_CLIENT_ARCHIVE
     if not archive.is_file():
@@ -641,6 +647,8 @@ def refresh_local_clients(source, tmp, settings):
         return
     try:
         _refresh_local_clients(source, clients, root, current, archive)
+    except LocalClientRefreshIncomplete as error:
+        print("local clients at %s; refresh incomplete: %s" % (source, error), flush=True)
     except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         print("local clients NOT refreshed: %s" % error, flush=True)
 
@@ -660,27 +668,36 @@ def _refresh_local_clients(source, clients, root, current, archive):
     link.symlink_to(release.name)
     os.replace(link, current)
     print("local clients at", source, flush=True)
-    install_fctl(current, Path.home() / ".local/bin")
-    repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
-        "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
-    if repinned:
-        print("launchers moved to current:", ", ".join(repinned), flush=True)
-    for scope in skill_scopes(clients, current):
-        command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
-                   "--sha256", checksum, "--source", source, "--client", scope["client"],
-                   "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
-        if scope.get("managed"):
-            command.extend(["--managed-current", str(current)])
-        result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
-        if result.returncode != 0:
-            print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
-        else:
-            print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
-    removed = prune_releases(root, current, int(clients.get("keep", 3)))
-    if removed:
-        print("pruned %d old client releases" % removed, flush=True)
-    print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
-          "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
+    step = "install fctl"
+    try:
+        install_fctl(current, Path.home() / ".local/bin")
+        step = "repin launchers"
+        repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
+            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
+        if repinned:
+            print("launchers moved to current:", ", ".join(repinned), flush=True)
+        step = "install skills"
+        for scope in skill_scopes(clients, current):
+            command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
+                       "--sha256", checksum, "--source", source, "--client", scope["client"],
+                       "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
+            if scope.get("managed"):
+                command.extend(["--managed-current", str(current)])
+            result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+            if result.returncode != 0:
+                print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
+            else:
+                print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
+        step = "prune old releases"
+        removed = prune_releases(root, current, int(clients.get("keep", 3)))
+        if removed:
+            print("pruned %d old client releases" % removed, flush=True)
+        step = "report local restart guidance"
+        print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
+              "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
+
+    except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
+        raise LocalClientRefreshIncomplete("%s: %s" % (step, error)) from error
 
 
 def install_fctl(current, bin_dir):

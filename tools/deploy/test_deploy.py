@@ -9,7 +9,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -609,12 +608,12 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         self.assertIsNone(self._record()["pending"])
         self.assertEqual(self._record()["current"], old)
 
-    def test_crashloop_recovery_clears_a_stale_hold_only_when_confirmed(self):
+    def test_crashloop_recovery_preserves_a_stale_hold_until_replacement(self):
         old, new = self._prepare_process_generations()
         old_image = "localhost/firecontroller@sha256:" + "b" * 64
         new_image = "localhost/firecontroller@sha256:" + "d" * 64
+        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
         for observed in ((OLD, old_image), (NEW, new_image)):
-            h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
             with patch.object(h, "verify", side_effect=h.DeployError("crash-looping")) as verify:
                 with self.assertRaises(h.DeployError):
                     h._reconcile_pending_helpers_locked(self.selector, self.releases, *observed,
@@ -625,9 +624,8 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
                     self.assertFalse(h._reconcile_pending_helpers_locked(
                         self.selector, self.releases, *observed,
                         SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True)))
-            self.assertIsNone(self._record()["pending"])
+            self.assertEqual(self._record()["pending"]["candidate"], new)
             self.assertEqual(self._record()["current"], old)
-        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
         with self.assertRaises(h.DeployError):
             h._reconcile_pending_helpers_locked(self.selector, self.releases, "c" * 40, "localhost/firecontroller@sha256:" + "e" * 64,
                                                SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True,
@@ -637,47 +635,55 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         old, new = self._prepare_process_generations()
         g.write_record(self.selector, new, old)
         started, release = self.root / "rollback-started", self.root / "rollback-release"
+        waiting = self.root / "rollback-waiting-for-lease"
         env = os.environ.copy()
         env["FC_HELPER_STARTED"] = str(started)
         env["FC_HELPER_RELEASE"] = str(release)
-        process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
-        self._wait_for_file(started, process)
-        done = threading.Event()
-        waiting_for_lease = threading.Event()
-        outcomes, errors = [], []
+        # Keep a lock regression from holding the test interpreter open.
+        rollback_probe = """
+import json, sys
+from pathlib import Path
+import helper_generation as generation
 
-        acquire = g.acquire_generation_exclusive
+selector, releases, phase_lock, waiting = map(Path, sys.argv[1:])
+acquire = generation.acquire_generation_exclusive
 
-        def observe_exclusive_attempt(selector, *args):
-            waiting_for_lease.set()
-            return acquire(selector, *args)
+def observe_exclusive_attempt(*args):
+    waiting.touch()
+    return acquire(*args)
 
-        def rollback():
-            try:
-                outcomes.append(g.rollback_previous(self.selector, self.releases, self.phase_lock))
-            except BaseException as error:
-                errors.append(error)
-            finally:
-                done.set()
+generation.acquire_generation_exclusive = observe_exclusive_attempt
+print(json.dumps(generation.rollback_previous(selector, releases, phase_lock)))
+"""
 
-        worker = threading.Thread(target=rollback)
-        with patch.object(g, "acquire_generation_exclusive", side_effect=observe_exclusive_attempt):
-            worker.start()
-            try:
-                self.assertTrue(waiting_for_lease.wait(5))
-                time.sleep(0.05)
-                self.assertFalse(done.is_set())
-                self.assertEqual(self._record()["current"], new)
-            finally:
-                release.write_text("finish")
-        _, stderr = process.communicate(timeout=5)
-        self.assertEqual(process.returncode, 0, stderr)
-        worker.join(timeout=5)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(errors, [])
-        self.assertEqual(outcomes, [old])
-        self.assertEqual(self._record()["current"], old)
+        def reap(child):
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=5)
+
+        with contextlib.ExitStack() as cleanup:
+            process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+            cleanup.callback(reap, process)
+            self._wait_for_file(started, process)
+            worker = subprocess.Popen(
+                [sys.executable, "-c", rollback_probe, str(self.selector), str(self.releases),
+                 str(self.phase_lock), str(waiting)],
+                cwd=Path(g.__file__).resolve().parent,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            cleanup.callback(reap, worker)
+            self._wait_for_file(waiting, worker)
+            time.sleep(0.05)
+            self.assertIsNone(worker.poll(), "rollback completed while helper held its lease")
+            self.assertEqual(self._record()["current"], new)
+            release.write_text("finish")
+            _, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+            stdout, stderr = worker.communicate(timeout=5)
+            self.assertEqual(worker.returncode, 0, stderr)
+            self.assertEqual(json.loads(stdout), old)
+            self.assertEqual(self._record()["current"], old)
 
 
 class InstanceHealthMode(unittest.TestCase):
@@ -822,6 +828,57 @@ class HelperActivation(unittest.TestCase):
             verify_assets.assert_not_called()
 
 
+class HelperCandidateDurability(unittest.TestCase):
+    def test_syncs_the_candidate_before_publish_and_both_directory_entries_after(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            candidate = root / "candidate"
+            candidate.write_bytes(b"fixture helper bytes")
+            target = root / "releases" / NEW / "fcd"
+            timeline = []
+            real_sync, real_replace = h._fsync_path, os.replace
+
+            def sync(path, *, directory=False):
+                timeline.append(("sync", Path(path), directory))
+                if len(timeline) == 1:
+                    self.assertEqual(Path(path).read_bytes(), candidate.read_bytes())
+                    self.assertFalse(target.exists())
+                real_sync(path, directory=directory)
+
+            def replace(source, destination):
+                timeline.append(("replace", Path(destination)))
+                self.assertEqual(Path(source), timeline[0][1])
+                real_replace(source, destination)
+
+            with patch.object(h, "_fsync_path", side_effect=sync), patch.object(h.os, "replace", side_effect=replace):
+                h._stage_helper_binary(candidate, target, h.sha256(candidate))
+            sync_operation, synced_path, is_directory = timeline[0]
+            self.assertEqual(sync_operation, "sync")
+            self.assertEqual(synced_path.parent, target.parent)
+            self.assertFalse(is_directory)
+            self.assertEqual(timeline[1:], [
+                ("replace", target),
+                ("sync", target.parent, True),
+                ("sync", target.parent.parent, True),
+            ])
+            self.assertEqual(target.read_bytes(), candidate.read_bytes())
+
+    def test_reusing_a_verified_candidate_syncs_binary_and_directories_without_replacing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            target = root / NEW / "fcd"
+            target.parent.mkdir()
+            target.write_bytes(b"fixture helper bytes")
+            target.chmod(0o555)
+            with patch.object(h, "_fsync_path", wraps=h._fsync_path) as sync, patch.object(h.os, "replace") as replace:
+                h._stage_helper_binary(target, target, h.sha256(target))
+            self.assertEqual([record.args for record in sync.call_args_list],
+                             [(target,), (target.parent,), (root,)])
+            self.assertEqual([record.kwargs for record in sync.call_args_list],
+                             [{}, {"directory": True}, {"directory": True}])
+            replace.assert_not_called()
+
+
 class ReviewCatalogCheck(unittest.TestCase):
     def deployment(self, args):
         return {"spec": {"template": {"spec": {
@@ -835,6 +892,27 @@ class ReviewCatalogCheck(unittest.TestCase):
         self.assertIsNone(h.host_review_catalog(self.deployment(["--data-dir", "/data"])))
         with self.assertRaises(h.DeployError):
             h.host_review_catalog(self.deployment(["--review-catalog", "/elsewhere/catalog.json"]))
+
+    def test_catalog_spellings_share_positive_candidate_preflight(self):
+        inside = "/operator/catalog.json"
+        expected = Path("/host/operator/catalog.json")
+        spellings = [
+            ["--review-catalog", inside], ["--review-catalog=" + inside],
+            ["-review-catalog", inside], ["-review-catalog=" + inside],
+        ]
+        fcd = Path("/synthetic/fcd")
+        for args in spellings:
+            with self.subTest(args=args), patch.object(h.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout='{"state":"ok"}', stderr=""
+            )) as run:
+                mapped = h.host_review_catalog(self.deployment(args))
+                self.assertEqual(mapped, expected)
+                self.assertIsNone(h.check_review_catalog(fcd, mapped))
+                self.assertEqual(run.call_args.args[0], [str(fcd), "catalog-check", "--review-catalog", str(expected)])
+
+    def test_last_catalog_option_controls_the_mapped_path(self):
+        args = ["--review-catalog", "/operator/old.json", "--review-catalog=/operator/current.json"]
+        self.assertEqual(h.host_review_catalog(self.deployment(args)), Path("/host/operator/current.json"))
 
     def test_a_rejected_catalog_stops_the_deploy(self):
         with tempfile.TemporaryDirectory() as d:
@@ -911,10 +989,6 @@ class Prune(unittest.TestCase):
                     text + "ExecStartPost=/bin/true\n"):
             with self.assertRaises(h.helper_generation.GenerationError):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RestoreProofInstall(unittest.TestCase):
@@ -1329,10 +1403,12 @@ class ScriptEntry(unittest.TestCase):
     def test_main_guard_runs_after_every_definition(self):
         # Run as a script, main() can call only names defined above the guard.
         import ast
-        tree = ast.parse(Path(deploy.__file__).read_text())
-        guard = [i for i, node in enumerate(tree.body) if isinstance(node, ast.If)
-                 and isinstance(node.test, ast.Compare) and getattr(node.test.left, "id", "") == "__name__"]
-        self.assertEqual(guard, [len(tree.body) - 1])
+        for source in (Path(deploy.__file__), Path(__file__)):
+            with self.subTest(source=source.name):
+                tree = ast.parse(source.read_text())
+                guard = [i for i, node in enumerate(tree.body) if isinstance(node, ast.If)
+                         and isinstance(node.test, ast.Compare) and getattr(node.test.left, "id", "") == "__name__"]
+                self.assertEqual(guard, [len(tree.body) - 1])
 
 
 class PinnedSource(unittest.TestCase):
@@ -1367,3 +1443,7 @@ class PinnedSource(unittest.TestCase):
             self.assertEqual(report.read_text(), "validated " + source + " --dry-run")
             worktrees = subprocess.run(git + ["worktree", "list"], check=True, capture_output=True, text=True).stdout
             self.assertEqual(len(worktrees.splitlines()), 1, worktrees)
+
+
+if __name__ == "__main__":
+    unittest.main()
