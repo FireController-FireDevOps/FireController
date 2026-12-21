@@ -2095,7 +2095,7 @@ function RunningReviewPill({
         className={attention ? 'review-pill-partial' : awaitingStart || abandoned ? undefined : 'review-pill-running'}
         status={
           ended
-            ? 'Ended without result'
+            ? 'No result'
             : waitingForResult
               ? 'Waiting for result'
               : importIncomplete

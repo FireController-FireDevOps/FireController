@@ -916,7 +916,7 @@ it('shows the original attempt as Abandoned without counting it as pending', () 
     ...current,
     abandoned_hosted_activity: [{ ...activity, ended_without_result_at: '2026-12-13T08:54:07Z' }],
   });
-  expect(ended).toContain('review-pill-status">Ended without result');
+  expect(ended).toContain('review-pill-status">No result');
   expect(ended).toContain('Newer CodeRabbit check finished');
   expect(ended).not.toContain('review-pill-running');
   expect(
