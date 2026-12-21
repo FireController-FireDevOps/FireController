@@ -366,11 +366,11 @@ func readPullScheduling(ctx context.Context, tx *sql.Tx, project string, pull in
 	s.ActorID, actorOK = actor.(string)
 	s.UpdatedAt, updatedOK = updated.(string)
 	if !revisionOK || !pausedOK || !reasonOK || !actorOK || !updatedOK || pausedValue < 0 || pausedValue > 1 {
-		return s, schedulingUnavailable()
+		return s, &automaticProjectStateError{schedulingUnavailable()}
 	}
 	s.Paused = pausedValue == 1
 	if s.Revision < 1 || !identifier.MatchString(s.ActorID) || !roundTime(s.UpdatedAt) || !validSchedulingReason(s.Reason) || !s.Paused && s.Reason != "" {
-		return s, schedulingUnavailable()
+		return s, &automaticProjectStateError{schedulingUnavailable()}
 	}
 	return s, nil
 }

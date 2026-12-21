@@ -105,6 +105,25 @@ class ContentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'qualified fcd'):
             self.verify()
 
+    def test_terminal_build_is_verified_before_retained_blobs(self):
+        retained = []
+
+        def verify_retained(digest, size):
+            retained.append((digest, size))
+            self.assertEqual(len(self.blobs[digest]), size)
+
+        def verify():
+            return verify_content(self.report, 'source', self.binary_hash, self.prior, 'archive',
+                                  self.blobs.__getitem__, verify_retained=verify_retained)
+
+        self.assertEqual(verify(), self.report['image'])
+        self.assertEqual(len(retained), 1)
+        retained.clear()
+        self.prepare(b'different ordinary build fixture')
+        with self.assertRaisesRegex(ValueError, 'qualified fcd'):
+            verify()
+        self.assertEqual(retained, [])
+
     def test_image_config_diff_must_match_uncompressed_layer(self):
         self.prepare(self.binary, diff_id='sha256:' + '0' * 64)
         with self.assertRaisesRegex(ValueError, 'diff identity'):

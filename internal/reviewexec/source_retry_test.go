@@ -779,17 +779,17 @@ func TestSourceRetryLocalWriteOverloadAndAmbiguousCommit(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			f, r, now := sourceFixture(t)
 			a := f.start(t, attemptProject, r)
-			ctx := t.Context()
-			if fault == "persistent-overload" {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 40*time.Millisecond)
-				defer cancel()
-			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			writes := 0
 			overload := core.Fail("overloaded", "synthetic writer overload", 503)
 			got, err := f.e.scheduleSourceRetryWithWrite(ctx, attemptProject, a.ID, a.Revision, sourceFailure(*now), func(ctx context.Context, apply func(context.Context, *sql.Tx) error) error {
 				writes++
-				if fault == "persistent-overload" || fault == "before-callback" && writes == 1 {
+				if fault == "persistent-overload" {
+					cancel()
+					return overload
+				}
+				if fault == "before-callback" && writes == 1 {
 					return overload
 				}
 				if fault == "after-rollback" {

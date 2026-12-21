@@ -56,6 +56,8 @@ Receipt keys include their originating instance. The default receipt retention i
 
 A fresh database starts at the current baseline schema. Startup applies only the single upgrade step the running release carries and refuses any other older or newer version; it does not convert old connector or receipt catalogs (see [startup schema migrations](hosting.md#startup-schema-migrations)). A verified stopped-source backup and matching predecessor executable establish a recovery point, not compatibility with the replacement. Retained restore metadata identifies the predecessor for supported inactive copies. Reads and writes use the current instance's receipt namespace. This does not activate an inactive restore or permit an adapter to relabel an old retry after rebind; [restore](backups.md#inactive-restore) owns that boundary.
 
+Keep startup under exclusive operator custody of the data directory: stop other daemons and tools that can write its database before starting `fcd`. Fresh-database initialization selects SQLite reclamation mode before the exclusive schema transaction; a startup refusal is not a guarantee that an externally modified catalog stayed byte-identical. Preserve the verified predecessor recovery point rather than retrying on a concurrently opened copy.
+
 ## Project and worker setup
 
 | Endpoint | Request or result |

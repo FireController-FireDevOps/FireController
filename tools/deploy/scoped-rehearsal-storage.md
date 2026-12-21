@@ -57,3 +57,11 @@ does not restrict all file metadata changes; this fixture does not establish tha
 evidence owned by the same account is immutable. This does not qualify
 the installation-provided runner or production storage backing. A supported
 installation qualification still must establish those facts before release.
+
+Keep the qualification results scoped to the mode and storage observed. A
+foreground TEMP-spill witness does not qualify supervised TEMP spill or an
+alternate data root. A normal successful run is not evidence that interruption
+can be reconciled; a final process observation and the continued readability of
+its retained descriptor are separate checks. Likewise, matching visible report
+links do not by themselves establish that their directory entry was durably
+published.

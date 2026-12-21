@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -703,5 +704,48 @@ func TestHostedContinuationRoutedFindingsClearSameSelection(t *testing.T) {
 	r.OperationID = "already-owned"
 	if clear, err := continuationRouteWaitClear(r, pending); err != nil || clear || calls != 2 {
 		t.Fatalf("selection with an operation was eligible: clear=%v err=%v reads=%d", clear, err, calls)
+	}
+}
+
+func TestContinuationReceiptDistinguishesRetainedScalarsFromQueryFailure(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	anchor := encoded(attemptAnchor(attemptProject, 2))
+	const selectReceipt = `SELECT 'root','project','operation',?, ?, ?, 1,1,1,2,'2026-01-02T00:00:00Z','',''`
+	c, err := scanContinuation(db.QueryRowContext(ctx, selectReceipt, 2, strings.Repeat("a", 64), anchor))
+	if err != nil || c == nil || c.Revision != 2 {
+		t.Fatalf("ordinary receipt did not decode: %+v %v", c, err)
+	}
+	c, err = scanContinuation(db.QueryRowContext(ctx, selectReceipt, "unavailable", strings.Repeat("a", 64), anchor))
+	if c != nil || !isWaitUnavailable(err) {
+		t.Fatalf("unreadable retained value = %+v %v", c, err)
+	}
+	c, err = scanContinuation(db.QueryRowContext(ctx, `SELECT missing_column`))
+	if c != nil || err == nil || isWaitUnavailable(err) {
+		t.Fatalf("operational SQL failure misclassified: %+v %v", c, err)
+	}
+}
+
+func TestContinuationSourceObligationRefusalStaysLocalOnlyWithWitness(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		held bool
+	}{
+		{"open obligation", sourceHold("source_obligations_pending"), true},
+		{"retained obligation unavailable", &automaticProjectStateError{core.Fail("storage_unavailable", "Unavailable.", 500)}, true},
+		{"shared storage unavailable", core.Fail("storage_unavailable", "Unavailable.", 500), false},
+		{"cancelled", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := continuationSourceObligationHeld(tc.err); got != tc.held {
+				t.Fatalf("held = %t; want %t", got, tc.held)
+			}
+		})
 	}
 }

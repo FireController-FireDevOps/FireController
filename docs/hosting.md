@@ -151,6 +151,17 @@ Check forward startup, bundle inspection and restore, and restored-instance acti
 
 A verified stopped-source backup and its exact matching pre-cutover executable establish a recovery point, not proof that the replacement can open the retained catalog. Check the supported forward step and the retained catalog separately before starting the replacement. Do not start an older executable against the changed database or rewrite schema stamps to make it appear compatible. Preserve the changed copy separately if recovery is needed.
 
+Record each result against the source catalog and the exact executable bundle used to check it:
+
+| Check | What it proves | What it does not prove |
+| --- | --- | --- |
+| Forward startup on a private copy | This target can open and finish its supported migrations for this retained source. | Inspection of a bundle made by the predecessor, or startup on another source with the same version stamps. |
+| Bundle inspection and inactive restore | This recovery reader can inspect the original bundle and restore an inactive copy. | The restored copy can pass today's activation or serving checks. |
+| Restored-copy activation | The target can serve that exact restored copy under its activation contract. | Permission to resume provider work, which has its own [release step](provider-resumption.md). |
+| Pre-cutover recovery | The exact predecessor can open the preserved, verified recovery point. | The predecessor can open the switched catalog or retain writes made after cutover. |
+
+Use the exact catalog, not just its version label, to qualify an upgrade. Equivalent-looking indexes or views can differ physically. An old retained Delivery snapshot without its queue link, or a retired record without the receipt proving its Delivery ownership, is not repaired by successful inspection or current queue order. Stop at the refused step, preserve the original and the diagnostics separately, and get an explicit forward recovery for that lineage. Do not reconstruct links or receipts from current state. For retained review evidence and explicit policy revisions, see [review compatibility during recovery](releases.md#review-compatibility-during-recovery).
+
 ## Optional history acquisition
 
 A deployment may enable explicitly selected GitHub history reads with `--history-collection`, using the optional existing `--github-token-file`. This is independent of native review executable catalogs. The service remains the provider owner; clients enqueue selected work and read retained captures. Default deployments perform no collection. Restore holds apply before credentials or worker startup. See the [collection contract](history-collection.md) for bounded work, agent commands and proof limits.

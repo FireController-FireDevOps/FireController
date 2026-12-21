@@ -107,11 +107,13 @@ func (m *Manager) recordUnusableKeeper(ctx context.Context, bad *managedKeeperUn
 	})
 }
 
+const managedUnusableReceiptIDsSQL = `SELECT u.bundle_id FROM managed_backup_unusable u JOIN managed_backup_bundles b ON b.id=u.bundle_id AND b.destination=u.destination AND b.source_instance_id=u.source_instance_id AND b.manifest_sha256=u.manifest_sha256 AND b.state='retained' WHERE u.destination=? AND u.source_instance_id=?`
+
 // unusableBytes is the disk space still held by set-aside copies. A missing
 // copy holds none; any other unmeasurable copy is an error, never zero, so
 // growth cannot pass the budget on an undercount.
 func (m *Manager) unusableBytes(ctx context.Context) (int64, error) {
-	rows, err := m.store.DB().QueryContext(ctx, `SELECT u.bundle_id FROM managed_backup_unusable u JOIN managed_backup_bundles b ON b.id=u.bundle_id AND b.destination=u.destination AND b.source_instance_id=u.source_instance_id AND b.manifest_sha256=u.manifest_sha256 AND b.state='retained' WHERE u.destination=? AND u.source_instance_id=?`, m.config.Destination, m.store.InstanceID())
+	rows, err := m.store.DB().QueryContext(ctx, managedUnusableReceiptIDsSQL, m.config.Destination, m.store.InstanceID())
 	if err != nil {
 		return 0, unavailable()
 	}

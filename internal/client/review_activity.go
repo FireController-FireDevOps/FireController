@@ -127,8 +127,25 @@ func (c *Client) ReviewActivity(ctx context.Context, options ReviewActivityOptio
 		}
 		return ReviewActivity{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || !validReviewActivity(result, options) {
+	if result.ProjectID != c.identity.ProjectID {
 		return ReviewActivity{}, invalidResponse()
+	}
+	valid, clockMismatch, zoneMismatch := checkReviewActivity(result, options)
+	if !valid {
+		failure := invalidResponse()
+		localZone := options.Timezone != "" && options.Timezone != "UTC"
+		switch {
+		case clockMismatch && zoneMismatch && localZone:
+			failure.Message = "The activity report disagrees with the local clock and time-zone rules."
+			failure.Action = "Check the controller and client clocks. If the time-zone disagreement remains, update their time-zone data or request UTC labels (CLI: --timezone UTC; MCP: timezone UTC). No automatic retry was performed."
+		case clockMismatch && !zoneMismatch:
+			failure.Message = "The activity report's as-of time is too far ahead of the local clock."
+			failure.Action = "Check the controller and client clocks before requesting activity again. No automatic retry was performed."
+		case zoneMismatch && localZone:
+			failure.Message = "The activity report's bucket labels disagree with the local time-zone rules."
+			failure.Action = "Check the controller and client time-zone data or request UTC labels (CLI: --timezone UTC; MCP: timezone UTC). No automatic retry was performed."
+		}
+		return ReviewActivity{}, failure
 	}
 	return result, nil
 }
@@ -158,22 +175,30 @@ func activityAverage(actual, expected float64) bool {
 	return !math.IsNaN(actual) && !math.IsInf(actual, 0) && math.Abs(actual-expected) <= 1e-9*math.Max(1, math.Abs(expected))
 }
 func validReviewActivity(v ReviewActivity, o ReviewActivityOptions) bool {
+	valid, _, _ := checkReviewActivity(v, o)
+	return valid
+}
+
+// Only classify a local time mismatch after the rest of the report checks out.
+// Neither the hint nor its absence changes whether the response is accepted.
+func checkReviewActivity(v ReviewActivity, o ReviewActivityOptions) (valid, clockMismatch, zoneMismatch bool) {
 	asOf, a := activityTime(v.AsOf)
 	since, b := activityTime(v.Since)
 	until, d := activityTime(v.Until)
+	clockMismatch = asOf.After(time.Now().Add(reviewActivityClockSkew))
 	zone := o.Timezone
 	if zone == "" {
 		zone = "UTC"
 	}
 	location, err := activityLocation(zone)
-	if err != nil || !a || !b || !d || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || asOf.After(time.Now().Add(reviewActivityClockSkew)) || until.After(asOf.Add(5*time.Second)) || v.Timezone != zone || v.PullNumber != o.PullNumber || v.Buckets == nil || len(v.Buckets) < 1 || len(v.Buckets) > 169 {
-		return false
+	if err != nil || !a || !b || !d || !since.Before(until) || until.Sub(since) > 7*24*time.Hour || until.After(asOf.Add(5*time.Second)) || v.Timezone != zone || v.PullNumber != o.PullNumber || v.Buckets == nil || len(v.Buckets) < 1 || len(v.Buckets) > 169 {
+		return false, false, false
 	}
 	if o.Since != "" {
 		wantedSince, _ := time.Parse(time.RFC3339Nano, o.Since)
 		wantedUntil, _ := time.Parse(time.RFC3339Nano, o.Until)
 		if !since.Equal(wantedSince) || !until.Equal(wantedUntil) {
-			return false
+			return false, false, false
 		}
 	} else {
 		hours := o.Hours
@@ -181,11 +206,11 @@ func validReviewActivity(v ReviewActivity, o ReviewActivityOptions) bool {
 			hours = 24
 		}
 		if !until.Equal(asOf) || until.Sub(since) != time.Duration(hours)*time.Hour {
-			return false
+			return false, false, false
 		}
 	}
 	if !activityCount(v.Totals.Hosted) || !activityCount(v.Totals.CLI) || v.Totals.Hosted+v.Totals.CLI > 10000 {
-		return false
+		return false, false, false
 	}
 	cursor := since
 	var hosted, cli int64
@@ -197,32 +222,33 @@ func validReviewActivity(v ReviewActivity, o ReviewActivityOptions) bool {
 		if until.Before(expectedUntil) {
 			expectedUntil = until
 		}
-		if !ok || !valid || !start.Equal(cursor) || !start.Before(finish) || !finish.Equal(expectedUntil) || bucket.Label != reviewActivityBucketLabel(slot.In(location)) || bucket.Partial != (!start.Equal(slot) || !finish.Equal(slot.Add(time.Hour))) || !activityCount(bucket.Hosted) || !activityCount(bucket.CLI) {
-			return false
+		if !ok || !valid || !start.Equal(cursor) || !start.Before(finish) || !finish.Equal(expectedUntil) || bucket.Partial != (!start.Equal(slot) || !finish.Equal(slot.Add(time.Hour))) || !activityCount(bucket.Hosted) || !activityCount(bucket.CLI) {
+			return false, false, false
 		}
+		zoneMismatch = zoneMismatch || bucket.Label != reviewActivityBucketLabel(slot.In(location))
 		hosted += bucket.Hosted
 		cli += bucket.CLI
 		cursor = finish
 	}
 	if !cursor.Equal(until) || hosted != v.Totals.Hosted || cli != v.Totals.CLI {
-		return false
+		return false, false, false
 	}
 	elapsed := until.Sub(since).Hours()
 	if !activityAverage(v.AveragesPerHour.Hosted, float64(hosted)/elapsed) || !activityAverage(v.AveragesPerHour.CLI, float64(cli)/elapsed) {
-		return false
+		return false, false, false
 	}
 	counts := v.Diagnostics
 	if !activityCount(counts.Failed) || !activityCount(counts.Held) || !activityCount(counts.Interrupted) || !activityCount(counts.Unproven) || counts.Failed+counts.Held+counts.Interrupted+counts.Unproven > 10000 {
-		return false
+		return false, false, false
 	}
 	coverage := v.Coverage
 	if coverage.Basis != "current_retained_results" || coverage.UndatedResults < 0 || coverage.UndatedResults > 9007199254740991 || coverage.UndatedAttempts < 0 || coverage.UndatedAttempts > 9007199254740991 || !activityCount(coverage.ExcludedIncompleteResults) || coverage.ExcludedIncompleteResults+hosted+cli > 10000 || len(coverage.Limits) < 1 || len(coverage.Limits) > 8 {
-		return false
+		return false, false, false
 	}
 	for _, limit := range coverage.Limits {
 		if !ownerText(limit, 512, false) {
-			return false
+			return false, false, false
 		}
 	}
-	return true
+	return !clockMismatch && !zoneMismatch, clockMismatch, zoneMismatch
 }

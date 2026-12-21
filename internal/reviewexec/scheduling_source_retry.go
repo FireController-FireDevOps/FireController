@@ -148,15 +148,16 @@ func automaticSourceRecoveryFence(ctx context.Context, tx *sql.Tx, r Run) (strin
 }
 
 // A revision alone cannot distinguish restart recovery from a completed hold.
-// Prove every retained transition was an unfinished read before relaxing the
-// initial-read exception. A held event (whatever its reason), missing/duplicate
+// Prove the queued revision one was first claimed, then alternate unfinished
+// claims and requeues before relaxing the initial-read exception. A held event (whatever its reason), missing/duplicate
 // revision or malformed payload requires the channel-basis fence. Aggregate in SQL rather than
 // copying an unbounded event history into each admission snapshot.
 func automaticSourceInitialRead(ctx context.Context, tx *sql.Tx, r Run) (bool, error) {
 	var count, distinct, first, last, invalid int64
 	err := tx.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT revision),COALESCE(min(revision),0),COALESCE(max(revision),0),COALESCE(sum(
  CASE WHEN typeof(revision)='integer' AND json_valid(payload_json) THEN
-  CASE WHEN json_extract(payload_json,'$.state') IN ('queued','selecting') AND json_extract(payload_json,'$.reason')='' THEN 0 ELSE 1 END
+  CASE WHEN json_extract(payload_json,'$.state')=CASE WHEN revision%2=0 THEN 'selecting' ELSE 'queued' END
+   AND json_extract(payload_json,'$.reason')='' THEN 0 ELSE 1 END
  ELSE 1 END),0)
  FROM events WHERE project_id=? AND resource_id=? AND event_type='review.selection_updated' AND revision BETWEEN 2 AND ?`, r.ProjectID, r.ID, r.Revision).Scan(&count, &distinct, &first, &last, &invalid)
 	if err != nil {
@@ -193,7 +194,8 @@ func automaticSourceSuperseded(ctx context.Context, tx *sql.Tx, r Run) (bool, er
 	// Compare parsed times, not RFC3339 text with variable fractional precision.
 	// Millisecond ties conservatively fence rather than ordering by random IDs.
 	// Event sequence is the durable acceptance order even if the wall clock
-	// moves backwards. Missing acceptance evidence is not permission to retry.
+	// moves backwards. When another intent's timestamp is unreadable, it must
+	// have proof of an earlier acceptance or conservatively fence this retry.
 	var accepted int64
 	err := tx.QueryRowContext(ctx, `SELECT sequence FROM events WHERE project_id=? AND resource_id=? AND event_type='review.selection_requested' AND revision=1 ORDER BY sequence DESC LIMIT 1`, r.ProjectID, r.ID).Scan(&accepted)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -203,7 +205,24 @@ func automaticSourceSuperseded(ctx context.Context, tx *sql.Tx, r Run) (bool, er
 		return false, err
 	}
 	var superseded bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND id<>? AND julianday(created_at)>=julianday(?)) OR EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND julianday(created_at)>=julianday(?)) OR EXISTS(SELECT 1 FROM events e JOIN review_selections s ON s.project_id=e.project_id AND s.id=e.resource_id WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.selection_requested' AND s.channel=?) OR EXISTS(SELECT 1 FROM events e JOIN review_operations o ON o.project_id=e.project_id AND o.id=e.resource_id WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.requested' AND o.channel=?)`, r.ProjectID, r.Channel, r.ID, r.CreatedAt, r.ProjectID, r.Channel, r.CreatedAt, r.ProjectID, accepted, r.Channel, r.ProjectID, accepted, r.Channel).Scan(&superseded)
+	err = tx.QueryRowContext(ctx, `
+SELECT EXISTS(
+ SELECT 1 FROM review_selections s WHERE s.project_id=?1 AND s.channel=?2 AND s.id<>?3
+ AND (julianday(s.created_at)>=julianday(?4) OR (julianday(s.created_at) IS NULL AND NOT EXISTS(
+  SELECT 1 FROM events e WHERE e.project_id=s.project_id AND e.resource_id=s.id
+  AND e.event_type='review.selection_requested' AND e.revision=1 AND e.sequence<?5)))
+) OR EXISTS(
+ SELECT 1 FROM review_operations o WHERE o.project_id=?1 AND o.channel=?2
+ AND (julianday(o.created_at)>=julianday(?4) OR (julianday(o.created_at) IS NULL AND NOT EXISTS(
+  SELECT 1 FROM events e WHERE e.project_id=o.project_id AND e.resource_id=o.id
+  AND e.event_type='review.requested' AND e.revision=1 AND e.sequence<?5)))
+) OR EXISTS(
+ SELECT 1 FROM events e JOIN review_selections s ON s.project_id=e.project_id AND s.id=e.resource_id
+ WHERE e.project_id=?1 AND e.sequence>?5 AND e.event_type='review.selection_requested' AND s.channel=?2
+) OR EXISTS(
+ SELECT 1 FROM events e JOIN review_operations o ON o.project_id=e.project_id AND o.id=e.resource_id
+ WHERE e.project_id=?1 AND e.sequence>?5 AND e.event_type='review.requested' AND o.channel=?2
+)`, r.ProjectID, r.Channel, r.ID, r.CreatedAt, accepted).Scan(&superseded)
 	return superseded, err
 }
 

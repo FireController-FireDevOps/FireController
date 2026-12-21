@@ -39,16 +39,21 @@ def start_tracked_fixture(spawn, marker, terminate_group, *args, **kwargs):
     return process
 
 
-def fixture_start_permitted(registered, finished, *, monotonic=time.monotonic, sleep=time.sleep):
-    """Wait briefly for fixture registration without starting the leaf."""
-    deadline = monotonic() + 2
+def fixture_start_permitted(registered, finished, *, budget=2, monotonic=time.monotonic, sleep=time.sleep):
+    """Wait for a fixture marker, refusing timeout or earlier exit."""
+    return fixture_start_status(registered, finished, deadline=monotonic() + budget,
+                                monotonic=monotonic, sleep=sleep) == 'ready'
+
+
+def fixture_start_status(registered, finished, *, deadline, monotonic=time.monotonic, sleep=time.sleep):
+    """Read fixture readiness against the caller's shared monotonic deadline."""
     while monotonic() < deadline:
         if finished():
-            return False
+            return 'exited'
         if registered():
-            return True
+            return 'ready'
         sleep(.01)
-    return False
+    return 'timed_out'
 
 
 class FixtureStartupRegistrationTests(unittest.TestCase):
@@ -68,6 +73,35 @@ class FixtureStartupRegistrationTests(unittest.TestCase):
                 self.assertEqual(pause.call_count, sleeps)
                 if finished == (True,):
                     register.assert_not_called()
+
+
+class WrapperStartupBudgetTests(unittest.TestCase):
+    def test_parent_startup_budget_accepts_late_readiness_without_ignoring_exit(self):
+        for marker, exited, times, allowed in (
+            ((False, True), (False, False), (0, 0, 3), True),
+            ((True,), (True,), (0, 0), False),
+            ((False,), (False,), (0, 0, 5), False),
+        ):
+            with self.subTest(times=times, exited=exited):
+                self.assertIs(fixture_start_permitted(
+                    Mock(side_effect=marker), Mock(side_effect=exited), budget=5,
+                    monotonic=Mock(side_effect=times), sleep=Mock(),
+                ), allowed)
+
+
+    def test_parent_and_delayed_middle_use_one_absolute_startup_deadline(self):
+        deadline = 105
+        for times, exited, markers, expected in (
+            ((104, 104.5), (False, False), (False, True), 'ready'),
+            ((104.5,), (True,), (), 'exited'),
+            ((104, 105), (False,), (False,), 'timed_out'),
+            ((106,), (), (), 'timed_out'),
+        ):
+            with self.subTest(times=times, expected=expected):
+                self.assertEqual(fixture_start_status(
+                    Mock(side_effect=markers), Mock(side_effect=exited), deadline=deadline,
+                    monotonic=Mock(side_effect=times), sleep=Mock(),
+                ), expected)
 
 
 class FixtureMarkerPublicationTests(unittest.TestCase):
@@ -272,6 +306,7 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
     def test_nested_import_keeps_exact_lease_after_wrapper_death(self):
         leader = self.root / 'fixture-group'
         ready, finish = self.root/'ready', self.root/'finish'
+        startup_deadline = time.monotonic() + 5
         leaf = ("import os,time,json; from pathlib import Path; "
             "fd=int(os.environ['FC_ARTIFACT_LEASE_FD']); s=os.fstat(fd); "
             "ready=Path('ready'); tmp=ready.with_suffix('.tmp'); "
@@ -281,10 +316,11 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
         middle = ("import os,sys,subprocess; sys.path.insert(0,"+repr(str(Path(operation.__file__).parent))+"); "
             "from artifact_operation import lease_subprocess_options; "
             "from pathlib import Path; "
-            "from test_artifact_unenrolled import fixture_start_permitted; "
+            "from test_artifact_unenrolled import fixture_start_status; "
             "registered=Path("+repr(str(leader))+").exists; "
             "finished=Path('finish').exists; "
-            "fixture_start_permitted(registered,finished) or sys.exit('fixture startup registration was not acknowledged'); "
+            "startup=fixture_start_status(registered,finished,deadline="+repr(startup_deadline)+"); "
+            "startup == 'ready' or sys.exit('fixture startup registration: '+startup); "
             "worker=subprocess.Popen([sys.executable,'-c',"+repr(leaf)+"],**lease_subprocess_options(required=True,expected_mode='WRITE')); "
             "os.close(int(os.environ['FC_ARTIFACT_LEASE_FD'])); Path('middle-closed').touch(); "
             "status=worker.wait(timeout=12); "
@@ -306,12 +342,13 @@ subprocess.run([sys.executable, "-c", "from pathlib import Path; Path('local-fix
             '--lock-file', str(self.lock), '--producer-only', '--', sys.executable, '-c', middle],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            for _ in range(200):
-                if (ready.exists() and (self.root/"middle-closed").exists()) or wrapper.poll() is not None:
-                    break
-                time.sleep(.01)
-            self.assertTrue(ready.exists())
-            self.assertTrue((self.root/"middle-closed").exists())
+            startup = fixture_start_status(
+                lambda: ready.exists() and (self.root / "middle-closed").exists(),
+                lambda: wrapper.poll() is not None,
+                deadline=startup_deadline,
+            )
+            self.assertNotEqual(startup, 'exited', "wrapper exited before publishing both readiness markers")
+            self.assertEqual(startup, 'ready', "startup deadline expired before both readiness markers")
             self.assertEqual(json.loads(ready.read_text()), [self.lock.stat().st_dev,self.lock.stat().st_ino])
             self.assertIsNone(wrapper.poll(), "wrapper exited before the fixture killed it")
             wrapper.kill()

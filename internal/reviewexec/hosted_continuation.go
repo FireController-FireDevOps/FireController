@@ -28,12 +28,23 @@ const continuationColumns = `root_attempt,project_id,root_operation,release_revi
 
 func scanContinuation(row interface{ Scan(...any) error }) (*hostedContinuation, error) {
 	c := new(hostedContinuation)
-	err := row.Scan(&c.Root, &c.Project, &c.Operation, &c.Revision, &c.Capture, &c.AnchorJSON, &c.Scheduling, &c.Configuration, &c.Policy, &c.Event, &c.Due, &c.Selection, &c.Child)
+	// Distinguish an unreadable retained scalar from a real SQL failure.
+	var revision, scheduling, configuration, policy, event any
+	err := row.Scan(&c.Root, &c.Project, &c.Operation, &revision, &c.Capture, &c.AnchorJSON, &scheduling, &configuration, &policy, &event, &c.Due, &c.Selection, &c.Child)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	var revisionOK, schedulingOK, configurationOK, policyOK, eventOK bool
+	c.Revision, revisionOK = revision.(int64)
+	c.Scheduling, schedulingOK = scheduling.(int64)
+	c.Configuration, configurationOK = configuration.(int64)
+	c.Policy, policyOK = policy.(int64)
+	c.Event, eventOK = event.(int64)
+	if !revisionOK || !schedulingOK || !configurationOK || !policyOK || !eventOK {
+		return nil, waitUnavailable()
 	}
 	if !hash.MatchString(c.Capture) || json.Unmarshal([]byte(c.AnchorJSON), &c.Anchor) != nil || !validEvidenceAnchor(c.Anchor) || encoded(c.Anchor) != c.AnchorJSON {
 		return nil, waitUnavailable()
@@ -159,6 +170,9 @@ func (e *Engine) pendingHostedContinuation(ctx context.Context, tx *sql.Tx, proj
 			}
 			if c.Selection != "" {
 				r, err := readRun(ctx, tx, project, c.Selection)
+				if automaticProjectRefused(err) {
+					continue // A damaged retained child holds only its own target.
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -187,8 +201,7 @@ func (e *Engine) pendingHostedContinuation(ctx context.Context, tx *sql.Tx, proj
 				}
 				if r.Reason == "source_obligations_pending" {
 					if err := requireSourceObligationsClear(ctx, tx, project, pull); err != nil {
-						var failure *core.Error
-						if errors.As(err, &failure) && failure.Code == "review_held" {
+						if continuationSourceObligationHeld(err) {
 							continue
 						}
 						return nil, err
@@ -215,24 +228,52 @@ func continuationBasis(c *hostedContinuation) string {
 // ValidateHostedContinuationsSnapshot validates provenance and links without
 // requiring live authorization (revocation is a legitimate retained state).
 func ValidateHostedContinuationsSnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT `+continuationColumns+` FROM review_hosted_continuations`)
-	if err != nil {
-		return err
-	}
-	var all []*hostedContinuation
-	for rows.Next() {
-		c, err := scanContinuation(rows)
+	const pageSize = 64
+	query := `SELECT rowid,` + continuationColumns + ` FROM review_hosted_continuations`
+	var after int64
+	first := true
+	for {
+		var rows *sql.Rows
+		var err error
+		if first {
+			rows, err = tx.QueryContext(ctx, query+` ORDER BY rowid LIMIT ?`, pageSize)
+		} else {
+			rows, err = tx.QueryContext(ctx, query+` WHERE rowid > ? ORDER BY rowid LIMIT ?`, after, pageSize)
+		}
 		if err != nil {
-			rows.Close()
 			return err
 		}
-		all = append(all, c)
+		var page []*hostedContinuation
+		for rows.Next() {
+			c, err := scanContinuation(continuationScanFunc(func(args ...any) error {
+				return rows.Scan(append([]any{&after}, args...)...)
+			}))
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			page = append(page, c)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if err := validateHostedContinuationSnapshotPage(ctx, tx, page); err != nil {
+			return err
+		}
+		if len(page) < pageSize {
+			return nil
+		}
+		first = false
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
+}
+
+type continuationScanFunc func(...any) error
+
+func (scan continuationScanFunc) Scan(args ...any) error { return scan(args...) }
+
+func validateHostedContinuationSnapshotPage(ctx context.Context, tx *sql.Tx, all []*hostedContinuation) error {
 	for _, c := range all {
 		a, err := readAttempt(ctx, tx, c.Project, c.Root)
 		if err != nil {
@@ -369,6 +410,12 @@ func continuationRefusalReason(err error) string {
 
 // A read-only selection blocked by another queue front keeps the same receipt
 // and selection. This never refunds or replenishes a provider attempt budget.
+// Carried-obligation state is local only when its source reader marks it so.
+func continuationSourceObligationHeld(err error) bool {
+	var failure *core.Error
+	return automaticProjectRefused(err) || errors.As(err, &failure) && failure.Code == "review_held"
+}
+
 func continuationSelectionWait(r Run) bool {
 	if r.State != "held" || r.OperationID != "" {
 		return false
@@ -413,6 +460,9 @@ func (e *Engine) continuationOwnsPull(ctx context.Context, tx *sql.Tx, project s
 	}
 	if c.Selection != "" {
 		r, err := readRun(ctx, tx, project, c.Selection)
+		if automaticProjectRefused(err) {
+			return true, nil
+		}
 		if err != nil {
 			return false, err
 		}

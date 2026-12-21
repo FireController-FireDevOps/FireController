@@ -144,16 +144,16 @@ def verify_content(report, source, binary_hash, previous_image, archive_hash, ge
             verify_binary_layer(layer, checked_blob(get_blob, layer['digest'], layer['size'],
                                                        limit=MAX_OVERLAY, read_bounded=read_bounded),
                                 diff, None)
+    terminal = layers[-1]
+    verify_binary_layer(terminal, checked_blob(get_blob, terminal['digest'], terminal['size'],
+                                              limit=MAX_OVERLAY, read_bounded=read_bounded),
+                        diffs[-1], binary_hash)
     for layer in layers[:-1]:
         digest, size = layer['digest'], layer['size']
         if verify_retained is None:
             checked_blob(get_blob, digest, size, read_bounded=read_bounded)
         else:
             verify_retained(digest, size)
-    terminal = layers[-1]
-    verify_binary_layer(terminal, checked_blob(get_blob, terminal['digest'], terminal['size'],
-                                              limit=MAX_OVERLAY, read_bounded=read_bounded),
-                        diffs[-1], binary_hash)
     return image
 
 

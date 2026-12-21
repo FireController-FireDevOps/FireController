@@ -958,3 +958,45 @@ func TestAutomaticAcceptanceOverloadRollsBackPartialSelection(t *testing.T) {
 	}
 	assertCounts(1)
 }
+
+func TestPullSchedulingRetainedFailureStaysProjectLocal(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	for _, sqlText := range []string{
+		`CREATE TABLE review_pull_scheduling(project_id TEXT, pull_number INTEGER, revision, paused, reason, actor_id, updated_at)`,
+		`INSERT INTO review_pull_scheduling VALUES('one',1,1,0,'','operator','2026-01-02T00:00:00Z')`,
+		`INSERT INTO review_pull_scheduling VALUES('one',2,1,0,'','operator','unavailable')`,
+		`INSERT INTO review_pull_scheduling VALUES('one',3,1,'unavailable','','operator','2026-01-02T00:00:00Z')`,
+	} {
+		if _, err := db.ExecContext(ctx, sqlText); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	control, err := readPullScheduling(ctx, tx, "one", 1)
+	if err != nil || control.Revision != 1 || control.Paused {
+		t.Fatalf("ordinary control: %+v %v", control, err)
+	}
+	for _, pull := range []int64{2, 3} {
+		_, err := readPullScheduling(ctx, tx, "one", pull)
+		var failure *core.Error
+		if !automaticProjectRefused(err) || !errors.As(err, &failure) || failure.Code != "storage_unavailable" {
+			t.Fatalf("pull %d: unreadable control was not project-local: %v", pull, err)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPullScheduling(ctx, tx, "one", 1); !errors.Is(err, sql.ErrTxDone) || automaticProjectRefused(err) {
+		t.Fatalf("transaction failure misclassified: %v", err)
+	}
+}

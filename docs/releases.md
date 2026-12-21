@@ -31,6 +31,20 @@ The installed wrappers, deployment and rollback all use the same local leases. B
 
 The focused source fixtures cover subprocess launch and rollback ordering, first-conversion refusal, and persistent recovery after an interrupted rollout. Installed qualification requires the effective systemd units, the packaged `fcd` running with its real arguments, and an isolated coordinated deployment and rollback.
 
+### Review compatibility during recovery
+
+Before the first write using a new retained format, verify the daemon, backup reader and clients that must consume it, including the runtime you would use for recovery. Record the exact source revision or image, the recovery point, and the supported forward step. Reconnect already-running CLI/MCP integrations with the matching build. Do not carry a pre-cutover executable forward merely because its database version stamp still matches.
+
+For a release that changes a policy field or a required response field, also qualify the actual mixed-version client/server pairs you need to retain. Check that each supported CLI or MCP client can read the current policy and revision before replacing it, and that the job-list and job-detail reads still return their required fields. A successful read with the latest client does not prove the previous client can decode the response, and a successful daemon startup does not prove a rollback can read policies first written after cutover. If an exact pair is unqualified, use matching clients and keep the original recovery point rather than assuming that an optional field or an unchanged schema stamp makes the pair compatible.
+
+For changes to Hosted evidence, qualify each required path separately on a private retained copy:
+
+- Recover an admitted attempt before publication using its original operation and capture. An exact replay of an already-published attempt does not qualify first publication from an older retained capture. If the first publication refuses a retained timestamp or another retained field, preserve the original capture and matching recovery build for qualification rather than editing the evidence or starting a replacement review.
+- Refresh the publication already owned by an external observer, where applicable, without treating a stored display as a successful refresh.
+- Re-derive the completed comparison proof after settlement. A successful recovery of an unpublished attempt does not prove this read.
+
+A missing or unsupported step is a compatibility limit, not an instruction to post a replacement review, replay the provider action or regenerate historical evidence. After the cutover writes, recovery without losing those writes needs a runtime that reads the newer state. Using the preserved pre-cutover recovery point with the predecessor is a separate recovery choice; it cannot carry those writes forward.
+
 ## Versioned installation payload
 
 Use [the generation packager](../tools/install/generation_package.py) to stage one Linux/amd64 payload containing the image's exact `fcd`, the qualified rclone binary, and the deployment helper archive from the same Git revision. Supply a locally loaded image digest and independently verified executable hashes. The packager verifies the image's source label and extracts `fcd` from an immutable, never-started local container. The package records the OCI image reference so the image can be retrieved separately by digest. Service configuration, credentials, database files and backups stay outside the payload.

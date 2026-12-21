@@ -98,6 +98,14 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 		}},
 		{"bucket-gap", func(v *client.ReviewActivity) { v.Buckets[1].Since = "2025-10-26T01:01:00Z" }},
 		{"wrong-dst-offset", func(v *client.ReviewActivity) { v.Buckets[1].Label = v.Buckets[0].Label }},
+		{"clock-and-dst-offset", func(v *client.ReviewActivity) {
+			v.AsOf = time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339Nano)
+			v.Buckets[1].Label = v.Buckets[0].Label
+		}},
+		{"wrong-offset-and-count", func(v *client.ReviewActivity) {
+			v.Buckets[1].Label = v.Buckets[0].Label
+			v.Totals.CLI++
+		}},
 		{"wrong-partial", func(v *client.ReviewActivity) { v.Buckets[0].Partial = false }},
 		{"negative", func(v *client.ReviewActivity) { v.Buckets[0].Hosted = -1 }},
 		{"totals", func(v *client.ReviewActivity) { v.Totals.CLI++ }},
@@ -122,8 +130,22 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 			}
 			mutation.change(&fresh)
 			response.Store(&fresh)
-			_, err = c.ReviewActivity(t.Context(), options)
+			before := reads.Load()
+			got, err := c.ReviewActivity(t.Context(), options)
 			checkError(t, err, "invalid_response")
+			if !reflect.DeepEqual(got, client.ReviewActivity{}) || reads.Load() != before+1 {
+				t.Fatal("activity refusal returned data or did more than one read", got, reads.Load())
+			}
+			var failure *client.Error
+			if !errors.As(err, &failure) {
+				t.Fatal("activity refusal lost typed diagnostic", err)
+			}
+			wantClock := mutation.name == "future-clock" || mutation.name == "clock-and-dst-offset"
+			wantZone := mutation.name == "wrong-dst-offset" || mutation.name == "clock-and-dst-offset"
+			if strings.Contains(failure.Action, "client clocks") != wantClock ||
+				strings.Contains(failure.Action, "--timezone UTC") != wantZone {
+				t.Fatalf("misleading report diagnosis: %s", failure.Action)
+			}
 		})
 	}
 	before := reads.Load()
