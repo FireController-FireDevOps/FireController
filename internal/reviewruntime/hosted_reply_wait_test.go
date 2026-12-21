@@ -93,6 +93,57 @@ func TestHostedReplyWaitRechecksWithoutRepostAndFilesOneReplacement(t *testing.T
 	}
 }
 
+type renamedReplyWaitProvider struct {
+	*driverHostedProvider
+	pullReads, commentReads int
+}
+
+func (p *renamedReplyWaitProvider) Repository(context.Context, int64) (reviewprovider.Repository, error) {
+	p.t.Fatal("reply observation must use the locally validated repository binding")
+	return reviewprovider.Repository{}, nil
+}
+
+func (p *renamedReplyWaitProvider) Pull(ctx context.Context, repo string, number int64) (reviewprovider.Pull, error) {
+	p.pullReads++
+	if repo != "owner/renamed" {
+		p.t.Fatal("pull read used the historical name", repo)
+	}
+	return p.driverHostedProvider.Pull(ctx, repo, number)
+}
+
+func (p *renamedReplyWaitProvider) IssueComments(ctx context.Context, repo string, number int64) ([]reviewprovider.IssueComment, error) {
+	p.commentReads++
+	if repo != "owner/renamed" {
+		p.t.Fatal("comment read used the historical name", repo)
+	}
+	return p.driverHostedProvider.IssueComments(ctx, "owner/repo", number)
+}
+
+func TestHostedReplyWaitReadsRenamedRepositoryFromLocalSameIDBinding(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	op := holdReplyPending(t, f)
+	f.hosted.checkReplyWaits(t.Context()) // adopt the waiting query
+	// Model the validated project repository rename without any provider call.
+	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE projects SET repository='owner/renamed' WHERE id=?`, f.project); err != nil {
+		t.Fatal(err)
+	}
+	p := &renamedReplyWaitProvider{driverHostedProvider: f.provider}
+	f.hosted.provider = p
+	f.provider.delay = 0
+	queries := f.provider.queries
+	makeReplyCheckDue(t, f, op.ID)
+
+	due, err := f.engine.DueHostedReplyChecks(t.Context(), f.hosted.capability.ID)
+	if err != nil || len(due) != 1 || due[0].Query.Anchor.Repository != "owner/repo" || due[0].Repository != "owner/renamed" {
+		t.Fatal("current destination or retained query identity changed", due, err)
+	}
+	f.hosted.checkReplyWaits(t.Context())
+	state, _, replacement, outcome := replyWaitRow(t, f, op.ID)
+	if state != "replied" || replacement == "" || outcome != "" || p.pullReads != 1 || p.commentReads != 1 || f.provider.queries != queries || f.provider.reviews != 0 {
+		t.Fatal("renamed wait did not observe a single reply without reposting", state, replacement, outcome, p.pullReads, p.commentReads)
+	}
+}
+
 // 12 Dec 2026 (#168): CodeRabbit answered in new wording. The hold must keep
 // re-reading the same query so a deployed grammar fix releases it unaided.
 func TestHostedReplyWaitResumesUnsupportedReplyAfterGrammarFix(t *testing.T) {

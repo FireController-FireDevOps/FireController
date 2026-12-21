@@ -63,6 +63,9 @@ type HostedReplyCheck struct {
 	HeadSHA     string
 	Checks      int64
 	Query       HostedAllowanceQuery
+	// Repository is the current locally bound name for Query.Anchor.RepositoryID.
+	// The retained query anchor stays unchanged for attribution.
+	Repository string
 }
 
 // hostedReplyCreatedOrder compares the UTC RFC3339Nano values written by
@@ -248,6 +251,16 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 				continue
 			}
 			w.check.Query = query
+			// Use only the current project binding for this exact retained identity.
+			// A missing or invalid binding leaves the destination unavailable; the
+			// driver must not fall back to the historical name or query GitHub for it.
+			err = tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=? AND github_repository_id=?`, w.check.ProjectID, query.Anchor.RepositoryID).Scan(&w.check.Repository)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if !repository.MatchString(w.check.Repository) {
+				w.check.Repository = ""
+			}
 			result = append(result, w.check)
 		}
 		return nil

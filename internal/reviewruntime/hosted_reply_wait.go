@@ -66,7 +66,10 @@ func (d *HostedDriver) observeReply(ctx context.Context, check reviewexec.Hosted
 	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), reviewexec.HostedReplyCallTimeout)
 	defer cancel()
 	query := check.Query
-	repository := query.Anchor.Repository
+	repository := check.Repository
+	if repository == "" {
+		return reviewexec.HostedReplyObservation{}, errors.New("current hosted reply repository binding unavailable")
+	}
 	pull, err := d.provider.Pull(ctx, repository, check.PullNumber)
 	if err != nil {
 		return reviewexec.HostedReplyObservation{}, err
