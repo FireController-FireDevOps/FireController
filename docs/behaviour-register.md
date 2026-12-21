@@ -133,7 +133,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B18 Oversized PRs hold before a review attempt
 
-- **Rule:** automatic Hosted and CLI selection holds a PR above the project file ceiling as **Too many files** before creating a review attempt. A comparison at or below the ceiling is eligible again under the ordinary checks. The explicit per-request file-limit override is the only bypass. [Review execution](review-execution.md) owns the contract.
+- **Rule:** automatic Hosted and CLI selection holds a PR above the project file ceiling as **Too many files** before creating a review attempt. A comparison at or below the ceiling is eligible again under the ordinary checks. The [historical donor review-execution contract](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-execution.md) describes its explicit per-request override. This checkout’s [review execution](review-execution.md) describes the current project ceiling; it does not promise that override.
 - **Why:** operators should see the size hold before automatic review work is spent.
 - **Origin:** Ben, 12 Dec 2026.
 - **Pinned by:** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/review-fronts.test.ts` checks the label while a later PR is up next.
