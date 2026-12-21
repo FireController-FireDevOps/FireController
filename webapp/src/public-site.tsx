@@ -68,5 +68,19 @@ function PublicProjectBinding({ slug, revision, generation }: { slug: string; re
 function PublishedHistory({ api, snapshot }: { api: PublicSiteApi; snapshot: PublicSnapshot }) {
   const [page, setPage] = useState<PublicHistory | null>(null), [error, setError] = useState(false), [requested, setRequested] = useState(false), [cursor, setCursor] = useState<string>();
   useEffect(() => { if (!requested) return; const controller = new AbortController(); setError(false); void api.history(controller.signal, snapshot.generation, cursor).then(value => { if (!controller.signal.aborted) setPage(value); }).catch(() => { if (!controller.signal.aborted) setError(true); }); return () => controller.abort(); }, [api, snapshot, requested, cursor]);
-  return <>{!requested ? <button onClick={() => setRequested(true)}>Browse published revisions</button> : error ? <p role="alert">Published history is unavailable. Return to the current project view to reconnect.</p> : !page ? <PublicHistorySkeleton /> : <><ul className="public-history">{page.items.map(item => <li key={item.revision}><Link to={`/public/${snapshot.slug}/history/${item.revision}?generation=${snapshot.generation}`}>Revision {item.revision}</Link> <time dateTime={item.published_at}>{date(item.published_at)}</time></li>)}</ul><div className="public-history-controls">{cursor && <button onClick={() => setCursor(undefined)}>Newest published revisions</button>}{page.has_more && <button onClick={() => setCursor(page.cursor)}>Older published revisions</button>}</div></>}</>;
+  return <PublishedHistoryView requested={requested} error={error} page={page} cursor={cursor} snapshot={snapshot} request={() => setRequested(true)} selectCursor={setCursor} />;
+}
+
+export function PublishedHistoryView({ requested, error, page, cursor, snapshot, request, selectCursor }: {
+  requested: boolean;
+  error: boolean;
+  page: PublicHistory | null;
+  cursor?: string;
+  snapshot: PublicSnapshot;
+  request: () => void;
+  selectCursor: (cursor?: string) => void;
+}) {
+  // This panel and its cursor are local state, unlike a frozen revision URL.
+  // Keep the marker through loading and successful pages, but not terminal failure.
+  return <div data-browser-window-unsafe={requested && !error ? true : undefined}>{!requested ? <button onClick={() => request()}>Browse published revisions</button> : error ? <p role="alert">Published history is unavailable. Return to the current project view to reconnect.</p> : !page ? <PublicHistorySkeleton /> : <><ul className="public-history">{page.items.map(item => <li key={item.revision}><Link to={`/public/${snapshot.slug}/history/${item.revision}?generation=${snapshot.generation}`}>Revision {item.revision}</Link> <time dateTime={item.published_at}>{date(item.published_at)}</time></li>)}</ul><div className="public-history-controls">{cursor && <button onClick={() => selectCursor(undefined)}>Newest published revisions</button>}{page.has_more && <button onClick={() => selectCursor(page.cursor)}>Older published revisions</button>}</div></>}</div>;
 }

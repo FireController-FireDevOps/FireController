@@ -24,17 +24,19 @@ vi.mock('./browser-session', async (original) => ({
   terminalBrowserSession: fixture.isTerminal,
 }));
 
-function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean) {
+function cachedEditorialError(kind: 'refresh' | 'next' | 'initial', terminal: boolean, moved = false) {
   const error = new ApiError('synthetic_read_error', 'Synthetic read error');
   const fail = vi.fn();
   fixture.effects.length = 0;
   fixture.isTerminal.mockReset().mockImplementation((candidate) => candidate === error && terminal);
   fixture.select.mockReturnValueOnce({
-    data: { pages: [{ items: [{
+    data: kind === 'initial' ? undefined : { pages: [{ items: [{
       id: 'section_one', title: 'Cached overview', kind: 'section', phases: [], links: [],
-    }] }] },
+    }] }, ...(moved ? [{ items: [], restartCursor: 'next-page' }] : [])] },
     error,
+    hasNextPage: moved,
     isPending: false,
+    isLoadingError: kind === 'initial',
     isRefetchError: kind === 'refresh',
     isFetchNextPageError: kind === 'next',
   });
@@ -58,6 +60,40 @@ function cachedEditorialError(kind: 'refresh' | 'next', terminal: boolean) {
 }
 
 describe('cached editorial read errors', () => {
+  it('drops an overlapping cursor suffix and retains the original prefix', () => {
+    cachedEditorialError('next', false);
+    const options = fixture.select.mock.calls.at(-1)?.[0];
+    const retained = { items: [{ id: 'one' }], has_more: true, cursor: 'next' };
+    const overlapping = { items: [{ id: 'one' }, { id: 'two' }] };
+    const fresh = { pages: [retained, overlapping], pageParams: [undefined, 'next'] };
+    const safe = options.structuralSharing(undefined, fresh);
+    expect(safe).toEqual({
+      pages: [{ ...retained, restartCursor: 'next' }],
+      pageParams: [undefined],
+    });
+    expect(options.getNextPageParam(safe.pages[0], safe.pages, undefined, safe.pageParams)).toBeUndefined();
+  });
+
+  it('withholds continuation and offers a first-page retry for a retained restart', () => {
+    const { html } = cachedEditorialError('next', false, true);
+    expect(html).toContain('Cached overview');
+    expect(html).toContain('Retry refreshing Project content');
+    expect(html).not.toContain('Load more Project content');
+  });
+
+  it('offers an explicit first-page retry even with no cached content', () => {
+    const { html } = cachedEditorialError('initial', false);
+    expect(html).toContain('Retry refreshing Project content');
+    expect(html).not.toContain('Load more Project content');
+    expect(fixture.select.mock.calls.at(-1)?.[0]).toMatchObject({ refetchOnMount: false });
+  });
+
+  it('keeps an ordinary continuation failure separate from first-page retry', () => {
+    const { html } = cachedEditorialError('next', false);
+    expect(html).toContain('More Project content could not be loaded');
+    expect(html).not.toContain('Retry refreshing Project content');
+  });
+
   it.each(['refresh', 'next'] as const)('forwards the original terminal %s error', (kind) => {
     const { error, fail } = cachedEditorialError(kind, true);
     expect(fail).toHaveBeenCalledExactlyOnceWith(error);

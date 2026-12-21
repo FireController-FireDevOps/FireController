@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import App from './App';
-import { PublicSnapshotView } from './public-site';
+import { PublishedHistoryView, PublicSnapshotView } from './public-site';
 import type { PublicSnapshot } from './public-site-api';
 
 function fixture(): PublicSnapshot { const generation = `public_generation_${'a'.repeat(32)}`; return { slug: 'showcase', generation, revision: 2, published_at: '2026-10-17T12:00:00Z', cursor: `${generation}:2`, content: { slug: 'showcase', presentation: { name: 'Showcase', brand_name: 'Showcase', tagline: 'A project worth sharing', headings: { map: 'Roadmap' }, theme: {} }, description: '<script>literal approved text</script>', links: [{ key: 'source', label: 'Project source', url: 'https://example.com/project' }], project_map: [{ key: 'build', title: 'Build the project', description: 'Approved roadmap description', phase: 'Build', status: 'Active', links: [] }], progress: [], worker_lanes: [{ key: 'builder', label: 'Builder lane', headline: 'Shipping the project', status: 'Active', milestones: ['Public milestone'] }], reviews: [{ number: 4, title: 'Retain merged work', url: 'https://github.com/example/project/pull/4', lifecycle: 'merged', cli: [{ key: `public_round_${'b'.repeat(32)}`, found: 1, accepted: 1, routed: 0, complete: false, observed_at: '', duration_milliseconds: null }], hosted: [{ key: `public_round_${'c'.repeat(32)}`, found: 0, accepted: 0, routed: 0, complete: true, observed_at: '2026-10-17T11:00:00Z', duration_milliseconds: 30000 }] }] } }; }
@@ -61,4 +61,22 @@ it.each([
   if(!count) expect(lane).not.toContain('Showing 0');
   else { expect(lane).toContain('1 / 1 / 0'); expect(lane).not.toContain('Showing 1 published rounds'); }
   expect(html).not.toContain('/attempts');
+});
+
+it('protects locally opened public history until it is inactive or terminal', () => {
+  const snapshot = fixture();
+  const cursor = `${snapshot.generation}:1`;
+  const page = { slug: snapshot.slug, generation: snapshot.generation, items: [{ revision: 1, published_at: snapshot.published_at }], has_more: false };
+  const render = (requested: boolean, error: boolean, content: typeof page | null, continuation?: string) =>
+    renderToStaticMarkup(<MemoryRouter><PublishedHistoryView requested={requested} error={error} page={content} cursor={continuation} snapshot={snapshot} request={() => {}} selectCursor={() => {}} /></MemoryRouter>);
+  expect(render(false, false, null)).toContain('Browse published revisions');
+  expect(render(false, false, null)).not.toContain('data-browser-window-unsafe');
+  expect(render(true, false, null)).toContain('data-browser-window-unsafe="true"');
+  expect(render(true, false, page)).toContain('data-browser-window-unsafe="true"');
+  const older = render(true, false, page, cursor);
+  expect(older).toContain('data-browser-window-unsafe="true"');
+  expect(older).toContain('Newest published revisions');
+  const failed = render(true, true, page, cursor);
+  expect(failed).toContain('role="alert"');
+  expect(failed).not.toContain('data-browser-window-unsafe');
 });

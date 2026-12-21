@@ -283,7 +283,7 @@ func TestEditorialFailureLabel(t *testing.T) {
 		{"project-editorial", "section-count"}, {"project-editorial", "section-order"},
 		{"project-editorial", "markdown"}, {"project-editorial", "no-markdown-images"},
 		{"project-editorial", "private-editorial-content"}, {"project-editorial", "read-count"},
-		{"project-editorial", "mounted-editorial-continuation"}, {"project-editorial", "mounted-editorial-automatic-restart"},
+		{"project-editorial", "mounted-editorial-continuation"}, {"project-editorial", "mounted-editorial-overlap"},
 		{"project-editorial", "mounted-editorial-cursorless-retry"},
 		{"public-editorial", "public-request-privacy"},
 	}
@@ -295,6 +295,7 @@ func TestEditorialFailureLabel(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
+		`{"state":"FAIL","phase":"project-editorial","checkpoint":"mounted-editorial-automatic-restart"}`,
 		"SYNTHETIC_SECRET",
 		`{"state":"FAIL","phase":"project-editorial","checkpoint":"section-count SYNTHETIC_SECRET"}`,
 		`{"state":"FAIL","phase":"public-editorial","checkpoint":"section-count"}`,
