@@ -105,6 +105,7 @@ type Manager struct {
 	dataDir    string
 	config     ScheduleConfig
 	next       time.Time
+	grace      time.Duration
 	running    atomic.Bool
 	now        func() time.Time
 	wait       func(context.Context, time.Duration) error
@@ -150,7 +151,10 @@ func safeManaged(err error) error {
 // ManagerOption adjusts how NewManager starts.
 type ManagerOption func(*managerOptions)
 
-type managerOptions struct{ sourceValidated bool }
+type managerOptions struct {
+	sourceValidated bool
+	startupGrace    time.Duration
+}
 
 // WithSourceValidated records that the daemon already ran ValidateSource on
 // this data directory before it took the daemon lock (a zero-gap handover
@@ -158,6 +162,13 @@ type managerOptions struct{ sourceValidated bool }
 // still validates its source.
 func WithSourceValidated() ManagerOption {
 	return func(o *managerOptions) { o.sourceValidated = true }
+}
+
+// WithStartupGrace keeps a due backup from starting while a just-restarted
+// daemon is still filling its caches. The delay counts from when the backup
+// fell due, so repeated restarts cannot keep pushing it back.
+func WithStartupGrace(d time.Duration) ManagerOption {
+	return func(o *managerOptions) { o.startupGrace = d }
 }
 
 func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options ...ManagerOption) (*Manager, error) {
@@ -199,7 +210,7 @@ func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig, options .
 	}
 	phaseLease := cfg.PhaseLease
 	cfg.PhaseLease = "" // Runtime custody is not restored authority or a backup-format change.
-	m := &Manager{phaseLease: phaseLease, store: store, dataDir: dataDir, config: cfg, now: time.Now, wait: scheduleWait, remove: removeManagedBundle}
+	m := &Manager{phaseLease: phaseLease, grace: opts.startupGrace, store: store, dataDir: dataDir, config: cfg, now: time.Now, wait: scheduleWait, remove: removeManagedBundle}
 	m.create = m.createRecorded
 	staleSchema := cfg.Destination != "" && m.retainedSchemaMismatch(ctx)
 	now := time.Now().UTC()
@@ -318,8 +329,16 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 	if m.config.Destination == "" {
 		return nil
 	}
+	started := m.now()
 	for {
-		if err := m.wait(ctx, m.next.Sub(m.now())); err != nil {
+		begin := m.next
+		// Later attempts fall due after this window, so only the first waits.
+		if settled := started.Add(m.grace); begin.Before(settled) {
+			if begin = begin.Add(m.grace); begin.After(settled) {
+				begin = settled
+			}
+		}
+		if err := m.wait(ctx, begin.Sub(m.now())); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}

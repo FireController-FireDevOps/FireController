@@ -288,7 +288,7 @@ func TestManagedRegistrationRecoversOnlyExactCommittedOwnership(t *testing.T) {
 	for _, change := range []string{"exact", "hash", "destination", "source", "state", "success"} {
 		t.Run(change, func(t *testing.T) {
 			f, m := newManagedFixture(t, 1)
-			published, err := createManaged(t.Context(), f.store, core.NewID("backup"), f.dir, m.config.Destination)
+			published, err := createManaged(t.Context(), f.store, core.NewID("backup"), f.dir, m.config.Destination, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

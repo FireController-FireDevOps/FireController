@@ -169,7 +169,7 @@ func TestBundlePublicationPreservesExistingFinalCollision(t *testing.T) {
 
 func TestBundlePublicationManagedRegistrationKeepsDirectoryIdentity(t *testing.T) {
 	f, m := newManagedFixture(t, 1)
-	result, err := createManaged(t.Context(), f.store, core.NewID("backup"), f.dir, m.config.Destination)
+	result, err := createManaged(t.Context(), f.store, core.NewID("backup"), f.dir, m.config.Destination, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -358,7 +358,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	var managerOptions []backup.ManagerOption
+	managerOptions := []backup.ManagerOption{backup.WithStartupGrace(3 * time.Minute)}
 	if sourceValidated || validateAfterServing {
 		managerOptions = append(managerOptions, backup.WithSourceValidated())
 	}

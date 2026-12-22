@@ -499,11 +499,11 @@ type createdBundle struct {
 	owned    os.FileInfo
 }
 
-func createManaged(ctx context.Context, store *core.Store, id, dataDir, destinationRoot string) (createdBundle, error) {
+func createManaged(ctx context.Context, store *core.Store, id, dataDir, destinationRoot string, base *linkBase) (createdBundle, error) {
 	if checkContext(ctx) != nil || store == nil {
 		return createdBundle{}, unavailable()
 	}
-	return createBundleWithID(ctx, store.DB(), store.InstanceID(), id, dataDir, destinationRoot, time.Now, time.Since)
+	return createBundleWithID(ctx, store.DB(), store.InstanceID(), id, dataDir, destinationRoot, base, time.Now, time.Since)
 }
 
 // CreateFromDirectory opens an existing installation read-only, without Store
@@ -535,14 +535,14 @@ func createWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, d
 }
 
 func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (createdBundle, error) {
-	return createBundleWithID(ctx, sourceDB, identity, core.NewID("backup"), dataDir, destinationRoot, now, since)
+	return createBundleWithID(ctx, sourceDB, identity, core.NewID("backup"), dataDir, destinationRoot, nil, now, since)
 }
 
 func bundleStagingPath(destination, id string) string {
 	return filepath.Join(destination, "."+id+".pending")
 }
 
-func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
+func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dataDir, destinationRoot string, base *linkBase, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
 	diagnostics := beginCreateDiagnostics(ctx, "preflight")
 	defer func() { diagnostics.finish(err) }()
 	if checkContext(ctx) != nil || sourceDB == nil {
@@ -641,7 +641,7 @@ func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dat
 	}
 	diagnostics.databaseBytes = m.Database.Bytes
 	diagnostics.next("capture_copy")
-	m.Artifacts, err = copyInventory(ctx, source, stage)
+	m.Artifacts, err = copyInventory(ctx, source, stage, id, base)
 	if err != nil {
 		return out, err
 	}

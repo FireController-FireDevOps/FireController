@@ -64,7 +64,8 @@ func artifactPath(path string) (string, int64, bool) {
 // Each managed-directory walk is bounded to maxArtifacts entries, including
 // ignored temporary/unrelated names; the combined retained inventory has the
 // same bound. Database bytes and artifact sums stream without a deployment cap.
-func copyInventory(ctx context.Context, source, destination string) ([]Artifact, error) {
+// Captures unchanged since base, when given, are linked from it.
+func copyInventory(ctx context.Context, source, destination, id string, base *linkBase) ([]Artifact, error) {
 	items := make([]Artifact, 0)
 	for _, name := range []string{"review-captures", "hosted-review-captures", "cli-exhaustion-captures"} {
 		dir := filepath.Join(source, name)
@@ -110,10 +111,13 @@ func copyInventory(ctx context.Context, source, destination string) ([]Artifact,
 					f.Close()
 					return nil, invalid()
 				}
-				a, err := copyPrivate(ctx, filepath.Join(dir, entry.Name()), filepath.Join(destination, name, entry.Name()), limit)
-				if err != nil {
-					f.Close()
-					return nil, err
+				target := filepath.Join(destination, name, entry.Name())
+				a, linked := base.link(relative, info, id, target)
+				if !linked {
+					if a, err = copyPrivate(ctx, filepath.Join(dir, entry.Name()), target, limit); err != nil {
+						f.Close()
+						return nil, err
+					}
 				}
 				a.Path = relative
 				if name == "hosted-review-captures" && !strings.HasSuffix(relative, "-"+a.SHA256+".json") {

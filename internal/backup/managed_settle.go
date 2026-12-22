@@ -30,7 +30,7 @@ func (m *Manager) createRecorded(ctx context.Context, store *core.Store, dataDir
 	}); err != nil {
 		return createdBundle{}, err
 	}
-	return createManaged(ctx, store, id, dataDir, destination)
+	return createManaged(ctx, store, id, dataDir, destination, m.newestLinkBase(ctx, destination))
 }
 
 // insertCreated takes ownership of a completed bundle and clears its record.
