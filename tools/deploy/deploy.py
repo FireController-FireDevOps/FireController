@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import shlex
@@ -118,7 +119,8 @@ def main(argv=None):
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"], help="explicitly set database retention mode on the live Controller; omit to preserve current mode")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
-    p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
+    p.add_argument("--instance-health-mode", choices=["enable", "disable"],
+                   help="set or remove the instance health file flags; omission enables when both staged host files exist or health push is already configured; enable requires both files; to keep disabled, unstage health-push.url and deploy with --instance-health-mode disable")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
     a = p.parse_args(argv)
     # Match the rollout driver's pure argument checks before doing any work.
@@ -744,7 +746,19 @@ RELEASE_DIR = re.compile(r"[0-9a-f]{40}")
 PINNED_LAUNCHER = r"/[0-9a-f]{40}/bin/"
 
 
-LOCAL_CLIENT_ARCHIVE = "firecontroller-linux-amd64.tar.gz"
+LOCAL_CLIENT_PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-arm64")
+
+
+def local_client_platform():
+    machine = platform.machine().lower()
+    target = platform.system().lower() + "-" + {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+    if target not in LOCAL_CLIENT_PLATFORMS:
+        raise ValueError("unsupported local client platform: " + target)
+    return target
+
+
+def local_client_archive():
+    return "firecontroller-" + local_client_platform() + ".tar.gz"
 
 
 def prepare_local_clients(source, tmp, settings):
@@ -757,13 +771,16 @@ def prepare_local_clients(source, tmp, settings):
         go = find_go(settings)
         if go is None:
             raise ValueError("no Go toolchain found")
+        target = local_client_platform()
+        goos, goarch = target.split("-")
         install_local_browser_assets(source, tmp)
-        env = {**os.environ, "CGO_ENABLED": "0", "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
+        env = {**os.environ, "CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch,
+               "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
         with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-clients-") as work:
             bins, out = Path(work) / "bin", Path(work) / "out"
             for name in ("fc", "fcd", "fcmcp"):
                 run([go, "build", "-trimpath", "-o", str(bins / name), "./cmd/" + name], cwd=REPO, env=env)
-            run([sys.executable, str(REPO / "tools/release/package-clients.py"), str(bins), "linux-amd64", str(out), source],
+            run([sys.executable, str(REPO / "tools/release/package-clients.py"), str(bins), target, str(out), source],
                 cwd=REPO, env=env, stdout=subprocess.DEVNULL)
             out.rename(tmp / "local-clients")
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
@@ -816,15 +833,15 @@ def refresh_local_clients(source, tmp, settings):
     failure reports the active source and the incomplete follow-up.
     Returns True when this machine is done, including when it has no clients.
     """
-    archive = tmp / "local-clients" / LOCAL_CLIENT_ARCHIVE
     clients = settings.get("clients") or {}
     root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
     current = root / "current"
     if not current.is_symlink():
         return True
-    if not archive.is_file():
-        return False
     try:
+        archive = tmp / "local-clients" / local_client_archive()
+        if not archive.is_file():
+            return False
         _refresh_local_clients(source, clients, root, current, archive)
         return True
     except LocalClientRefreshIncomplete as error:
@@ -872,6 +889,8 @@ def _refresh_local_clients(source, clients, root, current, archive):
                 skipped.append(scope["client"])
             else:
                 print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
+        if skipped:
+            raise ValueError("skills not installed for " + ", ".join(skipped))
         step = "prune old releases"
         removed = prune_releases(root, current, int(clients.get("keep", 3)))
         if removed:
@@ -879,9 +898,6 @@ def _refresh_local_clients(source, clients, root, current, archive):
         step = "report local restart guidance"
         print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
               "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
-        if skipped:
-            step = "install skills"
-            raise ValueError("skills not installed for " + ", ".join(skipped))
 
     except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         raise LocalClientRefreshIncomplete("%s: %s" % (step, error)) from error

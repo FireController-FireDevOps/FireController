@@ -26,7 +26,7 @@ class ProjectEnumerationTests(unittest.TestCase):
             {"project_id": second, "items": [], "has_more": False},
         ])
         deployment.require_no_pending_reviews(api)
-        base = "/api/v1/projects?limit=32&include_archived=true"
+        base = "/api/v1/projects?limit=7&include_archived=true"
         self.assertEqual(api.call_args_list, [
             mock.call("GET", base),
             mock.call("GET", base + "&cursor=a%2Bb%3D%3D"),
@@ -37,7 +37,79 @@ class ProjectEnumerationTests(unittest.TestCase):
     def test_empty_complete_project_set_needs_no_operation_read(self):
         api = mock.Mock(return_value={"items": [], "has_more": False})
         deployment.require_no_pending_reviews(api)
-        api.assert_called_once_with("GET", "/api/v1/projects?limit=32&include_archived=true")
+        api.assert_called_once_with("GET", "/api/v1/projects?limit=7&include_archived=true")
+
+    def test_maximum_escaped_project_names_fit_every_page_and_all_projects_are_checked(self):
+        projects = [
+            {"id": f"project_{index:032x}", "handle": f"project-{index:055x}",
+             "name": "&" * 200, "github_repository_id": 9223372036854775807 - index,
+             "repository": "a" * 39 + "/" + "b" * 100,
+             "archived_at": "2026-12-22T12:34:56.123456789Z"}
+            for index in range(32)
+        ]
+        checked = []
+        offsets = {"": 0}
+        pages = []
+
+        def api(method, path):
+            self.assertEqual(method, "GET")
+            if path.startswith("/api/v1/projects?"):
+                self.assertEqual(checked, [])
+                query = deployment.urllib.parse.parse_qs(deployment.urllib.parse.urlsplit(path).query)
+                self.assertEqual(query["include_archived"], ["true"])
+                size = int(query["limit"][0])
+                offset = offsets[query.get("cursor", [""])[0]]
+                end = min(len(projects), offset + size)
+                page = {"items": projects[offset:end], "has_more": end < len(projects)}
+                if page["has_more"]:
+                    cursor = f"{end:04096d}"
+                    offsets[cursor] = end
+                    page["cursor"] = cursor
+                # Go encoding/json escapes '&' to six ASCII bytes; a signed
+                # cursor uses a JSON-safe alphabet and may be up to 4096 bytes.
+                body = json.dumps(page, separators=(",", ":")).replace("&", "\\u0026").encode()
+                self.assertLessEqual(len(body), 16384)
+                pages.append(len(page["items"]))
+                return json.loads(body)
+            project = path.split("/")[4]
+            self.assertTrue(path.endswith("/reviews/operations?status=pending&limit=1"))
+            checked.append(project)
+            return {"project_id": project, "items": [], "has_more": False}
+
+        deployment.require_no_pending_reviews(api)
+        self.assertEqual(pages, [7, 7, 7, 7, 4])
+        self.assertEqual(checked, [project["id"] for project in projects])
+
+    def test_retained_total_project_budget_refuses_before_operation_reads(self):
+        offset = 0
+
+        def api(method, path):
+            nonlocal offset
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/api/v1/projects?"))
+            end = min(offset + 7, 4097)
+            items = [{"id": f"project_{index:032x}"} for index in range(offset, end)]
+            offset = end
+            page = {"items": items, "has_more": offset < 4097}
+            if page["has_more"]:
+                page["cursor"] = str(offset)
+            return page
+
+        with self.assertRaisesRegex(RuntimeError, "complete project set"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(offset, 4097)
+
+    def test_pending_operation_on_last_page_blocks_replacement(self):
+        first, second = "project_" + "a" * 32, "project_" + "b" * 32
+        api = mock.Mock(side_effect=[
+            {"items": [{"id": first}], "has_more": True, "cursor": "next"},
+            {"items": [{"id": second}], "has_more": False},
+            {"project_id": first, "items": [], "has_more": False},
+            {"project_id": second, "items": [{"id": "pending"}], "has_more": False},
+        ])
+        with self.assertRaisesRegex(RuntimeError, "pending review work"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(api.call_count, 4)
 
     def test_invalid_continuation_stops_before_operation_reads(self):
         first = "project_" + "a" * 32
