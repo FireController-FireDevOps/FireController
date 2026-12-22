@@ -31,6 +31,14 @@ For exact argument schemas, prefer discovered MCP tools or local operation help.
 
 Ordinary explicit PR work automatically follows review-ready and PR merge/close inbox notices. Use a review-ready notice’s original evidence handle (the listed `attention.evidence_id`, never an ID copied from a cut preview) to inspect the result; it does not mean adjudication or fixes are complete. For deliberate follow/unfollow preferences, read [PR inbox notifications](../../docs/review-notifications.md); preferences belong only to the bound worker and an explicit mute survives later work. Notifications grant no ownership or permission to merge.
 
+## Working through a Hosted review
+
+- **While one is running,** prepare fixes locally and push them after it finishes. A push changes the head, and the provider can drop the review.
+- **When it finishes,** read every unresolved thread, current and outdated, on all pages, plus the latest summary, before judging CI. Check findings that appear only in the summary or outside the diff too.
+- **Resolve a thread** once its fix is in or its decision is recorded.
+- **Ask for another full review** only when current findings are handled and none is running or rate limited. Handle requests already posted before asking for new ones.
+- **With several PRs waiting,** work from the front of the stack in each available channel. A round limit is a maximum, not a target.
+
 ## Fixing related findings
 
 Review rounds can keep growing when related findings are fixed one at a time: the next round finds the neighbouring case, or a case the last fix created. When findings look related, or one stems from an earlier fix (including fixes from earlier rounds on the same PR), consider fixing the shared cause with the smallest change that covers the whole class, plus one test for the class, rather than patching each case. This is not a reason to refactor inside a reviewed PR. Record a known gap you will not fix now in FireController rather than leaving it to be found again: route the finding to the PR that should fix it (or unassigned), or add a route entry with `reviews route-add` / `review_route_create` for a gap with no finding behind it. CLI reviews of that PR are told about these, so they stop re-reporting them.
