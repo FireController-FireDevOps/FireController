@@ -20,7 +20,7 @@ class LocalRefreshLifecycleTests(unittest.TestCase):
                 (root / name).mkdir()
             current = root / "current"
             current.symlink_to("old-release")
-            archive = tmp / "local-clients" / deploy.LOCAL_CLIENT_ARCHIVE
+            archive = tmp / "local-clients" / deploy.local_client_archive()
             archive.parent.mkdir()
             archive.touch()
             archive.with_name(archive.name + ".sha256").write_text("synthetic-checksum")
