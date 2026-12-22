@@ -135,6 +135,9 @@
 .review-round-history .section-heading {
   margin-bottom: 12px;
 }
+.review-round-history .section-heading .small-label:empty {
+  display: none;
+}
 .review-timeline-continuation {
   display: flex;
   align-items: center;
@@ -292,7 +295,6 @@
     margin: 0 12px 10px;
   }
   .review-timeline-continuation {
-    align-items: flex-start;
     flex-wrap: wrap;
   }
   .review-finding-compact-title {

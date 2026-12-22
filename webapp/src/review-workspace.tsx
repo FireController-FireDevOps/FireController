@@ -3492,13 +3492,9 @@ export function ReviewGitHubThreads({
     ? undefined
     : githubThreadContext(query.data, session.project, pull, snapshot, nextReviews);
   return context ? (
-    <>
-      {' '}
-      ·{' '}
-      <a href={context.url} target="_blank" rel="noreferrer noopener" title={context.title}>
-        {context.count} unresolved GitHub {context.count === 1 ? 'thread' : 'threads'} ↗
-      </a>
-    </>
+    <a href={context.url} target="_blank" rel="noreferrer noopener" title={context.title}>
+      {context.count} unresolved GitHub {context.count === 1 ? 'thread' : 'threads'} ↗
+    </a>
   ) : null;
 }
 export function ReviewRoundHistory({
@@ -3532,6 +3528,7 @@ export function ReviewRoundHistory({
       archive.snapshot === snapshot ? latestTotals : undefined,
     ) ?? latestTotals;
   const expected = archive.expected;
+  const countChanged = !archive.hasMore && archive.items.length > 0 && archive.items.length !== expected;
   const terminalError = terminal(archive.error);
   const initialError = !terminalError && archive.items.length === 0 ? archive.error : undefined;
   useEffect(() => {
@@ -3547,32 +3544,28 @@ export function ReviewRoundHistory({
     <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
       <div className="section-heading">
         <h3>Review rounds</h3>
-        <span className="small-label">
-          {expected} {expected === 1 ? 'run' : 'runs'}
-          {archive.snapshot === snapshot && context}
-        </span>
+        <span className="small-label">{archive.snapshot === snapshot && context}</span>
       </div>
       {!!archive.error && !initialError && (
         <ReadState error={archive.error} loading={false} empty={false}>
           {null}
         </ReadState>
       )}
-      {(archive.hasMore || (archive.items.length > 0 && archive.items.length !== expected)) && (
-        <div className="review-timeline-continuation">
-          <span>
-            {archive.items.length} of {expected} rounds
-            {!archive.hasMore && ' · History count changed; refresh to reload.'}
-          </span>
-          {archive.hasMore && (
-            <button type="button" disabled={archive.busy} onClick={archive.more}>
-              Load earlier rounds
-            </button>
-          )}
-        </div>
-      )}
       {!archive.loading && (
         <ReviewScoreGraphs runs={archive.items} channelTotals={channelTotals} partial={archive.hasMore} />
       )}
+      <div className="review-timeline-continuation">
+        <span>
+          {(archive.hasMore || countChanged) && `${archive.items.length} of `}
+          {expected} {expected === 1 ? 'round' : 'rounds'}
+          {countChanged && ' · History count changed; refresh to reload.'}
+        </span>
+        {archive.hasMore && (
+          <button type="button" disabled={archive.busy} onClick={archive.more}>
+            Load earlier rounds
+          </button>
+        )}
+      </div>
       <ReviewHistoryGroups
         number={number}
         runs={archive.items}

@@ -166,7 +166,7 @@ export function ReviewScoreGraphs({
     <div className="review-score-graphs">
       <p className="small-label">
         Accepted-finding score per round (major 3, minor 2, trivial 1); the line is a {SMOOTHING_ROUNDS}-round average.
-        {partial && ' Earlier rounds load with the list below.'}
+        {partial && ' Shows only the rounds loaded below.'}
       </p>
       <div className="review-score-graph-row">
         <ScoreGraph title="Hosted CodeRabbit" points={hosted} />

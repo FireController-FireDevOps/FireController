@@ -99,9 +99,9 @@ try {
     await expect(rounds.locator('.review-timeline')).toHaveCount(1);
     need(await rounds.locator('.review-lanes').count() === 0);
     await expect(rounds.locator('.review-history-kind')).toHaveText(Array.from({length:25},(_,i)=>`CodeRabbit CLI #${count-24+i}`));
-    await expect(rounds.locator('.section-heading')).toContainText(`${count} runs`);
     const continuation = rounds.locator('.review-timeline-continuation');
     await expect(continuation).toContainText(`25 of ${count} rounds`);
+    need(await rounds.evaluate(section => section.querySelector('.review-score-graphs').compareDocumentPosition(section.querySelector('.review-timeline-continuation')) & Node.DOCUMENT_POSITION_FOLLOWING));
     need(await rounds.evaluate(section => section.querySelector('.review-timeline-continuation').compareDocumentPosition(section.querySelector('.review-timeline')) & Node.DOCUMENT_POSITION_FOLLOWING));
     need(await page.locator('.review-detail-overview').getByText(`${count} runs · ${count} attempts`,{exact:true}).count() === 0);
     const stored = await page.evaluate(() => JSON.stringify({session:{...sessionStorage},local:{...localStorage}}));
@@ -116,9 +116,8 @@ try {
     await expect.poll(() => section.locator(feed === 'runs' ? '.review-history-row' : 'li').count()).toBe(shown);
     need(requests(view,feed).length === before+1);
     if (feed === 'runs') {
-      await expect(section.locator('.section-heading')).toContainText(`${count} runs`);
       await expect(section.locator('.review-history-kind')).toHaveText(Array.from({length:shown},(_,i)=>`CodeRabbit CLI #${count-shown+1+i}`));
-      if(shown<count) await expect(section.locator('.review-timeline-continuation')).toContainText(`${shown} of ${count} rounds`);
+      await expect(section.locator('.review-timeline-continuation')).toContainText(shown<count ? `${shown} of ${count} rounds` : `${count} rounds`);
     }
   };
   // The real head summary shares the archive fixture. Check rendered geometry,
