@@ -54,12 +54,15 @@ type installationCredential struct {
 	repository string
 }
 
-// GitHubApp publishes one commit status context using a GitHub App installation.
+// GitHubApp publishes one commit status context through the App's
+// installation for each configured repository. One App can be installed on
+// several accounts; it only ever mints tokens for the configured pairs.
 type GitHubApp struct {
-	appID, installationID int64
-	key                   *rsa.PrivateKey
-	client                *http.Client
-	now                   func() time.Time
+	appID         int64
+	installations map[string]int64
+	key           *rsa.PrivateKey
+	client        *http.Client
+	now           func() time.Time
 
 	// The slot serializes each read and publish sequence. Unknown writes are
 	// held until the owned status is read back rather than repeated blindly.
@@ -71,10 +74,19 @@ type GitHubApp struct {
 
 // NewGitHubApp accepts a GitHub App RSA private key in PKCS#1 or PKCS#8 PEM.
 // The optional client supplies a transport and timeout. Requests always use
-// the GitHub API origin and never follow redirects.
-func NewGitHubApp(appID, installationID int64, privateKeyPEM []byte, client *http.Client) (*GitHubApp, error) {
-	if appID <= 0 || installationID <= 0 {
-		return nil, errors.New("GitHub App and installation IDs must be positive")
+// the GitHub API origin and never follow redirects. Installations maps each
+// owner/name repository the App may publish to onto its installation ID; any
+// other repository is refused before a request is made.
+func NewGitHubApp(appID int64, installations map[string]int64, privateKeyPEM []byte, client *http.Client) (*GitHubApp, error) {
+	if appID <= 0 || len(installations) == 0 {
+		return nil, errors.New("GitHub App ID and installations are required")
+	}
+	routes := make(map[string]int64, len(installations))
+	for repo, id := range installations {
+		if !validGitHubRepository(repo) || id <= 0 {
+			return nil, errors.New("GitHub App installations need a valid repository and a positive ID")
+		}
+		routes[strings.ToLower(repo)] = id
 	}
 	key, err := githubAppKey(privateKeyPEM)
 	if err != nil {
@@ -91,13 +103,13 @@ func NewGitHubApp(appID, installationID int64, privateKeyPEM []byte, client *htt
 		return http.ErrUseLastResponse
 	}
 	return &GitHubApp{
-		appID:          appID,
-		installationID: installationID,
-		key:            key,
-		client:         &ownedClient,
-		now:            time.Now,
-		slot:           make(chan struct{}, 1),
-		unknownWrites:  make(map[string]statusPayload),
+		appID:         appID,
+		installations: routes,
+		key:           key,
+		client:        &ownedClient,
+		now:           time.Now,
+		slot:          make(chan struct{}, 1),
+		unknownWrites: make(map[string]statusPayload),
 	}, nil
 }
 
@@ -222,6 +234,10 @@ func validGitHubCheck(check Check) bool {
 }
 
 func (a *GitHubApp) installationToken(ctx context.Context, repo string) error {
+	installationID, ok := a.installations[repo]
+	if !ok {
+		return errors.New("GitHub merge gate repository has no configured installation")
+	}
 	now := a.now()
 	if a.credential.repository == repo && a.credential.ExpiresAt.After(now.Add(time.Minute)) {
 		return nil
@@ -236,7 +252,7 @@ func (a *GitHubApp) installationToken(ctx context.Context, repo string) error {
 		Permissions  map[string]string `json:"permissions"`
 	}{[]string{name}, map[string]string{"statuses": "write"}}
 	var credential installationCredential
-	path := "/app/installations/" + strconv.FormatInt(a.installationID, 10) + "/access_tokens"
+	path := "/app/installations/" + strconv.FormatInt(installationID, 10) + "/access_tokens"
 	_, _, err = a.request(ctx, http.MethodPost, path, jwt, input, &credential, http.StatusCreated)
 	if err != nil {
 		return err

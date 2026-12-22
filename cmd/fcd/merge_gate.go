@@ -51,8 +51,12 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			ID           string `json:"project_id"`
 			Repository   string `json:"repository"`
 			RepositoryID int64  `json:"repository_id"`
-			Branch       string `json:"default_branch"`
-			NativeChecks []struct {
+			// InstallationID is optional: the App's installation on the
+			// account that owns this repository. It defaults to the
+			// top-level installation_id.
+			InstallationID int64  `json:"installation_id"`
+			Branch         string `json:"default_branch"`
+			NativeChecks   []struct {
 				Context string `json:"context"`
 				AppID   int64  `json:"app_id"`
 			} `json:"native_checks"`
@@ -68,13 +72,18 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 		return invalid()
 	}
 	defer clear(key)
-	publisher, err := mergegate.NewGitHubApp(file.AppID, file.InstallationID, key, nil)
-	if err != nil {
-		return invalid()
-	}
-	config := mergeGateConfig{publisher: publisher}
+	var config mergeGateConfig
+	installations := map[string]int64{}
 	ids, repositories := map[string]bool{}, map[string]bool{}
 	for _, p := range file.Projects {
+		installation := file.InstallationID
+		if p.InstallationID != 0 {
+			installation = p.InstallationID
+		}
+		if installation <= 0 {
+			return invalid()
+		}
+		installations[p.Repository] = installation
 		repo := strings.ToLower(p.Repository)
 		if !mergeGateProjectID.MatchString(p.ID) || p.RepositoryID <= 0 || ids[p.ID] || repositories[repo] ||
 			!mergeGateRepository.MatchString(p.Repository) || strings.HasSuffix(repo, "/.") || strings.HasSuffix(repo, "/..") ||
@@ -99,6 +108,9 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			return invalid()
 		}
 		config.projects = append(config.projects, mergeGateProject{project, gate})
+	}
+	if config.publisher, err = mergegate.NewGitHubApp(file.AppID, installations, key, nil); err != nil {
+		return invalid()
 	}
 	return config, nil
 }

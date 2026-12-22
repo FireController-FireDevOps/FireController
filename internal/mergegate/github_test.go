@@ -112,7 +112,7 @@ func newGitHubTestFixture(t *testing.T, handler githubTestTransport) *githubTest
 		}), nil
 	})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	fixture.app, err = NewGitHubApp(81, 82, keyPEM, &http.Client{Transport: transport})
+	fixture.app, err = NewGitHubApp(81, map[string]int64{"Owner/Repo": 82}, keyPEM, &http.Client{Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,5 +474,59 @@ func TestGitHubAppValidatesSelectorsAndRefusesRedirects(t *testing.T) {
 	}
 	if err := client.app.Publish(context.Background(), "owner/repo", check); err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("GitHub redirect result = %v", err)
+	}
+}
+
+// The App can be public, so other accounts may install it. Tokens are only
+// minted for configured repository/installation pairs, and an unconfigured
+// repository is refused before any request.
+func TestGitHubAppUsesEachRepositorysOwnInstallationOnly(t *testing.T) {
+	key, err := githubTestKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mints []string
+	transport := githubTestTransport(func(request *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasPrefix(request.URL.Path, "/app/installations/"):
+			var scope struct {
+				Repositories []string `json:"repositories"`
+			}
+			readGitHubTestRequest(t, request, &scope)
+			mints = append(mints, request.URL.Path+" "+strings.Join(scope.Repositories, ","))
+			return githubTestResponse(t, http.StatusCreated, installationCredential{Token: githubTestToken, ExpiresAt: githubTestTime.Add(time.Hour)}), nil
+		case request.URL.Path == "/app":
+			return githubTestResponse(t, http.StatusOK, map[string]any{"id": 81, "slug": "controller-gate"}), nil
+		case request.URL.Path == "/users/"+githubTestActor.Login:
+			return githubTestResponse(t, http.StatusOK, githubTestActor), nil
+		case strings.HasSuffix(request.URL.Path, "/statuses"):
+			return githubTestInventory(t), nil
+		}
+		t.Fatalf("unexpected request %s %s", request.Method, request.URL.Path)
+		return nil, nil
+	})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	app, err := NewGitHubApp(81, map[string]int64{"org/controller": 82, "person/game": 91}, keyPEM, &http.Client{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.now = func() time.Time { return githubTestTime }
+	check := Check{SHA: githubTestSHA, ExternalID: "comparison-1", Summary: "Waiting", OnlyExisting: true}
+	for _, repo := range []string{"org/controller", "Person/Game"} {
+		if err := app.Publish(context.Background(), repo, check); err != nil {
+			t.Fatalf("publish %s: %v", repo, err)
+		}
+	}
+	want := []string{"/app/installations/82/access_tokens controller", "/app/installations/91/access_tokens game"}
+	if !reflect.DeepEqual(mints, want) {
+		t.Fatalf("installation tokens = %v, want %v", mints, want)
+	}
+	if err := app.Publish(context.Background(), "stranger/repo", check); err == nil || len(mints) != 2 {
+		t.Fatalf("unconfigured repository: err=%v mints=%v", err, mints)
+	}
+	for _, bad := range []map[string]int64{nil, {"org/controller": 0}, {"not-a-repo": 82}} {
+		if _, err := NewGitHubApp(81, bad, keyPEM, nil); err == nil {
+			t.Fatalf("accepted installations %v", bad)
+		}
 	}
 }
