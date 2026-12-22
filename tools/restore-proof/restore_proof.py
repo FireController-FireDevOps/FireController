@@ -8,6 +8,7 @@ The mirror holds attempt identity, times, state, a short reason code and
 bundle size. It never holds paths, provider names or credentials.
 """
 import argparse
+import ctypes
 import datetime
 import json
 import os
@@ -29,6 +30,9 @@ MIRROR_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0
 MAX_MIRROR_BUNDLE_BYTES = (1 << 63) - 1  # daemon mirror schema uses int64
 MIN_FREE_FACTOR = 3  # fetched archive + bundle + restored copy, with margin
 STOP_MARGIN_SECONDS = 120  # to clean up and record the reason before the launcher stops the run
+HELPER_STOP_SECONDS = 30  # for a helper asked to stop to cancel its own provider
+REAP_SECONDS = 10  # for killed processes to be gone
+PR_SET_CHILD_SUBREAPER = 36
 RETRY_NEEDS_SECONDS = 1800  # a fetch started later could not be inspected and restored in time
 
 
@@ -58,6 +62,13 @@ class Failure(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+class HelperStillRunning(Failure):
+    """Something the helper started may still write, so its scratch must stay."""
+
+    def __init__(self):
+        super().__init__("helper_still_running")
 
 
 class ProofInterrupted(Exception):
@@ -144,18 +155,66 @@ def write_mirror(path, uid, value):
             os.unlink(temp)
 
 
+def children():
+    found = set()
+    for listing in Path("/proc/self/task").glob("*/children"):
+        found.update(int(pid) for pid in listing.read_text().split())
+    return found
+
+
+def end_children(before):
+    """Kill and reap everything started since `before`, or say that it could not.
+
+    This process adopts orphans, so what a helper left behind is a child here,
+    whatever process group it runs in."""
+    give_up = time.monotonic() + REAP_SECONDS
+    while left := children() - before:
+        if time.monotonic() > give_up:
+            raise HelperStillRunning
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, os.WNOHANG)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        time.sleep(0.02)
+
+
 def fcd(fds, *args, timeout):
+    """Run one helper command. Nothing it started outlives this call."""
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "cannot adopt the helper's processes")
+    before = children()
     # Custody follows an active child if the proof process is terminated.
-    result = subprocess.run([f"/proc/self/fd/{fds[0]}", *args], capture_output=True,
-                            text=True, timeout=timeout, pass_fds=fds)
-    if result.returncode != 0:
+    process = subprocess.Popen([f"/proc/self/fd/{fds[0]}", *args], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, pass_fds=fds)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        process.terminate()
         try:
-            code = json.loads(result.stderr.strip().splitlines()[-1])["error"]["code"]
+            process.wait(HELPER_STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        # A stop request that arrives now waits until the processes are gone.
+        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+        try:
+            end_children(before)
+            process.wait()
+        finally:
+            process.stdout.close()
+            process.stderr.close()
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
+    if process.returncode != 0:
+        try:
+            code = json.loads(stderr.strip().splitlines()[-1])["error"]["code"]
         except (ValueError, KeyError, IndexError, TypeError):
             code = "command_failed"
         raise Failure(re.sub(r"[^a-z0-9_]", "_", str(code).lower())[:60] or "command_failed")
     try:
-        value = json.loads(result.stdout)
+        value = json.loads(stdout)
     except (ValueError, RecursionError):
         raise Failure("invalid_helper_output") from None
     if not isinstance(value, dict):
@@ -382,6 +441,7 @@ def main(argv=None):
     retain_mirror_metadata(previous, mirror)
     report = {"state": "failed"}
     scratch = None
+    held = False
     try:
         signal.signal(signal.SIGTERM, interrupted)
         write_mirror(a.mirror, a.mirror_uid, mirror)
@@ -401,6 +461,8 @@ def main(argv=None):
             try:
                 summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=within(3600))
                 break
+            except HelperStillRunning:
+                raise
             except (Failure, subprocess.TimeoutExpired) as failure:
                 clear_scratch(fetched)
                 if isinstance(failure, Failure) and failure.reason == RELEASE_MISMATCH:
@@ -430,6 +492,8 @@ def main(argv=None):
         report.update(state="succeeded", bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
         mirror["state"] = "succeeded"
     except Failure as failure:
+        # The next run removes scratch that had to stay.
+        held = isinstance(failure, HelperStillRunning)
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
     except subprocess.TimeoutExpired:
@@ -444,7 +508,7 @@ def main(argv=None):
     finally:
         # Custody is released only after synchronous cleanup and final publication.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        if scratch is not None:
+        if scratch is not None and not held:
             try:
                 clear_scratch(scratch)
             except Failure as failure:

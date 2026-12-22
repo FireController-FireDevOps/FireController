@@ -642,11 +642,28 @@ def machine_postflight_receipt(a, step=""):
 PLUGIN_STEP = ".plugin"
 
 
+def machine_step(a, source, step=""):
+    """What a finished step records; the client step also names the root it updated."""
+    clients = {} if step else {"client_root": str(client_root(a.settings_values))}
+    return {"host": a.host, "source": source, **clients}
+
+
+def local_clients_selected(source, settings):
+    """Whether this machine's clients still are the ones the live release installed.
+
+    Deploys to several hosts can share one client root, so a later one may have
+    selected another release since this host's receipt was written."""
+    current = client_root(settings) / "current"
+    if not current.is_symlink() or local_platform() not in offered_platforms(settings):
+        return True  # nothing here for a deploy to update
+    return Path(os.readlink(current)).name == source
+
+
 def record_machine_step(a, source, step=""):
     receipt = machine_postflight_receipt(a, step)
     receipt.parent.mkdir(parents=True, exist_ok=True)
     temporary = receipt.with_name(receipt.name + ".tmp")
-    temporary.write_text(json.dumps({"host": a.host, "source": source}))
+    temporary.write_text(json.dumps(machine_step(a, source, step)))
     os.replace(temporary, receipt)
 
 
@@ -669,14 +686,18 @@ def postflight_complete(a, source):
 
     A ready image proves the rollout only; host unit installation, this
     machine's client refresh, and the plugin publication each
-    keep their own receipt."""
+    keep their own receipt. The client receipt counts only while the root it
+    names still selects source."""
     try:
         host = out(a.ssh + [shlex.join(["cat", "--", a.data_root + "/" + HOST_POSTFLIGHT])], timeout=10).strip()
         steps = ["", PLUGIN_STEP] if a.settings_values.get("plugin") else [""]
-        machine = [json.loads(machine_postflight_receipt(a, step).read_text()) for step in steps]
+        # Another deploy changes the receipts and the selection under this lock.
+        with local_machine_lock().held("deploy.py postflight check " + source, turn=False):
+            return (host == source and local_clients_selected(source, a.settings_values)
+                    and all(json.loads(machine_postflight_receipt(a, step).read_text()) == machine_step(a, source, step)
+                            for step in steps))
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return host == source and all(receipt == {"host": a.host, "source": source} for receipt in machine)
 
 
 def run_postflight(a, live, args, ensure_queued):

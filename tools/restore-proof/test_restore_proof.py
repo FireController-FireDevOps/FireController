@@ -528,16 +528,18 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         unrelated.write_text("not owned by this run")
         attempts = []
 
-        def synthetic_run(argv, **kwargs):
+        start = subprocess.Popen
+
+        def synthetic_start(argv, **kwargs):
             self.assertEqual(argv[1], "backup-fetch")
             destination = Path(argv[-1])
             self.assertFalse(destination.exists(), "retry kept earlier incomplete fetch")
             destination.mkdir()
             (destination / "partial").touch()
             attempts.append(destination)
-            return subprocess.CompletedProcess(argv, 0, "{\n" if len(attempts) == 1 else "[]", "")
+            return start(["echo", "{" if len(attempts) == 1 else "[]"], **{**kwargs, "pass_fds": ()})
 
-        with (patch.object(restore_proof.subprocess, "run", side_effect=synthetic_run),
+        with (patch.object(restore_proof.subprocess, "Popen", side_effect=synthetic_start),
               patch.object(restore_proof.time, "sleep") as sleep,
               patch.object(restore_proof, "check_database") as database):
             status, report = self.run_proof()
@@ -611,6 +613,14 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assert_cleanup_failure(status, report)
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_scratch_stays_while_the_helper_may_still_write(self):
+        with (patch.object(restore_proof, "fcd", side_effect=restore_proof.HelperStillRunning) as command,
+              patch.object(restore_proof, "clear_scratch") as clear):
+            status, report = self.run_proof()
+        self.assertEqual((status, report["reason"]), (1, "helper_still_running"))
+        command.assert_called_once()
+        clear.assert_not_called()
+
     def test_absent_fetch_destination_allows_bounded_retry(self):
         with (patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")) as command,
               patch.object(restore_proof.time, "sleep") as sleep):
@@ -645,6 +655,80 @@ class RestoreProofScratchCleanup(unittest.TestCase):
                     status, report = self.run_proof("5")
                 self.assertEqual((status, report["reason"], calls), (1, reason, commands))
                 self.assertEqual(json.loads(self.mirror.read_text())["reason"], reason)
+
+
+# Starts a writer in a process group of its own, as the real helper starts its
+# provider. The writer ignores a polite stop and holds the output pipe open.
+FAKE_HELPER = """#!/usr/bin/python3
+import os, pathlib, signal, subprocess, sys, time
+mode, root = sys.argv[1], pathlib.Path(sys.argv[2])
+writer = subprocess.Popen([sys.executable, "-c", '''
+import os, pathlib, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+root = pathlib.Path(sys.argv[1])
+(root / "writer.tmp").write_text(str(os.getpid()))
+(root / "writer.tmp").rename(root / "writer")
+while True:
+    (root / "part").write_text("x")
+    time.sleep(0.01)
+''', str(root)], start_new_session=True)
+while not (root / "writer").exists():
+    time.sleep(0.01)
+def stop(*_):
+    writer.kill()
+    writer.wait()
+    (root / "cancelled").touch()
+    sys.exit(1)
+if mode == "leaves":
+    print("{}")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop if mode == "polite" else signal.SIG_IGN)
+time.sleep(60)
+"""
+
+
+class RestoreProofHelperProcesses(unittest.TestCase):
+    def helper(self, mode, timeout):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        script = root / "helper"
+        script.write_text(FAKE_HELPER)
+        script.chmod(0o500)
+        fd = os.open(script, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        bystander = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        try:
+            with patch.object(restore_proof, "HELPER_STOP_SECONDS", 0.5 if mode == "stubborn" else 5):
+                return root, restore_proof.fcd((fd,), mode, str(root), timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            return root, error
+        finally:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / "writer").read_text()), 0)
+            self.assertIsNone(bystander.poll(), "an unrelated child was stopped")
+
+    def test_a_timeout_ends_the_helper_and_its_provider_before_returning(self):
+        root, outcome = self.helper("stubborn", 1)
+        self.assertIsInstance(outcome, subprocess.TimeoutExpired)
+        self.assertFalse((root / "cancelled").exists())
+        root, outcome = self.helper("polite", 1)
+        self.assertIsInstance(outcome, subprocess.TimeoutExpired)
+        self.assertTrue((root / "cancelled").exists(), "the helper had no chance to cancel its provider")
+
+    def test_a_process_the_helper_left_behind_is_ended_too(self):
+        # Detached from the output pipe, as a daemonised leftover would be.
+        with patch(__name__ + ".FAKE_HELPER", FAKE_HELPER.replace("start_new_session=True", "start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL")):
+            self.assertEqual(self.helper("leaves", 5)[1], {})
+
+    def test_processes_that_cannot_be_ended_are_reported(self):
+        with patch.object(restore_proof, "children", return_value={1, 2}), \
+                patch.object(restore_proof, "REAP_SECONDS", 0.05), \
+                patch.object(restore_proof.os, "kill") as kill, patch.object(restore_proof.os, "waitpid"), \
+                self.assertRaisesRegex(restore_proof.Failure, "helper_still_running"):
+            restore_proof.end_children({1})
+        self.assertEqual({call.args[0] for call in kill.call_args_list}, {2})
 
 
 class RestoreProofExclusion(unittest.TestCase):

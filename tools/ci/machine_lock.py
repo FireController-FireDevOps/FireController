@@ -124,13 +124,16 @@ def _runner_turn():
 
 
 @contextlib.contextmanager
-def held(label, out=sys.stderr):
-    """Hold the machine lock for the duration of the block, waiting as long as needed."""
+def held(label, out=sys.stderr, *, turn=True):
+    """Hold the machine lock for the duration of the block, waiting as long as needed.
+
+    turn=False is for a moment's read: it excludes other holders without
+    queueing for the machine's heavy-work command."""
     path = lock_path()
     if disabled() or _inherited(path):
         yield
         return
-    with _runner_turn(), _locked(path, label, out):
+    with _runner_turn() if turn else contextlib.nullcontext(), _locked(path, label, out):
         yield
 
 

@@ -1071,7 +1071,13 @@ class HelperActivation(unittest.TestCase):
         install, _ = self.exercise_rollout(slow, extra=["--accept-migration-pause"])
         install.assert_called_once()
 
-    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=()):
+    def test_a_stopped_deploy_opens_admission_at_once(self):
+        with patch.object(h, "resume_admission") as resume, patch.object(h, "verify_when_ready"), \
+                patch.object(h, "restore_review_catalog", return_value=False):
+            self.exercise_rollout({}, stopped=True)
+        resume.assert_called_once_with()
+
+    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=(), stopped=False):
         def main_or_refusal(argv):
             try:
                 return h.main(argv)
@@ -1111,7 +1117,8 @@ class HelperActivation(unittest.TestCase):
             snapshot = root / "snapshot"
             snapshot.write_bytes(b"snapshot")
             rollout = subprocess.CompletedProcess([], 1, "", "replacement outcome unknown")
-            fence = patch.object(h, "fence_deployment", side_effect=subprocess.CalledProcessError(1, "kubectl"))
+            fence = patch.object(h, "fence_deployment", return_value=before) if stopped else \
+                patch.object(h, "fence_deployment", side_effect=subprocess.CalledProcessError(1, "kubectl"))
             fence.start()
             self.addCleanup(fence.stop)
 
@@ -1131,7 +1138,9 @@ class HelperActivation(unittest.TestCase):
                     patch.object(h, "verify_assets") as verify_assets, \
                     patch.object(h, "_select_verified_helper_generation_locked") as activate, \
                     patch.object(h, "log"), \
-                    patch.object(h.subprocess, "run", return_value=rollout) as run, \
+                    patch.object(h.subprocess, "run", return_value=rollout,
+                                 # What the driver's stop signal raises while it waits for the rollout.
+                                 side_effect=h.DeployError("deploy host session ended") if stopped else None) as run, \
                     patch.object(h, "CREDENTIAL", root / "private-admin.token"):
                 argv = ["--source", NEW, "--image", image, "--fcd", str(candidate), "--fcd-sha256", candidate_sha, *extra]
                 result = main_or_refusal(argv)
@@ -1139,7 +1148,10 @@ class HelperActivation(unittest.TestCase):
                 self.assertRegex(str(result), "online backfill")
                 return install, run
             self.assertEqual(result, 1)
-            if extra:
+            if stopped:
+                record = g.read_record(selector)
+                self.assertEqual((record["current"], record["pending"]), (old_generation, None))
+            if extra or stopped:
                 return install, run
             self.assertEqual(g.read_record(selector)["current"], old_generation)
             self.assertEqual(g.read_record(selector)["pending"]["candidate"], {"source": NEW, "sha256": candidate_sha})
@@ -1873,6 +1885,7 @@ class Postflight(unittest.TestCase):
                 machine.assert_not_called()
             with patch.object(deploy, "out", return_value=source + "\n"):
                 self.assertTrue(deploy.postflight_complete(a, source))
+            machine.return_value.held.assert_called_with("deploy.py postflight check " + source, turn=False)
             a.settings_values["plugin"] = {"branch": "plugin"}
             with patch.object(deploy, "out", return_value=source):
                 self.assertFalse(deploy.postflight_complete(a, source))
@@ -1887,6 +1900,40 @@ class Postflight(unittest.TestCase):
                 self.assertFalse(deploy.postflight_complete(a, source))
             with patch.object(deploy, "out", return_value=source):
                 self.assertFalse(deploy.postflight_complete(SimpleNamespace(**{**vars(a), "host": "other"}), source))
+
+    def test_a_receipt_stops_counting_when_another_host_moved_the_shared_clients(self):
+        with tempfile.TemporaryDirectory() as state, patch.object(deploy, "local_machine_lock"), \
+                patch.object(deploy.Path, "home", return_value=Path(state)), \
+                patch.object(deploy, "out", side_effect=lambda command, **_: NEW if "root@first" in command else OLD):
+            root = Path(state) / "clients"
+            root.mkdir()
+            settings = {"clients": {"root": str(root), "platforms": [deploy.local_platform()]}}
+            first, second = (SimpleNamespace(host=host, ssh=["ssh", host], data_root="/data", settings_values=settings)
+                             for host in ("root@first", "root@second"))
+
+            def finish(a, source):
+                (root / "current").unlink(missing_ok=True)
+                (root / "current").symlink_to(source)
+                deploy.record_machine_step(a, source)
+
+            finish(first, NEW)
+            self.assertTrue(deploy.postflight_complete(first, NEW))
+            finish(second, OLD)
+            self.assertTrue(deploy.postflight_complete(second, OLD))
+            self.assertFalse(deploy.postflight_complete(first, NEW))
+            finish(first, NEW)
+            self.assertTrue(deploy.postflight_complete(first, NEW))
+            # A receipt for one root says nothing about another.
+            other = root.with_name("other")
+            other.mkdir()
+            (other / "current").symlink_to(NEW)
+            moved = SimpleNamespace(**{**vars(first), "settings_values": {"clients": {**settings["clients"], "root": str(other)}}})
+            self.assertFalse(deploy.postflight_complete(moved, NEW))
+            # A machine this release has no clients for keeps its own selection.
+            settings["clients"]["platforms"] = []
+            (root / "current").unlink()
+            (root / "current").symlink_to(OLD)
+            self.assertTrue(deploy.postflight_complete(first, NEW))
 
     def test_host_receipt_is_the_last_install_step(self):
         commands = []
