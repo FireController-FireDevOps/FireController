@@ -127,6 +127,32 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
                 self.assertEqual(catalog.read_text(), text)
                 self.assertEqual(staged.exists(), text == "old")
 
+    def test_a_retry_with_another_catalog_keeps_the_one_the_running_release_loaded(self):
+        # B switched the catalog and failed. The retry brings a third catalog,
+        # either after A was confirmed live or to replace a crash-looping B.
+        catalog = self.selector.with_name("catalog.json")
+        staged, previous = (catalog.with_name(catalog.name + suffix) for suffix in (".next", ".previous"))
+
+        def switch(prior, old_image, candidate, image, **options):
+            intent = host.catalog_switch_intent(catalog, staged)
+            host.prepare_review_catalog(catalog, staged)
+            self.begin(prior, old_image, candidate, image, catalog=intent, **options)
+            os.replace(staged, catalog)
+
+        for recover, running, image, loaded in ((False, self.a, self.ia, "first"), (True, self.b, self.ib, "second")):
+            with self.subTest(recover=recover):
+                catalog.write_text("first")
+                staged.write_text("second")
+                generations.write_record(self.selector, self.a)
+                switch(self.a, self.ia, self.b, self.ib)
+                staged.write_text("third")
+                self.settle(running, image, recover=recover)
+                self.assertEqual((catalog.read_text(), staged.read_text()), (loaded, "third"))
+                switch(running, image, self.c, self.ic, recover_crashloop=recover)
+                self.assertEqual((catalog.read_text(), previous.read_text()), ("third", loaded))
+                self.settle(running, image)
+                self.assertEqual((catalog.read_text(), staged.read_text()), (loaded, "third"))
+
     def test_failed_rollout_settles_before_it_reports(self):
         with patch.object(host, "HELPER_SELECTOR", self.selector), patch.object(host, "HELPER_RELEASES", self.releases), \
                 patch.object(host, "log") as log:
