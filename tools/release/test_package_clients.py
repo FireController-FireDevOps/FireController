@@ -125,6 +125,98 @@ class InstalledGuidanceTests(unittest.TestCase):
             with self.subTest(files=list(files)), self.assertRaises(ValueError):
                 clients.installed_skill_guidance(files, "a" * 40)
 
+    def test_release_pair_flushes_private_stages_and_orders_durable_publication(self):
+        from types import SimpleNamespace
+
+        for fail, platform, expected in (
+            (None, "posix", {"archive", "checksum"}),
+            ("stage fsync", "posix", set()),
+            ("checksum directory fsync", "posix", set()),
+            ("archive link committed", "posix", {"archive", "checksum"}),
+            ("archive directory fsync", "posix", {"archive", "checksum"}),
+            (None, "nt", {"archive", "checksum"}),
+        ):
+            with self.subTest(fail=fail, platform=platform):
+                events = []
+                records = {"stage": SimpleNamespace(st_dev=1, st_ino=1),
+                           "stage-checksum": SimpleNamespace(st_dev=1, st_ino=2)}
+
+                class MemoryPath:
+                    parent = "destination"
+
+                    def __init__(self, name):
+                        self.name = name
+
+                    def stat(self):
+                        try:
+                            return records[self.name]
+                        except KeyError:
+                            raise FileNotFoundError(self.name) from None
+
+                    lstat = stat
+
+                    def open(self, mode):
+                        if mode != "r+b":
+                            raise AssertionError("read/write handle required for portable file fsync")
+                        return contextlib.nullcontext(SimpleNamespace(fileno=lambda: self.name))
+
+                    def unlink(self):
+                        events.append(("unlink", self.name))
+                        del records[self.name]
+
+                def sync(fd):
+                    if fd == "directory":
+                        phase = "archive" if "archive" in records else "checksum"
+                        events.append(("directory fsync", phase))
+                        if fail == phase + " directory fsync":
+                            raise OSError(fail)
+                    else:
+                        events.append(("stage fsync", fd))
+                        if fail == "stage fsync":
+                            raise OSError(fail)
+
+                def link(source, target):
+                    events.append(("link", target.name))
+                    if target.name in records:
+                        raise FileExistsError(target.name)
+                    records[target.name] = records[source.name]
+                    if fail == "archive link committed" and target.name == "archive":
+                        raise OSError(fail)
+
+                fake_os = SimpleNamespace(
+                    name=platform, fsync=sync, link=link,
+                    open=lambda path, flags: "directory", close=lambda fd: None,
+                    O_RDONLY=0, O_DIRECTORY=1,
+                    path=SimpleNamespace(lexists=lambda path: path.name in records,
+                                         samestat=os.path.samestat),
+                )
+                args = tuple(MemoryPath(name) for name in
+                             ("stage", "archive", "stage-checksum", "checksum"))
+                with patch.object(clients, "os", fake_os):
+                    if fail is None:
+                        clients.publish_release_pair(*args)
+                    else:
+                        with self.assertRaisesRegex(OSError, fail):
+                            clients.publish_release_pair(*args)
+                self.assertEqual(set(records) - {"stage", "stage-checksum"}, expected)
+                if fail is None:
+                    order = [("stage fsync", "stage"), ("stage fsync", "stage-checksum"),
+                             ("link", "checksum")]
+                    if platform == "posix":
+                        order.append(("directory fsync", "checksum"))
+                    order.append(("link", "archive"))
+                    if platform == "posix":
+                        order.append(("directory fsync", "archive"))
+                    self.assertEqual(events, order)
+                elif fail == "stage fsync":
+                    self.assertEqual(events, [("stage fsync", "stage")])
+                elif fail == "checksum directory fsync":
+                    self.assertEqual(events[-1], ("unlink", "checksum"))
+                    self.assertNotIn(("link", "archive"), events)
+                if "archive" in records:
+                    self.assertIs(records["archive"], records["stage"])
+                    self.assertIs(records["checksum"], records["stage-checksum"])
+
     def test_archive_link_commit_keeps_the_matching_checksum_on_interruption(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -317,6 +409,39 @@ class BundleTargetTests(unittest.TestCase):
                     'fixture: go1.27.5\n\tbuild\t-ldflags="-s -w"\n'
                     f"\tbuild\tGOOS={target[0]}\n\tbuild\tGOARCH={target[1]}\n"), target)
 
+    def test_invalid_vcs_settings_never_reach_archive_or_output_creation(self):
+        revision = "a" * 40
+        target = "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n"
+        valid_revision = f"\tbuild\tvcs.revision={revision}\n"
+        valid_modified = "\tbuild\tvcs.modified=false\n"
+        wrong_revision = "\tbuild\tvcs.revision=" + "b" * 40 + "\n"
+        dirty = "\tbuild\tvcs.modified=true\n"
+        spoof_revision = f"\tbuild\t-ldflags=-X=main.v=vcs.revision={revision}\n"
+        spoof_modified = "\tbuild\t-gcflags=-trimpath=vcs.modified=false\n"
+        for settings in (
+            spoof_revision + valid_modified,
+            valid_revision + spoof_modified,
+            spoof_revision + spoof_modified,
+            wrong_revision + valid_modified + spoof_revision,
+            valid_revision + dirty + spoof_modified,
+            valid_revision + valid_revision + valid_modified,
+            valid_revision + wrong_revision + valid_modified,
+            valid_revision + valid_modified + valid_modified,
+            valid_revision + valid_modified + dirty,
+            f"\tpath\tvcs.revision={revision}\n" + valid_modified,
+            "\tbuild\tvcs.revision\n" + spoof_revision + valid_modified,
+        ):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as temp:
+                destination = Path(temp) / "out"
+                binaries = Path(temp) / "bin"
+                binaries.mkdir()
+                (binaries / "fc").write_bytes(b"synthetic binary")
+                with patch.object(clients.subprocess, "check_output", side_effect=[revision, target + settings]) as run:
+                    with self.assertRaisesRegex(ValueError, "clean build of the selected revision"):
+                        clients.package(binaries, "linux-amd64", destination, revision)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse(destination.exists())
+
     def test_inaccurate_target_never_reaches_archive_or_output_creation(self):
         revision = "a" * 40
         for settings in (
@@ -387,6 +512,56 @@ class AccountArchivePublicationTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), completed)
             with tarfile.open(output, "r:gz") as archive:
                 self.assertIn("plugin.json", archive.getnames())
+
+
+    def test_account_archive_flushes_stage_before_link_and_reports_directory_failure(self):
+        files = {"plugins/firecontroller/LICENSE": b"fixture license",
+                 "plugins/firecontroller/NOTICE": b"fixture attribution",
+                 "source.json": b'{"version":"0.1.1"}'}
+        for fail in (None, "stage", "directory"):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as root:
+                base = Path(root, "base.json")
+                base.write_text('{"name":"fixture","version":"1.0.0"}')
+                output = Path(root, "update.tar.gz")
+                events = []
+                link = clients.os.link
+
+                def sync_file(path):
+                    events.append("stage")
+                    self.assertFalse(output.exists())
+                    with tarfile.open(path, "r:gz") as archive:
+                        self.assertIn("plugin.json", archive.getnames())
+                    if fail == "stage":
+                        raise OSError("stage sync")
+
+                def publish(source, target):
+                    events.append("link")
+                    link(source, target)
+
+                def sync_directory(path):
+                    events.append("directory")
+                    self.assertEqual(path, output.parent)
+                    self.assertTrue(output.exists())
+                    if fail == "directory":
+                        raise OSError("directory sync")
+
+                with (
+                    patch.object(clients, "plugin_files", return_value=files),
+                    patch.object(clients, "_fsync_staged_file", side_effect=sync_file),
+                    patch.object(clients.os, "link", side_effect=publish),
+                    patch.object(clients, "_fsync_publication_directory", side_effect=sync_directory),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    if fail is None:
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    else:
+                        with self.assertRaisesRegex(OSError, fail + " sync"):
+                            clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(events, ["stage"] if fail == "stage" else ["stage", "link", "directory"])
+                self.assertEqual(output.exists(), fail != "stage")
+                if output.exists():
+                    with tarfile.open(output, "r:gz") as archive:
+                        self.assertIn("plugin.json", archive.getnames())
 
 
 class AccountOverlayPortableContractTests(unittest.TestCase):
@@ -718,6 +893,45 @@ else:
                 self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
                 self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
 
+    def test_account_overlay_shared_metadata_layout_matrix(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        fields = (
+            ("apps", "./.app.json", "./other.app.json", "app metadata"),
+            ("hooks", ["./hooks/one.json"], [], "hooks"),
+            ("requires_local_executor", True, False, "requires_local_executor"),
+            ("publicationPolicy", {"fixture": True}, {"fixture": 1}, "publicationPolicy"),
+            ("id", "assigned-id", "other-id", "id"),
+            ("onboardingSkill", "./skills/firecontroller-onboard/SKILL.md", "./other/SKILL.md", "onboarding skill"),
+            ("interface", {"displayName": "Synthetic"}, {"displayName": "Other"}, "interface metadata"),
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            base = Path(tmp) / "base.json"
+            for key, value, other, label in fields:
+                for layout in ("legacy", "nested", "matching", "conflicting"):
+                    with self.subTest(key=key, layout=layout):
+                        supplied = {"name": "synthetic", "version": "1.2.3"}
+                        if layout != "nested":
+                            supplied[key] = value
+                        if layout != "legacy":
+                            supplied["extensions"] = {"com.openai": {key: other if layout == "conflicting" else value}}
+                        base.write_text(json.dumps(supplied))
+                        output = Path(tmp) / f"{key}-{layout}.tar.gz"
+                        with patch.object(clients, "plugin_files", return_value=payload):
+                            if layout == "conflicting":
+                                with self.assertRaisesRegex(ValueError, label + " conflicts between manifest layouts"):
+                                    clients.account_plugin_archive("a" * 40, base, output)
+                                self.assertFalse(output.exists())
+                                continue
+                            clients.account_plugin_archive("a" * 40, base, output)
+                        with tarfile.open(output) as archive:
+                            root = json.load(archive.extractfile("plugin.json"))
+                            legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                        self.assertEqual(root["extensions"]["com.openai"], {key: value})
+                        self.assertEqual(legacy, dict(supplied, version="1.2.42", skills="./skills/"))
+
+
     def test_account_overlay_rejects_conflicting_hook_or_executor_declarations(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
                    "plugins/firecontroller/NOTICE": b"fixture attribution",
@@ -801,6 +1015,40 @@ else:
                         self.assertEqual(legacy["extensions"], supplied["extensions"])
                         self.assertEqual(legacy.get("apps"), legacy_app)
                         self.assertNotIn(".app.json", archive.getnames())
+
+    def test_account_overlay_preserves_assigned_id_and_refuses_ambiguity(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        assigned = "assigned-plugin-id"
+        cases = (
+            ({"extensions": {"com.openai": {"id": assigned}}}, True),
+            ({"id": assigned, "extensions": {"com.openai": {"id": assigned}}}, True),
+            ({"id": assigned}, True),
+            ({"id": "different", "extensions": {"com.openai": {"id": assigned}}}, False),
+            ({"id": None, "extensions": {"com.openai": {"id": assigned}}}, False),
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            base = Path(tmp) / "base.json"
+            for index, (identity, valid) in enumerate(cases):
+                with self.subTest(identity=identity):
+                    supplied = {"name": "synthetic", **identity}
+                    base.write_text(json.dumps(supplied))
+                    output = Path(tmp) / f"overlay-{index}.tar.gz"
+                    with patch.object(clients, "plugin_files", return_value=payload):
+                        if not valid:
+                            with self.assertRaisesRegex(ValueError, "account plugin id conflicts"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    with tarfile.open(output) as archive:
+                        root = json.load(archive.extractfile("plugin.json"))
+                        legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                    self.assertEqual(root["extensions"]["com.openai"]["id"], assigned)
+                    self.assertEqual(legacy.get("id"), supplied.get("id"))
+                    self.assertEqual(legacy.get("extensions"), supplied.get("extensions"))
+
 
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1075,12 +1323,27 @@ class InstallSkillBoundaryTests(unittest.TestCase):
 
 
 class GitEnvironmentTests(unittest.TestCase):
+    def test_plugin_git_subprocesses_disable_object_replacement(self):
+        revision = "a" * 40
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w"):
+            pass
+        with (
+            patch.dict(os.environ, {"GIT_NO_REPLACE_OBJECTS": "0"}),
+            patch.object(subprocess, "check_output", side_effect=["false", archive.getvalue(), "1"]) as git,
+            patch.object(clients, "installed_skill_guidance", side_effect=ValueError("fixture boundary")),
+        ):
+            with self.assertRaisesRegex(ValueError, "fixture boundary"):
+                clients.plugin_files(revision, root=Path("."))
+        self.assertEqual([call.args[0][1] for call in git.call_args_list], ["rev-parse", "archive", "rev-list"])
+        self.assertTrue(all(call.kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1" for call in git.call_args_list))
+
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):
         keys = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE",
                 "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE")
         environment = dict.fromkeys(keys, "synthetic")
-        environment.update(PATH="/inert/bin", GIT_CONFIG_COUNT="1",
+        environment.update(PATH="/inert/bin", GIT_CONFIG_COUNT="1", GIT_NO_REPLACE_OBJECTS="0",
                            GIT_CONFIG_KEY_0="core.test", GIT_CONFIG_VALUE_0="inert")
         with patch.dict(os.environ, environment, clear=True):
             regular = clients.git_repository_env()
@@ -1089,6 +1352,7 @@ class GitEnvironmentTests(unittest.TestCase):
         for result in (regular, temporary):
             self.assertTrue(result.keys().isdisjoint(keys))
             self.assertEqual(result["PATH"], "/inert/bin")
+            self.assertEqual(result["GIT_NO_REPLACE_OBJECTS"], "1")
         self.assertEqual(regular["GIT_CONFIG_COUNT"], "1")
         self.assertNotIn("GIT_CONFIG_COUNT", temporary)
         self.assertNotIn("GIT_CONFIG_KEY_0", temporary)

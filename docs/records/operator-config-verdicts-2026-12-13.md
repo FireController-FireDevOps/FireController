@@ -1,10 +1,12 @@
 # Operator configuration verdicts
 
+> Historical source judgments at the recorded revision, not current installed availability or qualification. Use the connected instance's registered APIs and current operator runbook for actionable commands.
+
 Judgment for an operator of another FireController deployment, based on `origin/develop` at `b44f894931dc9aa1224382a7bd716f5741596d96`. Values are source defaults and supported choices. The [original inventory](operator-config-inventory-2026-12-12.md) has item-by-item source references at its earlier pin.
 
 The numbers rank every useful entry, including controls already available. “Expose” means retain the current control when it already covers the need and add only the specific missing control named in the reason. “Yes, partly” means the row includes both existing controls and fixed behavior. Live changes apply at the next safe operation boundary. Startup includes service restart or host unit configuration. These are source judgments. Installed values and execution were outside the review.
 
-The [registry](../settings.md) from `1b593f7ba` covers auto-restack, Hosted dispatch and CLI dispatch. It also serves the earlier [per-worker routine wake interval](../worker-wake.md#routine-wake-interval) from `e16fb577c`. The [merge gate](../github-merge-gate.md), [backup scheduler](../backups.md#managed-scheduling-and-retention), [restore unit](../../tools/restore-proof/firecontroller-restore-proof.service) and [module declaration](../../go.mod) account for other material changes since the inventory.
+The [registry](https://github.com/FireController-FireDevOps/FireController/blob/b44f894931dc9aa1224382a7bd716f5741596d96/docs/settings.md) from `1b593f7ba` covers auto-restack, Hosted dispatch and CLI dispatch. It also serves the earlier [per-worker routine wake interval](https://github.com/FireController-FireDevOps/FireController/blob/b44f894931dc9aa1224382a7bd716f5741596d96/docs/worker-wake.md#routine-wake-interval) from `e16fb577c`. The [merge gate](../github-merge-gate.md), [backup scheduler](../backups.md#managed-scheduling-and-retention), [restore unit](https://github.com/FireController-FireDevOps/FireController/blob/b44f894931dc9aa1224382a7bd716f5741596d96/tools/restore-proof/firecontroller-restore-proof.service) and [module declaration](../../go.mod) account for other material changes since the inventory.
 
 | Area | Setting | Today's value | Already configurable? | Useful? | Verdict and rank | Reason |
 | --- | --- | --- | --- | --- | --- | --- |

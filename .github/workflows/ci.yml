@@ -136,6 +136,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.changes.outputs.comparison }}
+          fetch-depth: 0 # The packaging tests compare complete Git history and archived source.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
