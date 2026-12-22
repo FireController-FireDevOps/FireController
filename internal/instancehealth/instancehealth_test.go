@@ -570,6 +570,68 @@ func TestStuckHostedActiveAlertsAfterAnHour(t *testing.T) {
 	}
 }
 
+// TestBlockedHostedImportAlertsWithinMinutes: a finished Hosted review that
+// FireController keeps failing to read is an import fault for the operators
+// after five minutes, even while its check run was last seen running, as one
+// issue that clears once the review is imported (FireMUD #3597, 22 Dec 2026).
+func TestBlockedHostedImportAlertsWithinMinutes(t *testing.T) {
+	f := setup(t)
+	worker := f.create("/api/v1/projects/"+f.home+"/workers", map[string]any{"name": "Reviewer"})
+	now := time.Now().UTC()
+	if err := seedExecutionConfig(t.Context(), f.store.DB(), f.home); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert := func(id string, pull int, reason string, age time.Duration) {
+		t.Helper()
+		at := now.Add(-age).Format(time.RFC3339Nano)
+		exec(`INSERT INTO review_operations (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision) VALUES (?,?,'',?,1,?,'hosted',?,'uncertain',1,?,?,?,?,'',1)`,
+			id, f.home, worker, pull, strings.Repeat("a", 40), reason, "attempt-"+id, at, at)
+	}
+	insert("op-blocked", 1, "hosted_finished_inventory_unproven", 6*time.Minute)
+	insert("op-late-comments", 2, "hosted_finished_inventory_unproven", 4*time.Minute)
+	insert("op-other-wait", 3, "observation_pending", 30*time.Minute)
+	exec(`INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
+ SELECT attempt_id,id,project_id,'coderabbit','account','uncertain',3,'null','','174' FROM review_operations WHERE id='op-blocked'`)
+	exec(`INSERT INTO review_activity_evidence(attempt_id,project_id,body_json)
+ SELECT attempt_id,project_id,json_object('attempt_id',attempt_id,'head_sha',head_sha,'trigger_id','174','check_run_id',174)
+ FROM review_operations WHERE id='op-blocked'`)
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func() []instancehealth.Issue {
+		t.Helper()
+		_ = m.Check(t.Context())
+		var open []instancehealth.Issue
+		for name, issue := range issues(t, f.store) {
+			if issue.Kind == "stuck_review_operation" && strings.HasSuffix(name, "/open") {
+				if err := f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind=? AND subject=? AND state='open'`, issue.Kind, issue.Subject).Scan(&issue.Detail); err != nil {
+					t.Fatal(err)
+				}
+				open = append(open, issue)
+			}
+		}
+		return open
+	}
+	if open := check(); len(open) != 1 || open[0].Subject != "op-blocked" || !strings.Contains(open[0].Detail, "import fault") {
+		t.Fatal("want one import fault for the blocked review", open)
+	}
+	// Past the ordinary stuck bound it stays that one issue.
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-blocked'`, now.Add(-3*time.Hour).Format(time.RFC3339Nano))
+	if open := check(); len(open) != 1 || !strings.Contains(open[0].Detail, "import fault") {
+		t.Fatal("the import fault doubled up with the stuck review alert", open)
+	}
+	exec(`UPDATE review_operations SET state='completed',reason='hosted_evidence_recovered' WHERE id='op-blocked'`)
+	if open := check(); len(open) != 0 {
+		t.Fatal("the recovered import did not clear", open)
+	}
+}
+
 func TestStuckReviewIndependentThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		name, general, hosted string

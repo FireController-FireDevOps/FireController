@@ -1241,8 +1241,47 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 	}
 	if result.Complete {
 		result.Reason = "finding_inventory_complete"
+		if missing := hostedListedMissing(result); missing > 0 {
+			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review lists %d more findings than FireController could read. Check the PR on GitHub for any finding missing here.", missing))
+		}
 	}
 	return result
+}
+
+var hostedListedGroup = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*</picture></sub> · ([1-9][0-9]{0,2})</summary>(?:<blockquote>)?$`)
+
+// hostedListedMissing counts the findings that the actionable layout's groups
+// declare, whatever their label, and the import does not hold. A section in a
+// layout the reader does not know therefore shows on the review instead of
+// disappearing (61 findings in 11 reviews had, found 22 Dec 2026).
+func hostedListedMissing(inventory HostedFindingInventory) int {
+	// A split review lists everything in one batch and posts the inline
+	// comments across them, so the batches count together.
+	listed, batches := 0, map[int64]bool{}
+	for _, batch := range inventory.Publication.Batches {
+		batches[batch.ID] = true
+		if !strings.Contains(batch.Body, hostedActionableLayoutMarker) {
+			continue
+		}
+		lines, _ := findingLines(batch.Body)
+		for _, l := range lines {
+			if l.hidden || l.quote != 0 {
+				continue
+			}
+			if m := hostedListedGroup.FindStringSubmatch(l.text); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				listed += n
+			} else if singletonArchitectureSummary.MatchString(l.text) && !inlineArchitectureContext.MatchString(l.text) {
+				listed++ // One architecture finding, titled instead of counted.
+			}
+		}
+	}
+	for _, f := range inventory.Findings {
+		if batches[f.ReviewID] {
+			listed--
+		}
+	}
+	return max(0, listed)
 }
 
 var findingSizeLimitReason = map[string]bool{

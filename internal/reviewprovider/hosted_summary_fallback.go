@@ -27,8 +27,11 @@ import (
 
 // CodeRabbit may follow a fingerprint with one attribution label naming what
 // prompted the finding ("Source: Path instructions", "Source: Learnings",
-// "Source: Pipeline failures"). The label is not part of the finding identity.
-var fallbackMarker = regexp.MustCompile(`^<!-- cr-comment:v1:([a-f0-9]{24}) -->(?:<div><em>Source: [^<>]{1,120}</em></div>)?(?:</li>|</div>|</blockquote>|</details>|\s)*$`)
+// "Source: Pipeline failures", or "Sources: Coding guidelines, Path
+// instructions" for several). The label is not part of the finding identity.
+// A proposed fix may close right before the fingerprint, on its line
+// (FireController #223, 22 Dec 2026).
+var fallbackMarker = regexp.MustCompile(`^(?:</div>|</blockquote>|</details>|\s)*<!-- cr-comment:v1:([a-f0-9]{24}) -->(?:<div><em>Sources?: [^<>]{1,300}</em></div>)?(?:</li>|</div>|</blockquote>|</details>|\s)*$`)
 var fallbackStrong = regexp.MustCompile(`<strong>(.+?)</strong>`)
 var fallbackTag = regexp.MustCompile(`<[^<>]*>`)
 var fallbackHTMLLocation = regexp.MustCompile(`<code>([^<>\s]+)</code>,? lines? <code>([0-9]+)(?:\s*(?:-|–|to)\s*([0-9]+))?</code>`)
@@ -45,8 +48,9 @@ var fallbackActionableInline = regexp.MustCompile(`^<li><!-- actionable-inline:[
 // whose location line sits above its agent prompt.
 // fallbackCompactAdditional is the compact "Additional comments · N" group
 // CodeRabbit lists under "#### Inline Comments" (FireMUD #3580). Its items are
-// full review-body findings with a cr-comment marker and no attached comment.
-var fallbackCompactAdditional = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*<img [^<>]*alt="Additional comments"[^<>]*></picture></sub> · ([1-9][0-9]{0,2})</summary>$`)
+// full review-body findings with a cr-comment marker and no attached comment. A
+// review can hold two: a list, and one quoting its items by file (#203).
+var fallbackCompactAdditional = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*<img [^<>]*alt="Additional comments"[^<>]*></picture></sub> · ([1-9][0-9]{0,2})</summary>(?:<blockquote>)?$`)
 var fallbackItemSeverity = regexp.MustCompile(` · <strong>(Critical|Major|Minor|Trivial)</strong> · `)
 var fallbackOutsideTheDiff = regexp.MustCompile(`^### Outside the diff \(([1-9][0-9]{0,2})\)$`)
 var fallbackCounts = map[string]*regexp.Regexp{"outside_diff": findingOutsideHeader, "minor": findingMinorHeader, "additional": findingAdditionalHeader, "duplicate": findingDuplicateHeader}
@@ -68,6 +72,11 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 	lines, _ := findingLines(review.Body)
 	f := summaryFallback{d: d, review: review, lines: lines, kind: "additional", declared: map[string]int{}, decoded: map[string]int{}, previous: -1, listed: -1, block: -1, pending: -1}
 	for i, l := range lines {
+		// The line reader hides a fingerprint that follows a closing tag.
+		if l.hidden && !l.code && strings.HasPrefix(l.text, "</") && fallbackMarker.MatchString(l.text) {
+			f.marker(i)
+			continue
+		}
 		if l.hidden {
 			if !l.code && l.quote == 0 {
 				if l.text == hostedActionableLayoutMarker {
@@ -302,7 +311,10 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 	f.d.record(body, start, end, finding)
 }
 
-// title is the item's first whole-line bold text, else its first <strong>.
+// title is the item's first whole-line bold text, else its first <strong>,
+// else its first sentence. A compact item's location line also bolds the
+// category and severity, which are never the title; CodeRabbit omits the title
+// of some items altogether (FireMUD #3597, 22 Dec 2026).
 func (f *summaryFallback) title(first, last int) string {
 	for j := first; j <= last; j++ {
 		if l := f.lines[j]; !l.hidden {
@@ -312,13 +324,42 @@ func (f *summaryFallback) title(first, last int) string {
 		}
 	}
 	for j := first; j <= last; j++ {
-		if l := f.lines[j]; !l.hidden {
+		if l := f.lines[j]; !l.hidden && !fallbackItemLocation(l.text) {
 			if m := fallbackStrong.FindStringSubmatch(l.text); m != nil {
-				if title := strings.TrimSpace(html.UnescapeString(fallbackTag.ReplaceAllString(m[1], ""))); title != "" && findingSeverity(title) == "" {
+				if title := strings.TrimSpace(html.UnescapeString(fallbackTag.ReplaceAllString(m[1], ""))); title != "" && title != fallbackUnverified && findingSeverity(title) == "" {
 					return title
 				}
 			}
 		}
 	}
+	located := false
+	for j := first; j <= last; j++ {
+		switch l := f.lines[j]; {
+		case l.hidden:
+		case fallbackItemLocation(l.text):
+			located = true
+		case located && strings.HasPrefix(l.text, "<div>") && !strings.Contains(l.text, fallbackUnverified):
+			return fallbackSentence(html.UnescapeString(fallbackTag.ReplaceAllString(l.text, "")))
+		}
+	}
 	return ""
+}
+
+// fallbackUnverified heads CodeRabbit's caveat on an item it could not settle.
+const fallbackUnverified = "Unverified finding"
+
+func fallbackItemLocation(text string) bool {
+	return fallbackHTMLLocation.MatchString(text) && fallbackItemSeverity.MatchString(text)
+}
+
+// fallbackSentence is text's first sentence, shortened to a readable title.
+func fallbackSentence(text string) string {
+	text = strings.TrimSpace(text)
+	if end := strings.Index(text, ". "); end >= 0 {
+		text = text[:end+1]
+	}
+	if r := []rune(text); len(r) > 200 {
+		text = strings.TrimSpace(string(r[:199])) + "…"
+	}
+	return text
 }

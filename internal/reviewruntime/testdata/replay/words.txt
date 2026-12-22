@@ -58,6 +58,7 @@ apos
 app
 application
 applies
+apply
 applying
 architecture
 are
@@ -120,11 +121,13 @@ check
 checkbox
 checkboxes
 checkboxid
+checkpoints
 checks
 choice
 ci
 cl
 cli
+closed
 code
 coderabbit
 coderabbitai
@@ -139,6 +142,7 @@ comment
 comments
 commit
 commits
+committed
 compact
 comparison
 complete
@@ -170,6 +174,7 @@ currently
 d
 dark
 data
+db
 dd
 decision
 dependencies
@@ -195,6 +200,7 @@ due
 each
 effort
 el
+em
 email
 embedded
 empty
@@ -206,6 +212,7 @@ estimated
 event
 evidence
 exact
+example
 exceeded
 exceeds
 excerpt
@@ -241,6 +248,7 @@ follow
 following
 for
 found
+fr
 from
 full
 functional
@@ -297,6 +305,7 @@ invalid
 inventory
 invoke
 io
+ip
 is
 issue
 issues
@@ -321,6 +330,7 @@ length
 level
 lf
 li
+lifecycle
 light
 like
 limit
@@ -335,6 +345,7 @@ ll
 local
 log
 login
+longer
 looks
 low
 main
@@ -345,6 +356,7 @@ management
 manifest
 manual
 mastodon
+match
 may
 md
 media
@@ -406,6 +418,7 @@ outside
 overwhelming
 owned
 owner
+p
 p2
 p3
 page
@@ -434,6 +447,7 @@ potential
 pr
 pre
 prefers
+preparation
 previous
 prior
 priority
@@ -468,7 +482,9 @@ recent
 recovery
 reddit
 ref
+refactor
 refresh
+refusal
 related
 release
 remain
@@ -478,6 +494,7 @@ reported
 reports
 repositories
 repository
+representation
 request
 required
 requires
@@ -499,6 +516,7 @@ reviewer
 reviewers
 reviewing
 reviews
+revision
 risk
 rollback
 rollout
@@ -515,7 +533,9 @@ scope
 score
 seconds
 security
+see
 selected
+selection
 send
 sequence
 sequencediagram
@@ -544,12 +564,14 @@ src
 srcset
 stability
 stack
+stale
 start
 state
 status
 step
 still
 storage
+store
 strong
 sub
 subject
@@ -650,4 +672,5 @@ your
 z
 zdm
 zjep
+zlnnn
 znfl

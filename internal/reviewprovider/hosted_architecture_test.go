@@ -310,6 +310,19 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 		if rows, ok := architectureRows(repeated + inline); !ok || len(rows) != 3 {
 			t.Fatal("inline Architecture context row broke the listed rows", rows, ok)
 		}
+		// The context label may carry a badge (#3474), and may appear in a
+		// review that lists no architecture finding at all (#3606).
+		badged := strings.Replace(inline, "&nbsp;&nbsp;Architecture context", `&nbsp;&nbsp;<sub><picture><img alt="Minor" src="x.svg" /></picture></sub> · Architecture context`, 1)
+		if rows, ok := architectureRows(repeated + badged); !ok || len(rows) != 3 {
+			t.Fatal("badged Architecture context row broke the listed rows", rows, ok)
+		}
+		if rows, ok := architectureRows(hostedActionableLayoutMarker + "\n" + badged); !ok || len(rows) != 0 {
+			t.Fatal("Architecture context without listed rows was not read", rows, ok)
+		}
+		noted := strings.Replace(repeated, "Check comparison…", "Check comparison… <em>Also flagged inline.</em>", 1)
+		if rows, ok := architectureRows(noted); noted == repeated || !ok || len(rows) != 3 {
+			t.Fatal("a noted title hid its architecture finding", rows, ok)
+		}
 		for name, malformed := range map[string]string{
 			"context outside inline section": repeated + contextRow + inline,
 			"context with two rows":          repeated + strings.Replace(inline, architectureRowEnd, architectureRowEnd+"\n"+architectureRowStart+"\n"+architectureRowEnd, 1),

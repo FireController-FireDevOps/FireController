@@ -40,6 +40,10 @@ const (
 	// unreadEscalate.
 	unreadAfter    = 0
 	unreadEscalate = 3 * time.Hour
+	// A finished Hosted review still being re-read as "import failed" is the
+	// same fault before its request ends. Late comments arrive within seconds
+	// to a few minutes, so this wait covers them (FireMUD #3597, 22 Dec 2026).
+	importBlockedAfter = 5 * time.Minute
 	// A review lane left on a fault stop (not a normal wait) is reported once
 	// it has stayed the PR lane's newest operation this long; stops older
 	// than faultStopMaxAge are history, not news.
@@ -621,8 +625,11 @@ func stuckDiscoveryPage(ctx context.Context, tx *sql.Tx, now time.Time, limits t
 			limit++
 		}
 		cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
-		if state == "failed" || state == "held" {
+		switch state {
+		case "failed", "held":
 			cutoff = now
+		case "uncertain":
+			cutoff = now.Add(-min(limits.stuck, limits.hostedStuck, importBlockedAfter))
 		}
 		rows, err := tx.QueryContext(ctx, stuckDiscoverySeek, state, after[i].created, after[i].id, stamp(cutoff), stamp(now.Add(-faultStopMaxAge)), stamp(now.Add(-faultStopAfter)), limit)
 		if err != nil {
@@ -665,9 +672,11 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	// configured bound; enforce the exact lane/state bound on each candidate.
 	cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
 	hosted, general := stamp(now.Add(-limits.hostedStuck)), stamp(now.Add(-limits.stuck))
+	// Reported below as an import fault, sooner and whatever its check run says.
+	importBlocked := `o.channel='hosted' AND o.state='uncertain' AND o.reason='hosted_finished_inventory_unproven' AND NOT ` + reviewexec.HostedPullClosedSQL("o")
 	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
 	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at`+stuckOperationFrom+`
- WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<?
+ WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<? AND NOT (`+importBlocked+`)
  AND o.updated_at<(`+laneCutoff+`)
  AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=(`+laneCutoff+`))
  AND NOT EXISTS(SELECT 1 FROM review_hosted_reply_waits w WHERE w.operation_id=o.id AND w.state='waiting' AND w.deadline_at>?)
@@ -702,7 +711,8 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	rows.Close()
 	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
  WHERE o.state='failed' AND o.updated_at<? AND `+reviewexec.HostedUnreadUndecidedSQL("o")+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
- ORDER BY o.created_at,o.id`, candidates, stamp(now.Add(-unreadAfter)))
+ OR o.updated_at<? AND `+importBlocked+`
+ ORDER BY o.created_at,o.id`, candidates, stamp(now.Add(-unreadAfter)), stamp(now.Add(-importBlockedAfter)))
 	if err != nil {
 		return f, err
 	}
@@ -713,7 +723,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		if err = unread.Scan(&id, &project, &pull, &updated); err != nil {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder and recover the capture (review_hosted_recover); the Hosted lane is held until then or until the hold is released with a reason.", project, pull, ago(now, updated))})
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder, then recover the capture (review_hosted_recover if the request has ended; otherwise the running observer reads it again by itself). The Hosted lane waits until then.", project, pull, ago(now, updated))})
 	}
 	if err = unread.Err(); err != nil {
 		return f, err

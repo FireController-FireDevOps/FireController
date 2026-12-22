@@ -69,12 +69,14 @@ const groupedArchitectureBadge = `<sub><picture>[^
 ]*<img [^<>]*alt="(Trivial|Minor|Major|Critical)"[^<>]*></picture></sub>`
 
 var groupedArchitectureCount = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([1-9][0-9]{0,2})</summary>$`)
-var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · [^<>]+$`)
-var singletonArchitectureSummary = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([^<>]+)</summary>$`)
+
+// A title may carry a note such as "Also flagged inline." (FireMUD #3584).
+var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · [^<>]+(?:<em>[^<>]+</em>)?$`)
+var singletonArchitectureSummary = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([^<>]+)(?:<em>[^<>]+</em>)?</summary>$`)
 
 func architectureRows(body string) ([]ArchitectureFinding, bool) {
 	if !strings.Contains(body, groupedArchitectureHeading) {
-		return legacyArchitectureRows(body)
+		return listedArchitectureRows(body)
 	}
 	lines, sound := findingLines(body)
 	if !sound {
@@ -97,7 +99,7 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 		}
 	}
 	if heading < 0 {
-		return legacyArchitectureRows(body)
+		return listedArchitectureRows(body)
 	}
 	// These two formats are alternatives, not independent inventories.
 	if layouts != 1 || layout >= heading || strings.Contains(body, "### Architecture review (") {
@@ -189,7 +191,18 @@ func architectureRows(body string) ([]ArchitectureFinding, bool) {
 	return rows, true
 }
 
-const inlineArchitectureContext = "<summary>&nbsp;&nbsp;Architecture context</summary>"
+// CodeRabbit writes the context block's label with or without a badge.
+var inlineArchitectureContext = regexp.MustCompile(`<summary>&nbsp;&nbsp;(?:<sub><picture>[^\n]*</picture></sub> · )?Architecture context</summary>`)
+
+// listedArchitectureRows reads a review without the grouped heading. Its
+// inline items may still carry Architecture context rows (FireMUD #3606).
+func listedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
+	listed, sound := withoutInlineArchitectureContext(body)
+	if !sound {
+		return nil, false
+	}
+	return legacyArchitectureRows(listed)
+}
 
 // withoutInlineArchitectureContext removes each inline item's Architecture
 // context block. sound is false unless every block sits under the Inline
@@ -198,11 +211,12 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 	inline := strings.Index(body, "#### Inline Comments")
 	var out strings.Builder
 	for {
-		at := strings.Index(body, inlineArchitectureContext)
-		if at < 0 {
+		found := inlineArchitectureContext.FindStringIndex(body)
+		if found == nil {
 			out.WriteString(body)
 			return out.String(), true
 		}
+		at := found[0]
 		end := strings.Index(body[at:], "</details>")
 		if inline < 0 || at < inline || end < 0 {
 			return "", false
@@ -384,8 +398,8 @@ func bodyOnlyReview(body string) bool {
 	}
 	// Body items carry cr-comment markers only inside a declared Outside the
 	// diff or compact Additional comments group.
-	if outside > 1 || additional > 1 || outside == 0 && additional == 0 && strings.Contains(body, "cr-comment") {
+	if outside > 1 || outside == 0 && additional == 0 && strings.Contains(body, "cr-comment") {
 		return false
 	}
-	return len(rows) > 0 || outside == 1 || additional == 1
+	return len(rows) > 0 || outside == 1 || additional > 0
 }

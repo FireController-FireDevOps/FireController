@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,63 @@ func TestHostedCompactAdditionalGroupImports(t *testing.T) {
 	}
 	if kinds["architecture"] != 3 || kinds["additional"] != 1 {
 		t.Fatalf("kinds %v", kinds)
+	}
+}
+
+// CodeRabbit names several sources in one label, and may close a proposed fix
+// on the fingerprint's own line (FireMUD #3597 and FireController #223, 22 Dec
+// 2026). Neither loses the item.
+func TestHostedCompactAdditionalMarkerForms(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker, one = "<!-- cr-comment:v1:6ccfb1a759c56d28b7bdc44b -->", "<div><em>Source: Path instructions</em></div>"
+	for name, form := range map[string]string{
+		"several sources": marker + "<div><em>Sources: Coding guidelines, Path instructions</em></div>",
+		"proposed fix":    "<details>\n<summary>Proposed fix</summary><pre><code>-a\n+b\n</code></pre>\n</details>" + marker + one,
+	} {
+		var c realHostedCapture
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		changed := false
+		for i := range c.Snapshot.Reviews {
+			body := &c.Snapshot.Reviews[i].Body
+			changed = changed || strings.Contains(*body, marker+one)
+			*body = strings.Replace(*body, marker+one, form, 1)
+		}
+		got, err := ExtractHostedFindings(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+		if !changed || err != nil || !got.Complete || len(got.Findings) != 4 {
+			t.Fatalf("%s: changed=%v complete=%v reason=%s findings=%d err=%v", name, changed, got.Complete, got.Reason, len(got.Findings), err)
+		}
+	}
+}
+
+// A group whose label and items the reader does not know is not silently
+// dropped: the import says how many listed findings it could not read.
+func TestHostedUnknownGroupIsReported(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inline = "#### Inline Comments\n"
+	const unknown = "#### New section\n\n<details>\n<summary>&nbsp;&nbsp;<sub><picture><img alt=\"New kind\" src=\"x.svg\" /></picture></sub> · 2</summary>\n\nTwo items in a new layout.\n\n</details>\n\n"
+	for name, want := range map[string]int{"": 0, unknown: 1} {
+		var c realHostedCapture
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		changed := false
+		for i := range c.Snapshot.Reviews {
+			body := &c.Snapshot.Reviews[i].Body
+			changed = changed || strings.Contains(*body, inline)
+			*body = strings.Replace(*body, inline, name+inline, 1)
+		}
+		got, err := ExtractHostedFindings(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+		if !changed || err != nil || !got.Complete || len(got.Findings) != 4 || len(got.CoverageLimits) != want ||
+			want == 1 && !strings.Contains(got.CoverageLimits[0], "lists 2 more findings") {
+			t.Fatalf("changed=%v complete=%v reason=%s findings=%d limits=%v err=%v", changed, got.Complete, got.Reason, len(got.Findings), got.CoverageLimits, err)
+		}
 	}
 }
