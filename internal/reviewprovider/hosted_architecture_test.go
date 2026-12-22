@@ -86,6 +86,41 @@ func TestReviewBodyArchitectureRowsImport(t *testing.T) {
 	}
 }
 
+// FireController #223 (21 Dec 2026): the plain list under a heading the reader
+// did not know lost all three findings, with nothing holding the merge.
+func TestReviewBodyArchitectureBulletsImport(t *testing.T) {
+	body := readArchitectureFixture(t, "coderabbit-review-architecture-bullets-223.md")
+	result := HostedFindingInventory{Complete: true, Findings: []HostedFinding{}}
+	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	d.architecture(HostedReview{ID: 6330000223, Body: body})
+	if !result.Complete || len(result.Findings) != 3 {
+		t.Fatal(result.Reason, len(result.Findings))
+	}
+	for i, start := range []string{"Managed skill installation delegates", "The marketplace builder hands", "Account-plugin preparation transfers"} {
+		if f := result.Findings[i]; f.Kind != "architecture" || f.Severity != "low" || f.Path != "" || !strings.HasPrefix(f.Detail, start) {
+			t.Fatal(i, f)
+		}
+	}
+	// A list that cannot be read in full is refused, never shortened.
+	for name, edit := range map[string][2]string{
+		"count":            {"findings (3)", "findings (4)"},
+		"unknown severity": {"- **Minor** — The", "- **Notable** — The"},
+		"second line":      {"\n- **Minor** — The", "\nMore about it.\n- **Minor** — The"},
+		"quoted row":       {"\n- **Minor** — The", "\n> - **Minor** — The"},
+		"two lists":        {"### 💬 Code review", "### Architecture findings (1)\n\n- **Major** — Another."},
+	} {
+		edited := strings.Replace(body, edit[0], edit[1], 1)
+		if rows, ok := architectureRows(edited); edited == body || ok {
+			t.Error(name, len(rows))
+		}
+	}
+	// The same heading quoted in a finding's code is not a list.
+	quoted := "**Actionable comments posted (1)**\n\n```\n### 🏛️ Architecture findings (3)\n```\n"
+	if rows, ok := architectureRows(quoted); !ok || len(rows) != 0 {
+		t.Error("quoted heading", ok, len(rows))
+	}
+}
+
 // FireController #166 (12 Dec 2026): a review with three architecture rows
 // and no inline findings has no inline count line; its inline count is zero.
 func TestArchitectureOnlyReviewCountsNoInlineFindings(t *testing.T) {
