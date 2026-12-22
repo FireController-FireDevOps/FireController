@@ -12,18 +12,18 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-// NamedCIWatchReaderPin records the server-selected immutable adapter and
-// current project configuration revision, never a bearer or caller selection.
+// NamedCIWatchReaderPin records the server-selected immutable adapter, never a
+// bearer or caller selection. It leaves out the project's configuration revision:
+// every queue edit makes a new one, and that must not end anyone's CI wait.
 type NamedCIWatchReaderPin struct {
 	Capability  string
 	Fingerprint string
-	Revision    int64
 	Account     int64
 }
 
 func (p NamedCIWatchReaderPin) valid() bool {
 	_, err := hex.DecodeString(p.Fingerprint)
-	return p.Capability != "" && len(p.Capability) <= 128 && len(p.Fingerprint) == 64 && strings.ToLower(p.Fingerprint) == p.Fingerprint && err == nil && p.Revision > 0 && p.Account > 0
+	return p.Capability != "" && len(p.Capability) <= 128 && len(p.Fingerprint) == 64 && strings.ToLower(p.Fingerprint) == p.Fingerprint && err == nil && p.Account > 0
 }
 
 type registeredNamedCIWatchIdentity struct {
@@ -33,18 +33,17 @@ type registeredNamedCIWatchIdentity struct {
 }
 
 func checkNamedCIWatchConfiguration(ctx context.Context, tx *sql.Tx, project string, pin NamedCIWatchReaderPin) error {
-	var revision int64
 	var capability string
 	var paused bool
-	err := tx.QueryRowContext(ctx, `SELECT revision,json_extract(body_json,'$.capability_id'),coalesce(json_extract(body_json,'$.paused'),0)
- FROM review_execution_config WHERE project_id=? ORDER BY revision DESC LIMIT 1`, project).Scan(&revision, &capability, &paused)
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(body_json,'$.capability_id'),coalesce(json_extract(body_json,'$.paused'),0)
+ FROM review_execution_config WHERE project_id=? ORDER BY revision DESC LIMIT 1`, project).Scan(&capability, &paused)
 	if errors.Is(err, sql.ErrNoRows) {
 		return namedCIWatchNotFound()
 	}
 	if err != nil {
 		return storageError(err)
 	}
-	if paused || revision != pin.Revision || capability != pin.Capability {
+	if paused || capability != pin.Capability {
 		return namedCIWatchNotFound()
 	}
 	return nil

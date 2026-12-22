@@ -16,12 +16,15 @@ func (s *Store) AuthenticatedCredentialID(ctx context.Context, tx *sql.Tx, scope
 	if err := s.authorize(ctx, tx, scope, permission); err != nil {
 		return "", err
 	}
-	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM credentials WHERE token_sha256=? AND principal_id=? AND revoked=0`, scope.tokenHash, scope.PrincipalID).Scan(&id)
+	// An OAuth sign-in presents its access token, not the credential's own.
+	credential, err := currentCredential(ctx, tx, scope.tokenHash)
 	if err != nil {
-		return "", storageError(err)
+		return "", err
 	}
-	return id, nil
+	if credential.principal != scope.PrincipalID {
+		return "", invalidBearer()
+	}
+	return credential.id, nil
 }
 
 // ProjectAutomationScope revalidates an explicitly retained project automation

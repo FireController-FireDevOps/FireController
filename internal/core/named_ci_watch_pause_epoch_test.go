@@ -15,7 +15,7 @@ func TestNamedCIWatchOnlyCanonicalOlderPauseEpochReleasesASlot(t *testing.T) {
 	if !identity.Valid() {
 		t.Fatal("fixture identity invalid")
 	}
-	pin := NamedCIWatchReaderPin{Capability: "cap", Fingerprint: strings.Repeat("c", 64), Revision: 1, Account: 16}
+	pin := NamedCIWatchReaderPin{Capability: "cap", Fingerprint: strings.Repeat("c", 64), Account: 16}
 	row := func(revision int64, pin NamedCIWatchReaderPin) string {
 		data, err := json.Marshal(registeredNamedCIWatchIdentity{identity, &pin, &revision})
 		if err != nil {
