@@ -168,17 +168,23 @@ def installed_skill_guidance(files, revision, *, published_source=None):
     return result
 
 
-def build_target(metadata):
-    """Read the target from Go build settings without executing the binary."""
-    target = {}
+def build_settings(metadata, keys, ambiguous_message):
+    """Read selected exact Go build settings, rejecting ambiguous keys."""
+    settings = {}
     for line in metadata.splitlines():
         if not line.startswith("\tbuild\t"):
             continue
-        key, _, value = line.removeprefix("\tbuild\t").partition("=")
-        if key in ("GOOS", "GOARCH"):
-            if key in target:
-                raise ValueError("binary has ambiguous Go build target")
-            target[key] = value
+        key, separator, value = line.removeprefix("\tbuild\t").partition("=")
+        if key in keys:
+            if key in settings or not separator:
+                raise ValueError(ambiguous_message)
+            settings[key] = value
+    return settings
+
+
+def build_target(metadata):
+    """Read the target from Go build settings without executing the binary."""
+    target = build_settings(metadata, ("GOOS", "GOARCH"), "binary has ambiguous Go build target")
     return target.get("GOOS"), target.get("GOARCH")
 
 
@@ -192,8 +198,10 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
             snapshot = Path(temporary) / filename
             snapshot.write_bytes(body)
             metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True)
-            if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
-                raise ValueError("binary does not identify a clean build of the selected revision: " + name)
+            vcs_error = "binary does not identify a clean build of the selected revision: " + name
+            vcs = build_settings(metadata, ("vcs.revision", "vcs.modified"), vcs_error)
+            if vcs.get("vcs.revision") != revision or vcs.get("vcs.modified") != "false":
+                raise ValueError(vcs_error)
             if build_target(metadata) != expected_target:
                 raise ValueError("binary does not identify the selected Go build target: " + name)
             binaries[filename] = body
