@@ -74,6 +74,54 @@ describe('review score graphs', () => {
     expect(roundScores(runs, 'hosted', 1).map(({ round, score }) => [round, score])).toEqual([[1, 15]]);
   });
 
+  it('preserves newest-first timeline tie ordering when numbered oldest-first', () => {
+    const runs = [
+      run('newer', '2026-12-03T00:00:00.500Z', severity(1, 0, 0)),
+      run('older', '2026-12-03T13:00:00.500000000+13:00', severity(0, 0, 1)),
+    ];
+    expect(roundScores(runs, 'cli', 8).map(({ round, score }) => [round, score])).toEqual([
+      [7, 1],
+      [8, 3],
+    ]);
+    expect(runs.map(({ id }) => id)).toEqual(['newer', 'older']);
+  });
+
+  it('retains unfinalized rounds without scoring provisional accepted counts', () => {
+    const normal = run('normal', '2026-12-01T00:00:00Z', severity(2, 0, 0));
+    const provisional = {
+      ...run('provisional', '2026-12-02T00:00:00Z', severity(1, 0, 0)),
+      finalized: false,
+      current_accepted: 1,
+      current_accepted_severity: severity(1, 0, 0),
+    };
+    const zero = {
+      ...provisional,
+      id: 'provisional-zero',
+      current_accepted: 0,
+      current_accepted_severity: severity(0, 0, 0),
+    };
+    expect(
+      roundScores([provisional, normal], 'cli', 2).map(({ round, score, smoothed }) => [round, score, smoothed]),
+    ).toEqual([
+      [1, 6, 6],
+      [2, undefined, undefined],
+    ]);
+    expect(roundScores([zero], 'cli', 1)[0].score).toBeUndefined();
+  });
+
+  it('excludes unknown accepted severities from scores and trend but preserves finalized zero', () => {
+    const unknown = run('unknown', '2026-12-02T00:00:00Z', { ...severity(0, 0, 0), unknown: 1 });
+    const known = run('known', '2026-12-01T00:00:00Z', severity(2, 0, 0));
+    const zero = run('zero', '2026-12-03T00:00:00Z', severity(0, 0, 0));
+    const points = roundScores([zero, unknown, known], 'cli', 3);
+    expect(points.map(({ round, score, smoothed }) => [round, score, smoothed])).toEqual([
+      [1, 6, 6],
+      [2, undefined, undefined],
+      [3, 0, 3],
+    ]);
+    expect(points[1].unrated).toBe(1);
+  });
+
   it('prefers the current accepted split once later decisions changed it', () => {
     const changed = {
       ...run('a', '2026-12-01T00:00:00Z', severity(2, 0, 0)),
@@ -92,7 +140,13 @@ describe('review score graphs', () => {
     expect(roundScores([changed], 'cli', 1)[0].score).toBeUndefined();
     expect(roundScores([{ ...changed, current_accepted: 2 }], 'cli', 1)[0].score).toBeUndefined();
     expect(roundScores([{ ...changed, current_accepted: 0 }], 'cli', 1)[0].score).toBe(0);
-    expect(roundScores([{ ...changed, channel: 'hosted', current_accepted: 2, current_accepted_severity: undefined }], 'hosted', 1)[0].score).toBeUndefined();
+    expect(
+      roundScores(
+        [{ ...changed, channel: 'hosted', current_accepted: 2, current_accepted_severity: undefined }],
+        'hosted',
+        1,
+      )[0].score,
+    ).toBeUndefined();
   });
 
   it('reports the latest completed round even when its score is unknown', () => {
