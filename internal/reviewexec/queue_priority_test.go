@@ -2,10 +2,13 @@ package reviewexec
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -91,4 +94,96 @@ func TestQueuePriorityHTTPAndFrontUseSameTopology(t *testing.T) {
 	}
 	post(f.writer, "clear-root", `{"expected_revision":3,"pull_numbers":[2],"priority":false}`, 200)
 	check([]int64{6, 2, 4}, nil)
+}
+
+func TestAgentReadsShowQueuePriorityOnlyWhenAsked(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, attemptProject)
+	f.e.queueSortingWrites = true
+	f.e.queuedHintBudget = 2 * time.Second
+	c := enrollmentConfiguration(0, []int64{6, 4, 2}, []string{"hosted", "cli"})
+	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "agent-priority-order", c); err != nil {
+		t.Fatal(err)
+	}
+	publishQueueTopology(t, f)
+	mux := http.NewServeMux()
+	f.e.Register(mux)
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	path := "/api/v1/projects/" + attemptProject + "/reviews/"
+	read := func(target, version string) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", path+target, nil)
+		r.Header.Set("Authorization", "Bearer "+f.reader)
+		if version != "" {
+			r.Header.Set("X-FC-Queue-Priority", version)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(target, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	type flags struct{ Priority, Promoted bool }
+	check := func(want map[int64]flags) {
+		t.Helper()
+		type item struct {
+			Number   int64 `json:"number"`
+			Priority bool  `json:"priority"`
+			Promoted bool  `json:"priority_promoted"`
+		}
+		for _, target := range []string{"queue", "queue/active"} {
+			var page struct{ Items []item }
+			if err := json.Unmarshal([]byte(read(target, "v1")), &page); err != nil || len(page.Items) != 3 {
+				t.Fatal(target, err, page)
+			}
+			for _, got := range page.Items {
+				if want[got.Number] != (flags{got.Priority, got.Promoted}) {
+					t.Fatal(target, "shows the wrong flags", got)
+				}
+			}
+		}
+		for number, flag := range want {
+			var one struct{ Pull item }
+			if err := json.Unmarshal([]byte(read(fmt.Sprintf("pulls/%d", number), "v1")), &one); err != nil || flag != (flags{one.Pull.Priority, one.Pull.Promoted}) {
+				t.Fatal("single PR read shows the wrong flags", number, one, err)
+			}
+		}
+		for _, target := range []string{"queue", "queue/active", "pulls/2", "pulls/4"} {
+			for _, version := range []string{"", "v0"} {
+				if strings.Contains(read(target, version), `"priority`) {
+					t.Fatal("an older client was sent a field it refuses", target, version)
+				}
+			}
+		}
+	}
+	ahead := func(waiting Receipt) (string, queuedReservation) {
+		t.Helper()
+		w := statusHTTP(t, f, waiting.ID, "", "wait=0")
+		var holder queuedReservation
+		if raw := w.Header().Get(queuedReservationHeader); raw != "" && json.Unmarshal([]byte(raw), &holder) != nil {
+			t.Fatal(raw)
+		}
+		return w.Header().Get(queuedDiagnosticHeader), holder
+	}
+	check(map[int64]flags{2: {}, 4: {}, 6: {}})
+	single := f.enqueue(t, attemptProject, "single-first", "hosted", 6, 1)
+	if got := f.request("POST", path+"queue-priority", f.writer, "flag-child", `{"expected_revision":0,"pull_numbers":[4],"priority":true}`); got.Code != 200 {
+		t.Fatal(got.Code, got.Body.String())
+	}
+	check(map[int64]flags{2: {false, true}, 4: {true, true}, 6: {}})
+	// The mark alone reserves nothing: only a request of its own goes first.
+	if cause, holder := ahead(single); cause == "queue_order" || holder.PullNumber != 0 {
+		t.Fatal("a marked PR without a request held another back", cause, holder)
+	}
+	root := f.enqueue(t, attemptProject, "marked-stack-later", "hosted", 2, 1)
+	want := queuedReservation{Kind: "queue_ahead", OperationID: root.ID, PullNumber: 2, Channel: "hosted", State: "queued"}
+	if cause, holder := ahead(single); cause != "queue_order" || holder != want {
+		t.Fatal("the PR ahead was not named", cause, holder)
+	}
+	child := f.enqueue(t, attemptProject, "marked-child", "hosted", 4, 1)
+	if cause, holder := ahead(child); cause != "queue_order" || holder != want {
+		t.Fatal("the parent ahead was not named", cause, holder)
+	}
 }

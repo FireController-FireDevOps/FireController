@@ -35,6 +35,11 @@ func TestHostedCooldownQueuePriorityProjection(t *testing.T) {
 	if lowerWait == nil || headWait == nil || lowerWait.QueueAheadPullNumber != 2 || headWait.QueueAheadPullNumber != 0 || lowerWait.RetryNotBefore != due.Format(time.RFC3339Nano) {
 		t.Fatal("timer masked actual accepted priority", result)
 	}
+	scope := evidenceReadScope(t, f, attemptProject, f.reader)
+	op := bindingOperation(t, f, scope, lower.ID)
+	if cause, ahead := f.e.queuedDiagnosticDetails(t.Context(), scope, op.ID, op.Revision); cause != "cooldown" || ahead == nil || *ahead != (queuedReservation{Kind: "queue_ahead", OperationID: head.ID, PullNumber: 2, Channel: "hosted", State: "queued"}) {
+		t.Fatal("a cooling request did not name the PR ahead", cause, ahead)
+	}
 	responseWithActivity := versionWaitRead(t, f, path+"&include_activity_evidence=true", "5")
 	var withActivity RoundProgress
 	if err := json.Unmarshal(responseWithActivity.Body.Bytes(), &withActivity); err != nil {

@@ -20,7 +20,7 @@ type queuedReservation struct {
 
 func readQueuedReservation(header http.Header, cause string) *queuedReservation {
 	values := header.Values("X-FC-Review-Reservation")
-	if cause != "reservation_busy" || len(values) != 1 || len(values[0]) > 512 {
+	if !oneReviewOf(cause, "reservation_busy", "queue_order", "cooldown") || len(values) != 1 || len(values[0]) > 512 {
 		return nil
 	}
 	var v queuedReservation
@@ -31,7 +31,14 @@ func readQueuedReservation(header http.Header, cause string) *queuedReservation 
 	if json.Unmarshal([]byte(values[0]), &fields) != nil {
 		return nil
 	}
+	if (cause == "reservation_busy") == (v.Kind == "queue_ahead") {
+		return nil
+	}
 	switch v.Kind {
+	case "queue_ahead":
+		if len(fields) != 5 || ValidateReviewOperationID(v.OperationID) != nil || !validPullNumber(v.PullNumber) || !oneReviewOf(v.Channel, "cli", "hosted") || v.State != "queued" {
+			return nil
+		}
 	case "same_project":
 		if len(fields) != 5 || ValidateReviewOperationID(v.OperationID) != nil || !validPullNumber(v.PullNumber) || !oneReviewOf(v.Channel, "cli", "hosted") || !oneReviewOf(v.State, "preparing", "posting", "active", "uncertain") {
 			return nil
@@ -47,7 +54,7 @@ func readQueuedReservation(header http.Header, cause string) *queuedReservation 
 }
 
 func boundQueuedReservation(v *queuedReservation, operationID, channel string) *queuedReservation {
-	if v != nil && v.Kind == "same_project" && (v.OperationID == operationID || channel != "" && v.Channel != channel) {
+	if v != nil && v.OperationID != "" && (v.OperationID == operationID || channel != "" && v.Channel != channel) {
 		return nil
 	}
 	return v
@@ -96,6 +103,11 @@ func queuedOperationDiagnostic(cause string, reservation ...*queuedReservation) 
 		explanation = "Queued for scheduler assessment; worker activity and provider availability are not established."
 	default:
 		return nil
+	}
+	if len(reservation) == 1 && reservation[0] != nil {
+		if ahead := reservation[0]; ahead.Kind == "queue_ahead" {
+			explanation += fmt.Sprintf(" The request for PR #%d (%s) goes first in queue order.", ahead.PullNumber, ahead.OperationID)
+		}
 	}
 	action := "Keep the original request for unchanged intent. For an authorized change, see queued-only review_operation_control cancellation; respect any known cooldown because a replacement does not inherit its timer. A due timer is eligibility, not a start ETA. Normal admission and provider checks still apply."
 	if cause == "reservation_busy" {

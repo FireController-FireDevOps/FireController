@@ -21,15 +21,18 @@ type ActiveQueueResponse struct {
 	HasMore    bool              `json:"has_more"`
 }
 type ActiveQueueItem struct {
-	ReviewSize   *reviewsize.Assessment `json:"review_size,omitempty"`
-	Number       int64                  `json:"number"`
-	Title        string                 `json:"title"`
-	HeadSHA      string                 `json:"head_sha"`
-	BaseRef      string                 `json:"base_ref"`
-	CIState      string                 `json:"ci_state"`
-	Mergeability string                 `json:"mergeability"`
-	Position     int                    `json:"position"`
-	RunCount     int64                  `json:"run_count"`
+	// Both are opt-in, see PullSummary.
+	Priority         bool                   `json:"priority,omitempty"`
+	PriorityPromoted bool                   `json:"priority_promoted,omitempty"`
+	ReviewSize       *reviewsize.Assessment `json:"review_size,omitempty"`
+	Number           int64                  `json:"number"`
+	Title            string                 `json:"title"`
+	HeadSHA          string                 `json:"head_sha"`
+	BaseRef          string                 `json:"base_ref"`
+	CIState          string                 `json:"ci_state"`
+	Mergeability     string                 `json:"mergeability"`
+	Position         int                    `json:"position"`
+	RunCount         int64                  `json:"run_count"`
 }
 
 func activeQueue(store *core.Store) http.HandlerFunc {
@@ -86,6 +89,13 @@ func activeQueue(store *core.Store) http.HandlerFunc {
 			}
 
 			if len(out.Items) != 0 {
+				facts, err := readQueuePriorityFacts(ctx, tx, r, scope.ProjectID, meta.SnapshotID)
+				if err != nil {
+					return err
+				}
+				for i := range out.Items {
+					out.Items[i].Priority, out.Items[i].PriorityPromoted = facts.of(out.Items[i].Number)
+				}
 				limits, limitsErr := readSizeLimits(ctx, tx, scope.ProjectID)
 				for i := range out.Items {
 					item := &out.Items[i]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 )
 
 type ReviewQueuePriority struct {
@@ -32,4 +33,14 @@ func (c *Client) SetReviewQueuePriority(ctx context.Context, key string, change 
 	}
 	err = c.request(ctx, http.MethodPost, c.projectPath("reviews", "queue-priority"), nil, true, key, body, http.StatusOK, true, &out)
 	return out, err
+}
+
+// queuePriorityPath matches the reads that can show Priority marks: the queue,
+// its active view and one PR. Servers that predate the header ignore it.
+func queuePriorityPath(segments []string) bool {
+	if len(segments) < 2 || !slices.Contains(segments, "reviews") {
+		return false
+	}
+	rest := segments[slices.Index(segments, "reviews")+1:]
+	return slices.Equal(rest, []string{"queue"}) || slices.Equal(rest, []string{"queue", "active"}) || len(rest) == 2 && rest[0] == "pulls"
 }

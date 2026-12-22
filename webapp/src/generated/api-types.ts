@@ -703,6 +703,7 @@ export interface ReviewPullStackWait {
 
 export interface ReviewPullSummary {
   priority?: true;
+  priority_promoted?: boolean;
   parent_pull_number?: number;
   parent_base_moved?: true;
   stack_waits?: ReviewPullStackWait[];
@@ -1423,7 +1424,7 @@ export const apiShapes = {
   ReviewPullDiff: { files: 'i', additions: 'i', deletions: 'i' },
   ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', ci_timing: '?@ReviewCITiming', hosted_checked_at: '?s', hosted_error: '?s' },
   ReviewPullStackWait: { channel: 's', pull_number: 'i', reason: 's' },
-  ReviewPullSummary: { priority: '?b', parent_pull_number: '?i', parent_base_moved: '?b', stack_waits: '?[]@ReviewPullStackWait', review_size: '?@ReviewSize', merge_status: '?@ReviewMergeStatus', observation: '?@ReviewPullObservationHealth', queue_position: '?i', diff: '?@ReviewPullDiff', is_draft: '?b', merged_at: '?s', closed_at: '?s', number: 'i', title: 's', state: 's', head_sha: 's', base_ref: 's', base_sha: 's', ci_state: 's', mergeability: 's', complete: 'b', run_count: 'i', run_counts: '@ReviewRunCounts', attempt_count: 'i', recent_runs: '[]@ReviewRunSummary', latest_attempts: '[]@ReviewAttemptSummary' },
+  ReviewPullSummary: { priority: '?b', priority_promoted: '?b', parent_pull_number: '?i', parent_base_moved: '?b', stack_waits: '?[]@ReviewPullStackWait', review_size: '?@ReviewSize', merge_status: '?@ReviewMergeStatus', observation: '?@ReviewPullObservationHealth', queue_position: '?i', diff: '?@ReviewPullDiff', is_draft: '?b', merged_at: '?s', closed_at: '?s', number: 'i', title: 's', state: 's', head_sha: 's', base_ref: 's', base_sha: 's', ci_state: 's', mergeability: 's', complete: 'b', run_count: 'i', run_counts: '@ReviewRunCounts', attempt_count: 'i', recent_runs: '[]@ReviewRunSummary', latest_attempts: '[]@ReviewAttemptSummary' },
   ReviewQueue: { observer: '?@ReviewObserverHealth', head_position: '?i', project_id: 's', configured: 'b', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewPullSummary', cursor: '?s', has_more: 'b' },
   ReviewQueuePriority: { pull_number: 'i', head_sha: 's', base_sha: 's', base_ref: 's' },
   ReviewQueuePrioritySettings: { project_id: 's', revision: 'i', priority_pulls: '[]i' },

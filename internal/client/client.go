@@ -483,6 +483,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	if method == http.MethodGet && inboxOriginPath(segments) {
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
 	}
+	if method == http.MethodGet && queuePriorityPath(segments) {
+		r.Header.Set("X-FC-Queue-Priority", "v1")
+	}
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "1")
 	}

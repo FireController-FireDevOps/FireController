@@ -280,3 +280,40 @@ func TestQueuedReservationHeaderRejectsUntrustedDetails(t *testing.T) {
 		})
 	}
 }
+
+func TestQueuedHintNamesThePRAhead(t *testing.T) {
+	const ahead = `{"kind":"queue_ahead","operation_id":"review_operation_0123456789abcdef0123456789abcdef","pull_number":77,"channel":"hosted","state":"queued"}`
+	for _, tc := range []struct {
+		cause, header string
+		named         bool
+	}{
+		{"queue_order", ahead, true},
+		{"cooldown", ahead, true},
+		{"reservation_busy", ahead, false},
+		{"queue_order", strings.Replace(ahead, `"queued"`, `"active"`, 1), false},
+		{"queue_order", `{"kind":"other_project"}`, false},
+		{"queue_order", "", false},
+	} {
+		full := sampleReviewOperation()
+		full.State, full.Reason, full.AttemptID, full.Revision = "queued", "", "", 1
+		compact := client.ReviewOperationStatus{ID: full.ID, PullNumber: full.PullNumber, Channel: "hosted", State: "queued", Stage: "queued", NextAction: "wait", Revision: 1, UpdatedAt: full.UpdatedAt}
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/instance" {
+				handshake(w)
+				return
+			}
+			w.Header().Set("X-FC-Review-Queued", tc.cause)
+			w.Header().Set("X-FC-Review-Reservation", tc.header)
+			write(w, 200, compact)
+		}))
+		got, err := newClient(t, s).ReviewOperationStatus(t.Context(), full.ID)
+		s.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := client.AgentReviewOperationStatus(got)
+		if out.Diagnostic == nil || strings.Contains(out.Diagnostic.Explanation, "PR #77") != tc.named {
+			t.Fatal(tc, out.Diagnostic)
+		}
+	}
+}

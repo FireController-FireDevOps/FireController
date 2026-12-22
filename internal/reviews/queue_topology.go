@@ -16,6 +16,9 @@ type queueNode struct {
 	state, base string
 	metadata    PullDisplayMetadata
 	priority    bool
+	// promoted is set by topologyOrders: a Priority mark in this verified stack
+	// moves the PR ahead of unmarked ones in Auto order.
+	promoted bool
 }
 
 // topologyOrders sorts only proven components into their existing slots. Draft
@@ -226,6 +229,7 @@ func topologyOrders(nodes []queueNode, repository int64) ([]queueNode, map[int64
 	result := slices.Clone(nodes)
 	for k, i := range append(slices.Clone(ordered[:leading]), rest...) {
 		result[slots[k]] = nodes[i]
+		result[slots[k]].promoted = !bad[find(i)] && priority[find(i)]
 	}
 	return result, parents, complete
 }

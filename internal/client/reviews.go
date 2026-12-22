@@ -84,6 +84,10 @@ type ReviewRunDetail struct {
 }
 
 type ReviewPullSummary struct {
+	// Priority is the mark a person or agent put on this open PR. PriorityPromoted
+	// means its stack has such a mark and moves ahead in Auto queue order.
+	Priority         bool                         `json:"priority,omitempty"`
+	PriorityPromoted bool                         `json:"priority_promoted,omitempty"`
 	ParentPullNumber int64                        `json:"parent_pull_number,omitempty"`
 	ReviewSize       *reviewsize.Assessment       `json:"review_size,omitempty"`
 	Observation      *ReviewPullObservationHealth `json:"observation,omitempty"`

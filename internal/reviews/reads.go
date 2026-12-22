@@ -136,6 +136,10 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 					return err
 				}
 			}
+			priority, err := readQueuePriorityFacts(ctx, tx, r, scope.ProjectID, meta.SnapshotID)
+			if err != nil {
+				return err
+			}
 			relation := queuePullRelation
 			rows, err := tx.QueryContext(ctx, `SELECT p.number,p.title,p.state,p.head_sha,p.base_ref,p.base_sha,p.ci_state,p.mergeability,p.complete,p.run_count,p.attempt_count,p.recent_runs_json,p.latest_attempts_json,p.metadata_json,p.position
 				FROM `+relation+` p WHERE p.project_id=? AND p.snapshot_id=? AND p.position>? AND NOT EXISTS (
@@ -170,6 +174,7 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 					item.ParentBaseMoved = true
 				}
 				if item.State == "open" {
+					item.Priority, item.PriorityPromoted = priority.of(item.Number)
 					item.StackWaits = stackWaitsFor(stackWaits, item.Number, item.HeadSHA)
 				}
 				item.Complete = complete != 0
@@ -282,6 +287,13 @@ func pull(store *core.Store) http.HandlerFunc {
 			}
 			parents := displayParents(nodes, repository)
 			response.Pull.ParentPullNumber = parents[number]
+			if response.Pull.State == "open" {
+				priority, err := readQueuePriorityFacts(ctx, tx, r, scope.ProjectID, meta.SnapshotID)
+				if err != nil {
+					return err
+				}
+				response.Pull.Priority, response.Pull.PriorityPromoted = priority.of(number)
+			}
 			if query.Get("include_merge_status") == "true" {
 				response.Pull.ParentBaseMoved = parentBaseMovedFromParents(nodes, repository, parents)[number]
 				if response.Pull.State == "open" {

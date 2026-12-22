@@ -15,6 +15,9 @@ import (
 const queuedDiagnosticHeader = "X-FC-Review-Queued"
 const queuedReservationHeader = "X-FC-Review-Reservation"
 
+// queuedReservation names what one queued operation waits for: the holder of an
+// occupied reservation or, for the kind "queue_ahead", the queued request that
+// goes first. Clients that predate that kind ignore it.
 type queuedReservation struct {
 	Kind        string `json:"kind"`
 	OperationID string `json:"operation_id,omitempty"`
@@ -57,7 +60,7 @@ func (e *Engine) queuedResponseHeaderBefore(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	cause, reservation := e.queuedDiagnosticDetails(ctx, scope, id, revision)
-	if (cause == "cli_quota_wait" || cause == "queue_order" && channel == "cli") && r.Header.Get(operationWaitHeader) != "2" && r.Header.Get(operationWaitHeader) != "3" && r.Header.Get(operationWaitHeader) != "4" && r.Header.Get(operationWaitHeader) != "6" {
+	if (cause == "cli_quota_wait" || cause == "queue_order" && channel == "cli") && r.Header.Get(operationWaitHeader) != "2" && r.Header.Get(operationWaitHeader) != "3" && r.Header.Get(operationWaitHeader) != "4" && r.Header.Get(operationWaitHeader) != "6" && r.Header.Get(operationWaitHeader) != "7" {
 		cause = "awaiting_scheduler"
 	}
 	if cause != "" {
@@ -148,6 +151,10 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 			deadline := op.Wait.hostedRetryNotBefore()
 			if deadline != "" && e.sampleExecutionTime().Before(mustWaitTime(deadline)) {
 				cause = "cooldown"
+				// The wait stays the cause. Going second after it is extra detail.
+				if earlier, err := e.earlierQueuedReviewIntent(ctx, tx, op, latest, latestRevision); err == nil && earlier != nil {
+					reservation = queuedAhead(*earlier)
+				}
 				return nil
 			}
 		}
@@ -157,6 +164,7 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 		}
 		if earlier != nil {
 			cause = "queue_order"
+			reservation = queuedAhead(*earlier)
 			return nil
 		}
 		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, op, original); err != nil {
@@ -184,6 +192,11 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 		return "", nil
 	}
 	return cause, reservation
+}
+
+// queuedAhead names the request that goes first in the current queue order.
+func queuedAhead(earlier Operation) *queuedReservation {
+	return &queuedReservation{Kind: "queue_ahead", OperationID: earlier.ID, PullNumber: earlier.PullNumber, Channel: earlier.Channel, State: earlier.State}
 }
 
 // One matching reservation is enough to explain waiting. Joined current identity

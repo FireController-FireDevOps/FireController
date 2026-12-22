@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -93,4 +94,54 @@ func markPriorityNodes(nodes []queueNode, priority QueuePriority) {
 	for i := range nodes {
 		_, nodes[i].priority = slices.BinarySearch(priority.PriorityPulls, nodes[i].number)
 	}
+}
+
+// queuePriorityHeader opts a read into the Priority fields. Strict older
+// clients reject fields they do not know.
+const queuePriorityHeader = "X-FC-Queue-Priority"
+
+// queuePriorityFacts is the current Priority state of the project, even when
+// the PR facts come from an older snapshot. The zero value marks nothing.
+type queuePriorityFacts struct {
+	marked   []int64
+	promoted map[int64]bool
+}
+
+func (f queuePriorityFacts) of(number int64) (marked, promoted bool) {
+	_, marked = slices.BinarySearch(f.marked, number)
+	return marked, f.promoted[number]
+}
+
+func readQueuePriorityFacts(ctx context.Context, tx *sql.Tx, r *http.Request, project, snapshot string) (queuePriorityFacts, error) {
+	var facts queuePriorityFacts
+	if r.Header.Get(queuePriorityHeader) != "v1" {
+		return facts, nil
+	}
+	priority, err := ReadQueuePriority(ctx, tx, project)
+	if err != nil || len(priority.PriorityPulls) == 0 {
+		return facts, err
+	}
+	facts.marked = priority.PriorityPulls
+	mode, _, _, err := queueSortingConfiguration(ctx, tx, project)
+	if err != nil || mode != "auto" {
+		return facts, err // Manual order ignores the marks.
+	}
+	nodes, repository, err := readQueueNodes(ctx, tx, project, snapshot)
+	if err != nil {
+		return facts, err
+	}
+	markPriorityNodes(nodes, priority)
+	ordered, _, _ := topologyOrders(nodes, repository)
+	facts.promoted = promotedPulls(ordered)
+	return facts, nil
+}
+
+func promotedPulls(ordered []queueNode) map[int64]bool {
+	promoted := map[int64]bool{}
+	for _, n := range ordered {
+		if n.promoted {
+			promoted[n.number] = true
+		}
+	}
+	return promoted
 }
