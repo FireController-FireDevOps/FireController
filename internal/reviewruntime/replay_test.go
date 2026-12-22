@@ -99,6 +99,20 @@ func TestReplayRetainedReadsWhatWasImported(t *testing.T) {
 		if allowance < 0 || !report.Outcomes[allowance].Proven {
 			t.Fatalf("%+v", report.Outcomes)
 		}
+		// Running out of time must cost in-between polls, not how a review ended.
+		items, err := replayItems(t.Context(), f.store.DB(), time.Now().Add(-24*time.Hour), true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		polls := slices.IndexFunc(items, func(i replayItem) bool { return i.poll })
+		if polls < 1 {
+			t.Fatalf("the recording has no in-between poll: %+v", items)
+		}
+		for i, item := range items {
+			if item.poll != (i >= polls) || item.poll && (item.channel == replayAllowance || item.imported == item.ref.SHA256) {
+				t.Fatalf("capture %d is out of order: %+v", i, item)
+			}
+		}
 		// Result files stay on the host for the next deploy: no review text.
 		text, _ := json.Marshal(report.Outcomes)
 		var recording replayRecording

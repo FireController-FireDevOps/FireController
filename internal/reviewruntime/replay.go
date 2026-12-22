@@ -63,15 +63,21 @@ type ReplayOutcome struct {
 	Differs bool `json:"differs,omitempty"`
 }
 
+// Key identifies the capture across builds.
+func (o ReplayOutcome) Key() string { return o.Attempt + o.Capture }
+
 // ReplayReport holds the outcomes and what could not be replayed.
 type ReplayReport struct {
 	Outcomes []ReplayOutcome
 	// Missing captures were removed by retention, or are unreadable on disk.
 	Missing int
-	// Skipped captures did not fit the time budget; the oldest are skipped.
-	Skipped int
+	// Skipped captures did not fit the time budget. SkippedPolls counts those
+	// that only show a review on its way to a later capture.
+	Skipped, SkippedPolls int
 	// Unavailable captures hit a local storage limit, not their own content.
 	Unavailable int
+	// Unreached holds the ReplayOutcome.Key of every skipped or unavailable capture.
+	Unreached map[string]bool
 }
 
 type replayItem struct {
@@ -79,16 +85,30 @@ type replayItem struct {
 	ref                       CaptureReference
 	imported                  string
 	recorded                  []ReplayFinding
+	// poll is a review capture that was neither imported nor the last one.
+	poll bool
 }
 
-// ReplayRetained replays captures observed at or after since, newest first,
-// until ctx ends. An allowance query is polled many times, so only its last
+func (i replayItem) key() string {
+	return ReplayOutcome{Attempt: i.attempt, Capture: i.ref.SHA256}.Key()
+}
+
+// ReplayRetained replays captures observed at or after since until ctx ends:
+// how each review and allowance question ended, then the polls in between,
+// newest first within each. An allowance query is polled many times, so only its last
 // capture, which holds any reply, is read. The store must be a private copy or a snapshot.
 func ReplayRetained(ctx context.Context, db *sql.DB, engine *reviewexec.Engine, hosted *HostedCaptureStore, cli *CaptureStore, since time.Time, workers int) (ReplayReport, error) {
-	var report ReplayReport
+	report := ReplayReport{Unreached: map[string]bool{}}
 	items, err := replayItems(ctx, db, since, hosted != nil, cli != nil)
 	if err != nil {
 		return report, err
+	}
+	skip := func(item replayItem) {
+		report.Skipped++
+		if item.poll {
+			report.SkippedPolls++
+		}
+		report.Unreached[item.key()] = true
 	}
 	queue := make(chan replayItem)
 	var mu sync.Mutex
@@ -102,11 +122,12 @@ func ReplayRetained(ctx context.Context, db *sql.DB, engine *reviewexec.Engine, 
 				case err == nil:
 					report.Outcomes = append(report.Outcomes, outcome)
 				case ctx.Err() != nil:
-					report.Skipped++
+					skip(item)
 				case replayMissing(err):
 					report.Missing++
 				default:
 					report.Unavailable++
+					report.Unreached[item.key()] = true
 				}
 				mu.Unlock()
 			}
@@ -124,9 +145,11 @@ feed:
 	}
 	close(queue)
 	group.Wait()
-	report.Skipped += len(items) - sent
+	for _, item := range items[sent:] {
+		skip(item)
+	}
 	slices.SortFunc(report.Outcomes, func(a, b ReplayOutcome) int {
-		return strings.Compare(a.Attempt+a.Capture, b.Attempt+b.Capture)
+		return strings.Compare(a.Key(), b.Key())
 	})
 	return report, nil
 }
@@ -223,11 +246,20 @@ func replayItems(ctx context.Context, db *sql.DB, since time.Time, hosted, cli b
 	slices.SortFunc(items, func(a, b dated) int {
 		return strings.Compare(b.at+b.ref.SHA256, a.at+a.ref.SHA256)
 	})
-	result := make([]replayItem, len(items))
-	for i := range items {
-		result[i] = items[i].replayItem
+	ended := map[string]bool{}
+	var result, polls []replayItem
+	for _, item := range items {
+		if item.channel == replayHosted {
+			item.poll = ended[item.attempt] && item.imported != item.ref.SHA256
+			ended[item.attempt] = true
+		}
+		if item.poll {
+			polls = append(polls, item.replayItem)
+		} else {
+			result = append(result, item.replayItem)
+		}
 	}
-	return result, nil
+	return append(result, polls...), nil
 }
 
 func replayOne(ctx context.Context, engine *reviewexec.Engine, hosted *HostedCaptureStore, cli *CaptureStore, item replayItem) (outcome ReplayOutcome, failure error) {
@@ -391,13 +423,13 @@ func CompareReplay(before, after []ReplayOutcome) ReplayComparison {
 	result := ReplayComparison{Regressions: []ReplayRegression{}}
 	prior := make(map[string]ReplayOutcome, len(before))
 	for _, outcome := range before {
-		prior[outcome.Attempt+outcome.Capture] = outcome
+		prior[outcome.Key()] = outcome
 	}
 	for _, next := range after {
 		lose := func(kind, detail string) {
 			result.Regressions = append(result.Regressions, ReplayRegression{Attempt: next.Attempt, Capture: next.Capture, Channel: next.Channel, Kind: kind, Detail: detail})
 		}
-		old, known := prior[next.Attempt+next.Capture]
+		old, known := prior[next.Key()]
 		if next.State == "decoder_panic" && old.State != "decoder_panic" {
 			lose("decoder_panic", "was "+old.State)
 			continue

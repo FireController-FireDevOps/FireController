@@ -38,6 +38,9 @@ func TestReplayReviewsKeepsPrivateResultsAndComparesWithTheBaseline(t *testing.T
 	if second, code := replay("second.json", "--baseline", filepath.Join(root, "deployed.json")); code != 0 || second.State != "passed" || second.RegressionCount != 0 {
 		t.Fatalf("a capture retention removed is no regression: %d %+v", code, second)
 	}
+	if kept, err := readReplayResults(filepath.Join(root, "second.json")); err != nil || len(kept) != 0 {
+		t.Fatal("results of released captures must not pile up", kept, err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "bad.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

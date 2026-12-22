@@ -1106,7 +1106,7 @@ class ReviewReplay(unittest.TestCase):
         command = self.calls[0]
         self.assertEqual(command[:3], ["systemd-run", "--quiet", "--scope"])
         limits = command[3:command.index("--")]
-        self.assertLessEqual({"CPUWeight=1", "CPUQuota=50%", "IOWeight=1", "MemoryMax=1G"}, set(limits))
+        self.assertLessEqual({"CPUWeight=1", "CPUQuota=100%", "IOWeight=1", "MemoryMax=1G"}, set(limits))
         self.assertEqual(command[command.index("--") + 1:command.index("--") + 3], ["fcd", "replay-reviews"])
         self.assertNotIn("--workers", command)
 

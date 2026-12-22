@@ -26,13 +26,15 @@ type replayResults struct {
 }
 
 type replaySummary struct {
-	State       string `json:"state"` // baseline, passed or regressed
-	Replayed    int    `json:"replayed"`
-	Imported    int    `json:"imported"`
-	Differs     int    `json:"differs"`
-	Missing     int    `json:"missing"`
-	Skipped     int    `json:"skipped"`
-	Unavailable int    `json:"unavailable"`
+	State    string `json:"state"` // baseline, passed or regressed
+	Replayed int    `json:"replayed"`
+	Imported int    `json:"imported"`
+	Differs  int    `json:"differs"`
+	Missing  int    `json:"missing"`
+	Skipped  int    `json:"skipped"`
+	// SkippedPolls is the part of Skipped that a later capture of the same review covers.
+	SkippedPolls int `json:"skipped_polls"`
+	Unavailable  int `json:"unavailable"`
 	reviewruntime.ReplayComparison
 	RegressionCount int     `json:"regression_count"`
 	Seconds         float64 `json:"seconds"`
@@ -50,7 +52,7 @@ func runReplayReviewsCommand(ctx context.Context, args []string, stdout, stderr 
 	baseline := flags.String("baseline", "", "results of the last deployed build; omitted or missing records a first baseline")
 	results := flags.String("results", "", "new private results file (required)")
 	window := flags.Duration("window", 14*24*time.Hour, "replay captures observed within this time")
-	budget := flags.Duration("budget", 90*time.Second, "stop after this time; the oldest captures are skipped")
+	budget := flags.Duration("budget", 90*time.Second, "stop after this time; the polls between a review's start and end are skipped first")
 	workers := flags.Int("workers", 1, "captures replayed at once")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *dataDir == "" || *captures == "" || *results == "" || *window <= 0 || *budget <= 0 || *workers < 1 || *workers > 16 {
 		diagnostic(stderr, "configuration_invalid", "Use: fcd replay-reviews --data-dir COPY --captures-dir DIR --results FILE [--baseline FILE] [--window DURATION] [--budget DURATION] [--workers N].")
@@ -94,7 +96,7 @@ func runReplayReviewsCommand(ctx context.Context, args []string, stdout, stderr 
 		diagnosticError(stderr, err)
 		return 3
 	}
-	summary := replaySummary{State: "passed", Replayed: len(report.Outcomes), Missing: report.Missing, Skipped: report.Skipped, Unavailable: report.Unavailable,
+	summary := replaySummary{State: "passed", Replayed: len(report.Outcomes), Missing: report.Missing, Skipped: report.Skipped, SkippedPolls: report.SkippedPolls, Unavailable: report.Unavailable,
 		ReplayComparison: reviewruntime.CompareReplay(prior, report.Outcomes)}
 	for _, outcome := range report.Outcomes {
 		if outcome.Imported {
@@ -112,16 +114,10 @@ func runReplayReviewsCommand(ctx context.Context, args []string, stdout, stderr 
 		summary.State = "baseline"
 	}
 	outcomes := report.Outcomes
-	if report.Skipped+report.Unavailable > 0 {
+	for _, outcome := range prior {
 		// Keep the last known reading of a capture this run did not reach.
-		seen := make(map[string]bool, len(outcomes))
-		for _, outcome := range outcomes {
-			seen[outcome.Attempt+outcome.Capture] = true
-		}
-		for _, outcome := range prior {
-			if !seen[outcome.Attempt+outcome.Capture] {
-				outcomes = append(outcomes, outcome)
-			}
+		if report.Unreached[outcome.Key()] {
+			outcomes = append(outcomes, outcome)
 		}
 	}
 	if err := writeReplayResults(*results, outcomes); err != nil {

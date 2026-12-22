@@ -19,7 +19,7 @@ Reading more than before is reported and never stops a deploy. Findings pair by 
 
 When the change is intended, rerun with `--accept-review-replay`; that build's reading becomes the new comparison. The same flag passes a replay that couldn't finish. `--recover-crashloop` never waits on this check. The results live in `/var/lib/firecontroller/predeploy-replay/` and hold only IDs, states and hashes; `deployed.json` moves forward only after a rollout is verified. The first deploy with no `deployed.json` records it and compares nothing.
 
-The replay shares the host with the live controller, so it runs in its own `systemd-run` scope with the lowest CPU and disk weight, at most half a core and 1 GB, one capture at a time, and stops after two minutes. The oldest captures are skipped first, and the log says how many. `nice` is not enough here: the controller runs in another cgroup, which `nice` doesn't protect.
+The replay shares the host with the live controller, so it runs in its own `systemd-run` scope with the lowest CPU and disk weight, at most one core and 1 GB, one capture at a time, and stops after three minutes. It reads how each review and allowance question ended first, then the polls in between, newest first, so running out of time costs only in-between polls. The deploy log gives `skipped` and how many of those were `skipped_polls`; when the two differ, some final readings weren't checked. A skipped capture keeps its last known reading for a later deploy. `nice` is not enough here: the controller runs in another cgroup, which `nice` doesn't protect.
 
 ## Recordings in CI
 
