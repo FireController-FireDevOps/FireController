@@ -8,6 +8,13 @@ This is a lighter cousin of FireMUD's ADRs: one short entry per decided behaviou
 
 Add an entry when an approved pull request establishes or changes a behavior, including when it records a decision Ben made. Make register changes through pull-request review under the owning design process; existing authorization requirements still apply. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with Ben's OK, and say which commit replaced it.
 
+## Ideas Ben turned down
+
+Don't build or suggest these again unless Ben raises them.
+
+- Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). He wants full rounds.
+- A delay or quiet period before `develop` CI starts after a push (Dec 2026).
+
 ## Entries
 
 ### B01 Hosted reply wait backs off, then re-asks once

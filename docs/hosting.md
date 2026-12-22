@@ -105,6 +105,12 @@ Before reading the live deployment, settling a rollout changes an annotation on 
 
 Settling stops and keeps the record when it finds something the record does not explain: a live controller that is neither release, one that never becomes ready, a catalog whose previous copy is gone, or files in a half-deleted backup that its manifest does not list. It never deletes files it cannot identify.
 
+### Working on the live host
+
+- **Keep heavy work off it.** Run trials, replays and benchmarks on a private copy elsewhere. If one has to run on the host, limit it with `systemd-run --scope -p CPUWeight=1 -p CPUQuota=50% -p IOWeight=1`. `nice` doesn't protect the controller, which runs in another cgroup.
+- **When a rollout runs long,** look at the new pod first. The next deploy settles an unfinished one, so avoid undoing it by hand.
+- **To see what the service is waiting on,** forward port 6060 from the pod's loopback and read `/debug/pprof/goroutine?debug=2` during the slow spell. Pod logs go with each deploy, so save what you need first.
+
 ### Zero-gap handover
 
 A deploy keeps the service answering while the new instance takes over. Before 19 Dec 2026 the deployment used `Recreate`: the old pod stopped, then the new pod started and fcd ran its startup, so for about 13 s nobody served (502, then 503 from the ingress).

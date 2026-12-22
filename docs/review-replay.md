@@ -47,6 +47,10 @@ A recording holds no review text. The recorder keeps CodeRabbit's own template l
 3. Read the recording and the words it added to `words.txt`, then delete the private export.
 4. Undo the fix locally and check that the recording fails.
 
+### Check a reader fix against many reviews
+
+Copy the newest capture of each recent review off the live host, then read them all with the old and the new code in a scratch test and compare. Reading a capture alone, without its baseline, gives false warnings about unconfirmed finding counts; check those against the stored evidence.
+
 ## Limits
 
 - The deploy check sees only layouts CodeRabbit has already used. The first review in a new layout still arrives unread; add it as a recording with its fix.
