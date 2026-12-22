@@ -996,7 +996,9 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	}
 	plan := &automaticProjectPlan{scheduling: s, scope: scope, basis: basis}
 	if accepted || settled {
-		if e.sourceLimits.active(project, schedulingNow(ctx)) {
+		if limited, err := walkLimited(ctx, tx, project, capability.Fingerprint, schedulingNow(ctx)); err != nil {
+			return nil, err
+		} else if limited {
 			traceReason(ctx, "source_rate_limited")
 			return continuationPlan()
 		}

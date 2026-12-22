@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,9 +14,6 @@ import (
 type walkEndCase struct {
 	name string
 	end  func(*testing.T, *turnFixture, Run)
-	// final marks refused access or damaged data, which holds the lane until a
-	// fact changes. After every other end, a ready PR must get another walk.
-	final bool
 }
 
 // walkEndCases is the full list. Add every new way to end a walk here.
@@ -103,7 +99,7 @@ func walkEndCases() []walkEndCase {
 	}
 	for _, reason := range []string{"source_unauthorized", "source_not_found", "source_response_invalid",
 		"repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable"} {
-		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason), final: true})
+		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason)})
 	}
 	for _, reason := range automaticSourceHoldReasons {
 		cases = append(cases, walkEndCase{name: "used up " + reason, end: func(t *testing.T, f *turnFixture, r Run) {
@@ -115,8 +111,7 @@ func walkEndCases() []walkEndCase {
 }
 
 // However a walk ends, and whatever the end before it was, a ready PR gets
-// another walk by itself: nothing here files a request or changes a PR. Refused
-// access and damaged data hold the lane, but only until somebody pushes.
+// another walk by itself: nothing here files a request or changes a PR.
 func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 	cases := walkEndCases()
 	pair := func(channel string, first, second walkEndCase) {
@@ -128,7 +123,7 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 				if r := schedulingLatest(t, f.attemptFixture); r.State == "queued" {
 					return r
 				}
-				ageWalks(t, f)
+				ageWalks(t, f, 40*time.Minute)
 				f.now = time.Now()
 				f.e.planNow.Store(true)
 				if !f.plan(t) {
@@ -148,14 +143,6 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 			}
 			second.end(t, f, again)
 			last := next()
-			if second.final {
-				if last.ID != "" {
-					t.Fatal("refused access or damaged data was walked again")
-				}
-				f.head[4] = strings.Repeat("e", 40)
-				f.observe(t, 4)
-				last = next()
-			}
 			if last.ID == "" {
 				t.Fatal("ready PRs are left without a walk")
 			}
@@ -185,8 +172,8 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 	}
 }
 
-// ageWalks moves every walk and request forty minutes into the past, in order.
-func ageWalks(t *testing.T, f *turnFixture) {
+// ageWalks moves every walk and request into the past, in order.
+func ageWalks(t *testing.T, f *turnFixture, by time.Duration) {
 	t.Helper()
 	rows, err := f.store.DB().Query(`SELECT 'review_selections',id,created_at,updated_at FROM review_selections UNION ALL SELECT 'review_operations',id,created_at,updated_at FROM review_operations`)
 	if err != nil {
@@ -209,7 +196,7 @@ func ageWalks(t *testing.T, f *turnFixture) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w[i] = at.Add(-40 * time.Minute).Format(time.RFC3339Nano)
+			w[i] = at.Add(-by).Format(time.RFC3339Nano)
 		}
 		admissionSQL(t, f.attemptFixture, `UPDATE `+w[0]+` SET created_at=?,updated_at=? WHERE id=?`, w[2], w[3], w[1])
 	}
@@ -231,14 +218,26 @@ func TestSupersededWalkRetryLeadsToAnotherWalk(t *testing.T) {
 				cases[slices.IndexFunc(cases, func(c walkEndCase) bool { return c.name == reason })].end(t, f, failed)
 				later := f.ask(t, 6)
 				admissionSQL(t, f.attemptFixture, `UPDATE review_operations SET state='cancelled' WHERE id=?`, later.ID)
-				ageWalks(t, f)
+				ageWalks(t, f, 31*time.Second)
 				f.now = time.Now()
 				f.e.planNow.Store(true)
 				if !f.plan(t) {
 					t.Fatal("ready PRs are left without a walk")
 				}
-				if got := schedulingLatest(t, f.attemptFixture); got.ID == failed.ID || got.State != "queued" {
-					t.Fatal("no new walk", got)
+				again := schedulingLatest(t, f.attemptFixture)
+				if again.ID == failed.ID || again.State != "queued" {
+					t.Fatal("no new walk", again)
+				}
+				// The new walk fails too: it has its own retries and brings no
+				// further new walk on later passes.
+				cases[slices.IndexFunc(cases, func(c walkEndCase) bool { return c.name == reason })].end(t, f, again)
+				for range 3 {
+					ageWalks(t, f, 5*time.Second)
+					f.now = time.Now()
+					f.e.planNow.Store(true)
+					if f.plan(t) {
+						t.Fatal("walked again at once")
+					}
 				}
 			})
 		}
@@ -261,7 +260,7 @@ func TestCancelledRequestDoesNotStrandTheReadyFront(t *testing.T) {
 	if _, err := f.e.ControlOperation(t.Context(), selectionScope(t, f.attemptFixture, attemptProject, f.writer, "write"), "cancel-later", later.ID, OperationControl{ExpectedRevision: 1, Action: "cancel"}); err != nil {
 		t.Fatal(err)
 	}
-	ageWalks(t, f)
+	ageWalks(t, f, 31*time.Second)
 	f.now = time.Now()
 	f.e.planNow.Store(true)
 	if !f.check(t) {
@@ -275,8 +274,8 @@ func TestCancelledRequestDoesNotStrandTheReadyFront(t *testing.T) {
 	}
 }
 
-// A GitHub limit holds the walk until the time GitHub gave, however often
-// planning looks, and then the ready PR is asked for.
+// A GitHub limit holds the walk until the latest time GitHub gave, however
+// often planning looks and across a restart, and then the ready PR is asked for.
 func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
 	turnChannels(t, func(t *testing.T, channel string) {
 		f := newTurnFixture(t, channel, 2, 4)
@@ -290,10 +289,26 @@ func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
 		if !f.check(t) {
 			t.Fatal("no first walk")
 		}
-		if got := schedulingLatest(t, f.attemptFixture); got.Reason != "source_rate_limited" {
-			t.Fatal("not limited", got)
+		first := schedulingLatest(t, f.attemptFixture)
+		if first.Reason != "source_rate_limited" {
+			t.Fatal("not limited", first)
 		}
-		ageWalks(t, f)
+		// A later answer with an earlier time does not shorten the wait.
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			return f.e.recordWalkFailure(ctx, tx, first.ID, attemptProject, reset.Add(-15*time.Minute))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		restarted, err := New(f.store, attemptCapabilities)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted.schedulingNow, restarted.attemptNow = f.e.schedulingNow, f.e.attemptNow
+		restarted.queueSortingWrites, restarted.decisionHistory.inline = true, true
+		restarted.publishAttempt = publishAttemptTransition
+		restarted.runRunning.Store(true)
+		f.e = restarted
+		ageWalks(t, f, 40*time.Minute)
 		for range 5 {
 			f.now = reset.Add(-time.Second)
 			f.e.planNow.Store(true)
@@ -312,6 +327,58 @@ func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
 		}
 		if _, found := f.queued(t, 2); !found {
 			t.Fatal("the front PR filed no request")
+		}
+	})
+}
+
+// Refused access is checked again every 30 minutes and no sooner. The lane is
+// reported while that keeps failing, and not once access works again.
+func TestRefusedAccessIsReportedAndRecovers(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		f := newTurnFixture(t, channel, 2, 4)
+		failing := func() []FailingLane {
+			t.Helper()
+			var lanes []FailingLane
+			if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+				lanes, err = FailingLanes(ctx, tx, f.now)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return lanes
+		}
+		look := func() bool {
+			t.Helper()
+			f.e.planNow.Store(true)
+			return f.check(t)
+		}
+		f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+			return reviewprovider.Repository{}, &reviewprovider.Error{Code: "provider_unauthorized"}
+		}
+		if !look() || len(failing()) != 0 {
+			t.Fatal("one refusal was reported, or no walk ran")
+		}
+		if got := schedulingLatest(t, f.attemptFixture); got.Reason != "source_unauthorized" {
+			t.Fatal(got)
+		}
+		f.now = f.now.Add(29 * time.Minute)
+		if look() {
+			t.Fatal("checked again too soon")
+		}
+		f.now = f.now.Add(2 * time.Minute)
+		if !look() {
+			t.Fatal("refused access was not checked again")
+		}
+		if lanes := failing(); len(lanes) != 1 || lanes[0].Channel != channel || lanes[0].Reason != "source_unauthorized" {
+			t.Fatal("the lasting refusal was not reported once", lanes)
+		}
+		f.reader.repository = nil
+		ageWalks(t, f, 31*time.Minute)
+		if !look() {
+			t.Fatal("no walk after access was repaired")
+		}
+		if _, found := f.queued(t, 2); !found || len(failing()) != 0 {
+			t.Fatal("the front PR filed no request, or the lane is still reported")
 		}
 	})
 }

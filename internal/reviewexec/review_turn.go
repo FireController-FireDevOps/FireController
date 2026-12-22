@@ -28,8 +28,8 @@ const (
 	// walkAgainDelayLimit the longest.
 	walkAgainDelay      = 30 * time.Second
 	walkAgainDelayLimit = 5 * time.Minute
-	// walkFailedDelay is the pause before a new walk after a passing failure whose
-	// own retries are used up or cannot run.
+	// walkFailedDelay is the pause before a new walk after a failed one whose
+	// own retries are used up or that has none.
 	walkFailedDelay = 30 * time.Minute
 )
 
@@ -163,13 +163,6 @@ func walkEnding(state, reason string) walkEnd {
 		return walkFailed
 	}
 	return walkInterrupted
-}
-
-// passingSourceFailure reports a failed walk whose cause can go away without
-// changing any fact that planning compares. Refused access, an invalid response
-// and damaged findings or evidence need somebody to act.
-func passingSourceFailure(reason string) bool {
-	return slices.Contains(automaticSourceHoldReasons[:], reason) || reason == "source_unavailable" || reason == "observation_incomplete"
 }
 
 // turnPlans pairs the last walk's source with the stored facts. It keeps only
@@ -375,9 +368,9 @@ func (e *Engine) turnIntentRetained(ctx context.Context, tx *sql.Tx, o Operation
 //   - it judged the PRs or picked one: walk again only while a PR in queue may
 //     be ready but is unchecked, because something outside the planning basis
 //     was settled since;
-//   - it failed in a way that can pass by itself: walk again when a later
-//     request took over its own retries, or 30 minutes after the last of them;
-//   - it failed because access was refused or data is damaged: do not.
+//   - it failed: walk again when a later request took over its own retries, or
+//     30 minutes after the last of them. Repaired access or data changes none of
+//     the facts that planning compares, so only another walk can notice it.
 //
 // Each walk of the same facts doubles the delay to the next, up to five minutes.
 func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channel, basis string, queue []int64) (string, error) {
@@ -416,7 +409,7 @@ func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channe
 	switch walkEnding(state, reason) {
 	case walkFailed:
 		r, err := readRun(ctx, tx, project, last)
-		if err != nil || !passingSourceFailure(reason) {
+		if err != nil {
 			return "", err
 		}
 		superseded := false

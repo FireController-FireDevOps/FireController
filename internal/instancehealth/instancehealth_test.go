@@ -550,6 +550,49 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	}
 }
 
+// TestFailingQueueCheckAlertsOnce: a review queue whose checks keep failing is
+// one operator issue however often it is seen. It clears when a check works,
+// when the checks stop, or when automatic scheduling is off.
+func TestFailingQueueCheckAlertsOnce(t *testing.T) {
+	f := setup(t)
+	now := time.Now().UTC()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO review_scheduling(project_id,revision,automatic_hosted,actor_id,worker_id,credential_id,updated_at,automatic_cli) VALUES(?,1,1,'','','',?,0)`, f.home, now.Format(time.RFC3339Nano))
+	failure := func(last time.Duration, persists bool) {
+		t.Helper()
+		for _, channel := range []string{"hosted", "cli"} {
+			exec(`INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, "review-walk-failure:"+f.home+":"+channel,
+				fmt.Sprintf(`{"reason":"source_unauthorized","since":%q,"last":%q,"persists":%t}`, now.Add(-5*time.Hour).Format(time.RFC3339Nano), now.Add(-last).Format(time.RFC3339Nano), persists))
+		}
+	}
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func(want int, why string) {
+		t.Helper()
+		_ = m.Check(t.Context())
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='stuck_review_operation' AND state='open' AND recipient='' AND subject=?`, "queue "+f.home+" hosted").Scan(&n); err != nil || n != want {
+			t.Fatal(why, n, err)
+		}
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='stuck_review_operation'`).Scan(&n); err != nil || n > 1 {
+			t.Fatal("more than one issue", n, err)
+		}
+	}
+	failure(time.Minute, false)
+	check(0, "a failure still being retried alerted")
+	failure(time.Minute, true)
+	check(1, "a lasting failure did not alert")
+	check(1, "the same failure alerted again")
+	failure(3*time.Hour, true)
+	check(0, "a queue nobody checks still alerts")
+}
+
 // TestStuckHostedActiveAlertsAfterAnHour: a triggered Hosted review alerts
 // after an hour without a result, while other active work keeps the two-hour
 // bound (FireMUD #3544 sat two hours unnoticed).

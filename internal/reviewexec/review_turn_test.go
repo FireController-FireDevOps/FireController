@@ -21,14 +21,13 @@ type turnFixture struct {
 	closed  map[int64]bool
 	draft   map[int64]bool
 	base    map[int64]string
-	head    map[int64]string
 	now     time.Time
 	channel string
 }
 
 func newTurnFixture(t *testing.T, channel string, queue ...int64) *turnFixture {
 	t.Helper()
-	f := &turnFixture{attemptFixture: queueEnrollmentFixture(t), closed: map[int64]bool{}, draft: map[int64]bool{}, base: map[int64]string{}, head: map[int64]string{}, now: time.Now(), channel: channel}
+	f := &turnFixture{attemptFixture: queueEnrollmentFixture(t), closed: map[int64]bool{}, draft: map[int64]bool{}, base: map[int64]string{}, now: time.Now(), channel: channel}
 	f.reader = &refreshTestReader{pull: func(_ context.Context, _ string, n int64) (reviewprovider.Pull, error) { return f.pull(n), nil }}
 	f.e.decisionHistory.inline = true
 	f.e.schedulingNow = func() time.Time { return f.now }
@@ -57,9 +56,6 @@ func (f *turnFixture) pull(n int64) reviewprovider.Pull {
 	p.HeadRepositoryID, p.ChangedFiles, p.IsDraft = 801, 1, new(f.draft[n])
 	if base := f.base[n]; base != "" {
 		p.BaseRef = base
-	}
-	if head := f.head[n]; head != "" {
-		p.HeadSHA = head
 	}
 	if f.closed[n] {
 		p.State = "closed"

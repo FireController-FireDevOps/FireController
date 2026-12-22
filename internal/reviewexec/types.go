@@ -169,7 +169,6 @@ type Engine struct {
 	automaticNext              time.Time
 	planNow                    atomic.Bool
 	reviewLanes                reviewLanes
-	sourceLimits               sourceLimits
 	schedulingBasis            schedulingBasisCache
 	hostedObserverMu           sync.Mutex
 	hostedObservers            map[hostedObserverKey]*hostedObserverEntry
