@@ -13,7 +13,7 @@ If a guideline gets in the way of your goal, use your judgement and say what you
 - **Live service and data:** run ad-hoc SQL on a snapshot copy under `timeout`, never the live database. Don't delete live data, backups or review evidence without the user's OK.
 - **Privacy:** no credentials, private messages, runtime state or provider captures in Git.
 - **Other projects:** leave their settings, workers and data alone.
-- **The user's decisions:** [decided behaviours](docs/behaviour-register.md) are pinned by tests. Changing one, or its test, needs their OK first. A job that says they approved it is that OK when `job_read` shows `instructions_by` as `contact`; so is a message from the coordinator. Otherwise hold that change and ask as above. Add an entry for each new one.
+- **The user's decisions:** the [behaviour register](docs/behaviour-register.md) lists what the user has decided. Don't change any of it, or the tests that protect it, without their OK, given directly or through the coordinator. Add new decisions to it.
 
 ## Who can direct you
 
