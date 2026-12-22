@@ -282,7 +282,7 @@ describe('per-PR inline retained review history', () => {
     expect(row).toContain('(was 3)');
     expect(row).toContain('Routed: <strong>1</strong>');
     expect(markup(<ReviewRunView />, { value: detail(routedLater), runView: true })).toContain(
-      'Accepted: 2 (was 3) · Routed: 1',
+      'Accepted: 2 (was 3)<span class="review-detail-gap">, </span>Routed: 1',
     );
   });
   it('uses complete current accepted severities without a count-change annotation', () => {
@@ -319,7 +319,7 @@ describe('per-PR inline retained review history', () => {
     for (const html of [counts, row]) expect(html).toContain('Accepted: <strong>?</strong>');
     expect(row).toContain('Found: <strong>7</strong>');
     expect(row).toContain('Routed: <strong>?</strong>');
-    expect(page).toContain('Accepted: ? · Routed: ?');
+    expect(page).toContain('Accepted: ?<span class="review-detail-gap">, </span>Routed: ?');
     expect(page).toContain('>7<small>found</small>');
     for (const html of [counts, row, page]) {
       expect(html).not.toContain('Counts not finalized');
@@ -336,7 +336,7 @@ describe('per-PR inline retained review history', () => {
     const finalPage = markup(<ReviewRunView />, { value: detail(finalized), runView: true });
     expect(finalRow).toContain('Accepted: <strong>1/1/0</strong>');
     expect(finalRow).toContain('Routed: <strong>3</strong>');
-    expect(finalPage).toContain('Accepted: 4 · Routed: 3');
+    expect(finalPage).toContain('Accepted: 4<span class="review-detail-gap">, </span>Routed: 3');
     for (const changes of [{ complete: false }, { attributable: false }]) {
       const qualified = markup(<ReviewRunView />, { value: detail({ ...value, ...changes }), runView: true });
       expect(qualified).toContain('This run has incomplete or unattributed source evidence.');

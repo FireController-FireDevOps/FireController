@@ -6,7 +6,9 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 import { useProjectHeading } from './presentation-context';
 import { ApiError, projectMapURL } from './api';
 import { terminalBrowserSession } from './browser-session';
+import { DetailGap } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
+import { RelativeTime } from './relative-time';
 import { notifyReadingNavigation } from './reading-position';
 import { isMetadataEditorialStale, refreshMetadataEditorial, subscribeMetadataEditorial } from './project-metadata';
 import type {
@@ -21,7 +23,6 @@ import type {
 
 const pageSize = 20;
 const entryPath = (home: string, id: string) => `${home}/project/entries/${encodeURIComponent(id)}`;
-const date = (value: string) => new Date(value).toLocaleString();
 
 export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
   const label = useProjectHeading('map');
@@ -348,7 +349,12 @@ export function MapSummaryRows({ rows, home }: { rows: ProjectMapSummary[]; home
           <div>
             <span className="badge neutral">
               {kindLabel(entry.kind)}
-              {entry.archived ? ' · Archived' : ''}
+              {entry.archived && (
+                <>
+                  <DetailGap />
+                  Archived
+                </>
+              )}
             </span>
             <Link className="job-title" to={entryPath(home, entry.id)}>
               {entry.title}
@@ -392,7 +398,12 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
     <section className="panel brief">
       <span className="badge neutral">
         {kindLabel(entry.kind)}
-        {entry.archived ? ' · Archived' : ''}
+        {entry.archived && (
+          <>
+            <DetailGap />
+            Archived
+          </>
+        )}
       </span>
       <h2 className="map-entry-title">{entry.title}</h2>
       <p className="item-meta">Revision {entry.revision}</p>
@@ -462,13 +473,13 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
         <div>
           <dt>Created</dt>
           <dd>
-            <time dateTime={entry.created_at}>{date(entry.created_at)}</time>
+            <RelativeTime value={entry.created_at} />
           </dd>
         </div>
         <div>
           <dt>Updated</dt>
           <dd>
-            <time dateTime={entry.updated_at}>{date(entry.updated_at)}</time>
+            <RelativeTime value={entry.updated_at} />
           </dd>
         </div>
       </dl>
@@ -494,7 +505,7 @@ export function ProjectMapEntryView() {
         {query.data && (
           <>
             <MapEntryContent entry={query.data} />
-            <section className="panel">
+            <section className="panel panel-padded">
               <button type="button" aria-expanded={history} onClick={() => setHistory((value) => !value)}>
                 {history ? 'Close map history' : 'Show map history'}
               </button>
@@ -548,7 +559,9 @@ export function MapHistoryRows({
         <li key={row.revision}>
           <Link to={`${entryPath(home, entryId)}/history/${row.revision}`}>Read revision {row.revision}</Link>
           <p className="item-meta">
-            Recorded by {row.actor_id} · <time dateTime={row.created_at}>{date(row.created_at)}</time>
+            Recorded by {row.actor_id}
+            <DetailGap />
+            <RelativeTime value={row.created_at} />
           </p>
         </li>
       ))}
@@ -563,7 +576,9 @@ export function MapRevisionContent({ value }: { value: ProjectMapRevision }) {
         Captured revision {value.revision}. This historical snapshot does not describe current state.
       </div>
       <p className="item-meta">
-        Recorded by {value.actor_id} · <time dateTime={value.created_at}>{date(value.created_at)}</time>
+        Recorded by {value.actor_id}
+        <DetailGap />
+        <RelativeTime value={value.created_at} />
       </p>
       <MapEntryContent entry={value.state} />
     </>

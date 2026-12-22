@@ -333,7 +333,7 @@ ol {
 .worker-list li + li {
   border-top: 1px solid var(--fc-surface_border, #ddd9d3);
 }
-.worker-list button {
+.worker-list > li > button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -935,7 +935,7 @@ select {
     max-height: 200px;
     overflow: auto;
   }
-  .worker-list button {
+  .worker-list > li > button {
     padding: 11px 15px;
   }
   .worker-panel .pager {
@@ -2744,5 +2744,85 @@ select {
 }
 .health-triage code {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Panels that hold plain text and controls. Lists and tables set their own padding. */
+.panel-padded {
+  padding: 20px;
+}
+.panel-padded > :first-child {
+  margin-top: 0;
+}
+.panel-padded > :last-child {
+  margin-bottom: 0;
+}
+.health-browse {
+  margin-top: 14px;
+}
+.review-findings > ul,
+.review-findings > .empty {
+  padding: 16px 18px;
+}
+.credential-add .checkbox-label {
+  white-space: nowrap;
+}
+:is(.credential-add, .tab-heading) .checkbox-label input {
+  margin-right: 8px;
+}
+.credential-add > label {
+  display: block;
+  margin: 10px 0;
+}
+.credential-list > li + li {
+  margin-top: 12px;
+}
+.review-detail-page .review-queue > .review-queue-schedule {
+  padding: 12px;
+}
+.credential-list code,
+.credential-list span {
+  overflow-wrap: anywhere;
+}
+.credential-list .inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.health-note,
+.health-browse-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.health-note {
+  margin: 8px 0;
+}
+/* The browse panel follows its button. */
+.health-browse + .panel {
+  margin-top: 12px;
+}
+.health-note textarea {
+  padding: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  font: inherit;
+}
+.health-browse-status {
+  padding: 14px 16px 0;
+}
+.worker-list .retirement-panel {
+  margin: 0 16px 16px;
+  padding: 16px;
+}
+.worker-list .retirement-panel > h3 {
+  margin-top: 0;
+}
+.worker-list .retirement-panel li {
+  border: 0;
+}
+.worker-list .retirement-panel :is(li, code) {
   overflow-wrap: anywhere;
 }

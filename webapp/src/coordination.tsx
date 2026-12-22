@@ -17,12 +17,13 @@ import type {
 import { useProjectHeading } from './presentation-context';
 import { ContextualNotes } from './contextual-notes';
 import { EditorialMarkdown } from './editorial-markdown';
+import { DetailGap } from './detail-separator';
+import { RelativeTime } from './relative-time';
 import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
 
 const pageSize = 20;
-const date = (value: string) => new Date(value).toLocaleString();
 const workerPath = (home: string, id: string) => `${home}/workers/${encodeURIComponent(id)}`;
 const jobPath = (home: string, id: string) => `${home}/jobs/${encodeURIComponent(id)}`;
 const notePath = (home: string, id: string) => `${home}/notes/${encodeURIComponent(id)}`;
@@ -38,7 +39,9 @@ export function PauseContent({ value }: { value: WorkerPause }) {
     <>
       <h3>Explicit pause</h3>
       <p>
-        <strong>{value.paused ? 'Paused' : 'Not paused'}</strong> · Pause revision {value.revision}
+        <strong>{value.paused ? 'Paused' : 'Not paused'}</strong>
+        <DetailGap />
+        Pause revision {value.revision}
       </p>
       <EditorialMarkdown>{value.reason || 'No pause reason recorded.'}</EditorialMarkdown>
       <p className="item-meta">A coordination choice, not agent presence or an execution control.</p>
@@ -163,12 +166,17 @@ function PauseHistory({ workerId }: { workerId: string }) {
           {query.data?.items.map((row) => (
             <li key={row.revision}>
               <strong>
-                Revision {row.revision} · {row.paused ? 'Paused' : 'Not paused'}
+                Revision {row.revision}
+                <DetailGap />
+                {row.paused ? 'Paused' : 'Not paused'}
               </strong>
               <EditorialMarkdown>{row.reason || 'No reason recorded.'}</EditorialMarkdown>
               <p className="item-meta">
-                Recorded by {row.actor_id} · Worker {row.actor_worker_id || 'not bound'} ·{' '}
-                <time dateTime={row.created_at}>{date(row.created_at)}</time>
+                Recorded by {row.actor_id}
+                <DetailGap />
+                Worker {row.actor_worker_id || 'not bound'}
+                <DetailGap />
+                <RelativeTime value={row.created_at} />
               </p>
             </li>
           ))}
@@ -206,8 +214,11 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
               </p>
               <p className="full-text">{row.reason}</p>
               <p className="item-meta">
-                Recorded by {row.actor_id} · Worker {row.actor_worker_id || 'not bound'} ·{' '}
-                <time dateTime={row.created_at}>{date(row.created_at)}</time>
+                Recorded by {row.actor_id}
+                <DetailGap />
+                Worker {row.actor_worker_id || 'not bound'}
+                <DetailGap />
+                <RelativeTime value={row.created_at} />
               </p>
             </li>
           ))}
@@ -428,9 +439,11 @@ export function NoteSummaryRows({ rows, home }: { rows: NoteSummary[]; home: str
         <li key={note.id}>
           <p>
             <span className="badge neutral">
-              {note.kind} · {note.status}
+              {note.kind}
+              <DetailGap />
+              {note.status}
             </span>{' '}
-            · Revision {note.revision}
+            Revision {note.revision}
           </p>
           <NoteScope value={note} home={home} />
           <p className="full-text">{note.body_preview}</p>
@@ -449,9 +462,11 @@ export function NoteContent({ value, home }: { value: Note; home: string }) {
       <h2>Note</h2>
       <p>
         <span className="badge neutral">
-          {value.kind} · {value.status}
+          {value.kind}
+          <DetailGap />
+          {value.status}
         </span>{' '}
-        · Revision {value.revision}
+        Revision {value.revision}
       </p>
       <NoteScope value={value} home={home} />
       <h3>Full body</h3>
@@ -466,13 +481,13 @@ export function NoteContent({ value, home }: { value: Note; home: string }) {
         <div>
           <dt>Created</dt>
           <dd>
-            <time dateTime={value.created_at}>{date(value.created_at)}</time>
+            <RelativeTime value={value.created_at} />
           </dd>
         </div>
         <div>
           <dt>Updated</dt>
           <dd>
-            <time dateTime={value.updated_at}>{date(value.updated_at)}</time>
+            <RelativeTime value={value.updated_at} />
           </dd>
         </div>
       </dl>
@@ -511,8 +526,11 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
       {rows.map((row) => (
         <li key={row.revision}>
           <p>
-            <Link to={`${notePath(home, noteId)}/history/${row.revision}`}>Read revision {row.revision}</Link> ·{' '}
-            {row.kind} · {row.status}
+            <Link to={`${notePath(home, noteId)}/history/${row.revision}`}>Read revision {row.revision}</Link>
+            <DetailGap />
+            {row.kind}
+            <DetailGap />
+            {row.status}
           </p>
           <NoteScope value={row} home={home} />
           <p className="full-text">{row.body_preview}</p>
@@ -520,8 +538,11 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
             {row.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the captured revision to read its full body.
           </p>
           <p className="item-meta">
-            Recorded by {row.actor_id} · Worker {row.actor_worker_id || 'not bound'} ·{' '}
-            <time dateTime={row.recorded_at}>{date(row.recorded_at)}</time>
+            Recorded by {row.actor_id}
+            <DetailGap />
+            Worker {row.actor_worker_id || 'not bound'}
+            <DetailGap />
+            <RelativeTime value={row.recorded_at} />
           </p>
         </li>
       ))}
@@ -560,8 +581,11 @@ export function NoteRevisionContent({ value, home }: { value: NoteRevision; home
         <h2>Captured note revision {value.revision}</h2>
         <p>This immutable snapshot does not describe current state.</p>
         <p className="item-meta">
-          Recorded by {value.actor_id} · Worker {value.actor_worker_id || 'not bound'} ·{' '}
-          <time dateTime={value.recorded_at}>{date(value.recorded_at)}</time>
+          Recorded by {value.actor_id}
+          <DetailGap />
+          Worker {value.actor_worker_id || 'not bound'}
+          <DetailGap />
+          <RelativeTime value={value.recorded_at} />
         </p>
         <Link to={notePath(home, value.id)}>Read current note</Link>
       </section>

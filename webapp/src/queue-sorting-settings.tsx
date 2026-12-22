@@ -14,7 +14,7 @@ export function QueueSortingSettings() {
     staleTime: Infinity,
   });
   return (
-    <section className="panel">
+    <section className="panel panel-padded">
       <h3>Queue sorting</h3>
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {query.data?.reason === 'reviews_unconfigured' ? (

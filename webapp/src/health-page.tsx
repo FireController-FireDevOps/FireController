@@ -112,7 +112,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
   return (
     <details open={action.locked || undefined}>
       <summary>Resolve</summary>
-      <label>
+      <label className="health-note">
         Note
         <textarea
           rows={2}
@@ -128,7 +128,7 @@ function Resolve({ issue }: { issue: HealthIssue }) {
         disabled={action.busy || action.done || (!action.locked && (!trimmedNote || invalidNote))}
         onClick={() => void action.run(trimmedNote)}
       >
-        {action.busy ? 'Resolvingâ€Ã‚¦' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
+        {action.busy ? 'Resolving…' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
       </button>
       {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
       <ActionNotice error={action.error} done={action.done} />
@@ -275,7 +275,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
   const page = list?.page ? { items: issues, has_more: list.page.has_more, cursor: list.page.next_cursor } : undefined;
   return (
     <section className="panel" aria-label="Paged issue browser">
-      <label>
+      <label className="health-browse-status">
         Browse status
         <select value={all ? 'all' : 'open'} onChange={(event) => setAll(event.target.value === 'all')}>
           <option value="open">Open issues</option>
@@ -370,7 +370,12 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: Set<strin
           </ul>
         </ReadState>
       </section>
-      <button type="button" aria-expanded={browse} onClick={() => setBrowse((shown) => !shown)}>
+      <button
+        type="button"
+        className="health-browse"
+        aria-expanded={browse}
+        onClick={() => setBrowse((shown) => !shown)}
+      >
         {browse ? 'Close paged browser' : 'Browse more health issues'}
       </button>
       {browse && <HealthBrowsePanel related={related} detailSearch={detailSearch} />}

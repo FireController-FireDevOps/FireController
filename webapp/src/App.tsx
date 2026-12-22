@@ -1,3 +1,4 @@
+import { DetailGap } from './detail-separator';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import {
@@ -1715,7 +1716,7 @@ export function Workspace({
                 <Route
                   path="*"
                   element={
-                    <section className="panel">
+                    <section className="panel panel-padded">
                       <h2>Page unavailable</h2>
                       <Link to={home}>Return to Delivery</Link>
                     </section>
@@ -1786,7 +1787,13 @@ export function WorkerList({
                   </span>
                 </button>
               )}
-              {worker.retired && <p>{worker.name} · Retired</p>}
+              {worker.retired && (
+                <p>
+                  {worker.name}
+                  <DetailGap />
+                  Retired
+                </p>
+              )}
               <Link
                 className="worker-detail-link"
                 to={`${home}/workers/${encodeURIComponent(worker.id)}`}
@@ -1820,7 +1827,7 @@ function Workers() {
       <div className="page-heading tab-heading">
         <h2>{label}</h2>
         <p>View worker details or open an inbox.</p>
-        <label>
+        <label className="checkbox-label">
           <input
             type="checkbox"
             checked={includeRetired}

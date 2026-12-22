@@ -234,7 +234,7 @@ describe('public project browser', () => {
         <PublicSnapshotView snapshot={fixture()} historical />
       </MemoryRouter>,
     );
-    expect(html).toContain('Revision 2 · frozen');
+    expect(html).toContain('Revision 2, frozen');
     expect(html).toContain('approved revision is frozen');
     expect(html).toContain('href="/projects/showcase"');
     expect(html).not.toContain('/public/');

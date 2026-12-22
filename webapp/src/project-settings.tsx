@@ -90,7 +90,7 @@ export function ProjectSettings() {
   });
   if (!writer)
     return (
-      <section className="panel">
+      <section className="panel panel-padded">
         <h2>Settings unavailable</h2>
         <p>This connection does not permit project settings changes.</p>
       </section>
@@ -260,7 +260,8 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
     }
   };
   return (
-    <section className="panel">
+    <section className="panel panel-padded">
+      <h3>Appearance</h3>
       <form
         className="browser-action-form appearance-editor"
         data-browser-draft

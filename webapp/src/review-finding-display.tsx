@@ -1,3 +1,4 @@
+import { DetailGap } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
 import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
 import { useWorkspace } from './workspace';
@@ -101,7 +102,7 @@ export function CompactReviewFinding({
       </div>
       {!!finding.detail && (
         <details className="review-finding-disclosure">
-          <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
+          <summary>Full finding detail{rationale.truncated ? ' (continued)' : ''}</summary>
           <FindingMarkdown literal={text.literal}>
             {text.full ||
               'No issue prose remains after provider presentation cleanup. Original source is available below.'}
@@ -135,7 +136,9 @@ export function CompactReviewFinding({
               )}
             </h5>
             <p>
-              {label(route.disposition)} · {label(route.state)}
+              {label(route.disposition)}
+              <DetailGap />
+              {label(route.state)}
             </p>
             <FindingMarkdown>{route.reason || 'Awaiting receiving decision.'}</FindingMarkdown>
             <dl>

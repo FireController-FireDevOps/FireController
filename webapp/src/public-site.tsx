@@ -16,6 +16,7 @@ import flameEmber from './flame-ember.svg?no-inline';
 import './public-site.css';
 import { EditorialMarkdown } from './editorial-markdown';
 import { PublicReviews } from './public-reviews';
+import { RelativeTime } from './relative-time';
 import { PublicWorkerLanes } from './public-worker-lanes';
 import { PublicHistorySkeleton, PublicProjectSkeleton } from './loading';
 
@@ -37,9 +38,6 @@ export function PublicUnavailable() {
       <Link to="/">Sign in to the workspace</Link>
     </main>
   );
-}
-function date(value: string) {
-  return new Date(value).toLocaleString();
 }
 function PublicLinks({ links }: { links: PublicLink[] }) {
   if (!links.length) return null;
@@ -147,7 +145,7 @@ export function PublicSnapshotView({
           <div className="public-hero-status">
             <span className="public-hero-pill">
               {historical
-                ? `Revision ${snapshot.revision} · frozen`
+                ? `Revision ${snapshot.revision}, frozen`
                 : status === 'live'
                   ? 'Live published view'
                   : status === 'reconnecting'
@@ -157,7 +155,7 @@ export function PublicSnapshotView({
                       : 'Connecting'}
             </span>
             <span>
-              Published <time dateTime={snapshot.published_at}>{date(snapshot.published_at)}</time>
+              Published <RelativeTime value={snapshot.published_at} />
             </span>
             {refresh && (
               <button disabled={refreshing} onClick={refresh}>
@@ -543,7 +541,7 @@ export function PublishedHistoryPanel({
                 <Link to={`${home}/published/history/${item.revision}?generation=${generation}`}>
                   Revision {item.revision}
                 </Link>{' '}
-                <time dateTime={item.published_at}>{date(item.published_at)}</time>
+                <RelativeTime value={item.published_at} />
               </li>
             ))}
           </ul>

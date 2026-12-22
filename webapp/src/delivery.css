@@ -131,7 +131,7 @@
   margin: 0 0 12px;
   font-size: 1rem;
   line-height: 1.35;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .delivery-job-list h4 a {
   color: var(--fc-surface_text, #252833);

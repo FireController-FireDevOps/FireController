@@ -63,10 +63,8 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
               {roles.data.map((role) => (
                 <li key={role.role}>
                   <strong>{role.role}</strong>{' '}
-                  <span className={role.state === 'held' ? 'item-meta' : 'badge'}>
-                    {role.worker_id ? `${role.worker_id} · ` : ''}
-                    {stateLabel[role.state]}
-                  </span>
+                  {role.state !== 'held' && <span className="badge">{stateLabel[role.state]}</span>}
+                  {role.worker_id && <span className="item-meta">{role.worker_id}</span>}
                   {editable && role.worker_id !== workerId && (
                     <button type="button" disabled={action.busy} onClick={() => move(role, role.role, workerId)}>
                       Move to this worker

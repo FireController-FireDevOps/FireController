@@ -200,6 +200,8 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
             The last attempt’s stop reason is in the lane detail; the label shows the current state. See Attempts in
             Review history.
           </dd>
+        </div>
+        <div>
           <dt>Check attempt</dt>
           <dd>FireController could not confirm the outcome or has no recorded reason.</dd>
         </div>
@@ -244,7 +246,9 @@ function ReviewProvenance({ value }: { value: ReviewSnapshot }) {
           <div>
             <dt>Snapshot</dt>
             <dd>
-              <code>{value.snapshot_id}</code> · revision {value.revision}
+              <code>{value.snapshot_id}</code>
+              <DetailGap />
+              revision {value.revision}
             </dd>
           </div>
         </dl>
@@ -312,7 +316,9 @@ function ReviewQueueTechnicalDetails({ value }: { value: ReviewSnapshot }) {
         <div>
           <dt>Snapshot</dt>
           <dd>
-            <code>{value.snapshot_id}</code> · revision {value.revision}
+            <code>{value.snapshot_id}</code>
+            <DetailGap />
+            revision {value.revision}
           </dd>
         </div>
       </dl>
@@ -472,7 +478,11 @@ function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: str
       </span>
       <small title={acceptedChangedText(run)}>
         Accepted: {accepted}
-        {acceptedChangedText(run) && ` (was ${run.accepted})`} · Routed: {routed} · {run.fixed} fixed
+        {acceptedChangedText(run) && ` (was ${run.accepted})`}
+        <DetailGap />
+        Routed: {routed}
+        <DetailGap />
+        {run.fixed}&nbsp;fixed
         {partial && partialPendingText(run.retained_undecided)}
       </small>
       {!run.complete && !partial && <span className="review-warning">Incomplete record</span>}
@@ -1927,7 +1937,9 @@ export function ReviewPullView() {
                   <div>
                     <dt>Snapshot</dt>
                     <dd>
-                      <code>{value.snapshot_id}</code> · revision {value.revision}
+                      <code>{value.snapshot_id}</code>
+                      <DetailGap />
+                      revision {value.revision}
                     </dd>
                   </div>
                 </dl>
@@ -3781,11 +3793,15 @@ export function ReviewRunView() {
           <>
             <div className="page-heading">
               <p className="eyebrow">
-                PR #{value.pull_number} · {value.run.channel} run
+                PR #{value.pull_number}
+                <DetailGap />
+                {value.run.channel} run
               </p>
               <h2>Review findings</h2>
               <p>
-                {value.run.reviewer || 'Reviewer unknown'} · {value.run.scope}
+                {value.run.reviewer || 'Reviewer unknown'}
+                <DetailGap />
+                {value.run.scope}
               </p>
             </div>
             <ReviewProvenance value={value} />

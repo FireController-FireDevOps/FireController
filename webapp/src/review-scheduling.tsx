@@ -19,6 +19,7 @@ import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRound
 import type { ReviewPullSummary } from './types';
 import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
 import { refreshEvery, retryOverloaded } from './read-retry';
+import { DetailGap } from './detail-separator';
 import './review-scheduling.css';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
@@ -261,7 +262,9 @@ export function ReviewSchedulingBar() {
   return (
     <div className="review-scheduling-bar">
       <span className="review-scheduling-status" title="These settings control new automatic requests.">
-        Automatic Hosted: {value.automatic_hosted ? 'On' : 'Off'} · Automatic CLI: {value.automatic_cli ? 'On' : 'Off'}
+        Automatic Hosted: {value.automatic_hosted ? 'On' : 'Off'}
+        <DetailGap />
+        Automatic CLI: {value.automatic_cli ? 'On' : 'Off'}
       </span>
       {!value.automatic_hosted && (
         <span className="review-scheduling-warning">No automatic Hosted reviews will start</span>
