@@ -45,9 +45,6 @@ type HostedPublication struct {
 	// roots bound to the review by ID. The roots still count; the card shows these.
 	Warnings []string `json:"-"`
 	lenient  bool
-	// unconfirmed: no inline comment or count proves the inventory; the
-	// review's own list must (decodeHostedFindings).
-	unconfirmed bool
 }
 
 const publicationUUID = `[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`
@@ -523,10 +520,7 @@ func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 					result.State, result.Reason = "uncertain", "hosted_finished_inventory_unproven"
 					return result, nil
 				}
-				// Without inline comments only the review's own list can show
-				// that everything was read (decodeHostedFindings).
-				result.unconfirmed = len(result.Roots) == 0
-				if listed, _ := hostedListedFindings(result); !lenient || result.unconfirmed && (snapshot.ReviewComments == nil || listed == 0 || !publicationCountAbsent(result)) {
+				if !lenient || len(result.Roots) == 0 {
 					result.State, result.Reason = "ambiguous", "invalid_actionable_count"
 					return result, nil
 				}

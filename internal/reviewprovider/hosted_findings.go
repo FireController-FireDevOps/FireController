@@ -210,7 +210,7 @@ func (d *findingDecoder) record(body string, start, end int, f HostedFinding) {
 		return
 	}
 	d.seen[f.Fingerprint] = true
-	if f.CommentID != 0 {
+	if f.Kind == "inline" {
 		f.SourceKey = fmt.Sprintf("hosted-comment:%d:%s", f.CommentID, f.Fingerprint)
 	} else {
 		f.SourceKey = fmt.Sprintf("hosted-review:%d:%s:%s", f.ReviewID, f.Kind, f.Fingerprint)
@@ -412,13 +412,6 @@ func hostedInlineCountMatches(roots []ReviewComment, declared int) bool {
 	return inventory.Complete && len(inventory.Findings) == declared
 }
 
-func (root ReviewComment) inlineLines() (*int64, *int64) {
-	if root.OriginalStartLine != nil || root.OriginalLine != nil {
-		return root.OriginalStartLine, root.OriginalLine
-	}
-	return root.StartLine, root.Line
-}
-
 func (d *findingDecoder) inline(root ReviewComment) {
 	lines, sound := findingLines(root.Body)
 	if !sound {
@@ -484,7 +477,11 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		}
 		if hasFindingMarker(l.text) {
 			f := HostedFinding{Kind: "inline", ReviewID: root.ReviewID, CommentID: root.ID, Path: root.Path, Side: root.Side}
-			f.StartLine, f.EndLine = root.inlineLines()
+			if root.OriginalStartLine != nil || root.OriginalLine != nil {
+				f.StartLine, f.EndLine = root.OriginalStartLine, root.OriginalLine
+			} else {
+				f.StartLine, f.EndLine = root.StartLine, root.Line
+			}
 			fields.apply(&f)
 			d.add(root.Body, start, l, f)
 			markers++
@@ -1246,34 +1243,14 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 			decoder.architecture(review)
 		}
 	}
-	missing, read, limits := hostedListedMissing(result), len(result.Findings), result.CoverageLimits
-	partly := publication.lenient && !result.Complete && !findingSizeLimitReason[result.Reason]
-	// The review's own list shows whether anything is still missing once the
-	// unread findings are imported as raw text. Only then do the warnings that
-	// findings may be missing fall away.
-	settled := (partly || result.Complete && (missing > 0 || publication.unconfirmed)) && decoder.recoverUnread(publication)
-	if !settled && (read == 0 || publication.unconfirmed) {
-		// Raw text alone proves nothing about a review whose list disagrees:
-		// it stays unread, with its raw comments kept for an agent.
-		result.Findings, result.CoverageLimits = result.Findings[:read], limits
-		if publication.unconfirmed {
-			result.Findings, result.Complete, result.Reason = []HostedFinding{}, false, "invalid_actionable_count"
-			result.Publication.State, result.Publication.Reason = "ambiguous", "invalid_actionable_count"
-			return result
-		}
-	}
 	for _, warning := range publication.Warnings {
-		if !settled || !strings.Contains(warning, HostedFindingsMissing) {
-			decoder.addCoverageLimit(warning)
-		}
+		decoder.addCoverageLimit(warning)
 	}
 	// A part FireController could not read, or a count that disagrees, does not
 	// discard the findings it did read: they import with a warning on the card.
 	// Size limits and an empty result (a clean claim) stay strict.
-	if partly && len(result.Findings) > 0 {
-		if !settled {
-			decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
-		}
+	if publication.lenient && !result.Complete && len(result.Findings) > 0 && !findingSizeLimitReason[result.Reason] {
+		decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
 		result.Complete = true
 	}
 	if result.Complete {
@@ -1310,7 +1287,12 @@ func hostedListedMissing(inventory HostedFindingInventory) int {
 			if l.hidden || l.quote != 0 {
 				continue
 			}
-			listed += hostedListedCount(l)
+			if m := hostedListedGroup.FindStringSubmatch(l.text); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				listed += n
+			} else if singletonArchitectureSummary.MatchString(l.text) && !inlineArchitectureContext.MatchString(l.text) {
+				listed++ // One architecture finding, titled instead of counted.
+			}
 		}
 	}
 	for _, f := range inventory.Findings {
@@ -1319,21 +1301,6 @@ func hostedListedMissing(inventory HostedFindingInventory) int {
 		}
 	}
 	return max(0, listed)
-}
-
-// hostedListedCount is the number of findings one group heading declares.
-func hostedListedCount(l findingLine) int {
-	if l.quote != 0 {
-		return 0
-	}
-	if m := hostedListedGroup.FindStringSubmatch(l.text); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return n
-	}
-	if singletonArchitectureSummary.MatchString(l.text) && !inlineArchitectureContext.MatchString(l.text) {
-		return 1 // One architecture finding, titled instead of counted.
-	}
-	return 0
 }
 
 var findingSizeLimitReason = map[string]bool{

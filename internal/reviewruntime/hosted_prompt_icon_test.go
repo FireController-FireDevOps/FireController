@@ -105,17 +105,13 @@ func TestRecoverHostedPromptUnknownFinishedInventoryImportsWithCoverageLimit(t *
 		t.Fatal("fixture must isolate decoder refusal of an attributable finished publication", inventory, err)
 	}
 	// The strict decoder refuses it; the import keeps the six readable
-	// findings, adds the seventh as raw text, and names the unread part on the
-	// card, because this layout has no list that proves nothing else is missing.
+	// findings and names the unread part on the card.
 	got, err := recoverRuntime(t, f, captures, a, reader)
 	if err != nil || got.State != "completed" || got.EvidenceID == "" || got.TriggerCommentID != 100 {
 		t.Fatal("finished attributed publication with an unreadable part did not import", got, err)
 	}
 	evidence, err := f.engine.ReadReviewEvidence(t.Context(), f.scopeWithAccess(t, f.reader, false, "read"), got.EvidenceID)
-	if err != nil || len(evidence.Capture.Review.Findings) != 7 || len(evidence.Capture.Review.CoverageLimits) != 2 || !strings.Contains(evidence.Capture.Review.CoverageLimits[1], "summary_format_unsupported") {
+	if err != nil || len(evidence.Capture.Review.Findings) != 6 || len(evidence.Capture.Review.CoverageLimits) != 1 || !strings.Contains(evidence.Capture.Review.CoverageLimits[0], "summary_format_unsupported") {
 		t.Fatal("import lost readable findings or its coverage limit", evidence.Capture.Review.CoverageLimits, err)
-	}
-	if raw := evidence.Capture.Review.Findings[6]; raw.Severity != "unknown" || raw.Path != "" || !strings.HasPrefix(raw.Title, reviewprovider.HostedLayoutUnrecognised) || !strings.Contains(raw.Detail, "A finding without a location.") {
-		t.Fatal("the unplaceable finding is not raw text", raw)
 	}
 }

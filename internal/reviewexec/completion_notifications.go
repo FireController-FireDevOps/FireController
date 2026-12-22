@@ -9,7 +9,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewguidance"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
@@ -37,14 +36,9 @@ func (e *Engine) publishCompletionNotice(ctx context.Context, tx *sql.Tx, operat
 	// Original attempt, admission and evidence identities keep the deduplication
 	// body stable when project metadata, findings or the PR title later change.
 	body := fmt.Sprintf("%s %s review results ready for PR #%d.\nGitHub: %s\nEvidence: %s\nOperation: %s\n%s", label, channel, operation.PullNumber, link, facts.ID, operation.ID, reviewguidance.Guidance)
-	missing, raw, err := hostedImportGaps(ctx, tx, operation)
-	if err != nil {
+	if missing, err := hostedSettleable(ctx, tx, operation); err != nil {
 		return err
-	}
-	if raw {
-		body += "\nFindings titled \"" + strings.TrimSuffix(reviewprovider.HostedLayoutUnrecognised, ": ") + "\" hold CodeRabbit's raw text, because FireController did not recognise its layout. Decide them like any other finding; severity unknown means it could not be read."
-	}
-	if missing {
+	} else if missing {
 		body += "\nSome CodeRabbit findings may be missing from this result, so the PR's merge is held. Read them with review_hosted_unread_read and follow its next_action."
 	}
 	scope := core.Scope{ProjectID: operation.ProjectID, PrincipalID: operation.ActorID, WorkerID: operation.WorkerID}

@@ -20,13 +20,11 @@ import (
 // comments and settle it. Ordinary coverage limits do none of that.
 func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 	for _, tc := range []struct {
-		name, limit  string
-		missing, raw bool
+		name, limit string
+		missing     bool
 	}{
-		{"missing", "CodeRabbit's review lists 2 more findings than FireController could read. " + reviewprovider.HostedFindingsMissing, true, false},
-		// Raw text waits for a decision like any finding, and holds nothing else.
-		{"raw text", reviewprovider.HostedLayoutUnrecognised + "FireController imported the raw text of 1 finding in this CodeRabbit review.", false, true},
-		{"unavailable files", "CodeRabbit reported 1 file not fully reviewed because its changes were unavailable: a.go.", false, false},
+		{"missing", "CodeRabbit's review lists 2 more findings than FireController could read. " + reviewprovider.HostedFindingsMissing, true},
+		{"unavailable files", "CodeRabbit reported 1 file not fully reviewed because its changes were unavailable: a.go.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := completionNoticeStartedFixture(t, "hosted")
@@ -50,9 +48,6 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 			if err := f.store.DB().QueryRow(`SELECT body FROM inbox_messages`).Scan(&notice); err != nil || strings.Contains(notice, "review_hosted_unread_read") != tc.missing {
 				t.Fatal("completion notice", notice, err)
 			}
-			if strings.Contains(notice, "Layout not recognised") != tc.raw {
-				t.Fatal("the notice does not explain the raw text", notice)
-			}
 			held := func() bool {
 				t.Helper()
 				project, err := f.e.MergeGateProject(t.Context(), attemptProject)
@@ -63,11 +58,7 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				missing := slices.Contains(reasons, HostedFindingsMissingReason)
-				if !missing && !slices.Contains(reasons, "review_evidence_pending") {
-					t.Fatal("undecided findings do not hold the merge", reasons)
-				}
-				return missing
+				return slices.Contains(reasons, HostedFindingsMissingReason)
 			}
 			marked := func() bool {
 				t.Helper()
@@ -90,18 +81,8 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 			f.e.hostedUnreadReader = func(context.Context, *Engine, string, string) ([]HostedUnreadComment, error) {
 				return []HostedUnreadComment{}, nil
 			}
-			if _, err := f.e.ReadUnreadHosted(t.Context(), f.scope(t, attemptProject, f.admin, false), a.ID); (err == nil) != (tc.missing || tc.raw) {
+			if _, err := f.e.ReadUnreadHosted(t.Context(), f.scope(t, attemptProject, f.admin, false), a.ID); (err == nil) != tc.missing {
 				t.Fatal("raw comments", err)
-			}
-			alerted := func() (on bool) {
-				t.Helper()
-				if err := f.store.DB().QueryRow(`SELECT `+HostedLayoutUnknownSQL+` FROM review_operations o WHERE o.id=?`, a.OperationID).Scan(&on); err != nil {
-					t.Fatal(err)
-				}
-				return on
-			}
-			if alerted() != tc.raw {
-				t.Fatal("the operators' alert differs from the import")
 			}
 			release := func() error {
 				return f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -110,14 +91,14 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 				})
 			}
 			err = release()
-			if !tc.missing && !tc.raw {
+			if !tc.missing {
 				attemptCode(t, err, "hosted_unread_release_unavailable")
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if held() || marked() || alerted() {
+			if held() || marked() {
 				t.Fatal("the settled review still holds its PR", held(), marked())
 			}
 			attemptCode(t, release(), "hosted_unread_release_unavailable")

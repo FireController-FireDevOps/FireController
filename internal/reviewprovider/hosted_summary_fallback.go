@@ -165,10 +165,6 @@ func (f *summaryFallback) heading(i int) {
 	if kind != "" {
 		f.flush(i - 1)
 		f.kind, f.severity, f.path, f.group = kind, "", "", ""
-		if f.actionableLayout && f.lines[i].quote == 0 && hostedListedGroup.MatchString(text) {
-			// Items of a group nobody recognised above belong to that group.
-			f.previous, f.listed, f.block = i, -1, -1
-		}
 	}
 	if !summary || kind != "" {
 		return

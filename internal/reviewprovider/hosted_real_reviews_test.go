@@ -185,8 +185,7 @@ func TestHostedUnreadableInlineKeepsBodyFindings(t *testing.T) {
 	publication.lenient = true
 	publication.Roots = []ReviewComment{{ID: 1, ReviewID: publication.Batches[0].ID, Path: "a.go", Body: "**Broken**\n\n<!-- cr-comment:v1:short -->\n"}}
 	got := decodeHostedFindings(publication)
-	// It imports as raw text. The review's list never counted it, so the hold stays.
-	if !got.Complete || len(got.Findings) != len(want.Findings)+1 || got.Findings[len(want.Findings)].Kind != HostedUnrecognisedKind || len(got.CoverageLimits) != 2 || !strings.Contains(got.CoverageLimits[1], "finding_fingerprint_invalid") {
+	if !got.Complete || len(got.Findings) != len(want.Findings) || len(got.CoverageLimits) != 1 || !strings.Contains(got.CoverageLimits[0], "finding_fingerprint_invalid") {
 		t.Fatalf("complete=%v reason=%s findings=%d want %d limits=%v", got.Complete, got.Reason, len(got.Findings), len(want.Findings), got.CoverageLimits)
 	}
 }

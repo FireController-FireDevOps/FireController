@@ -15,7 +15,7 @@ The outcome of each capture is compared with what the last deployed build read f
 - no longer recognises CodeRabbit's in-progress notice; or
 - doesn't read the findings the live service has imported since the last deploy.
 
-Reading more than before is reported and never stops a deploy. Findings pair by CodeRabbit's own key, then its fingerprint, then by file and line, so a reworded title, or raw text that a later build reads properly, isn't a loss.
+Reading more than before is reported and never stops a deploy. Findings pair by CodeRabbit's own key, then by file and line, so a reworded title isn't a loss.
 
 When the change is intended, rerun with `--accept-review-replay`; that build's reading becomes the new comparison. The same flag passes a replay that couldn't finish. `--recover-crashloop` never waits on this check. The results live in `/var/lib/firecontroller/predeploy-replay/` and hold only IDs, states and hashes; `deployed.json` moves forward only after a rollout is verified. The first deploy with no `deployed.json` records it and compares nothing.
 

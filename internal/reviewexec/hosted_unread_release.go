@@ -27,7 +27,7 @@ const HostedUnreadReleaseDomain = "review_hosted_unread_releases"
 // failed / hosted_finished_incomplete, was recovered after the release, or
 // completed with findings possibly missing.
 const HostedUnreadReleaseValidSQL = `(o.id=r.operation_id AND o.project_id=r.project_id AND o.attempt_id=r.attempt_id AND o.channel='hosted'
-AND (o.state='failed' AND o.reason='` + HostedFinishedIncompleteReason + `' OR o.state='completed' AND (o.reason='hosted_retained_evidence_recovered' OR ` + hostedMissingEvidence + ` OR ` + hostedUnrecognisedEvidence + `))
+AND (o.state='failed' AND o.reason='` + HostedFinishedIncompleteReason + `' OR o.state='completed' AND (o.reason='hosted_retained_evidence_recovered' OR ` + hostedMissingEvidence + `))
 AND julianday(r.released_at) IS NOT NULL)`
 
 // hostedUnreadUndecidedFor is true for review_operations row o (named by
@@ -58,19 +58,6 @@ var hostedUnreadUndecided = hostedUnreadUndecidedFor("o")
 const hostedMissingEvidence = `EXISTS(SELECT 1 FROM review_execution_evidence e WHERE e.attempt_id=o.attempt_id AND e.operation_id=o.id
  AND instr(json_extract(e.body_json,'$.capture.review.coverage_limits'),'` + reviewprovider.HostedFindingsMissing + `')>0)`
 
-// hostedUnrecognisedEvidence is true when some findings of operation o were
-// imported as raw text, because the reader did not know their layout.
-const hostedUnrecognisedEvidence = `EXISTS(SELECT 1 FROM review_execution_evidence e WHERE e.attempt_id=o.attempt_id AND e.operation_id=o.id
- AND instr(json_extract(e.body_json,'$.capture.review.coverage_limits'),'` + reviewprovider.HostedLayoutUnrecognised + `')>0)`
-
-// HostedLayoutUnknownSQL is true for review_operations row o when it is a
-// completed Hosted review whose list is fully held, partly as raw text. It
-// alerts the operators, and holds nothing: its findings await a decision like
-// any other. The release above also ends the alert.
-const HostedLayoutUnknownSQL = `(o.channel='hosted' AND o.state='completed'
- AND NOT EXISTS(SELECT 1 FROM review_hosted_unread_releases rel WHERE rel.attempt_id=o.attempt_id)
- AND NOT ` + hostedMissingEvidence + ` AND ` + hostedUnrecognisedEvidence + `)`
-
 // HostedPartlyReadSQL is true for review_operations row o when it is a
 // completed Hosted review imported with findings possibly missing, which no
 // agent has settled with the release above. It holds the PR's merge, not its
@@ -85,9 +72,8 @@ func hostedPartlyReadExists(ctx context.Context, q EvidenceQuery, project string
 	return exists, err
 }
 
-// hostedSettleable reports whether operation o is a Hosted review whose import
-// fault an agent can settle: its unread findings, recorded by hand, or the
-// alert for those imported as raw text.
+// hostedSettleable reports whether operation o is a Hosted review whose unread
+// findings an agent can read by hand and settle.
 func hostedSettleable(ctx context.Context, q EvidenceQuery, o Operation) (bool, error) {
 	if o.Channel != "hosted" {
 		return false, nil
@@ -95,19 +81,9 @@ func hostedSettleable(ctx context.Context, q EvidenceQuery, o Operation) (bool, 
 	if o.State == "failed" && o.Reason == HostedFinishedIncompleteReason {
 		return true, nil
 	}
-	missing, raw, err := hostedImportGaps(ctx, q, o)
-	return missing || raw, err
-}
-
-// hostedImportGaps reports whether completed Hosted operation o may lack
-// findings, and whether it holds some as raw text.
-func hostedImportGaps(ctx context.Context, q EvidenceQuery, o Operation) (missing, raw bool, err error) {
-	if o.Channel != "hosted" {
-		return false, false, nil
-	}
-	// The stored state: the caller's copy may predate the completion.
-	err = q.QueryRowContext(ctx, `SELECT o.state='completed' AND `+hostedMissingEvidence+`,o.state='completed' AND `+hostedUnrecognisedEvidence+` FROM review_operations o WHERE o.id=?`, o.ID).Scan(&missing, &raw)
-	return missing, raw, err
+	var partly bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND o.state='completed' AND `+hostedMissingEvidence+`)`, o.ID).Scan(&partly)
+	return partly, err
 }
 
 // HostedUnreadUndecidedSQL and HostedPullClosedSQL let instance health report
