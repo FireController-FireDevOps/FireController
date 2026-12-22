@@ -107,8 +107,77 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
 		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
-		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "10" || preserved != 2 {
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "11" || preserved != 2 {
 		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
+	}
+}
+
+// The CI notice step keeps contact notices, and counts the current head of
+// every open PR as announced so an upgrade does not repeat old results.
+func TestMigrateAddsCINotices(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("migrate code %d: %s", code, stderr.String())
+		}
+	}
+	schema := func(db *sql.DB) string {
+		t.Helper()
+		var text string
+		if err := db.QueryRow(`SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('inbox_contact_notices','review_ci_waits','review_ci_results') AND sql IS NOT NULL ORDER BY name)`).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	migrate()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	baseline := schema(db)
+	open, closed, base := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("b", 40)
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF;
+		DROP TABLE review_ci_waits; DROP TABLE review_ci_results;
+		UPDATE metadata SET value='1' WHERE key='schema:review_notifications';
+		DROP TABLE inbox_contact_notices;
+		CREATE TABLE inbox_contact_notices (project_id TEXT NOT NULL, message_id TEXT NOT NULL,
+		 kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge')), branch TEXT NOT NULL, pull_number INTEGER NOT NULL,
+		 checks TEXT NOT NULL, quiet INTEGER NOT NULL, inactive INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project_id,message_id));
+		CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0;
+		UPDATE metadata SET value='10' WHERE key='schema:inbox';
+		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture');
+		INSERT INTO workers(project_id,id,name) VALUES('p','w','Contact');
+		INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES('p','c','m');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES('p','m','c','w','w',NULL,'Merged','2026-12-13T00:00:00Z');
+		INSERT INTO inbox_contact_notices VALUES('p','m','queued_merge','main',7,'',1,0);
+		INSERT INTO review_current_pulls(project_id,number,position,start_revision) VALUES('p',7,0,1),('p',8,1,1);
+		INSERT INTO review_pull_memberships(project_id,number,start_revision,position,version_revision) VALUES('p',7,1,0,1),('p',8,1,1,1);
+		INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
+		 VALUES('p',7,1,'Open','open',?,'main',?,'pending','unknown',0,0,0,'[]','[]'),('p',8,1,'Closed','closed',?,'main',?,'success','unknown',0,0,0,'[]','[]')`, open, base, closed, base); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("upgrade code %d: %s", code, stderr.String())
+	}
+	if db, err = sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := schema(db); got != baseline {
+		t.Fatalf("upgraded tables differ from the baseline:\n%s\n%s", got, baseline)
+	}
+	var announced, notice string
+	if err := db.QueryRow(`SELECT (SELECT group_concat(pull_number||' '||head_sha||' '||result,',') FROM (SELECT * FROM review_ci_results ORDER BY result)),
+		(SELECT kind||' '||pull_number||' '||quiet FROM inbox_contact_notices)`).Scan(&announced, &notice); err != nil {
+		t.Fatal(err)
+	}
+	if announced != "7 "+open+" failure,7 "+open+" success" || notice != "queued_merge 7 1" {
+		t.Fatalf("announced %q, kept notice %q", announced, notice)
 	}
 }
 

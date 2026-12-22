@@ -13,7 +13,7 @@ import (
 )
 
 func EnsureNotificationSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_notifications")
+	return store.EnsureSchema(ctx, "review_notifications", core.ReviewCINoticesStep)
 }
 
 type Following struct {

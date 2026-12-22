@@ -15,7 +15,7 @@ const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messa
 const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge')),
+ kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged')),
  branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB)) BETWEEN 1 AND 200),
  pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),
  checks TEXT NOT NULL CHECK(length(CAST(checks AS BLOB))<=420),
@@ -23,7 +23,7 @@ const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
  inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1)),
  PRIMARY KEY(project_id,message_id),
  FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
- CHECK((kind='branch_red' AND pull_number=0) OR (kind='queued_merge' AND pull_number>0 AND checks='' AND inactive=0))
+ CHECK((kind='branch_red' AND pull_number=0) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
 // A page question links an inbox question to the PR or job page it was asked
@@ -829,6 +829,8 @@ var baselineSchema = []string{
  PRIMARY KEY(project_id,pull_number,worker_id),
  FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
 )`,
+	reviewCIWaitsTableSQL,
+	reviewCIResultsTableSQL,
 	`CREATE TABLE project_publications (
  project_id TEXT PRIMARY KEY NOT NULL,
  revision INTEGER NOT NULL CHECK(revision>=1),
@@ -1314,7 +1316,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             10,
+	"inbox":                             11,
 	"inbox_attention":                   4,
 	"instance_health":                   9,
 	"job_progress_retention":            1,
@@ -1353,7 +1355,7 @@ var baselineDomainVersions = map[string]int{
 	"review_hosted_submission_evidence": 1,
 	"review_hosted_unread_releases":     1,
 	"review_intent_rebindings":          1,
-	"review_notifications":              1,
+	"review_notifications":              2,
 	"review_policy":                     2,
 	"review_queue_membership":           2,
 	"review_queue_priority":             1,
@@ -1454,6 +1456,54 @@ var InboxMessageKindStep = []string{
 
 // InboxPageQuestionsStep upgrades inbox v9 to v10. Remove it after it is live.
 var InboxPageQuestionsStep = []string{pageQuestionsTableSQL, pageQuestionsPageIndexSQL, pageQuestionsConversationIndexSQL}
+
+// InboxQuietCIStep upgrades inbox v10 to v11: contact notices also hold quiet
+// CI notices. It rebuilds the table under its own name so the stored SQL
+// matches the baseline exactly. Remove it after it is live.
+var InboxQuietCIStep = []string{
+	`ALTER TABLE inbox_contact_notices RENAME TO inbox_contact_notices_v10`,
+	InboxContactNoticeTableSQL,
+	`INSERT INTO inbox_contact_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_contact_notices_v10`,
+	`DROP TABLE inbox_contact_notices_v10`,
+	InboxContactActiveBranchIndexSQL,
+}
+
+// A worker whose CI wait ended before CI settled gets the result as a message.
+const reviewCIWaitsTableSQL = `CREATE TABLE review_ci_waits (
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
+ head_sha TEXT NOT NULL CHECK(length(head_sha)=40),
+ worker_id TEXT NOT NULL,
+ expires_at TEXT NOT NULL,
+ PRIMARY KEY(project_id,pull_number,head_sha,worker_id),
+ FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)
+)`
+
+// Each CI result is announced once per PR head, whoever receives it.
+const reviewCIResultsTableSQL = `CREATE TABLE review_ci_results (
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
+ head_sha TEXT NOT NULL CHECK(length(head_sha)=40),
+ result TEXT NOT NULL CHECK(result IN ('success','failure','failure_unchanged','success_again')),
+ base_sha TEXT NOT NULL,
+ sent_at TEXT NOT NULL,
+ PRIMARY KEY(project_id,pull_number,head_sha,result)
+)`
+
+// ReviewCINoticesStep upgrades review_notifications v1 to v2. PRs that are open
+// at the upgrade count as announced on their current head, so the first pass
+// does not repeat every result. Remove it after it is live.
+var ReviewCINoticesStep = []string{
+	reviewCIWaitsTableSQL,
+	reviewCIResultsTableSQL,
+	`INSERT INTO review_ci_results(project_id,pull_number,head_sha,result,base_sha,sent_at)
+ SELECT c.project_id,c.number,v.head_sha,r.value,v.base_sha,strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM review_current_pulls c
+ JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ CROSS JOIN json_each('["success","failure"]') r
+ WHERE v.state='open' AND length(v.head_sha)=40`,
+}
 
 // InstanceHealthJobBlockerStep upgrades the live instance_health 5 to 6
 // (3a8fdd6f9): the issue table gains the job_blocked kind and excluded_worker,
