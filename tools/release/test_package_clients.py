@@ -92,6 +92,31 @@ class InstalledGuidanceTests(unittest.TestCase):
                          + b"[guide]: references/docs/guide.md#heading\n"
                          + b"[^note]: See the [guide](references/docs/guide.md#heading).\n")
 
+    def test_keeps_inline_code_literal_without_hiding_actual_links(self):
+        examples = [
+            (b"Example `[demo](../../docs/example.md)` and [guide](../../docs/guide.md).\n",
+             b"Example `[demo](../../docs/example.md)` and [guide](references/docs/guide.md).\n"),
+            (b"Example ``[demo](../../docs/example.md) ` and ``` still code``.\n",
+             b"Example ``[demo](../../docs/example.md) ` and ``` still code``.\n"),
+            (b"Example ``\n[demo]: ../../docs/example.md\nend``.\n[guide]: ../../docs/guide.md\n",
+             b"Example ``\n[demo]: ../../docs/example.md\nend``.\n[guide]: references/docs/guide.md\n"),
+            (b"Escaped \\` [guide](../../docs/guide.md) ` remains unmatched.\n",
+             b"Escaped \\` [guide](references/docs/guide.md) ` remains unmatched.\n"),
+            (b"Unmatched `` [guide](../../docs/guide.md) `.\n",
+             b"Unmatched `` [guide](references/docs/guide.md) `.\n"),
+            (b"Example `[demo](../../docs/example.md) before a backslash\\` and [guide](../../docs/guide.md).\n",
+             b"Example `[demo](../../docs/example.md) before a backslash\\` and [guide](references/docs/guide.md).\n"),
+            (b"Unmatched ` [guide](../../docs/guide.md).\n\nSeparate paragraph `.\n",
+             b"Unmatched ` [guide](references/docs/guide.md).\n\nSeparate paragraph `.\n"),
+            (b"[Use `guide`](../../docs/guide.md)\n",
+             b"[Use `guide`](references/docs/guide.md)\n"),
+        ]
+        for body, expected in examples:
+            with self.subTest(body=body):
+                files = {"skills/test/SKILL.md": body, "docs/guide.md": b"# Guide\n"}
+                generated = clients.installed_skill_guidance(files, "a" * 40)
+                self.assertEqual(generated["skills/test/SKILL.md"], expected)
+
     def test_missing_docs_and_generated_namespace_collision_refuse_packaging(self):
         for files in [
             {"skills/test/SKILL.md": b"[missing](../../docs/missing.md)"},
@@ -443,17 +468,33 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(marker.read_text(), "keep this")
 
+    def test_marketplace_comparison_keeps_actual_archive_source(self):
+        root = Path(__file__).resolve().parents[2]
+        env = clients.git_repository_env()
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=env).strip()
+        label = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=root, text=True, env=env).strip()
+        files = clients.plugin_files(revision, root=root, published_source=label)
+        marker = json.loads(files["source.json"])
+        self.assertEqual(marker["source_revision"], revision)
+        self.assertEqual(marker["comparison_label_revision"], label)
+        self.assertTrue(marker["comparison_only"])
+        readme = files["README.md"].decode()
+        self.assertIn("Generated from FireController " + revision, readme)
+        self.assertIn("/blob/" + label + "/docs/plugin.md", readme)
+        self.assertIn("Comparison only", readme)
+
     @unittest.skipUnless(os.name == "posix", "POSIX C locale required")
     def test_account_overlay_reads_utf8_manifest_under_c_locale(self):
         script = """
 import ast
+import codecs
 import json
 import locale
 from pathlib import Path
 import re
 import sys
 
-assert locale.getpreferredencoding(False).lower() in {"ascii", "ansi_x3.4-1968"}
+assert codecs.lookup(locale.getpreferredencoding(False)).name == "ascii"
 source, manifest = map(Path, sys.argv[1:])
 tree = ast.parse(source.read_text(encoding="utf-8"))
 
@@ -604,6 +645,7 @@ else:
                 "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
                 "review": {"test_cases": {"positive": [{"description": "synthetic"}]}},
                 "publication": {"release_notes": "synthetic update"},
+                "publicationPolicy": {"fixtureAudience": "example"},
                 "hooks": [],
                 "requires_local_executor": True,
                 "unrecognized": {"fixture": "legacy only"},
@@ -626,9 +668,11 @@ else:
                 legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
                 self.assertEqual(root["extensions"]["com.openai"], {
                     "apps": existing["apps"], "interface": existing["interface"],
-                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "hooks", "requires_local_executor")},
+                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "publicationPolicy",
+                                                   "hooks", "requires_local_executor")},
                 })
                 self.assertEqual(legacy["extensions"], existing["extensions"])
+                self.assertNotIn("publicationPolicy", legacy)
                 self.assertEqual(
                     set(archive.getnames()),
                     {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
@@ -658,6 +702,39 @@ else:
                         with self.assertRaisesRegex(ValueError, key + " conflicts between manifest layouts"):
                             clients.account_plugin_archive("a" * 40, base, output)
                     self.assertFalse(output.exists())
+
+    def test_account_overlay_preserves_matching_publication_policy_and_refuses_conflict(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        policy = {"fixtureAudience": "example", "fixtureSetting": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            for index, nested in enumerate((
+                {"fixtureSetting": True, "fixtureAudience": "example"},
+                {"fixtureSetting": True, "fixtureAudience": "other-example"},
+                {"fixtureSetting": 1, "fixtureAudience": "example"},
+            )):
+                with self.subTest(nested=nested):
+                    original = {
+                        "name": "synthetic", "version": "1.2.3", "publicationPolicy": policy,
+                        "extensions": {"com.openai": {"publicationPolicy": nested}},
+                    }
+                    base.write_text(json.dumps(original))
+                    output = Path(tmp) / f"overlay-{index}.tar.gz"
+                    with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                        if index:
+                            with self.assertRaisesRegex(ValueError, "publicationPolicy conflicts between manifest layouts"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    with tarfile.open(output) as archive:
+                        root = json.load(archive.extractfile("plugin.json"))
+                        legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                    self.assertEqual(root["extensions"]["com.openai"]["publicationPolicy"], policy)
+                    self.assertEqual(legacy["publicationPolicy"], policy)
+                    self.assertEqual(legacy["extensions"], original["extensions"])
 
     def test_account_overlay_retains_supplied_nested_app_and_refuses_ambiguity(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
@@ -725,7 +802,10 @@ else:
             base = Path(tmp) / "base.json"
             synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
                            "plugins/firecontroller/NOTICE": b"fixture attribution",
-                           "source.json": b'{"version":"0.1.42"}'}
+                           "source.json": json.dumps({
+                               "version": "0.1.42", "source_revision": "a" * 40,
+                               "comparison_only": True, "comparison_label_revision": "b" * 40,
+                           }).encode()}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
                 for index, base_version, expected in (
                         (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),
@@ -744,6 +824,10 @@ else:
                             continue
                         clients.account_plugin_archive("a" * 40, base, output, published_source="b" * 40)
                         with tarfile.open(output) as archive:
+                            marker = json.load(archive.extractfile("source.json"))
+                            self.assertEqual(marker["source_revision"], "a" * 40)
+                            self.assertEqual(marker["comparison_label_revision"], "b" * 40)
+                            self.assertTrue(marker["comparison_only"])
                             for path in ("plugin.json", ".codex-plugin/plugin.json"):
                                 self.assertEqual(json.load(archive.extractfile(path))["version"], expected)
 
@@ -892,6 +976,44 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from the verified bundle"):
             self.install(apply=True, managed_current=current)
         self.assertEqual((usage / "SKILL.md").read_text(), "Local modification.\n")
+
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink fixture")
+    def test_managed_install_creates_then_updates_verified_predecessor(self):
+        generation = self.root / "releases" / self.revision
+        for name, body in self.files.items():
+            path = generation / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        current = generation.parent / "current"
+        current.symlink_to(generation, target_is_directory=True)
+
+        self.install(managed_current=current)
+        self.assertFalse(self.installed.exists())
+        self.install(apply=True, managed_current=current)
+        usage = self.installed / "firecontroller-use"
+        review = self.installed / "firecontroller-reviews"
+        self.assertEqual(usage.readlink(), current / "skills/firecontroller-use")
+        self.assertEqual(review.readlink(), current / "skills/firecontroller-reviews")
+        review_stat = review.lstat()
+
+        previous = generation.parent / self.predecessor
+        old_usage = previous / "skills/firecontroller-use"
+        old_usage.mkdir(parents=True)
+        (previous / "source.json").write_text(
+            json.dumps({"source_revision": self.predecessor}), encoding="utf-8",
+        )
+        (old_usage / "SKILL.md").write_text("Prior release.\n", encoding="utf-8")
+        usage.unlink()
+        usage.symlink_to(old_usage, target_is_directory=True)
+        self.install(apply=True, managed_current=current)
+        self.assertEqual(usage.readlink(), current / "skills/firecontroller-use")
+        self.assertEqual((usage / "SKILL.md").read_bytes(),
+                         self.files["skills/firecontroller-use/SKILL.md"])
+        self.assertEqual((old_usage / "SKILL.md").read_text(encoding="utf-8"), "Prior release.\n")
+        after = review.lstat()
+        self.assertEqual((after.st_dev, after.st_ino), (review_stat.st_dev, review_stat.st_ino))
+        self.assertEqual(review.readlink(), current / "skills/firecontroller-reviews")
 
 
 class GitEnvironmentTests(unittest.TestCase):

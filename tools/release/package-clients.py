@@ -94,11 +94,52 @@ def installed_skill_guidance(files, revision, *, published_source=None):
             changed = link(raw[1:-1] if angled else raw)
             return match.group(1) + ("<" + changed + ">" if angled else changed)
 
+        def code_spans(text):
+            # Pair only whole backtick runs of the same length within a paragraph.
+            # Backslashes escape an opener's first backtick, but not a closer.
+            runs = list(re.finditer(r"`+|\r?\n[ \t]*\r?\n", text))
+            next_by_length, closers = {}, {}
+            for index in range(len(runs) - 1, -1, -1):
+                run = runs[index]
+                if run[0][0] != "`":
+                    next_by_length.clear()
+                    continue
+                left = run.start()
+                while left > 0 and text[left - 1] == "\\":
+                    left -= 1
+                length = len(run[0])
+                opener_length = length - ((run.start() - left) % 2)
+                if opener_length and opener_length in next_by_length:
+                    closers[index] = next_by_length[opener_length]
+                next_by_length[length] = index
+            index = 0
+            while index < len(runs):
+                closer = closers.get(index)
+                if closer is None:
+                    index += 1
+                else:
+                    yield runs[index].start(), runs[closer].end()
+                    index = closer + 1
+
         def rewrite_prose(lines):
-            text = "".join(lines)
+            def rewrite_links(pattern, text):
+                spans = iter(code_spans(text))
+                span = next(spans, None)
+
+                def replace_prose(match):
+                    nonlocal span
+                    position = match.start(2)
+                    while span is not None and position >= span[1]:
+                        span = next(spans, None)
+                    if span is not None and position >= span[0]:
+                        return match[0]
+                    return replace(match)
+
+                return re.sub(pattern, replace_prose, text)
+
+            text = rewrite_links(r"(\]\(\s*)(<[^>\n]+>|[^\s)]+)", "".join(lines))
             # Footnote markers are labels, not link reference definitions.
-            text = re.sub(r"(\]\(\s*)(<[^>\n]+>|[^\s)]+)", replace, text)
-            return re.sub(r"(?m)^(\s{0,3}\[(?!\^)[^]\n]+\]:\s*)(<[^>\n]+>|\S+)", replace, text)
+            return rewrite_links(r"(?m)^(\s{0,3}\[(?!\^)[^]\n]+\]:\s*)(<[^>\n]+>|\S+)", text)
 
         result, prose, fence = [], [], None
         for line in body.decode("utf-8").splitlines(keepends=True):
@@ -355,9 +396,10 @@ def skill_link_target(entry):
     return Path(target)
 
 
-def existing_managed_link(entry, current):
+def existing_managed_link(entry, current, *, target=None):
     """Accept only the selected current link or its positively identified predecessor."""
-    target = skill_link_target(entry)
+    if target is None:
+        target = skill_link_target(entry)
     if target == current / "skills" / entry.name:
         return True
     generation = target.parent.parent
@@ -414,11 +456,14 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
         kind = path_kind(entry)
         if managed_current is not None:
             target = current / "skills" / skill
-            if kind == "link" and existing_managed_link(entry, current):
-                if skill_link_target(entry) != target:
-                    actions.append(("link", entry, target))
+            if kind == "link":
+                previous_target = skill_link_target(entry)
+                if not existing_managed_link(entry, current, target=previous_target):
+                    raise ValueError("managed skill destination is occupied: " + str(entry))
+                if previous_target != target:
+                    actions.append(("link", entry, (target, previous_target)))
             elif kind == "missing":
-                actions.append(("link", entry, target))
+                actions.append(("link", entry, (target, None)))
             else:
                 raise ValueError("managed skill destination is occupied: " + str(entry))
             continue
@@ -451,16 +496,24 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
             continue
         check_parents(root, path.relative_to(root))
         path.parent.mkdir(parents=True, exist_ok=True)
+        if action == "link":
+            target, previous_target = payload
+            if current.resolve(strict=True) != generation:
+                raise ValueError("managed current generation changed during installation")
+            if previous_target is None:
+                path.symlink_to(target, target_is_directory=True)
+                continue
         # Replace one checked entry atomically. Leave unrelated paths alone.
         with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
             replacement = Path(work) / path.name
             if action == "link":
+                replacement.symlink_to(target, target_is_directory=True)
                 if current.resolve(strict=True) != generation:
                     raise ValueError("managed current generation changed during installation")
-                kind = path_kind(path)
-                if kind != "missing" and not (kind == "link" and existing_managed_link(path, current)):
+                if (path_kind(path) != "link"
+                        or skill_link_target(path) != previous_target
+                        or not existing_managed_link(path, current, target=previous_target)):
                     raise ValueError("managed skill destination changed: " + str(path))
-                replacement.symlink_to(payload, target_is_directory=True)
             else:
                 if path_kind(path) not in {"missing", "file"}:
                     raise ValueError("skill file destination changed: " + str(path))
@@ -535,10 +588,19 @@ def plugin_files(revision, *, root=None, published_source=None):
             "name": PLUGIN, "source": {"source": "local", "path": "./plugins/" + PLUGIN},
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
             "category": "Developer Tools"}]})
-    result["source.json"] = dump({"source_revision": label, "version": version})
-    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + label +
+    provenance = {"source_revision": revision, "version": version}
+    comparison = ""
+    if published_source is not None:
+        provenance.update(comparison_only=True, comparison_label_revision=label)
+        comparison = (
+            "\nComparison only: release labels and reference links use " + label
+            + ". The source revision above identifies the archived content. Do not publish this artifact.\n"
+        )
+    result["source.json"] = dump(provenance)
+    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + revision +
                            " by tools/release/package-clients.py build-plugin. Do not edit; see "
-                           "[installing the plugin](" + REPOSITORY + "/blob/" + label + "/docs/plugin.md).\n").encode()
+                           "[installing the plugin](" + REPOSITORY + "/blob/" + label + "/docs/plugin.md).\n"
+                           + comparison).encode()
     return result
 
 
@@ -611,6 +673,15 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
             if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
                 raise ValueError("account plugin " + key + " conflicts between manifest layouts")
             openai[key] = existing[key]
+    # Preserve an existing declaration under the same portable key, and
+    # refuse ambiguous duplicates rather than picking one of two policies.
+    if "publicationPolicy" in existing:
+        if "publicationPolicy" in openai:
+            top_policy = json.dumps(openai["publicationPolicy"], sort_keys=True)
+            nested_policy = json.dumps(existing["publicationPolicy"], sort_keys=True)
+            if top_policy != nested_policy:
+                raise ValueError("account plugin publicationPolicy conflicts between manifest layouts")
+        openai["publicationPolicy"] = existing["publicationPolicy"]
     if "interface" in base:
         openai["interface"] = base["interface"]
     if "interface" in existing:
@@ -643,6 +714,8 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
             payload = {"skills/" + name[len(prefix):]: body
                        for name, body in files.items() if name.startswith(prefix)}
             payload.update(legal_files)
+            if published_source is not None:
+                payload["source.json"] = files["source.json"]
             for name, body in sorted(payload.items()):
                 info = tarfile.TarInfo(name)
                 info.mode, info.size = 0o644, len(body)

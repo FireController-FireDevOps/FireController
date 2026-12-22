@@ -64,6 +64,17 @@ func validateObservationWithRetainedTime(req *ObservationRequest, retainedObserv
 // links. Complete observations require every linked run in their own document;
 // additive transfer resolves links against its retained destination separately.
 func validateObservationContent(queue []PullInput, retirements []RetiredPull, requireIncludedLinks bool) error {
+	return validateObservationContentWithDeferredTime(queue, retirements, requireIncludedLinks, nil)
+}
+
+func validateObservationContentWithDeferredTime(queue []PullInput, retirements []RetiredPull, requireIncludedLinks bool, deferTime func(func() error)) error {
+	checkTime := func(check func() error) error {
+		if deferTime == nil {
+			return check()
+		}
+		deferTime(check)
+		return nil
+	}
 	var runCount, attemptCount, findingCount int
 	pullNumbers := make(map[int64]struct{}, len(queue))
 	runIDs := make(map[string]struct{})
@@ -136,7 +147,7 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 			if findingCount > maxSnapshotFindings {
 				return validationError("The observation exceeds the bounded finding count.")
 			}
-			if err := validateRunTimes(*run); err != nil {
+			if err := checkTime(func() error { return validateRunTimes(*run) }); err != nil {
 				return err
 			}
 			titleLimit := 500
@@ -165,11 +176,21 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 				if ((finding.FixSHA != "" || finding.ProofNote != "") && finding.Disposition != "accepted") || (finding.ResolvedAt != "" && finding.FixSHA == "") {
 					return validationError("Fix evidence must belong to an accepted finding and include its fix SHA.")
 				}
-				if _, err := parseTimestamp(finding.DecidedAt, false); err != nil {
-					return validationError("Finding decision timestamps must be empty or RFC3339Nano.")
+				if err := checkTime(func() error {
+					if _, err := parseTimestamp(finding.DecidedAt, false); err != nil {
+						return validationError("Finding decision timestamps must be empty or RFC3339Nano.")
+					}
+					return nil
+				}); err != nil {
+					return err
 				}
-				if _, err := parseTimestamp(finding.ResolvedAt, false); err != nil {
-					return validationError("Finding resolution timestamps must be empty or RFC3339Nano.")
+				if err := checkTime(func() error {
+					if _, err := parseTimestamp(finding.ResolvedAt, false); err != nil {
+						return validationError("Finding resolution timestamps must be empty or RFC3339Nano.")
+					}
+					return nil
+				}); err != nil {
+					return err
 				}
 			}
 		}
@@ -189,7 +210,7 @@ func validateObservationContent(queue []PullInput, retirements []RetiredPull, re
 					return validationError("An attempt source_run_id must refer to a run on the same pull request.")
 				}
 			}
-			if err := validateAttemptTimes(attempt); err != nil {
+			if err := checkTime(func() error { return validateAttemptTimes(attempt) }); err != nil {
 				return err
 			}
 		}

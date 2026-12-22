@@ -60,13 +60,20 @@ describe('reading position across layout changes', () => {
     { view: 'the queue with native anchoring', queue: true, native: true, corrects: false },
     { view: 'the queue without native anchoring', queue: true, native: false, corrects: true },
     {
+      view: 'a non-queue page during a long scrollbar drag',
+      queue: false,
+      native: false,
+      corrects: false,
+      drags: true,
+    },
+    {
       view: 'the queue after removal of its anchor',
       queue: true,
       native: false,
       corrects: true,
       removesAnchor: true,
     },
-  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor }) => {
+  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor, drags }) => {
     const events = new EventTarget(),
       frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0,
@@ -138,6 +145,25 @@ describe('reading position across layout changes', () => {
       );
       const saved = JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls.at(-1)![1]);
       expect(saved[0].point).toMatchObject({ anchor: 'review-reading', offset: -50, y: 1000 });
+      if (drags) {
+        const down = Object.assign(new Event('pointerdown'), { button: 0, pointerId: 7 });
+        Object.defineProperty(down, 'target', { value: document.documentElement });
+        events.dispatchEvent(down);
+        vi.spyOn(performance, 'now').mockReturnValue(2000);
+        mutate();
+        expect(frames.size).toBe(1);
+        browser.scrollY += 300;
+        top -= 300;
+        events.dispatchEvent(new Event('scroll'));
+        flush();
+        expect(scrollBy).not.toHaveBeenCalled();
+        events.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 7 }));
+        vi.spyOn(performance, 'now').mockReturnValue(3000);
+        top += 100;
+        resize();
+        expect(scrollBy).toHaveBeenCalledWith({ top: 100, left: 0, behavior: 'instant' });
+        return;
+      }
       if (removesAnchor) {
         removed = true;
         nextTop = -50;

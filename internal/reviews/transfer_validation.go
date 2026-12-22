@@ -12,6 +12,10 @@ import (
 const maxTransferPullAppearances = 100
 
 func normalizeTransfer(req *TransferRequest) ([]byte, error) {
+	return normalizeTransferWithDeferredTime(req, nil)
+}
+
+func normalizeTransferWithDeferredTime(req *TransferRequest, deferTime func(func() error)) ([]byte, error) {
 	if req.Version != 1 || req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.RepositoryID <= 0 || !validText(req.Publisher, 128, true) {
 		return nil, validationError("Provide transfer version one, an expected revision, repository identity and bounded publisher label.")
 	}
@@ -36,7 +40,7 @@ func normalizeTransfer(req *TransferRequest) ([]byte, error) {
 		if len(group.Pulls) == 0 {
 			return nil, validationError("Transfer groups require at least one selected pull.")
 		}
-		if err := validateObservationContent(group.Pulls, nil, false); err != nil {
+		if err := validateObservationContentWithDeferredTime(group.Pulls, nil, false, deferTime); err != nil {
 			return nil, err
 		}
 		appearances += len(group.Pulls)

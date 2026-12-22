@@ -73,7 +73,12 @@ func applyTransfer(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, validationError("preview_sha256 must be 64 lowercase hexadecimal characters."))
 			return
 		}
-		body, err := normalizeTransfer(&req.Batch)
+		// Normalize the same batch and bind the same preview before entering Mutate.
+		// The existing exact-replay path returns before the fresh write callback.
+		var freshTimeChecks []func() error
+		body, err := normalizeTransferWithDeferredTime(&req.Batch, func(check func() error) {
+			freshTimeChecks = append(freshTimeChecks, check)
+		})
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -92,19 +97,28 @@ func applyTransfer(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "reviews.transfer", Target: "workspace", Key: key, Request: req.Batch}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			plan, err := admitTransfer(ctx, tx, scope.ProjectID, req.Batch)
-			if err != nil {
-				return nil, err
-			}
-			return publishTransfer(ctx, tx, scope, req.Batch, body, plan)
-		})
+		result, err := recordTransfer(r.Context(), store, scope, key, req.Batch, body, freshTimeChecks)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
 	}
+}
+
+func recordTransfer(ctx context.Context, store *core.Store, scope core.Scope, key string, req TransferRequest, body []byte, freshTimeChecks []func() error) (json.RawMessage, error) {
+	return store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.transfer", Target: "workspace", Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		for _, check := range freshTimeChecks {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
+		plan, err := admitTransfer(ctx, tx, scope.ProjectID, req)
+		if err != nil {
+			return nil, err
+		}
+		return publishTransfer(ctx, tx, scope, req, body, plan)
+	})
 }
 
 func publishTransfer(ctx context.Context, tx *sql.Tx, scope core.Scope, req TransferRequest, body []byte, plan transferPlan) (Receipt, error) {

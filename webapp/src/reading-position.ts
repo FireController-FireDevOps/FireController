@@ -127,6 +127,7 @@ export function useReadingPosition(
       pendingRestore = !!initial,
       followingTarget = anchorQueue && !!initial,
       touching = false,
+      scrollbarPointer: number | undefined,
       frame = 0,
       readerUntil = 0;
     let queuePoint: ReadingPoint | undefined;
@@ -158,7 +159,7 @@ export function useReadingPosition(
       documentRoot.style.overflowAnchor =
         pendingRestore || followingTarget || (!anchorQueue && items.length) ? 'none' : previousAnchoring;
       history.scrollRestoration = items.length || pendingRestore ? 'manual' : 'auto';
-      const reading = touching || performance.now() < readerUntil;
+      const reading = touching || scrollbarPointer !== undefined || performance.now() < readerUntil;
       if (anchorQueue && !pendingRestore && !followingTarget) {
         const rows = landmarks(queueRows);
         const current = rows.find((row) => row.id === queuePoint?.anchor);
@@ -284,7 +285,17 @@ export function useReadingPosition(
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab'].includes(event.key)) reader();
     };
     const scrollbar = (event: PointerEvent) => {
-      if (event.target === documentRoot) reader();
+      if (event.target !== documentRoot || event.button !== 0) return;
+      scrollbarPointer = event.pointerId;
+      reader();
+    };
+    const finishScrollbar = (event: PointerEvent) => {
+      if (event.pointerId !== scrollbarPointer) return;
+      scrollbarPointer = undefined;
+      reader();
+    };
+    const blurScrollbar = () => {
+      scrollbarPointer = undefined;
     };
     const navigate = (event: Event) => {
       reader();
@@ -325,6 +336,9 @@ export function useReadingPosition(
       window.addEventListener('touchcancel', touch, { passive: true });
     }
     window.addEventListener('pointerdown', scrollbar, { passive: true });
+    window.addEventListener('pointerup', finishScrollbar, { passive: true });
+    window.addEventListener('pointercancel', finishScrollbar, { passive: true });
+    window.addEventListener('blur', blurScrollbar);
     window.addEventListener('keydown', key);
     window.addEventListener('pagehide', save);
     window.addEventListener(saveEvent, save);
@@ -346,6 +360,9 @@ export function useReadingPosition(
         window.removeEventListener('touchcancel', touch);
       }
       window.removeEventListener('pointerdown', scrollbar);
+      window.removeEventListener('pointerup', finishScrollbar);
+      window.removeEventListener('pointercancel', finishScrollbar);
+      window.removeEventListener('blur', blurScrollbar);
       window.removeEventListener('keydown', key);
       window.removeEventListener('pagehide', save);
       window.removeEventListener(saveEvent, save);
