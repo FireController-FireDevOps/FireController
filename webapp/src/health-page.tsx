@@ -97,9 +97,9 @@ function Resolve({ issue }: { issue: HealthIssue }) {
         ...previous,
         ...mergeIssueSnapshots(resolved, previous),
       }));
-      for (const scope of ['banner', 'recent'] as const) {
+      for (const scope of ['banner', 'base', 'recent'] as const) {
         queryClient.setQueryData([...queryKey, scope], (list?: HealthIssueList) =>
-          applyConfirmedHealthResolution(list, resolved, scope === 'banner'),
+          applyConfirmedHealthResolution(list, resolved, scope !== 'recent'),
         );
       }
       await queryClient.invalidateQueries({ queryKey });
@@ -414,7 +414,13 @@ export function HealthPage() {
   const { home, session } = useWorkspace();
   const { issueId } = useParams();
   const [search] = useSearchParams();
-  const visibility = useHealthBannerIssues(session);
+  const visibility = useQuery({
+    queryKey: [...healthQueryKey(session), 'base'],
+    queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id, false, false),
+    staleTime: 60000,
+    retry: false,
+  });
+  const decoration = useHealthBannerIssues(session);
   const visible = healthVisible(visibility.data);
   const stale = visible && isTemporaryHealthReadError(visibility.error);
   const filter = search.get('status');
@@ -439,10 +445,19 @@ export function HealthPage() {
               open={visibility.data?.issues.find((issue) => issue.id === issueId)}
             />
           ) : (
-            <HealthList
-              open={visibility.data?.issues ?? []}
-              related={relatedReviewFaultIDs(visibility.data?.stuck_work)}
-            />
+            <>
+              {decoration.isError && (
+                <p className="notice" role="status">
+                  Stuck Work is unavailable. Other health issues are still available.
+                </p>
+              )}
+              <HealthList
+                open={visibility.data?.issues ?? []}
+                related={relatedReviewFaultIDs(
+                  !decoration.isError && healthVisible(decoration.data) ? decoration.data?.stuck_work : undefined,
+                )}
+              />
+            </>
           )
         ) : (
           <p className="empty">Health issues are unavailable in this project.</p>

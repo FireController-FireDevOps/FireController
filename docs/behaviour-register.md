@@ -6,7 +6,7 @@ This is a lighter cousin of FireMUD's ADRs: one short entry per decided behaviou
 
 ## How to add an entry
 
-Add an entry when Ben decides how something should behave. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with Ben's OK, and say which commit replaced it.
+Add an entry when Ben decides how something should behave. Make register changes through pull-request review under the owning design process; existing authorization requirements still apply. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with Ben's OK, and say which commit replaced it.
 
 ## Entries
 

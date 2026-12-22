@@ -42,6 +42,8 @@ function render(
   staleBanner = false,
   stuckWork?: HealthIssueList['stuck_work'],
   staleExact = false,
+  optionalFailed = false,
+  baseVisible = true,
 ) {
   const client = new QueryClient();
   const session = {
@@ -59,14 +61,24 @@ function render(
     issues: [...issues],
     stuck_work: stuckWork,
   };
+  client.setQueryData([...key, 'base'], {
+    ...list,
+    visible: baseVisible,
+    issues: baseVisible ? issues.filter((issue) => issue.state === 'open') : [],
+  });
   client.setQueryData([...key, 'banner'], { ...list, issues: issues.filter((issue) => issue.state === 'open') });
   client.setQueryData([...key, 'recent'], { ...list, issues: history ?? list.issues });
   client.setQueryData([...key, 'issue', resolved.id], resolved);
   if (exact) client.setQueryData([...key, 'issue', exact.id], exact);
+  if (optionalFailed)
+    client.getQueryCache().find({ queryKey: [...key, 'banner'] })?.setState({
+      status: 'error',
+      error: new ApiError('storage_unavailable', 'Try again.', 503),
+    });
   if (staleBanner)
     client
       .getQueryCache()
-      .find({ queryKey: [...key, 'banner'] })
+      .find({ queryKey: [...key, 'base'] })
       ?.setState({
         status: 'error',
         error: new ApiError('storage_unavailable', 'Try again.', 503),
@@ -308,6 +320,19 @@ describe('Health page', () => {
     const terminalDetail = render(`/${open.id}`, false, [older], 'project_home', history, terminal);
     expect(terminalDetail).toContain('Confirmed resolution.');
     expect(terminalDetail).not.toContain(newer.detail);
+  });
+
+  it('keeps ordinary issues available when only Stuck Work fails', () => {
+    const html = render('', false, [open], 'project_home', undefined, undefined, false, undefined, false, true);
+    expect(html).toContain(open.detail);
+    expect(html).toContain('Stuck Work is unavailable.');
+    expect(html).not.toContain('Health issues are unavailable in this project.');
+  });
+
+  it('does not allow the optional response to override denied base visibility', () => {
+    const html = render('', false, [open], 'project_home', undefined, undefined, false, undefined, false, false, false);
+    expect(html).toContain('Health issues are unavailable in this project.');
+    expect(html).not.toContain(open.detail);
   });
 
   it('continues rendering one resolve form when the cached banner and detail both fail to refresh', () => {
