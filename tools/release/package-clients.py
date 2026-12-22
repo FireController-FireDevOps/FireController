@@ -609,10 +609,19 @@ def plugin_files(revision, *, root=None, published_source=None):
             "name": PLUGIN, "source": {"source": "local", "path": "./plugins/" + PLUGIN},
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
             "category": "Developer Tools"}]})
-    result["source.json"] = dump({"source_revision": label, "version": version})
-    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + label +
+    provenance = {"source_revision": revision, "version": version}
+    comparison = ""
+    if published_source is not None:
+        provenance.update(comparison_only=True, comparison_label_revision=label)
+        comparison = (
+            "\nComparison only: release labels and reference links use " + label
+            + ". The source revision above identifies the archived content. Do not publish this artifact.\n"
+        )
+    result["source.json"] = dump(provenance)
+    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + revision +
                            " by tools/release/package-clients.py build-plugin. Do not edit; see "
-                           "[installing the plugin](" + REPOSITORY + "/blob/" + label + "/docs/plugin.md).\n").encode()
+                           "[installing the plugin](" + REPOSITORY + "/blob/" + label + "/docs/plugin.md).\n"
+                           + comparison).encode()
     return result
 
 
@@ -725,6 +734,8 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
             payload = {"skills/" + name[len(prefix):]: body
                        for name, body in files.items() if name.startswith(prefix)}
             payload.update(legal_files)
+            if published_source is not None:
+                payload["source.json"] = files["source.json"]
             for name, body in sorted(payload.items()):
                 info = tarfile.TarInfo(name)
                 info.mode, info.size = 0o644, len(body)
