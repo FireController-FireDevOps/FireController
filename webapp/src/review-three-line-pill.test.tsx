@@ -1176,6 +1176,16 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(markup([], [started], waiting)).not.toMatch(/queue|14m/u);
   });
 
+  it('puts fixes due from an earlier commit ahead of the wait for another PR', () => {
+    const position = { text: 'Queued', waitingOn: 3596 };
+    const old = { ...completed, head_sha: 'b'.repeat(40), current_pending_fixes: 2 };
+    const lane = (fixes_pending: boolean) =>
+      markup([old], [], { ...progress, fixes_pending }, position).split('aria-label="CLI CodeRabbit"')[1];
+    expect(lane(true)).toMatch(/review-lane-state-label[\s\S]*Fixes due[\s\S]*after #3596 CLI/u);
+    expect(lane(true)).not.toContain('Waiting for #3596');
+    expect(lane(false)).toContain('Waiting for #3596 CLI');
+  });
+
   it('puts the exact current findings ahead of a block on a later review', () => {
     const run = { ...completed, finalized: false, found: 26, retained_undecided: 26 };
     const adjudicating = { ...progress, pending: 1, pending_adjudication: 1 };

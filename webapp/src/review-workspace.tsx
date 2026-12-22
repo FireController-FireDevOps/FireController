@@ -2590,13 +2590,17 @@ function ReviewLane({
       ? stackBadge
       : waitingForParent
         ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
-        : resultStatus
-          ? // Result statuses stay on their cards, but a lane still owing
-            // reviews behind a ready earlier PR names it.
-            historical || !positionHint?.waitingOn
-            ? undefined
-            : positionHint
-          : candidateBadge;
+        : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
+          ? // The lane's own fixes come before another PR's turn, which moves
+            // to the second line (Ben, 20 Dec 2026).
+            candidateBadge
+          : resultStatus
+            ? // Result statuses stay on their cards, but a lane still owing
+              // reviews behind a ready earlier PR names it.
+              historical || !positionHint?.waitingOn
+              ? undefined
+              : positionHint
+            : candidateBadge;
   const waitingOnHosted =
     !paused &&
     hostedHold &&
@@ -2717,11 +2721,13 @@ function ReviewLane({
           ? `${adjudicationCount} ${adjudicationCount === 1 ? 'review' : 'reviews'} to adjudicate`
           : 'Needs adjudication'
       : undefined;
-  const currentObligation = !!ownAdjudication || (fixesDue ?? 0) > 0;
+  // Fixes still due from an earlier commit's review, so no count is known here.
+  const earlierFixes = !fixesDue && badge?.text === 'Fixes pending';
+  const currentObligation = !!ownAdjudication || (fixesDue ?? 0) > 0 || earlierFixes;
   const nextTarget = `#${blockedBy}${channelName && !waitingForParent && !stackWaitOn ? ` ${channelName}` : ''}`;
   const nextAfter =
     // No "next review" when the pending ones already use the last rounds.
-    blockedBy && ownAdjudication && roundProgressHasMore(progress)
+    blockedBy && (ownAdjudication || earlierFixes) && roundProgressHasMore(progress)
       ? { text: `after ${nextTarget}`, detail: `The next review waits for ${nextTarget}.` }
       : undefined;
   const after: { text: string; detail: string }[] = [];
