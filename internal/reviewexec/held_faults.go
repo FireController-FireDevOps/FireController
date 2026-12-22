@@ -42,17 +42,8 @@ func FaultStopSQL(o string) string {
 	retrying := unusedRetrySQL(o, o+".reason") + ` AND (SELECT count(*) FROM review_execution_attempts old
  JOIN review_execution_transitions t ON t.attempt_id=old.id AND t.revision=2 WHERE old.operation_id=` + o + `.id AND old.id<>` + o + `.attempt_id
  AND ` + unusedRetrySQL(o, "t.reason") + `)<` + strconv.Itoa(len(unusedPreparationRetrySchedule))
-	// An automatic request the chat cooldown stopped before posting anything
-	// retries by itself when it is the lane's next PR again; until then it
-	// waits on the queue like any later PR, however long earlier PRs or a
-	// review allowance cooldown take (#3461 waited behind #3424 on 12 Dec
-	// 2026). Any other chat or allowance cooldown hold has no timer: a fault.
-	cooling := o + `.channel='hosted' AND ` + o + `.state='held' AND ` + o + `.reason='` + hostedChatGateHold + `'
- AND EXISTS(SELECT 1 FROM review_selections s JOIN review_automatic_selections r ON r.selection_id=s.id AND r.project_id=s.project_id WHERE s.operation_id=` + o + `.id AND s.project_id=` + o + `.project_id)
- AND EXISTS(SELECT 1 FROM review_execution_attempts ca WHERE ca.id=` + o + `.attempt_id AND ca.state='held' AND ca.revision=2 AND ca.anchor_json='null' AND ca.intent='' AND ca.external_id=''
-  AND NOT EXISTS(SELECT 1 FROM review_hosted_preflight p WHERE p.attempt_id=ca.id) AND NOT EXISTS(SELECT 1 FROM review_hosted_allowance_queries q WHERE q.attempt_id=ca.id))`
 	faultRetrying := faultRetryableSQL(o) + ` AND ` + faultRetryCountSQL(o) + `<=` + strconv.Itoa(len(unusedPreparationRetrySchedule))
-	return `(` + faultStateSQL(o) + ` AND NOT (` + retrying + `) AND NOT (` + cooling + `) AND NOT (` + faultRetrying + `))`
+	return `(` + faultStateSQL(o) + ` AND NOT (` + retrying + `) AND NOT (` + faultRetrying + `))`
 }
 
 // faultStateSQL matches a held or failed operation, or one a restart cancelled,

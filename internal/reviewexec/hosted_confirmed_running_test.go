@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,27 +93,12 @@ func TestHostedCooldownHoldsTheWholeLane(t *testing.T) {
 	}
 }
 
-// CodeRabbit's chat limit is the account's: while a chat cooldown met in
-// any project is live, no Hosted lane on the account starts anything, and the
-// automatic front its gate stopped retries by itself once it passes, instead
-// of counting its commit as tried (12 Dec 2026, FireMUD #3461).
-func TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront(t *testing.T) {
-	f := schedulingFixtureWithQueue(t, []int64{2, 4})
-	schedulingEnable(t, f, 0, true)
-	schedulingGenerate(t, f, true)
-	selectionNext(t, f, &refreshTestReader{})
-	front := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
-	if front.PullNumber != 2 {
-		t.Fatal(front)
-	}
-	holdAutomaticCLISource(t, f, front, hostedChatGateHold)
-	stopped := cliWaitRead(t, f, front.ID)
-
-	// The chat limit was met by a query in another project on the same account.
+// chatLimitElsewhere records that another project on the same account met
+// CodeRabbit's chat limit.
+func chatLimitElsewhere(t *testing.T, f *attemptFixture, due time.Time) {
+	t.Helper()
 	f.configure(t, otherAttemptProject, "test-capability", 0, false)
 	other := f.enqueue(t, otherAttemptProject, "chat-limit-elsewhere", "hosted", 2, 1)
-	heldAt, _ := attemptRecordedTime(stopped.UpdatedAt)
-	due := heldAt.Add(40 * time.Minute)
 	if _, err := f.store.DB().Exec(`INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id) VALUES('review_attempt_chat_limit',?,?,'coderabbit','test-account','held',2,'null','','')`, other.ID, otherAttemptProject); err != nil {
 		t.Fatal(err)
 	}
@@ -120,57 +106,125 @@ func TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront(t *testing.T) 
 	if _, err := f.store.DB().Exec(`INSERT INTO review_hosted_preflight(attempt_id,project_id,body_json) VALUES('review_attempt_chat_limit',?,?)`, otherAttemptProject, body); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	// Waiting for the front is not a stuck review, however long it takes.
-	faulted := func() bool {
-		var n int
-		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations o WHERE o.id=? AND `+FaultStopSQL("o"), front.ID).Scan(&n); err != nil {
-			t.Fatal(err)
+// CodeRabbit's chat limit is the account's: while a chat cooldown met in any
+// project is live, no Hosted request on the account starts. A review it stopped
+// with nothing posted, automatic or asked for, before its first question or in
+// the last check before posting, goes back to its place in the queue and starts
+// by itself afterwards (12 Dec 2026, FireMUD #3461; 23 Dec 2026).
+func TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront(t *testing.T) {
+	for _, automatic := range []bool{true, false} {
+		for _, lastStep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("automatic=%t/last step=%t", automatic, lastStep), func(t *testing.T) {
+				f := schedulingFixtureWithQueue(t, []int64{2, 4})
+				f.e.publishAttempt = publishAttemptTransition
+				var id string
+				if automatic {
+					schedulingEnable(t, f, 0, true)
+					schedulingGenerate(t, f, true)
+					selectionNext(t, f, &refreshTestReader{})
+					id = schedulingLatest(t, f).OperationID
+				} else {
+					id = f.enqueue(t, attemptProject, "asked-for", "hosted", 2, 1).ID
+				}
+				front := cliWaitRead(t, f, id)
+				a := f.start(t, attemptProject, Receipt{ID: id})
+				state := "held"
+				if lastStep {
+					var err error
+					if a, err = f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, attemptAnchor(attemptProject, 2), "review intent"); err != nil {
+						t.Fatal(err)
+					}
+					state = "failed"
+				}
+				due := time.Now().Add(40 * time.Minute)
+				chatLimitElsewhere(t, f, due)
+				stopped, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, state, hostedChatGateHold, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				waiting := cliWaitRead(t, f, id)
+				if waiting.State != "queued" || waiting.Reason != "" || waiting.AttemptID != "" || waiting.CreatedAt != front.CreatedAt {
+					t.Fatal("the stopped review did not go back to the queue", waiting)
+				}
+				if stopped.State != state || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id='`+a.ID+`'`) != 0 {
+					t.Fatal("the stopped attempt kept the slot", stopped)
+				}
+				now := due.Add(-time.Second)
+				f.e.schedulingNow = func() time.Time { return now }
+				if automatic {
+					schedulingGenerate(t, f, false)
+				}
+				priorityPending(t, f)
+				if a, err := f.e.StartAttempt(t.Context(), attemptProject, id); err != nil || a.ID != "" {
+					t.Fatal("started during the chat cooldown", a, err)
+				}
+				scope := f.scope(t, attemptProject, f.writer, false)
+				if cause := f.e.queuedDiagnostic(t.Context(), scope, id, waiting.Revision); cause != "hosted_prior_cooldown" {
+					t.Fatal("the waiting request did not name the cooldown", cause)
+				}
+				for _, validate := range []func(context.Context, *sql.Tx) error{ValidateOperationWaitsSnapshot, func(ctx context.Context, tx *sql.Tx) error {
+					o, err := readOperationBase(ctx, tx, attemptProject, id)
+					if err != nil {
+						return err
+					}
+					return validateOperationWaitHistory(ctx, tx, o)
+				}} {
+					if err := f.e.readAdmission(t.Context(), validate); err != nil {
+						t.Fatal("the stopped attempt failed backup validation", err)
+					}
+				}
+
+				now = due.Add(time.Second)
+				if ready, err := f.e.pending(t.Context()); err != nil || !slices.ContainsFunc(ready, func(o Operation) bool { return o.ID == id }) {
+					t.Fatal("the request did not become ready again", ready, err)
+				}
+				next := f.start(t, attemptProject, Receipt{ID: id})
+				if next.ID == a.ID {
+					t.Fatal("the stopped attempt was reused")
+				}
+			})
 		}
-		return n > 0
 	}
-	if faulted() {
-		t.Fatal("an automatic chat gate stop was reported as stuck")
-	}
-	now := due.Add(-time.Second)
-	f.e.schedulingNow = func() time.Time { return now }
-	schedulingGenerate(t, f, false)
-	if n := attemptCount(t, f.store, "SELECT count(*) FROM review_operations WHERE project_id='"+attemptProject+"'"); n != 1 {
-		t.Fatal("a request started during the chat cooldown", n)
-	}
-	if held := cliWaitRead(t, f, front.ID); held.State != "held" {
-		t.Fatal("front retried before the chat cooldown passed", held)
-	}
+}
 
-	now = due.Add(time.Second)
-	schedulingGenerate(t, f, true)
-	retried := cliWaitRead(t, f, front.ID)
-	if retried.State != "queued" || retried.Revision != stopped.Revision+1 || retried.AttemptID != "" || retried.Wait != nil {
-		t.Fatal("stopped front did not retry after the chat cooldown", retried)
+// A review whose own question met the limit has something on the pull request;
+// it waits on the stated deadline instead of going straight back to the queue.
+// A stop with a posted review is never put back either.
+func TestHostedChatCooldownNeverRequeuesAskedOrPostedWork(t *testing.T) {
+	f, a, in := cooldownObservationFixture(t)
+	in.Observation.Reason = reviewprovider.HostedChatCooldownReason
+	if err := f.e.RecordHostedCooldown(t.Context(), attemptProject, a.ID, 1, in); err != nil {
+		t.Fatal(err)
 	}
-	var action string
-	if err := f.store.DB().QueryRow(`SELECT json_extract(payload_json,'$.action') FROM events WHERE event_type='review.operation_updated' AND resource_id=? AND revision=?`, retried.ID, retried.Revision).Scan(&action); err != nil || action != "retry_chat_cooldown" {
-		t.Fatal(action, err)
+	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", hostedChatGateHold, ""); err != nil {
+		t.Fatal(err)
 	}
-	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return ValidateOperationWaitsSnapshot(ctx, tx)
-	}); err != nil {
-		t.Fatal("retried chat hold failed backup validation", err)
+	if o := cliWaitRead(t, f, a.OperationID); o.State != "held" || o.AttemptID != a.ID {
+		t.Fatal(o)
+	}
+	f, a, _ = hostedActionFixture(t)
+	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "failed", hostedChatGateHold, "91"); err != nil {
+		t.Fatal(err)
+	}
+	if o := cliWaitRead(t, f, a.OperationID); o.State != "failed" || o.AttemptID != a.ID {
+		t.Fatal(o)
 	}
 }
 
 // FireMUD #3461 (12 Dec 2026): the PR moved while its automatic request sat
-// stopped by the chat gate. The retry only fires for the head it names, so
+// stopped on a hold that retries. The retry only fires for the head it names, so
 // the stop is closed as target_superseded when the PR read shows the move.
 // A rebound request (FireController #143, 12 Dec 2026) keeps its root's
 // automatic selection, which backup validation must follow once retired.
-func TestHostedChatGateStopOnMovedHeadIsRetired(t *testing.T) {
+func TestRetryingStopOnMovedHeadIsRetired(t *testing.T) {
 	for _, rebound := range []bool{false, true} {
-		t.Run(fmt.Sprint("rebound=", rebound), func(t *testing.T) { testHostedChatGateStopRetired(t, rebound) })
+		t.Run(fmt.Sprint("rebound=", rebound), func(t *testing.T) { testRetryingStopRetired(t, rebound) })
 	}
 }
 
-func testHostedChatGateStopRetired(t *testing.T, rebound bool) {
+func testRetryingStopRetired(t *testing.T, rebound bool) {
 	f := schedulingFixtureWithQueue(t, []int64{2})
 	schedulingEnable(t, f, 0, true)
 	schedulingGenerate(t, f, true)
@@ -183,7 +237,7 @@ func testHostedChatGateStopRetired(t *testing.T, rebound bool) {
 		}
 		front = next
 	}
-	holdAutomaticCLISource(t, f, front, hostedChatGateHold)
+	holdAutomaticCLISource(t, f, front, overloadedHostedAllowanceHold)
 	stopped := cliWaitRead(t, f, front.ID)
 	retire := func(head string) int {
 		var n int
@@ -209,6 +263,6 @@ func testHostedChatGateStopRetired(t *testing.T, rebound bool) {
 	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		return ValidateOperationWaitsSnapshot(ctx, tx)
 	}); err != nil {
-		t.Fatal("retired chat stop failed backup validation", err)
+		t.Fatal("retired stop failed backup validation", err)
 	}
 }

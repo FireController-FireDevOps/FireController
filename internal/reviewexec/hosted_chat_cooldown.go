@@ -91,6 +91,25 @@ func hostedChatCooldownUntil(ctx context.Context, q EvidenceQuery, provider, acc
 	return until, nil
 }
 
+// hostedChatRefusedUnposted reports whether a live chat cooldown stopped the
+// attempt with no review comment posted: before it asked CodeRabbit anything,
+// or in the final check just before posting. An attempt whose own question met
+// the limit waits on its stated deadline instead (persistCooldown).
+func hostedChatRefusedUnposted(ctx context.Context, q EvidenceQuery, o Operation, a Attempt, posting bool, state, reason string) (bool, error) {
+	if o.Channel != "hosted" || reason != hostedChatGateHold || o.AttemptID != a.ID || a.ExternalID != "" {
+		return false, nil
+	}
+	if posting {
+		return state == "failed", nil
+	}
+	if state != "held" || a.Anchor != nil || a.Intent != "" {
+		return false, nil
+	}
+	var asked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_allowance_queries WHERE attempt_id=?)`, a.ID).Scan(&asked)
+	return !asked, err
+}
+
 // historicalChatRefusedOperation attributes an admitted Hosted attempt that
 // the final check refused for a live chat cooldown: its review comment was
 // prepared but never posted, so its request went back to the queue.
