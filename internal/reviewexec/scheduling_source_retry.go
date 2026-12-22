@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-const automaticSourceRetryDelay = 30 * time.Second
 const automaticLocalReadHold = "local_read_unavailable"
 
 // Both live retry admission and retained history use the same bounded reasons.
@@ -17,17 +16,24 @@ var automaticSourceHoldReasons = [...]string{
 	"source_budget_exhausted",
 	"source_fetch_timeout",
 	"source_provider_unavailable",
+	"source_rate_limited",
 	automaticLocalReadHold,
 }
 
-// The selection's retained monotonic revision is a conservative transition
-// budget, not a retry counter. An ordinary failure is revision 3; each complete
-// requeue/claim/failure costs three more revisions. Allowing only revisions <= 6
-// permits at most two delayed retries of completed source holds. Restart
-// recovery consumes this budget too, never replenishes it. Existing backup/restore retains both the
-// revision and updated_at, so neither process restarts nor restore reset it.
+// automaticSourceRetryDelay is the wait before a held selection's next retry
+// on unusedPreparationRetrySchedule, or false once its retries are used up.
+// The retained revision is the count: an ordinary failure is revision 3 and
+// each requeue, claim and failure adds three. A restart or a busy store in
+// between uses some of it, never refills it, and backup and restore keep it.
+func automaticSourceRetryDelay(revision int64) (time.Duration, bool) {
+	if revision < 3 || (revision-3)/3 >= int64(len(unusedPreparationRetrySchedule)) {
+		return 0, false
+	}
+	return unusedPreparationRetrySchedule[(revision-3)/3], true
+}
+
 func transientAutomaticSourceHold(r Run) bool {
-	if !validChannel(r.Channel) || r.State != "held" || r.OperationID != "" || r.Revision < 3 || r.Revision > 6 {
+	if _, left := automaticSourceRetryDelay(r.Revision); !left || !validChannel(r.Channel) || r.State != "held" || r.OperationID != "" {
 		return false
 	}
 	return slices.Contains(automaticSourceHoldReasons[:], r.Reason)
@@ -54,7 +60,7 @@ func (e *Engine) automaticSourceRetryCandidate(ctx context.Context, tx *sql.Tx, 
 	err = tx.QueryRowContext(ctx, `WITH matching AS (
 		SELECT selection_id,scheduling_revision FROM review_automatic_selections WHERE project_id=?1 AND basis_sha256=?5
 		UNION SELECT selection_id,scheduling_revision FROM review_automatic_selections INDEXED BY review_automatic_selections_settled WHERE project_id=?1 AND settled_basis_sha256=?5)
-		SELECT s.id FROM matching a CROSS JOIN review_selections s ON s.id=a.selection_id WHERE s.project_id=?1 AND s.channel=?2 AND s.state='held' AND s.operation_id IS NULL AND s.revision BETWEEN 3 AND 6 AND a.scheduling_revision BETWEEN ?3 AND ?4 ORDER BY s.created_at DESC,s.id LIMIT 1`, project, channel, channelBasis, current.Revision, basis).Scan(&id)
+		SELECT s.id FROM matching a CROSS JOIN review_selections s ON s.id=a.selection_id WHERE s.project_id=?1 AND s.channel=?2 AND s.state='held' AND s.operation_id IS NULL AND s.revision>=3 AND a.scheduling_revision BETWEEN ?3 AND ?4 ORDER BY s.created_at DESC,s.id LIMIT 1`, project, channel, channelBasis, current.Revision, basis).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -72,7 +78,7 @@ func (e *Engine) automaticSourceRetryCandidate(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return nil, runUnavailable()
 	}
-	if now.Before(updated.Add(automaticSourceRetryDelay)) {
+	if delay, _ := automaticSourceRetryDelay(r.Revision); now.Before(updated.Add(delay)) {
 		return nil, nil
 	}
 	if r.Reason == automaticLocalReadHold {
@@ -189,9 +195,9 @@ SELECT count(*),count(DISTINCT revision),COALESCE(min(revision),0),COALESCE(max(
   CASE WHEN json_extract(payload_json,'$.state')='selecting' AND json_extract(payload_json,'$.reason')='' THEN 0
    WHEN json_extract(payload_json,'$.state')='queued' AND json_extract(payload_json,'$.reason')=''
     AND predecessor IN ('selecting','held') THEN 0
-   WHEN revision IN (3,6) AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason') IN (?4,?5,?6,?7,?8) THEN 0 ELSE 1 END
- ELSE 1 END),0),COALESCE(sum(CASE WHEN json_valid(payload_json) THEN CASE WHEN json_extract(payload_json,'$.state')='held' THEN 1 ELSE 0 END ELSE 0 END),0),COALESCE(sum(CASE WHEN json_valid(payload_json) THEN CASE WHEN revision=?3 AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason')=?9 THEN 1 ELSE 0 END ELSE 0 END),0)
- FROM retained`, r.ProjectID, r.ID, r.Revision, automaticSourceHoldReasons[0], automaticSourceHoldReasons[1], automaticSourceHoldReasons[2], automaticSourceHoldReasons[3], automaticSourceHoldReasons[4], r.Reason).Scan(&count, &distinct, &first, &last, &invalid, &holds, &currentHold)
+   WHEN predecessor='selecting' AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason') IN (SELECT value FROM json_each(?4)) THEN 0 ELSE 1 END
+ ELSE 1 END),0),COALESCE(sum(CASE WHEN json_valid(payload_json) THEN CASE WHEN json_extract(payload_json,'$.state')='held' THEN 1 ELSE 0 END ELSE 0 END),0),COALESCE(sum(CASE WHEN json_valid(payload_json) THEN CASE WHEN revision=?3 AND json_extract(payload_json,'$.state')='held' AND json_extract(payload_json,'$.reason')=?5 THEN 1 ELSE 0 END ELSE 0 END),0)
+ FROM retained`, r.ProjectID, r.ID, r.Revision, encoded(automaticSourceHoldReasons), r.Reason).Scan(&count, &distinct, &first, &last, &invalid, &holds, &currentHold)
 	if err != nil {
 		return false, err
 	}

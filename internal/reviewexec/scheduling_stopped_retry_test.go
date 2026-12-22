@@ -52,8 +52,50 @@ func TestAutomaticStoppedPreparationRetryBothChannels(t *testing.T) {
 			if _, err = f.e.Advance(t.Context(), attemptProject, second.ID, second.Revision, "cancelled", "supervisor_stopping", ""); err != nil {
 				t.Fatal(err)
 			}
-			now = now.Add(time.Minute)
+			// Stopped twice: the request itself is not reused again, but the lane
+			// gets a new one on the shared fault schedule.
+			at, _ = attemptRecordedTime(cliWaitRead(t, f, o.ID).UpdatedAt)
+			now = at.Add(unusedPreparationRetrySchedule[0] - time.Nanosecond)
 			generate(t, f, false)
+			now = at.Add(unusedPreparationRetrySchedule[0])
+			generate(t, f, true)
+			selectionNext(t, f, &refreshTestReader{})
+			if again := cliWaitRead(t, f, schedulingLatest(t, f).OperationID); again.ID == o.ID || again.State != "queued" || again.PullNumber != 2 {
+				t.Fatal("twice-stopped preparation stranded its lane", again)
+			}
+		})
+	}
+}
+
+// A restart that kills the server while a review is being prepared leaves the
+// attempt for startup to cancel. Its lane sat on "Tried this commit" for good.
+func TestAutomaticPreparationKilledByRestartIsReviewedAgain(t *testing.T) {
+	for _, channel := range []string{"cli", "hosted"} {
+		t.Run(channel, func(t *testing.T) {
+			f := schedulingFixtureWithQueue(t, []int64{2})
+			enable, generate := schedulingLaneHelpers(channel)
+			enable(t, f, 0, true)
+			generate(t, f, true)
+			selectionNext(t, f, &refreshTestReader{})
+			o := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+			f.start(t, attemptProject, Receipt{ID: o.ID})
+			if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			stopped := cliWaitRead(t, f, o.ID)
+			if stopped.State != "cancelled" || stopped.Reason != "supervisor_interrupted" {
+				t.Fatal(stopped)
+			}
+			at, _ := attemptRecordedTime(stopped.UpdatedAt)
+			now := at.Add(unusedPreparationRetrySchedule[0] - time.Nanosecond)
+			f.e.schedulingNow = func() time.Time { return now }
+			generate(t, f, false)
+			now = at.Add(unusedPreparationRetrySchedule[0])
+			generate(t, f, true)
+			selectionNext(t, f, &refreshTestReader{})
+			if next := cliWaitRead(t, f, schedulingLatest(t, f).OperationID); next.ID == o.ID || next.State != "queued" || next.PullNumber != 2 {
+				t.Fatal("killed preparation stranded its lane", next)
+			}
 		})
 	}
 }
