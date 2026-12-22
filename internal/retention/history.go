@@ -3,6 +3,7 @@ package retention
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -188,22 +189,27 @@ func runDeleteCore(refs historyReferences, a, fence string, virtual bool) string
 	return "(" + strings.Join([]string{a + ".version_revision<" + fence, lastIdentity, lastFinal, firstNative, oldestHosted, links}, " AND ") + ")"
 }
 
+func findingOwner(finding, run string) string {
+	return run + ".project_id=" + finding + ".project_id AND " + run + ".id=" + finding + ".run_id AND " + run + ".version_revision=" + finding + ".run_version_revision"
+}
+
+// A run version and its findings are one unit: nothing may reference any of
+// its findings either, or the whole unit stays.
+func runVersionDelete(refs historyReferences, a, fence string, virtual bool) string {
+	return "(" + runDeleteCore(refs, a, fence, virtual) + " AND " + noLinks(refs, "review_run_versions", a, func(link inboundLink, child string) string {
+		if link.table != "review_finding_versions" {
+			return "0"
+		}
+		return "NOT " + noLinks(refs, "review_finding_versions", child, nil)
+	}) + ")"
+}
+
 func versionDelete(refs historyReferences, table, a, fence string, virtual bool) string {
 	switch table {
 	case "review_finding_versions":
-		owner := "v.project_id=" + a + ".project_id AND v.id=" + a + ".run_id AND v.version_revision=" + a + ".run_version_revision AND v.pull_number=" + a + ".pull_number"
-		return "(EXISTS(SELECT 1 FROM review_run_versions v WHERE " + owner + " AND " + runDeleteCore(refs, "v", fence, virtual) + ") AND " + noLinks(refs, table, a, nil) + ")"
+		return "EXISTS(SELECT 1 FROM review_run_versions v WHERE " + findingOwner(a, "v") + " AND " + runVersionDelete(refs, "v", fence, virtual) + ")"
 	case "review_run_versions":
-		core := runDeleteCore(refs, a, fence, virtual)
-		return "(" + core + " AND " + noLinks(refs, table, a, func(link inboundLink, child string) string {
-			if link.table != "review_finding_versions" {
-				return "0"
-			}
-			if virtual {
-				return "NOT " + noLinks(refs, "review_finding_versions", child, nil)
-			}
-			return ""
-		}) + ")"
+		return runVersionDelete(refs, a, fence, virtual)
 	default:
 		terms := []string{a + ".version_revision<" + fence, noLinks(refs, table, a, func(link inboundLink, child string) string {
 			if virtual && membershipTable(link.table) {
@@ -357,6 +363,15 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 		}
 	}
 	for _, table := range versionTables {
+		if !p.dryRun && table == "review_finding_versions" {
+			continue // Removed with their run versions.
+		}
+		if !p.dryRun && table == "review_run_versions" {
+			if err := pruneRunVersions(ctx, p, refs, project, fence); err != nil {
+				return historyFailure("version_delete", err)
+			}
+			continue
+		}
 		if err := p.delete(ctx, table, table+".project_id=? AND "+versionDelete(refs, table, table, fence, p.dryRun), project); err != nil {
 			return historyFailure("version_delete", err)
 		}
@@ -376,6 +391,99 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 		return historyFailure("snapshot_batch", err)
 	}
 	return historyFailure("version_delete", pruneUnusedQueueVersions(ctx, p, refs, project))
+}
+
+// pruneRunVersions removes each superseded run version and all its findings in
+// one transaction. A batch takes whole units up to BatchRows rows; a single
+// larger unit goes alone, because splitting it would lose part of a review.
+func pruneRunVersions(ctx context.Context, p *pass, refs historyReferences, project, fence string) error {
+	where := "review_run_versions.project_id=? AND " + runVersionDelete(refs, "review_run_versions", fence, false)
+	units := "SELECT rowid,(SELECT count(*) FROM review_finding_versions f WHERE " + findingOwner("f", "review_run_versions") + ") FROM review_run_versions NOT INDEXED WHERE rowid IN (SELECT value FROM json_each(?)) AND " + where
+	deletes := []struct{ table, query string }{
+		{"review_finding_versions", "DELETE FROM review_finding_versions WHERE rowid IN (SELECT f.rowid FROM json_each(?) j CROSS JOIN review_run_versions v ON v.rowid=j.value CROSS JOIN review_finding_versions f ON " + findingOwner("f", "v") + ")"},
+		{"review_run_versions", "DELETE FROM review_run_versions WHERE rowid IN (SELECT value FROM json_each(?))"},
+	}
+	for {
+		rows, err := p.eligible(ctx, "review_run_versions", where, []any{project})
+		if err != nil {
+			return err
+		}
+		for rest := rows; len(rest) > 0; {
+			candidates := rest[:min(len(rest), BatchRows)]
+			taken := 0
+			removed := make([]int64, len(deletes))
+			err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				// Recheck and size each unit here, where nothing can change it.
+				findings, err := findingsPerRun(ctx, tx, units, candidates, project)
+				if err != nil {
+					return err
+				}
+				var batch []int64
+				used := 0
+				for _, id := range candidates {
+					if n, eligible := findings[id]; eligible {
+						if len(batch) > 0 && used+n+1 > BatchRows {
+							break
+						}
+						batch = append(batch, id)
+						used += n + 1
+					}
+					taken++
+				}
+				keys, err := json.Marshal(batch)
+				if err != nil || len(batch) == 0 {
+					return err
+				}
+				for i, d := range deletes {
+					res, err := tx.ExecContext(ctx, d.query, string(keys))
+					if err != nil {
+						return err
+					}
+					if removed[i], err = res.RowsAffected(); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			for i, d := range deletes {
+				p.deleted[d.table] += removed[i]
+			}
+			rest = rest[taken:]
+			if err = wait(ctx, p.yield); err != nil {
+				return err
+			}
+		}
+		if len(rows) < selectRows {
+			return nil
+		}
+	}
+}
+
+// findingsPerRun maps each candidate row that is still eligible to its number
+// of findings.
+func findingsPerRun(ctx context.Context, tx *sql.Tx, query string, candidates []int64, project string) (map[int64]int, error) {
+	keys, err := json.Marshal(candidates)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, query, string(keys), project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]int, len(candidates))
+	for rows.Next() {
+		var id int64
+		var n int
+		if err = rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
 
 func pruneUnusedQueueVersions(ctx context.Context, p *pass, refs historyReferences, project string) error {
