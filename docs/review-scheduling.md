@@ -35,12 +35,11 @@ Planning does not normally repeat a walk for facts it already walked. When it do
 
 | The last walk | Next walk of the same facts |
 | --- | --- |
-| was interrupted: overtaken by a change (`selection_changed`, `comparison_changed`), refused by its binding (configuration, policy or authorization changed, `review_inflight`, `source_reader_unavailable`), ended by a restore, by a local refusal (`automatic_scheduling_unavailable`), or for a reason not listed here | always |
+| was interrupted: overtaken by a change (`selection_changed`, `comparison_changed`), refused by its binding (configuration, policy or authorization changed, `review_inflight`, `source_reader_unavailable`, `selection_superseded`), ended by a restore, by a local refusal (`automatic_scheduling_unavailable`), or for a reason not listed here | always |
 | was cut off by a restart | the same walk resumes |
 | judged the PRs, picked one, or found the queue complete | only while a PR may be ready but is unchecked, because something outside the planning basis was settled since |
-| failed on a time or source budget, a GitHub timeout, outage or rate limit, or a local read | the same walk is retried on the schedule [above](#review-scheduling); then not until the facts change |
-| was such a retry, but a later request superseded it | not until the facts change |
-| failed otherwise: authorization, missing or invalid response, incomplete observation, or damaged findings or evidence | not until the facts change |
+| failed on a time or source budget, a GitHub timeout or outage, or a local read | the same walk is retried up to twice, as [above](#review-scheduling); then not until the facts change. If a later request in the lane, even a cancelled one, supersedes those retries, a new walk follows instead |
+| failed otherwise: GitHub rate limit, authorization, missing or invalid response, incomplete observation, or damaged findings or evidence | not until the facts change |
 
 Except for a resumed or retried walk, the next one starts after 30 seconds, then twice as long each time up to five minutes, even with no request waiting.
 

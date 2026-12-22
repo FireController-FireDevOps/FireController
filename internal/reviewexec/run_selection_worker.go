@@ -1181,7 +1181,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if err = writeSourceFrame(ctx, tx, current, repo, c, choice); err != nil {
 				return err
 			}
-			if choice.automaticBasisRevision != 0 && current.ExpectedPullNumber == 0 && choice.sourceReason == "" && walkEnding(choice.state, choice.reason, false) == walkJudged {
+			if choice.automaticBasisRevision != 0 && current.ExpectedPullNumber == 0 && choice.sourceReason == "" && walkEnding(choice.state, choice.reason) == walkJudged {
 				// A PR this walk read has changed since, so neither its verdicts
 				// nor its choice hold. Record that before any request is filed.
 				if contradicted, err := walkContradicted(ctx, tx, current.ProjectID, choice); err != nil {

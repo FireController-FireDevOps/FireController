@@ -138,13 +138,8 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 				t.Fatal("no walk after the first end")
 			}
 			second.end(t, f, again)
-			final := second.final
-			if second.name == "selection_superseded" && again.ID == r.ID {
-				// The retry of a failed walk stays given up.
-				final = slices.Contains(automaticSourceHoldReasons[:], first.name)
-			}
 			last := next()
-			if final {
+			if second.final {
 				if last.ID != "" {
 					t.Fatal("a final provider failure was walked again")
 				}
@@ -206,5 +201,35 @@ func ageWalks(t *testing.T, f *turnFixture) {
 			w[i] = at.Add(-10 * time.Minute).Format(time.RFC3339Nano)
 		}
 		admissionSQL(t, f.attemptFixture, `UPDATE `+w[0]+` SET created_at=?,updated_at=? WHERE id=?`, w[2], w[3], w[1])
+	}
+}
+
+// A later request, even one cancelled at once, takes over a failed walk's own
+// retries. The ready PRs then get a new walk instead of waiting for a change.
+func TestSupersededWalkRetryLeadsToAnotherWalk(t *testing.T) {
+	for _, channel := range []string{"hosted", "cli"} {
+		for _, reason := range automaticSourceHoldReasons {
+			t.Run(channel+"/"+reason, func(t *testing.T) {
+				f := newTurnFixture(t, channel, 2, 4, 6)
+				f.e.planNow.Store(true)
+				if !f.plan(t) {
+					t.Fatal("no first walk")
+				}
+				failed := schedulingLatest(t, f.attemptFixture)
+				cases := walkEndCases()
+				cases[slices.IndexFunc(cases, func(c walkEndCase) bool { return c.name == reason })].end(t, f, failed)
+				later := f.ask(t, 6)
+				admissionSQL(t, f.attemptFixture, `UPDATE review_operations SET state='cancelled' WHERE id=?`, later.ID)
+				ageWalks(t, f)
+				f.now = time.Now()
+				f.e.planNow.Store(true)
+				if !f.plan(t) {
+					t.Fatal("ready PRs are left without a walk")
+				}
+				if got := schedulingLatest(t, f.attemptFixture); got.ID == failed.ID || got.State != "queued" {
+					t.Fatal("no new walk", got)
+				}
+			})
+		}
 	}
 }
