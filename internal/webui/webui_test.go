@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -71,6 +73,26 @@ func TestKnownBrowserRoutesServeOnlyEmbeddedIndex(t *testing.T) {
 				t.Fatal("HTML content length differs")
 			}
 		})
+	}
+}
+
+// Every page the app declares must also open from a link or a reload.
+func TestEveryAppPageOpensDirectly(t *testing.T) {
+	app, err := os.ReadFile("../../webapp/src/App.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := regexp.MustCompile(`path="(/projects/:projectId[^"]*)"`).FindAllStringSubmatch(string(app), -1)
+	if len(pages) < 20 {
+		t.Fatalf("found only %d pages in App.tsx", len(pages))
+	}
+	for _, page := range pages {
+		path := strings.TrimSuffix(page[1], "/*")
+		path = regexp.MustCompile(`/:\w+\?`).ReplaceAllString(path, "")
+		path = regexp.MustCompile(`:\w+`).ReplaceAllString(path, "1")
+		if !uiRoute(path) {
+			t.Errorf("%s is not served; add it to uiRoute", page[1])
+		}
 	}
 }
 
