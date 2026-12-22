@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -126,4 +127,39 @@ func TestBrowserSessionRenewalPublicCookieIsolationStrictnessAndNoEffects(t *tes
 			}
 		})
 	}
+}
+
+// Test the public HTTP path across the original expiry, not merely the
+// replacement's Set-Cookie lifetime at the instant of renewal.
+func TestBrowserSessionRenewalAuthorizesReadAfterOriginalExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		project := f.project(t, "owner/one")
+		token := "synthetic-renewal-clock-token-1234567"
+		f.grant(t, project, token, false)
+		id := strings.Repeat("a", 32)
+		const host = "localhost"
+		path := "/api/v1/projects/" + project
+		original := browserLogin(t, f, project, token, id, host)
+		time.Sleep(12 * time.Hour)
+		r := httptest.NewRequest("POST", "http://"+host+path+"/browser-session/renew", strings.NewReader(`{}`))
+		r.Header.Set("Origin", "http://"+host)
+		r.Header.Set("X-FC-Instance", f.store.InstanceID())
+		r.Header.Set("X-FC-Browser-Session", id)
+		r.AddCookie(original)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		v := require(t, w, 200)
+		expires, err := time.Parse(time.RFC3339, v["expires_at"].(string))
+		cookies := w.Result().Cookies()
+		if err != nil || len(cookies) != 1 || !expires.After(original.Expires) || !cookies[0].Expires.Equal(expires) {
+			t.Fatal("renewal did not extend original expiry", err)
+		}
+		time.Sleep(time.Until(original.Expires) + time.Second)
+		if !time.Now().Before(expires) {
+			t.Fatal("test clock did not reach the interval between expiries")
+		}
+		require(t, browserRequest(f, "GET", path, "", id, "", host, original), 401)
+		require(t, browserRequest(f, "GET", path, "", id, "", host, cookies[0]), 200)
+	})
 }

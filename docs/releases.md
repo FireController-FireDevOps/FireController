@@ -38,8 +38,6 @@ Before the first write using a new retained format, verify the daemon, backup re
 
 For a release that changes a policy field or a required response field, also qualify the actual mixed-version client/server pairs you need to retain. Check that each supported CLI or MCP client can read the current policy and revision before replacing it, and that the job-list and job-detail reads still return their required fields. A successful read with the latest client does not prove the previous client can decode the response, and a successful daemon startup does not prove a rollback can read policies first written after cutover. If an exact pair is unqualified, use matching clients and keep the original recovery point rather than assuming that an optional field or an unchanged schema stamp makes the pair compatible.
 
-After an upgraded runtime starts writing new state, recover forward on a build that understands it. An older runtime can leave typed person or text waits open without a way to manage them, or enroll a review without applying its saved size-tier policy. Use the [job-state](job-state.md) and [round controls](review-round-controls.md) supported by the installed version. This does not change ordinary [backup and restore](backups.md#recovery-reader-support-floor) with a matching build. Restoring the preserved pre-cutover recovery point is a separate option that does not carry later writes forward.
-
 For changes to Hosted evidence, qualify each required path separately on a private retained copy:
 
 - Read one final capture containing both a file finding and a pathless finding with each supported CLI and MCP build. Verify both findings are returned from the original capture. An operation status that says evidence is ready does not qualify the full evidence reader.
@@ -51,7 +49,7 @@ A missing or unsupported step is a compatibility limit, not an instruction to po
 
 ## Versioned installation payload
 
-Use [the generation packager](../tools/install/generation_package.py) to stage one Linux/amd64 payload containing the image's exact `fcd`, the qualified rclone binary, and the deployment helper archive from the same Git revision. Supply a locally loaded image digest and independently verified executable hashes. The packager verifies the image's source label and extracts `fcd` from an immutable, never-started local container. The package records the OCI image reference so the image can be retrieved separately by digest. Service configuration, credentials, database files and backups stay outside the payload.
+Use [the generation packager](../tools/install/generation_package.py) to stage one Linux/amd64 payload containing the image's exact `fcd`, the qualified rclone binary, and the deployment helper archive from the same Git revision. Supply a locally loaded image digest and independently verified executable hashes. The packager verifies the image's source label and extracts `fcd` from an immutable, never-started local container. The package records the OCI image reference so the image can be retrieved separately by digest. Service configuration, credentials, database files and backups stay outside the payload. Assemble the package at a fresh file path under a canonical directory owned by the invoking user, with no group or other access (for example, mode `0700`).
 
 ```sh
 python3 tools/install/generation_package.py assemble --repository . \

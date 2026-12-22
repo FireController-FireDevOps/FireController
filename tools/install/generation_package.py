@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -203,7 +204,7 @@ def _directory_identity(info):
 
 
 @contextmanager
-def _fresh_output(output):
+def _private_output_parent(output):
     output = Path(output).absolute()
     try:
         parent = platform_prerequisites.open_directory(str(output.parent))
@@ -213,6 +214,14 @@ def _fresh_output(output):
         parent_info = os.fstat(parent)
         if parent_info.st_uid != os.geteuid() or parent_info.st_mode & 0o077:
             raise Invalid("owner-private generation output parent required")
+        yield output, parent, parent_info
+    finally:
+        os.close(parent)
+
+
+@contextmanager
+def _fresh_output(output):
+    with _private_output_parent(output) as (output, parent, parent_info):
         created = False
         directory = None
         written = []
@@ -236,8 +245,6 @@ def _fresh_output(output):
         finally:
             if directory is not None:
                 os.close(directory)
-    finally:
-        os.close(parent)
 
 
 def _publish_host_entry(output, parent, directory, parent_info, entry, written):
@@ -342,10 +349,18 @@ def _assemble_payload(repository, source, image, executables, output):
                    HELPERS: hashlib.sha256(helpers).hexdigest()},
     }
     manifest_bytes = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    with _private_output_parent(output) as (output, parent, parent_info):
+        return _publish_payload(output, parent, parent_info, manifest_bytes, executables, pins,
+                                helpers, source, image)
+
+
+def _publish_payload(output, parent, parent_info, manifest_bytes, executables, pins,
+                     helpers, source, image):
     linked_receipt = None
     try:
-        descriptor, name = tempfile.mkstemp(prefix="." + output.name + ".", dir=output.parent)
-        temporary = Path(name)
+        temporary = "." + output.name + "." + secrets.token_hex(16)
+        descriptor = os.open(temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=parent)
         try:
             with os.fdopen(descriptor, "w+b") as stream:
                 with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as archive:
@@ -361,17 +376,30 @@ def _assemble_payload(repository, source, image, executables, output):
                 digest = _sha256(stream)
                 stream.seek(0)
                 receipt = _verify_payload(stream, digest, source, image)
-            with _record_filesystem_change():
-                os.link(temporary, output, follow_symlinks=False)
-                linked_receipt = receipt
-            parent = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+                verified = platform_prerequisites.identity(os.fstat(stream.fileno()))
+                named = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+                if platform_prerequisites.identity(named) != verified:
+                    raise Invalid("generation package staging file changed before publication")
+                current = platform_prerequisites.open_directory(str(output.parent))
+                try:
+                    if _directory_identity(os.fstat(current)) != _directory_identity(parent_info):
+                        raise Invalid("generation output parent changed before publication")
+                finally:
+                    os.close(current)
+                with _record_filesystem_change():
+                    os.link(temporary, output.name, src_dir_fd=parent, dst_dir_fd=parent,
+                            follow_symlinks=False)
+                    linked_receipt = receipt
+            os.fsync(parent)
+            current = platform_prerequisites.open_directory(str(output.parent))
             try:
-                os.fsync(parent)
+                if _directory_identity(os.fstat(current)) != _directory_identity(parent_info):
+                    raise PublicationUncertain(linked_receipt)
             finally:
-                os.close(parent)
+                os.close(current)
             return receipt
         finally:
-            temporary.unlink(missing_ok=True)
+            os.unlink(temporary, dir_fd=parent)
     except KeyboardInterrupt as error:
         if linked_receipt is not None:
             raise PublicationUncertain(linked_receipt) from error
@@ -392,8 +420,10 @@ def main(argv=None):
     for command in (build, check, unpack):
         command.add_argument("--source", required=True)
         command.add_argument("--image", required=True)
-    for flag in ("repository", "fcd-sha256", "rclone", "rclone-sha256", "output"):
+    for flag in ("repository", "fcd-sha256", "rclone", "rclone-sha256"):
         build.add_argument("--" + flag, required=True)
+    build.add_argument("--output", required=True,
+                       help="fresh package file under a canonical, owner-private directory (0700)")
     for command in (check, unpack):
         command.add_argument("--package", required=True)
         command.add_argument("--package-sha256", required=True)

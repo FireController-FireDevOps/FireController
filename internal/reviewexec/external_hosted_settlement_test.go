@@ -408,3 +408,36 @@ func TestExternalHostedCaptureReplacesQueuedIntent(t *testing.T) {
 		t.Fatal("old request remained runnable after capture", after)
 	}
 }
+
+func TestExternalHostedSettlementSnapshotRejectsMissingZeroFindingMember(t *testing.T) {
+	f, schedule, _ := lifecycleFixture(t)
+	roundGrant(t, f, 2, "hosted", 0, 0, 3, "missing-member-budget")
+	lifecycleTick(t, f, schedule, externalReader(externalSnapshot(2, strings.Repeat("a", 40))))
+	var history reviews.RunsResponse
+	projectionRead(t, f, "/pulls/2/runs", &history)
+	if len(history.Items) != 2 {
+		t.Fatal("fixture did not retain both runs", history.Items)
+	}
+	count := true
+	request := ExternalHostedSettlement{CountRound: &count}
+	for _, run := range history.Items {
+		request.Runs = append(request.Runs, ExternalHostedSelectedRun{RunID: run.ID, Findings: []ExternalHostedDecision{}})
+	}
+	if _, err := f.e.SettleExternalHosted(t.Context(), f.scope(t, attemptProject, f.writer, false), "credit-two-zero-finding-runs", 2, request); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("intact settlement rejected", err)
+	}
+	result, err := f.store.DB().ExecContext(t.Context(), `DELETE FROM review_round_external_members WHERE project_id=? AND run_id=?`, attemptProject, history.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n != 1 {
+		t.Fatal("fixture did not remove exactly one credited member", n, err)
+	}
+	if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err == nil {
+		t.Fatal("lost zero-finding member accepted")
+	}
+}

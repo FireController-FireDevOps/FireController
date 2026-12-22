@@ -125,7 +125,7 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 			result, err = installation.Update(ctx, *binding, in.create)
 		}
 		if err != nil {
-			return reportClients(ctx, stderr, err)
+			return reportClientsUpdate(ctx, stderr, result, err)
 		}
 		return emit(stdout, stderr, result)
 	case "auto-update":
@@ -163,6 +163,13 @@ func selectedClientsBinding(call invocation, env map[string]string, stderr io.Wr
 		return nil, report(stderr, ExitConfig, err.Code, err.Message, err.Action)
 	}
 	return &clientupdate.Binding{ProfilesFile: file, Profile: name}, ExitSuccess
+}
+
+func reportClientsUpdate(ctx context.Context, stderr io.Writer, result clientupdate.Result, err error) int {
+	if result.State != "updated" || result.SourceRevision == "" {
+		return reportClients(ctx, stderr, err)
+	}
+	return report(stderr, ExitConfig, "client_update_failed", "Client revision "+result.SourceRevision+" was selected, but the update did not finish: "+err.Error()+".", "Run clients status to inspect the selected release and wake helper before retrying.")
 }
 
 func reportClients(ctx context.Context, stderr io.Writer, err error) int {

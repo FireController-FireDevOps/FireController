@@ -9,7 +9,7 @@ import { ReviewArchive } from './review-archive';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewChannel, ReviewRunOptions, ReviewRunSummary, ReviewRuns } from './types';
 
-const retained = vi.hoisted(() => ({ archives: [] as unknown[] }));
+const retained = vi.hoisted(() => ({ archives: [] as unknown[], serverPage: undefined as ReviewRuns | undefined }));
 vi.mock('./review-archive', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./review-archive')>();
   return {
@@ -20,6 +20,7 @@ vi.mock('./review-archive', async (importOriginal) => {
         identity: ConstructorParameters<typeof actual.ReviewArchive>[1],
       ) {
         super(read, identity);
+        if (retained.serverPage) this.reset(retained.serverPage);
         retained.archives.push(this);
       }
     },
@@ -299,20 +300,39 @@ describe('bounded channel review history', () => {
       });
     });
     vi.stubGlobal('fetch', fetch);
-    render(
+    const history = (
       <ReviewRoundHistory
         number={2967}
         snapshot={snapshot}
         head={'b'.repeat(40)}
         expected={47}
         channelTotals={totals}
-      />,
+      />
     );
+    expect(render(history)).not.toContain('review-score-graphs');
     const queries = client.getQueryCache().getAll();
     expect(queries).toHaveLength(1);
     expect(queries[0].queryKey).toContain('timeline');
     const page = (await client.fetchQuery({ ...queries[0].options, queryKey: queries[0].queryKey })) as ReviewRuns;
     expect(fetch).toHaveBeenCalledTimes(1);
+    // SSR skips the layout effect that installs the fetched page into the archive.
+    // Seed the new render's real archive with exactly that page, as a mounted view would.
+    const html = (() => {
+      retained.serverPage = page;
+      try {
+        return render(history);
+      } finally {
+        retained.serverPage = undefined;
+      }
+    })();
+    const graph = html.indexOf('review-score-graphs');
+    const list = html.indexOf('review-history-run-list');
+    expect(graph).toBeGreaterThanOrEqual(0);
+    expect(list).toBeGreaterThan(graph);
+    expect(html).toContain('Hosted CodeRabbit accepted-finding score by round:');
+    expect(html).toContain('CLI CodeRabbit accepted-finding score by round:');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(client.getQueryCache().getAll()).toHaveLength(1);
     const archive = retained.archives[0] as ReviewArchive<ReviewRunSummary>;
     archive.reset(page);
     await archive.more();

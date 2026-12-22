@@ -86,7 +86,7 @@ function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: 
           <p className="contextual-notes-empty">No pending notes on this page.</p>
         )}
       </ReadState>
-      {page && (page.items.length > 0 || page.has_more || paging.number > 1) && (
+      {(paging.number > 1 || (page && (page.items.length > 0 || page.has_more))) && (
         <Pager paging={paging} page={page} label="pending notes" busy={query.isFetching} />
       )}
     </section>
