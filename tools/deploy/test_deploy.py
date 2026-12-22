@@ -25,6 +25,46 @@ NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
 HEALTH_SOURCE = "9530c8a8660be56a5dbcae0952c4b053b430e352"
 
 
+class GoSDKDiscovery(unittest.TestCase):
+    def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for name, layout in (
+                ("go1.9", "bin/go"),
+                ("go1.27.5", "go/bin/go"),
+                ("go1.27.10", "bin/go"),
+                ("go1.28beta12", "bin/go"),
+                ("go1.28rc2", "bin/go"),
+                ("go1.28rc10", "bin/go"),
+                ("go1.28.0", "bin/go"),
+                ("go-custom", "bin/go"),
+            ):
+                candidate = home / "sdk" / name / layout
+                candidate.parent.mkdir(parents=True)
+                candidate.touch()
+            (home / "sdk" / "go1.99").mkdir()
+            with patch.object(deploy.Path, "home", return_value=home), patch.object(deploy.shutil, "which") as which:
+                which.return_value = "/synthetic/path/go"
+                self.assertEqual(deploy.find_go({"go": "/synthetic/override/go"}), "/synthetic/override/go")
+                which.assert_not_called()
+                self.assertEqual(deploy.find_go(), "/synthetic/path/go")
+                which.return_value = None
+                for expected in (
+                    "go1.28.0/bin/go",
+                    "go1.28rc10/bin/go",
+                    "go1.28rc2/bin/go",
+                    "go1.28beta12/bin/go",
+                    "go1.27.10/bin/go",
+                    "go1.27.5/go/bin/go",
+                    "go1.9/bin/go",
+                    "go-custom/bin/go",
+                ):
+                    candidate = home / "sdk" / expected
+                    self.assertEqual(deploy.find_go(), str(candidate))
+                    candidate.unlink()
+                self.assertIsNone(deploy.find_go())
+
+
 class DropIns(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -735,6 +775,23 @@ class MergeGateMode(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
+    def test_snapshot_pruning_keeps_new_completion_after_clock_steps_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            newest = root / "20261118T010000Z-cccccccc"
+            older = root / "20261118T020000Z-aaaaaaaa"
+            retained = root / "20261118T030000Z-bbbbbbbb"
+            incomplete = root / "20261118T000000Z-dddddddd"
+            for path in (newest, older, retained, incomplete):
+                path.mkdir()
+                (path / "firecontroller.sqlite").write_text("synthetic fixture")
+            for path in (newest, older, retained):
+                (path / ".snapshot-complete").touch()
+            h.prune_snapshots(root, 2, preserve=newest)
+            self.assertEqual(set(root.iterdir()), {newest, retained, incomplete})
+            h.prune_snapshots(root, 1, preserve=newest)
+            self.assertEqual(set(root.iterdir()), {newest, incomplete})
+
     def test_snapshot_copies_live_rows_from_literal_path_and_keeps_two(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -747,10 +804,10 @@ class Snapshots(unittest.TestCase):
             c.execute("INSERT INTO t VALUES (1),(2)")
             c.commit()  # keep the writer open, as the daemon does
             root = d / "snapshots"
-            for label in ["20261118T010000Z-a", "20261118T020000Z-b", "20261118T030000Z-c"]:
+            for label in ["20261118T010000Z-aaaaaaaa", "20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"]:
                 path = h.snapshot(live, root, label)
             c.close()
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-b", "20261118T030000Z-c"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"])
             s = sqlite3.connect(path)
             self.assertEqual(s.execute("SELECT count(*) FROM t").fetchone()[0], 2)
             s.close()

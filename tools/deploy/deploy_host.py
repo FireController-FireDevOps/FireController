@@ -257,28 +257,53 @@ def _verify_helper_unit(unit, expected_argv, require_inactive):
 
 
 def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
-    """Online-backup the live database into root/<label>/ and keep the newest `keep` snapshots."""
+    """Publish a complete online backup before considering retention."""
     root.mkdir(mode=0o700, exist_ok=True)
     target_dir = root / label
-    target_dir.mkdir(mode=0o700)
-    target = target_dir / "firecontroller.sqlite"
-    src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
-    dst = sqlite3.connect(str(target))
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
-    os.chmod(target, 0o600)
-    prune_snapshots(root, keep)
-    return target
+    if target_dir.exists() or target_dir.is_symlink():
+        raise FileExistsError(target_dir)
+    with tempfile.TemporaryDirectory(prefix=".snapshot-incomplete-", dir=root) as work:
+        staging = Path(work)
+        target = staging / "firecontroller.sqlite"
+        src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            dst = sqlite3.connect(str(target))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.chmod(target, 0o600)
+        _fsync_path(target)
+        marker = staging / ".snapshot-complete"
+        marker.touch(mode=0o600, exist_ok=False)
+        _fsync_path(marker)
+        _fsync_path(staging, directory=True)
+        staging.rename(target_dir)
+        _fsync_path(root, directory=True)
+    prune_snapshots(root, keep, preserve=target_dir)
+    return target_dir / "firecontroller.sqlite"
 
 
-def prune_snapshots(root, keep):
-    dirs = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
+def prune_snapshots(root, keep, *, preserve=None):
+    # Untagged legacy directories and incomplete staging dirs have no completion
+    # evidence. Neither counts toward retention or becomes eligible for deletion.
+    dirs = []
+    for path in root.iterdir():
+        if (path.is_symlink() or not path.is_dir()
+                or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)", path.name)):
+            continue
+        marker, database = path / ".snapshot-complete", path / "firecontroller.sqlite"
+        if not marker.is_symlink() and marker.is_file() and not database.is_symlink() and database.is_file():
+            dirs.append(path)
+    if keep > 0 and preserve in dirs:
+        # A backward clock step can give the new completion the oldest label.
+        dirs.remove(preserve)
+        keep -= 1
+    dirs.sort(key=lambda path: path.name)
     for old in dirs[:-keep] if keep > 0 else dirs:
         shutil.rmtree(old)
-
 
 # The controller pod starts with fcd's default per-domain schema deadline
 # (core.DefaultSchemaMigrationTimeout). Rehearse with the same deadline, so a
@@ -1162,7 +1187,8 @@ def main(argv=None):
         if reconciled and a.recover_crashloop:
             raise DeployError("the pending controller is verified healthy; retry without --recover-crashloop to apply requested settings")
 
-        label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + old_source[:8]
+        source_label = old_source[:8] if re.fullmatch(r"[0-9a-f]{40}", old_source) else "unknown"
+        label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + source_label
         if INSTANCE_FILE is None or URL is None:
             raise DeployError("deploy settings must give url and instance_file")
         started = time.monotonic()
@@ -1185,8 +1211,6 @@ def main(argv=None):
         staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS,
                                          selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK)
         log("helpers_staged", wrappers_updated=staged, seconds=round(time.monotonic() - started, 2))
-        switch_review_catalog(catalog, staged_catalog)
-
         instance = INSTANCE_FILE.read_text().strip()
         rollout_cmd = [sys.executable, "-I", str(payload / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
                        "--url", URL, "--instance-id", instance, "--credential-file", str(CREDENTIAL),
@@ -1215,6 +1239,7 @@ def main(argv=None):
                                      confirmed_crashloop=a.recover_crashloop and a.confirm_prior_outcome)
         try:
             rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
+            switch_review_catalog(catalog, staged_catalog)
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,
                                      timeout=a.drain_seconds + 600, pass_fds=lock_descriptors, env=rollout_env)
         except (OSError, subprocess.SubprocessError) as error:

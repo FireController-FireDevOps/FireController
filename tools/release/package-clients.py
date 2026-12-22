@@ -554,7 +554,7 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     overlays these files on the current release and retains omitted app files
     and assets. This is not a complete ZIP for dashboard submission.
     """
-    base = json.loads(Path(base_manifest).read_text())
+    base = json.loads(Path(base_manifest).read_text(encoding="utf-8"))
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
         raise ValueError("base manifest must be a plugin.json object with a name")
     name = base["name"]
@@ -587,11 +587,24 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
         openai["apps"] = existing["apps"]
     # The portable manifest replaces the compatibility settings. Preserve the
     # supported nested metadata without promoting arbitrary extension fields.
-    for key in ("onboardingSkill", "review", "publication"):
+    if "onboardingSkill" in existing:
+        if "onboardingSkill" in openai and openai["onboardingSkill"] != existing["onboardingSkill"]:
+            raise ValueError("account plugin onboarding skill conflicts between manifest layouts")
+        openai["onboardingSkill"] = existing["onboardingSkill"]
+    for key in ("review", "publication"):
         if key in existing:
+            openai[key] = existing[key]
+    for key in ("hooks", "requires_local_executor"):
+        if key in existing:
+            if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
+                raise ValueError("account plugin " + key + " conflicts between manifest layouts")
             openai[key] = existing[key]
     if "interface" in base:
         openai["interface"] = base["interface"]
+    if "interface" in existing:
+        if "interface" in openai and openai["interface"] != existing["interface"]:
+            raise ValueError("account plugin interface metadata conflicts between manifest layouts")
+        openai["interface"] = existing["interface"]
     root = {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}
     for key in ("name", "description", "author", "homepage", "repository", "license", "keywords"):
         if key in base:

@@ -60,6 +60,7 @@ class ProofInterrupted(Exception):
 
 
 def interrupted(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise ProofInterrupted
 
 
@@ -171,9 +172,16 @@ def tree_bytes(root):
 
 def check_database(path):
     uri = Path(path).absolute().as_uri()
-    db = sqlite3.connect(uri + "?mode=ro", uri=True)
     try:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        db = sqlite3.connect(uri + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        raise Failure("restored_database_unreadable") from None
+    try:
+        try:
+            integrity = db.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.Error:
+            raise Failure("integrity_check_failed") from None
+        if integrity != ("ok",):
             raise Failure("integrity_check_failed")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Failure("foreign_key_check_failed")
@@ -185,7 +193,7 @@ def check_database(path):
         if jobs < 1:
             raise Failure("restored_jobs_missing")
     except sqlite3.Error:
-        raise Failure("representative_read_failed")
+        raise Failure("representative_read_failed") from None
     finally:
         db.close()
 
@@ -269,6 +277,8 @@ def main(argv=None):
         mirror["state"], mirror["reason"] = "failed", "unexpected_error"
         report["reason"] = "unexpected_error"
     finally:
+        # Custody is released only after synchronous cleanup and final publication.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if scratch is not None:
             try:
                 clear_scratch(scratch)

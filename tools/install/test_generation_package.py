@@ -75,6 +75,14 @@ class GenerationPackageTests(unittest.TestCase):
         self.assertEqual(receipt['package_sha256'], digest(archive))
         self.assertIs(receipt['installation_ready'], False)
 
+    def test_assemble_refuses_nonprivate_output_parent(self):
+        parent = self.root / "shared"
+        parent.mkdir(mode=0o755)
+        parent.chmod(0o755)
+        with self.assertRaisesRegex(generation_package.Invalid, "owner-private.*parent required"):
+            self.assemble(parent / "generation.tar")
+        self.assertEqual(list(parent.iterdir()), [])
+
     def test_deterministic_immutable_round_trip(self):
         second = self.root / 'second.tar'
         self.assert_receipt(self.assemble(), self.output)
@@ -139,22 +147,23 @@ class GenerationPackageTests(unittest.TestCase):
         self.assertEqual(self.output.stat().st_ino, original.st_ino)
 
     def test_post_link_failure_reports_recovery_and_preserves_output(self):
-        real_open, real_fsync = os.open, os.fsync
+        real_open = generation_package.platform_prerequisites.open_directory
+        real_fsync = os.fsync
         for failure in ("open", "fsync"):
             with self.subTest(failure=failure):
                 output = self.root / f'{failure}.tar'
 
-                def open_path(path, flags, *args, **kwargs):
-                    if failure == "open" and flags & os.O_DIRECTORY and Path(path) == self.root:
+                def open_path(path):
+                    if failure == "open" and Path(path) == self.root and output.exists():
                         raise OSError("internal directory-open failure")
-                    return real_open(path, flags, *args, **kwargs)
+                    return real_open(path)
 
                 def sync(descriptor):
                     if failure == "fsync" and stat.S_ISDIR(os.fstat(descriptor).st_mode):
                         raise OSError("internal directory-sync failure")
                     return real_fsync(descriptor)
 
-                with (patch.object(generation_package.os, 'open', side_effect=open_path),
+                with (patch.object(generation_package.platform_prerequisites, 'open_directory', side_effect=open_path),
                       patch.object(generation_package.os, 'fsync', side_effect=sync),
                       self.assertRaises(generation_package.PublicationUncertain) as raised):
                     self.assemble(output)
@@ -177,7 +186,7 @@ class GenerationPackageTests(unittest.TestCase):
 
         def interrupt_after_link(source, target, **kwargs):
             original(source, target, **kwargs)
-            if Path(target) == self.output:
+            if Path(target).name == self.output.name:
                 signal.raise_signal(signal.SIGINT)
 
         with patch.object(generation_package.os, "link", side_effect=interrupt_after_link):

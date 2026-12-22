@@ -134,6 +134,27 @@ class RestoreProofLocalIO(unittest.TestCase):
             self.assertEqual(events, ["mode", "owner", "file_sync", "replace", "directory_sync"])
             self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_check_database_classifies_unreadable_integrity_and_representative_failures(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            missing = root / "missing.sqlite"
+            with self.assertRaisesRegex(restore_proof.Failure, "^restored_database_unreadable$"):
+                restore_proof.check_database(missing)
+            self.assertFalse(missing.exists())
+            corrupt = root / "corrupt.sqlite"
+            corrupt.write_bytes(b"not a database")
+            with self.assertRaisesRegex(restore_proof.Failure, "^integrity_check_failed$"):
+                restore_proof.check_database(corrupt)
+            self.assertEqual(corrupt.read_bytes(), b"not a database")
+            valid = root / "without-job-schema.sqlite"
+            db = sqlite3.connect(valid)
+            try:
+                db.execute("CREATE TABLE other (id INTEGER)")
+            finally:
+                db.close()
+            with self.assertRaisesRegex(restore_proof.Failure, "^representative_read_failed$"):
+                restore_proof.check_database(valid)
+
     def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "local #1?"
@@ -249,10 +270,10 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.previous = {"instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
         self.mirror.write_text(json.dumps(self.previous))
 
-    def run_proof(self):
+    def run_proof(self, install_handler=None):
         output = io.StringIO()
         with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
-              patch.object(restore_proof.signal, "signal"), redirect_stdout(output)):
+              patch.object(restore_proof.signal, "signal", side_effect=install_handler), redirect_stdout(output)):
             status = restore_proof.main([
                 "--fcd-fd", "3", "--lease-fd", "4",
                 "--custody-acquired-at", "2026-12-07T00:00:00Z",
@@ -261,6 +282,38 @@ class RestoreProofScratchCleanup(unittest.TestCase):
                 "--mirror", str(self.mirror), "--fetch-attempts", "2",
             ])
         return status, json.loads(output.getvalue())
+
+    def test_second_sigterm_does_not_interrupt_cleanup_or_final_mirror(self):
+        handler = None
+        clear = restore_proof.clear_scratch
+
+        def install(sig, new_handler):
+            nonlocal handler
+            self.assertEqual(sig, signal.SIGTERM)
+            handler = new_handler
+
+        def send_sigterm():
+            if callable(handler):
+                handler(signal.SIGTERM, None)
+
+        def interrupt_fetch(*_args, **_kwargs):
+            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
+            send_sigterm()
+            self.fail("the first signal did not interrupt proof work")
+
+        def observe_cleanup(path):
+            self.assertEqual(handler, signal.SIG_IGN)
+            send_sigterm()
+            clear(path)
+
+        with (patch.object(restore_proof, "fcd", side_effect=interrupt_fetch),
+              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup)):
+            status, report = self.run_proof(install)
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def assert_cleanup_failure(self, status, report):
         self.assertEqual(status, 1)
