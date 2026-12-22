@@ -29,7 +29,7 @@ ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUD
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: hooks pre-push-check check check-steps batch-gate check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
+.PHONY: hooks pre-push-check check check-steps batch-gate check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
@@ -134,6 +134,17 @@ browser-check:
 # so it never holds up a deploy. UPDATE=1 rewrites the snapshot after an intended change.
 browser-snapshot:
 	npm --prefix webapp run snapshot -- $(if $(UPDATE),-u)
+
+# The website on made-up data that never moves; see docs/demo.md.
+demo:
+	npm --prefix webapp run demo
+
+demo-build:
+	npm --prefix webapp run demo:build
+
+# Opens every demo page at desktop and phone size. Needs `make demo` running.
+demo-walk:
+	node webapp/scripts/demo-walk.mjs
 
 endif
 

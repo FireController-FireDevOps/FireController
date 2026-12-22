@@ -33,6 +33,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
 - [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
+- [Demo website](demo.md): the real website on made-up data that never moves, with one example of every state, and how a view-only public copy is hosted.
 - [Browser coordination views](browser-coordination.md): explicit note/history and worker pause/focus views over the existing read contracts.
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
 - [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.

@@ -1,0 +1,756 @@
+// State gallery: one PR for each state a review lane, CI pill or merge pill can
+// show. Each title names the state, so a page of them reads as a catalogue.
+import type { ReviewRoundProgress } from '../../src/review-progress';
+import type { ReviewAttemptItem } from '../../src/types';
+import {
+  ago,
+  attempt,
+  attemptOf,
+  baseOf,
+  days,
+  headOf,
+  hours,
+  id,
+  minutes,
+  project,
+  pull,
+  run,
+  type DemoProject,
+  type DemoPull,
+} from './build';
+
+const at = 'gallery';
+const own = project(at, 'State gallery');
+type Input = Omit<Parameters<typeof pull>[1], 'number' | 'title'>;
+const pulls: DemoPull[] = [];
+let number = 100;
+function add(title: string, make: (number: number) => Input): void {
+  number += 1;
+  const input = make(number);
+  pulls.push(pull(at, { number, title, ...input, extra: { queue_position: number - 100, ...input.extra } }));
+}
+const queued = { pending: 1, pending_execution: 1 };
+const issued = '4200000001';
+
+// A lane whose newest attempt has not finished.
+const open = (
+  title: string,
+  channel: 'hosted' | 'cli',
+  state: ReviewAttemptItem['state'],
+  extra: { minutesAgo: number } & Partial<ReviewAttemptItem>,
+  progress?: (item: ReviewAttemptItem, n: number) => Partial<ReviewRoundProgress>,
+) =>
+  add(title, (n) => {
+    const item = attempt(at, n, channel, state, extra);
+    return { attempts: [item], [channel]: { ...queued, ...progress?.(item, n) } };
+  });
+// A lane whose newest attempt stopped before a review ran.
+const stopped = (
+  title: string,
+  channel: 'hosted' | 'cli',
+  reason: string,
+  extra: Partial<ReviewAttemptItem> = {},
+  progress?: (item: ReviewAttemptItem) => Partial<ReviewRoundProgress>,
+) =>
+  add(title, (n) => {
+    const item = attempt(at, n, channel, 'held', { minutesAgo: 20, finished: 18, reason, ...extra });
+    return { attempts: [item], [channel]: progress?.(item) };
+  });
+
+// The front of the queue is an ordinary PR, so every state below keeps its own.
+add('Ready for its next review', () => ({}));
+
+open('Checking limits before a review', 'hosted', 'preparing', { minutesAgo: 1 });
+open('Checking limits before a CLI review', 'cli', 'preparing', { minutesAgo: 1 });
+open('Sending a review request', 'hosted', 'prepared', { minutesAgo: 1 });
+open('Posting a review request', 'hosted', 'posting', { minutesAgo: 1 });
+open('Review requested, no sign of it yet', 'hosted', 'active', { minutesAgo: 3, trigger_id: issued });
+open('Review requested, being watched', 'hosted', 'uncertain', {
+  minutesAgo: 4,
+  trigger_id: issued,
+  reason: 'hosted_observation_pending',
+});
+open('Hosted review running', 'hosted', 'active', { minutesAgo: 9, trigger_id: issued }, (item, n) => ({
+  activity_evidence: {
+    attempt_id: item.source_attempt_id,
+    head_sha: headOf(at, n),
+    kind: 'hosted_check_observed',
+    observed_at: ago(7),
+    trigger_id: issued,
+    check_run_id: 4200000002,
+    check_started_at: ago(8),
+  },
+}));
+open('CLI review running', 'cli', 'active', { minutesAgo: 6 }, (item, n) => ({
+  activity_evidence: {
+    attempt_id: item.source_attempt_id,
+    head_sha: headOf(at, n),
+    kind: 'cli_process_spawned',
+    observed_at: ago(5),
+    process_started_at: ago(5),
+  },
+}));
+open('CLI review starting', 'cli', 'active', { minutesAgo: 1 });
+open('Stuck: no result after an hour', 'hosted', 'active', { minutesAgo: 70, trigger_id: issued }, (item, n) => ({
+  submission_evidence: {
+    attempt_id: item.source_attempt_id,
+    head_sha: headOf(at, n),
+    trigger_id: issued,
+    submitted_at: ago(69),
+  },
+}));
+open('Earlier attempt kept on record', 'cli', 'active', { minutesAgo: 3 * hours }, () => ({
+  pending: 0,
+  pending_execution: 0,
+}));
+
+add('Waiting in both queues', () => ({
+  hosted: { ...queued, queued_since: ago(12), queue: { ahead: [101], ahead_count: 1 } },
+  cli: { ...queued, queued_since: ago(3), queue: { ahead: [101, 102, 103, 104, 105], more: true, ahead_count: 9 } },
+}));
+add('Queued behind a running review, CLI paused', () => ({
+  hosted: { ...queued, queued_since: ago(30), wait: { paused: false, queue_ahead_pull_number: 107 } },
+  cli: { ...queued, queued_since: ago(30), wait: { paused: true } },
+}));
+add('Waiting for a FireController update', () => ({
+  hosted: { ...queued, queued_since: ago(2), deployment_draining: true },
+  cli: { ...queued, queued_since: ago(2), deployment_draining: true },
+}));
+add('Rate limited, with a retry time', (n) => {
+  const hosted = attempt(at, n, 'hosted', 'held', {
+    minutesAgo: 16,
+    finished: 15,
+    reason: 'hosted_allowance_cooldown',
+  });
+  const cli = attempt(at, n, 'cli', 'held', { minutesAgo: 26, finished: 25, reason: 'allowance_exhausted' });
+  return {
+    attempts: [hosted, cli],
+    hosted: {
+      ...queued,
+      queued_since: ago(15),
+      wait: { paused: false, baseline_attempt_id: hosted.source_attempt_id, retry_not_before: minutes(24) },
+    },
+    cli: {
+      ...queued,
+      queued_since: ago(25),
+      wait: {
+        paused: false,
+        baseline_attempt_id: cli.source_attempt_id,
+        retry_not_before: minutes(80),
+        cli_allowance: {
+          kind: 'cli_exhausted',
+          observed_at: ago(25),
+          remaining: 0,
+          limit: 10,
+          full_capacity_in_ms: 105 * 60_000,
+          rolling_window_ms: 3_600_000,
+        },
+      },
+    },
+  };
+});
+add('Rate limited, retry due now', (n) => {
+  const item = attempt(at, n, 'hosted', 'rate_limited', {
+    minutesAgo: 60,
+    finished: 59,
+    reason: 'hosted_allowance_cooldown',
+  });
+  return {
+    attempts: [item],
+    hosted: {
+      ...queued,
+      queued_since: ago(59),
+      wait: { paused: false, baseline_attempt_id: item.source_attempt_id, retry_not_before: ago(1) },
+    },
+  };
+});
+add('Waiting for GitHub’s request limit', (n) => {
+  const item = attempt(at, n, 'cli', 'held', {
+    minutesAgo: 9,
+    finished: 8,
+    reason: 'preparation_source_refresh_provider_rate_limited',
+  });
+  return {
+    attempts: [item],
+    cli: {
+      ...queued,
+      queued_since: ago(10),
+      source_retry: {
+        attempt_id: item.source_attempt_id,
+        observed_at: ago(8),
+        retry_not_before: minutes(18),
+        sequence: 1,
+      },
+    },
+  };
+});
+
+const reply = 'hosted_allowance_reply_pending';
+const replyWait = (item: ReviewAttemptItem, state: 'waiting' | 'replied' | 'expired', outcome?: string) => ({
+  reply_wait: {
+    operation_id: id('review_operation', item.source_attempt_id),
+    attempt_id: item.source_attempt_id,
+    state,
+    checks: 3,
+    deadline_at: state === 'waiting' ? minutes(30) : ago(2),
+    ...(state === 'waiting' ? { next_check_at: minutes(5) } : {}),
+    ...(outcome ? { outcome } : {}),
+  },
+});
+stopped('CodeRabbit has not replied yet', 'hosted', reply, {}, (item) => replyWait(item, 'waiting'));
+stopped('CodeRabbit never replied', 'hosted', reply, {}, (item) => replyWait(item, 'expired'));
+stopped('CodeRabbit replied, request refused', 'hosted', reply, {}, (item) =>
+  replyWait(item, 'replied', 'request_conflict'),
+);
+stopped('Rate limit lasts past the deadline', 'hosted', reply, {}, (item) =>
+  replyWait(item, 'waiting', 'reply_cooldown_window_elapsed'),
+);
+stopped('Rate limit outlasted the checks', 'hosted', reply, {}, (item) =>
+  replyWait(item, 'expired', 'reply_cooldown_window_elapsed'),
+);
+stopped('Too many checks of the same limit', 'hosted', reply, {}, (item) =>
+  replyWait(item, 'expired', 'generation_limit'),
+);
+stopped('No room for a replacement request', 'hosted', reply, {}, (item) =>
+  replyWait(item, 'expired', 'replacement_request_capacity'),
+);
+stopped('Limit check ended with no reply', 'hosted', reply);
+stopped('Limit reply could not be verified', 'hosted', 'hosted_allowance_unproven');
+stopped('CLI quota check failed', 'cli', 'allowance_provider_lookup_failed');
+stopped('Stopped by GitHub’s request limit', 'cli', 'preparation_source_resolution_provider_rate_limited');
+stopped('Stopped behind earlier work', 'cli', 'predecessor_unfinished');
+stopped('Stopped: the branch changed', 'cli', 'source_changed');
+stopped('Stopped: parent branch moved', 'hosted', 'predecessor_parent_moved');
+stopped('Stopped: findings arrived from another PR', 'hosted', 'routed_findings_pending');
+stopped('Stopped with no reason recorded', 'cli', '', { state: 'failed', reason: undefined });
+stopped('Review finished but could not be imported', 'hosted', 'hosted_finished_incomplete', {
+  state: 'failed',
+  trigger_id: issued,
+});
+stopped('Outcome not confirmed', 'cli', 'execution_interrupted', {
+  state: 'uncertain',
+  finished_at: '',
+  duration_seconds: null,
+});
+stopped('Outcome unknown', 'cli', '', { state: 'unknown', reason: undefined });
+stopped('Attempt cancelled', 'cli', '', { state: 'cancelled', reason: undefined });
+
+add('Findings to decide', (n) => {
+  const items = [
+    run(at, n, 'hosted', { minutesAgo: 40, found: 4, undecided: true }),
+    run(at, n, 'cli', { minutesAgo: 25, found: 1, undecided: true }),
+  ];
+  return {
+    runs: items,
+    attempts: items.map((item) => attemptOf(at, item)),
+    hosted: { pending: 1, pending_adjudication: 1 },
+    cli: { used: 3, pending: 1, pending_adjudication: 1 },
+  };
+});
+add('Partial review with findings to decide', (n) => {
+  const item = run(at, n, 'cli', {
+    minutesAgo: 50,
+    found: 2,
+    undecided: true,
+    outcome: 'failed',
+    complete: false,
+    coverage_limits: ['files_skipped'],
+  });
+  return {
+    runs: [item],
+    attempts: [{ ...attemptOf(at, item), state: 'failed', reason: 'coverage_partial' }],
+    cli: { retained_adjudication_pending: true },
+  };
+});
+add('Fixes due', (n) => {
+  const items = [
+    run(at, n, 'hosted', { minutesAgo: 80, found: 3, accepted: 2, unfixed: 1 }),
+    run(at, n, 'cli', { minutesAgo: 65, found: 5, accepted: 3, unfixed: 3 }),
+  ];
+  return {
+    runs: items,
+    attempts: items.map((item) => attemptOf(at, item)),
+    hosted: { used: 1, fixes_pending: true },
+    cli: { used: 4, fixes_pending: true },
+  };
+});
+add('Review stage not reported', () => ({
+  hosted: { pending: 1, pending_execution: undefined, pending_adjudication: undefined },
+  cli: { pending: 1, pending_execution: undefined, pending_adjudication: undefined, maximum: 1 },
+}));
+add('Rounds closed, stage not reported', () => ({
+  hosted: { closed: true, pending: 1, pending_execution: undefined, pending_adjudication: undefined },
+  cli: { closed: true },
+}));
+add('Rounds closed while a review runs', () => ({
+  hosted: { closed: true, ...queued, queued_since: ago(4) },
+  cli: { closed: true },
+}));
+add('Rounds used up', () => ({ hosted: { used: 4 }, cli: { used: 4, closed: true } }));
+add('Clean streak met', () => ({
+  hosted: { used: 2, dry: 2, tapered: true },
+  cli: { used: 3, dry: 2, tapered: true, closed: true },
+}));
+add('Earlier clean-streak stop kept', () => ({ hosted: { used: 2, dry: 1, tapered: true }, cli: { used: 1 } }));
+add('Closed by hand', () => ({ hosted: { closed: true }, cli: { closed: true } }));
+add('No limit on rounds', () => ({
+  hosted: { used: 7, minimum: 0, maximum: 0, maximum_unbounded: true },
+  cli: { used: 1, dry: 1, minimum: 0, maximum: 0, maximum_unbounded: true },
+}));
+add('Lanes not set up', (n) => {
+  const none = { configured: false, revision: 0, epoch: 0, minimum: 0, maximum: 0, taper: 0 };
+  return {
+    hosted: none,
+    cli: none,
+    runs: [run(at, n, 'manual', { minutesAgo: 3 * hours, found: 1, source: 'manual' })],
+  };
+});
+add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
+add('A review FireController couldn’t read', (n) => ({
+  hosted: { unread_reviews: true },
+  attempts: [
+    attempt(at, n, 'hosted', 'failed', {
+      minutesAgo: 95,
+      finished: 80,
+      trigger_id: issued,
+      reason: 'hosted_finished_incomplete',
+    }),
+  ],
+}));
+add('Too many files to review', () => ({
+  extra: {
+    diff: { files: 143, additions: 12840, deletions: 9310 },
+    review_size: {
+      pull_number: number,
+      suggested_max_pr_files: 80,
+      max_review_files: 100,
+      files: 143,
+      excess_files: 43,
+      above_suggested: true,
+      message: 'This PR has 143 files, 43 over the limit.',
+    },
+  },
+}));
+
+add('Every kind of review result', (n) => {
+  const items = [
+    run(at, n, 'hosted', { minutesAgo: 30 * hours, found: 7, accepted: 2, routed: 3 }),
+    run(at, n, 'hosted', { minutesAgo: 26 * hours, found: 2, accepted: 1, source: 'github-hosted-observer' }),
+    run(at, n, 'hosted', { minutesAgo: 20 * hours }),
+    run(at, n, 'hosted', { minutesAgo: 15 * hours, outcome: 'failed', complete: false }),
+    run(at, n, 'hosted', { minutesAgo: 11 * hours, outcome: 'cancelled', complete: false }),
+    run(at, n, 'hosted', { minutesAgo: 8 * hours, outcome: 'rate_limited', complete: false }),
+    run(at, n, 'hosted', { minutesAgo: 5 * hours, found: 1 }),
+    run(at, n, 'cli', { minutesAgo: 9 * hours, outcome: 'uncertain', complete: false }),
+    run(at, n, 'cli', { minutesAgo: 7 * hours, outcome: 'unknown', complete: false, attributable: false }),
+    run(at, n, 'cli', { minutesAgo: 90, outcome: 'prepared', complete: false }),
+    run(at, n, 'cli', { minutesAgo: 60, outcome: 'posting', complete: false }),
+    run(at, n, 'cli', { minutesAgo: 30, outcome: 'active', complete: false }),
+    run(at, n, 'subagent', { minutesAgo: 6 * hours, found: 3, accepted: 1 }),
+    run(at, n, 'manual', { minutesAgo: 4 * hours, found: 1, accepted: 1, source: 'manual' }),
+  ];
+  const decisions = items[0].findings;
+  decisions[5] = { ...decisions[5], disposition: 'deferred', decision_reason: 'Worth doing later.' };
+  decisions[6] = {
+    ...decisions[6],
+    operational_proof: {
+      digest: 'a'.repeat(64),
+      note: 'Checked on the live page.',
+      actor_id: 'credential_demo',
+      recorded_at: ago(hours),
+    },
+  };
+  decisions[2].route = {
+    ...decisions[2].route!,
+    disposition: 'rejected',
+    reason: 'Already covered.',
+    actor: 'credential_demo',
+    decided_at: ago(hours),
+  };
+  const route = decisions[3].route!;
+  decisions[3].route = {
+    ...route,
+    disposition: 'accepted',
+    reason: 'Fixed there.',
+    actor: 'credential_demo',
+    decided_at: ago(hours),
+  };
+  decisions[4].route = {
+    ...decisions[4].route!,
+    state: 'superseded',
+    disposition: 'deferred',
+    reason: 'Worth doing later.',
+  };
+  return {
+    runs: items,
+    attempts: items.slice(0, 3).map((item) => attemptOf(at, item)),
+    hosted: { used: 3 },
+    cli: { used: 1, maximum: 6 },
+  };
+});
+
+// CI pills.
+const ci = (
+  title: string,
+  state: 'unknown' | 'pending' | 'success' | 'failure' | 'not_required',
+  observation: object,
+  extra = {},
+) =>
+  add(title, () => ({
+    extra: {
+      ci_state: state,
+      observation: { state: 'current', checked_at: ago(2), ci_checked_at: ago(2), ...observation },
+      ...extra,
+    },
+  }));
+ci('CI waiting to start', 'pending', {
+  ci_gate_state: 'pending',
+  ci_error: 'ci_required_checks_pending',
+  ci_timing: { queued_at: ago(3) },
+});
+ci('CI running', 'pending', {
+  ci_gate_state: 'pending',
+  ci_error: 'ci_required_checks_pending',
+  ci_timing: { started_at: ago(6), typical_seconds: 900 },
+});
+ci('CI failed', 'failure', { ci_gate_state: 'failure', ci_required_checks: 6, ci_failed_checks: 3 });
+ci('CI not needed', 'not_required', { ci_gate_state: 'not_required' });
+ci('CI result is for an older base', 'success', { state: 'comparison_changed', ci_error: 'ci_merge_base_mismatch' });
+ci('CI rerun not verified', 'success', { ci_error: 'ci_later_rerun_unproven' });
+ci('CI checks not reported', 'unknown', { ci_gate_state: 'unknown', ci_error: 'ci_required_check_missing' });
+ci(
+  'CI blocked by conflicts',
+  'unknown',
+  { ci_gate_state: 'unknown', ci_error: 'ci_required_check_missing' },
+  {
+    mergeability: 'conflicting',
+    merge_status: { state: 'blocked', reason: 'github_dirty' },
+  },
+);
+ci('CI check timed out', 'unknown', { state: 'overdue', next_check_at: ago(20), ci_error: 'ci_provider_timeout' });
+ci('CI could not be read', 'unknown', {
+  state: 'retrying',
+  error: 'provider_unavailable',
+  next_check_at: minutes(3),
+  ci_error: 'ci_provider_rate_limited',
+});
+ci('CI never checked', 'unknown', { state: 'waiting', checked_at: undefined, ci_checked_at: undefined });
+ci('PR not being watched', 'unknown', { state: 'not_enrolled', checked_at: undefined, ci_checked_at: undefined });
+ci('GitHub reads turned off', 'unknown', { state: 'unavailable', checked_at: undefined, ci_checked_at: undefined });
+
+// Merge pills. Closed lanes let the merge control and pill show their own state.
+const closed = { hosted: { closed: true }, cli: { closed: true } };
+const merge = (title: string, extra: Input['extra']) => add(title, () => ({ ...closed, extra }));
+merge('Ready to merge', {});
+merge('Merge state unknown', {
+  mergeability: 'unknown',
+  merge_status: { state: 'unknown', reason: 'merge_state_unknown' },
+});
+merge('Behind its base', { merge_status: { state: 'blocked', reason: 'github_behind' } });
+merge('Has conflicts', { mergeability: 'conflicting', merge_status: { state: 'blocked', reason: 'github_dirty' } });
+merge('Draft', { is_draft: true, merge_status: { state: 'blocked', reason: 'github_draft' } });
+merge('Waiting for merge hooks', { merge_status: { state: 'pending', reason: 'github_has_hooks' } });
+merge('Auto-merge by merge commit', {
+  merge_status: {
+    state: 'blocked',
+    reason: 'github_blocked',
+    auto_merge: { method: 'merge', enabled_by: 'robin-reads', enabled_at: ago(90) },
+  },
+});
+merge('Auto-merge by squash', {
+  merge_status: {
+    state: 'pending',
+    reason: 'github_unstable',
+    auto_merge: { method: 'squash', enabled_by: 'robin-reads' },
+  },
+});
+merge('Auto-merge by rebase', {
+  merge_status: { state: 'ready', reason: 'github_clean', auto_merge: { method: 'rebase', enabled_by: 'robin-reads' } },
+});
+merge('Merging not allowed here', {
+  merge_status: { state: 'ready', reason: 'github_clean', unavailable_action: 'merge' },
+});
+merge('Auto-merge cannot be turned on', {
+  merge_status: { state: 'blocked', reason: 'github_blocked', unavailable_action: 'enable' },
+});
+merge('Auto-merge cannot be turned off', {
+  merge_status: {
+    state: 'blocked',
+    reason: 'github_blocked',
+    unavailable_action: 'disable',
+    auto_merge: { method: 'squash', enabled_by: 'robin-reads' },
+  },
+});
+add('Parent PR changed', () => ({
+  extra: {
+    parent_pull_number: 101,
+    parent_base_moved: true,
+    base_ref: 'feature/one',
+    stack_waits: [
+      { channel: 'hosted', pull_number: 101, reason: 'parent_moved' },
+      { channel: 'cli', pull_number: 101, reason: 'pull_draft' },
+    ],
+  },
+}));
+add('Record incomplete', () => ({ extra: { complete: false } }));
+add('Merged', (n) => {
+  const item = run(at, n, 'hosted', { minutesAgo: 9 * hours, found: 2, accepted: 2 });
+  return {
+    ...closed,
+    runs: [item],
+    attempts: [
+      attemptOf(at, item),
+      attempt(at, n, 'cli', 'failed', { minutesAgo: 9 * hours, finished: 8 * hours, reason: 'execution_interrupted' }),
+    ],
+    extra: { state: 'merged', merged_at: ago(7 * hours), observation: undefined },
+  };
+});
+add('Closed without merging', () => ({
+  ...closed,
+  extra: { state: 'closed', closed_at: ago(12 * hours), observation: undefined },
+}));
+add('PR state unknown', () => ({ extra: { state: 'unknown', observation: undefined, merge_status: undefined } }));
+add('Reviews paused for this PR', () => ({}));
+const pausedPull = pulls.length + 100;
+
+const issue = (kind: string, severity: 'warning' | 'critical', detail: string, extra: object = {}) => ({
+  id: id('health_issue', `${kind}/${detail}`),
+  kind,
+  severity,
+  state: 'open',
+  first_seen_at: ago(3 * hours),
+  last_seen_at: ago(4),
+  occurrences: 3,
+  detail,
+  reminders: 1,
+  notified_at: ago(3 * hours),
+  last_reminder_at: ago(hours),
+  ...extra,
+});
+const fault = issue('controller_fault', 'warning', 'A review was imported twice.', { subject: 'reviews' });
+const issues = [
+  issue('disk_low', 'critical', 'The data disk has 9% free.'),
+  issue('backup_offsite', 'critical', 'No copy has finished for 2 days.', {
+    subject: 'Cloud storage',
+    last_push_at: ago(50),
+  }),
+  issue('backup_local', 'warning', 'The last local backup failed.'),
+  issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
+  issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
+  issue('overload', 'warning', 'Some reads were refused.'),
+  issue('overload', 'warning', '3 GitHub deliveries were refused.', { subject: 'webhooks' }),
+  issue('wake_failed', 'warning', 'A worker could not be woken.'),
+  issue('wake_stuck', 'warning', 'A worker was woken but has not answered.'),
+  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: 'main' }),
+  issue('stuck_review_operation', 'critical', 'A Hosted review of PR #111 has shown no progress for an hour.'),
+  fault,
+  issue('unclean_restart', 'warning', 'The service restarted without closing down first.', {
+    state: 'resolved',
+    resolved_at: ago(5 * hours),
+    last_seen_at: ago(6 * hours),
+    first_seen_at: ago(6 * hours),
+    resolution_note: 'A planned restart of the machine.',
+  }),
+];
+const route = (name: string, kind: 'native' | 'carried' | 'entry', state: string, target: string, title: string) => ({
+  id: kind === 'carried' ? id('adoption_obligation', name) : id('review_route', name),
+  kind,
+  state,
+  source_pull_numbers: [102],
+  ...(target === 'unassigned' ? {} : { target_pull_number: 103 }),
+  target_state: target,
+  title,
+  revision: 1,
+  created_at: ago(5 * hours),
+});
+const routes = [
+  route('open', 'native', 'open', 'open', 'Retry has no upper limit'),
+  route('fixed', 'native', 'fixed', 'merged', 'Label is read twice by screen readers'),
+  route('rejected', 'native', 'rejected', 'closed', 'Unused helper left behind'),
+  route('deferred', 'native', 'deferred', 'open', 'Date is formatted in the server’s time zone'),
+  route('unknown', 'native', 'open', 'unknown', 'Missing check for an empty feed'),
+  route('entry', 'entry', 'open', 'unassigned', 'Move the old search tests'),
+  route('carried', 'carried', 'resolved', 'open', 'A finding carried over from the old review tool'),
+  route('carried-open', 'carried', 'open', 'open', 'A carried finding still to settle'),
+];
+const deferred = {
+  project_id: own.id,
+  total: 1,
+  has_more: false,
+  items: [
+    {
+      pull_number: 152,
+      run_id: id('review_run', 'deferred'),
+      source_run_id: id('review_evidence', 'deferred'),
+      source: 'native-executor',
+      channel: 'hosted',
+      finding: 5,
+      source_finding_id: 'deferred-6',
+      title: 'Date is formatted in the server’s time zone',
+      severity: 'low',
+      reason: 'Worth doing later.',
+      actor: 'credential_demo',
+      decided_at: ago(20 * hours),
+    },
+  ],
+};
+
+export const gallery: DemoProject = {
+  project: own,
+  tagline: 'One example of every state',
+  description: 'Each item here is named after the state it shows.',
+  workers: [
+    { key: 'keeper', name: 'Keeper', seen: 0, role: 'contact' },
+    { key: 'quiet', name: 'Quiet for a week', seen: 7 * days },
+    {
+      key: 'paused',
+      name: 'Paused with a long reason',
+      seen: 2 * hours,
+      paused:
+        'Waiting for the new machine to arrive, be set up and be tested before any more heavy work is started on it.',
+    },
+  ],
+  jobs: (['active', 'blocked', 'parked', 'completed'] as const).map((status, index) => ({
+    key: status,
+    title: {
+      active: 'A job in progress',
+      blocked: 'A blocked job',
+      parked: 'A parked job',
+      completed: 'A finished job',
+    }[status],
+    worker: 'keeper',
+    status,
+    brief: 'Shows how this state looks.',
+    summary: 'One line of progress.',
+    ...(status === 'blocked'
+      ? {
+          blocker: 'Waiting for a decision.',
+          blockers: [{ id: 'job_blocker_1', kind: 'text', text: 'Waiting for a decision.' }],
+        }
+      : {}),
+    created: (index + 2) * days,
+    updated: (index + 1) * hours,
+  })),
+  notes: [],
+  messages: [],
+  map: [],
+  pulls,
+  next: {
+    hosted: {
+      pull_number: 101,
+      state: 'ready',
+      selection: 'automatic',
+      checked_at: ago(1),
+      file_limit_holds: fileLimit(),
+    },
+    cli: {
+      pull_number: 101,
+      state: 'ready',
+      selection: 'automatic',
+      checked_at: ago(1),
+      file_limit_holds: fileLimit(),
+    },
+  },
+  automatic: { hosted: true, cli: true },
+  pausedPulls: { [pausedPull]: 'Waiting for the design to settle.' },
+  reads: {
+    'health/issues': {
+      visible: true,
+      operators_configured: true,
+      operations_home_project_id: own.id,
+      issues,
+      stuck_work: [
+        {
+          project_id: own.id,
+          project_name: own.name,
+          job_id: id('job', `${at}/active`),
+          kind: 'job_quiet',
+          detail: 'No update for 3 hours.',
+          since: ago(3 * hours),
+          reminders: 2,
+        },
+        {
+          project_id: own.id,
+          project_name: own.name,
+          job_id: id('job', `${at}/parked`),
+          kind: 'worker_startup_missing',
+          detail: 'The new worker has not started.',
+          since: ago(40),
+          reminders: 1,
+          unowned: true,
+        },
+        {
+          project_id: own.id,
+          project_name: own.name,
+          pull_number: 142,
+          detail: '4 findings have waited 40 minutes for a decision.',
+          since: ago(40),
+          reminders: 1,
+        },
+        {
+          project_id: own.id,
+          project_name: own.name,
+          pull_number: 111,
+          kind: 'stuck_review_operation',
+          channel: 'hosted',
+          operation_id: id('review_operation', 'stuck'),
+          issue_id: issues.find((item) => item.kind === 'stuck_review_operation')!.id,
+          related_issue_ids: [fault.id],
+          detail: 'No progress for an hour.',
+          since: ago(70),
+          reminders: 2,
+        },
+      ],
+      page: { has_more: false },
+    },
+    'backup-health': {
+      version: 1,
+      checked_at: ago(1),
+      local: {
+        state: 'failed',
+        last_success_at: ago(26 * hours),
+        last_attempt_at: ago(2 * hours),
+        reason: 'disk_full',
+      },
+      offsite: [
+        { label: 'Cloud storage', state: 'overdue', last_success_at: ago(2 * days) },
+        { label: 'Second copy', state: 'running', last_success_at: ago(5 * hours), last_attempt_at: ago(3) },
+        { label: 'Old disk', state: 'unconfigured' },
+        { label: 'New disk', state: 'unknown' },
+      ],
+      restore: { state: 'healthy', last_success_at: ago(10 * days) },
+    },
+    [`health/issues/${fault.id}`]: {
+      ...fault,
+      triage: {
+        reference: 'FC-1',
+        pull_number: 111,
+        channel: 'hosted',
+        likely_cause: 'The same delivery arrived twice.',
+        github_answers: ['200 for the last 12 reads'],
+        review_answers: ['One review found'],
+        deploys: ['None today'],
+        earlier_this_week: ['Nothing like it'],
+        log_lines: ['import skipped: already recorded'],
+      },
+    },
+    'reviews/routed-findings': {
+      project_id: own.id,
+      view: 'attention',
+      pull_number: 0,
+      counts: { open: 3, fixed: 1, rejected: 1, deferred: 1, resolved: 1 },
+      items: routes,
+      has_more: false,
+    },
+    'reviews/deferred': deferred,
+    'page-questions/pull/101': {
+      project_id: own.id,
+      truncated: false,
+      items: [],
+    },
+  },
+};
+function fileLimit() {
+  const large = pulls.find((item) => item.pull.title === 'Too many files to review')!.pull;
+  return [{ pull_number: large.number, head_sha: large.head_sha, base_sha: baseOf(at), base_ref: 'main' }];
+}

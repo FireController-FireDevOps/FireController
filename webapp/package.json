@@ -7,9 +7,12 @@
   },
   "scripts": {
     "dev": "vite",
-    "check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\" && tsc --noEmit && vitest run",
+    "demo": "vite build --config vite.demo.config.ts && vite preview --config vite.demo.config.ts",
+    "demo:build": "vite build --config vite.demo.config.ts",
+    "demo:edit": "vite --config vite.demo.config.ts",
+    "check": "prettier --check \"{src,demo}/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\" && tsc --noEmit && vitest run",
     "snapshot": "vitest run --config vitest.snapshot.config.ts",
-    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\"",
+    "format": "prettier --write \"{src,demo}/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\"",
     "build": "vite build && node scripts/restore-embed-placeholder.mjs"
   },
   "dependencies": {

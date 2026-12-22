@@ -1,0 +1,926 @@
+[
+  {
+    "key": "settings.review.auto_restack",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Automatically restack stacked review PRs.",
+    "default": "off",
+    "values": [
+      "on",
+      "off"
+    ],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_automatic_branch_push",
+    "instance_off_veto": true,
+    "instance_veto_value": "off",
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.integration_branch",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Branch that must contain every queued PR's head, for example develop. While auto-restack is on, a PR head the branch lacks is merged into it once the head's own Actions CI is green, and a conflict reaches the PR's review owner. Empty turns this off.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_automatic_branch_push",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.integration_report_workflow",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Workflow file on the integration branch, for example contains-head.yml, that reports whether the branch contains a PR head. FireController starts it on the integration branch with input pull set to the PR number when it first sees a queued PR's new head, so the report never waits for the branch to move. Needs actions: write. Empty turns this off.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_automatic_branch_push",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.cli_dispatch",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Admit new CLI provider processes.",
+    "default": "on",
+    "values": [
+      "on",
+      "hold"
+    ],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_cli_process_launch",
+    "instance_off_veto": false,
+    "instance_veto_value": "hold",
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.hosted_dispatch",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Admit new Hosted allowance queries and review posts.",
+    "default": "on",
+    "values": [
+      "on",
+      "hold"
+    ],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_hosted_allowance_query_or_review_post",
+    "instance_off_veto": false,
+    "instance_veto_value": "hold",
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.summary_posts",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Post review summaries to GitHub. Hold keeps finished summaries queued until released.",
+    "default": "on",
+    "values": [
+      "on",
+      "hold"
+    ],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_summary_post",
+    "instance_off_veto": false,
+    "instance_veto_value": "hold",
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.base_repair",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Reapply a PR's own base branch when GitHub's recorded base commit is stale. Hold leaves the PR held for its owner.",
+    "default": "on",
+    "values": [
+      "on",
+      "hold"
+    ],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_pull_base_repair",
+    "instance_off_veto": false,
+    "instance_veto_value": "hold",
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.poll_open_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds between metadata polls of an open PR. With signed webhooks the poll is a fallback of at least 600 seconds.",
+    "default": "60",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_pull_poll",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 10,
+    "maximum": 86400,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.poll_ci_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds between CI polls of an open PR. With signed webhooks the poll is a fallback of at least 900 seconds.",
+    "default": "300",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_ci_poll",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 10,
+    "maximum": 86400,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.plan_rescan_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Seconds between idle review planning passes. State changes still wake planning at once.",
+    "default": "15",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_idle_planning_pass",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 300,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.cli_prepare_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds a CLI review may spend preparing its source before it is retried.",
+    "default": "120",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_cli_preparation",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 30,
+    "maximum": 3600,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.hosted_prepare_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds a Hosted review may spend preparing its source before it is retried.",
+    "default": "300",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_hosted_preparation",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 30,
+    "maximum": 3600,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.dispatch_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds the dispatch phase of one review may run.",
+    "default": "1200",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_dispatch",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 60,
+    "maximum": 14400,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.git_fetch_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds one review workspace Git fetch may take.",
+    "default": "60",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_workspace_fetch",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 10,
+    "maximum": 1800,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.cli_slots",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Most CLI reviews the instance runs at once, across all logins.",
+    "default": "4",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_cli_admission",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 16,
+    "unit": "count"
+  },
+  {
+    "key": "settings.retention.capture_days",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Days a finished review capture is kept before it is released.",
+    "default": "30",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_capture_prune",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 3650,
+    "unit": "days"
+  },
+  {
+    "key": "settings.retention.decision_days",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Days review selection decisions are kept. The newest 256 per project and channel are always kept.",
+    "default": "7",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_decision_prune",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 3650,
+    "unit": "days"
+  },
+  {
+    "key": "settings.health.disk_warn_percent",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Free data-volume percent below which health warns.",
+    "default": "25",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 50,
+    "unit": "percent"
+  },
+  {
+    "key": "settings.health.disk_critical_percent",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Free data-volume percent below which health is critical.",
+    "default": "15",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 50,
+    "unit": "percent"
+  },
+  {
+    "key": "settings.health.memory_warn_percent",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Memory use, as a percent of the controller's limit, that warns after three checks.",
+    "default": "85",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 50,
+    "maximum": 99,
+    "unit": "percent"
+  },
+  {
+    "key": "settings.health.stuck_work_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Seconds before queued review work with no progress is reported as stuck.",
+    "default": "7200",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 600,
+    "maximum": 604800,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.health.hosted_stuck_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Seconds before a running Hosted review with no progress is reported as stuck.",
+    "default": "3600",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 600,
+    "maximum": 604800,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.health.restore_proof_max_age_days",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Days before a missing weekly restore proof raises a health issue.",
+    "default": "8",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 60,
+    "unit": "days"
+  },
+  {
+    "key": "settings.inbox.reminder_first_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds before an unanswered owned condition or pending inbox gets its first reminder.",
+    "default": "3600",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_reminder_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 300,
+    "maximum": 604800,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.inbox.reminder_second_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds before the second and later reminders.",
+    "default": "14400",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_reminder_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 300,
+    "maximum": 604800,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.jobs.quiet_timeout_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds before an active job without a blocker is quiet.",
+    "default": "7200",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_quiet_work_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 2592000,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.workers.launch_deadline_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin",
+      "project": "project_admin"
+    },
+    "description": "Seconds for a spawned worker to claim its wake and send its startup receipt.",
+    "default": "600",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_worker_launch_queued",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 2592000,
+    "unit": "seconds"
+  },
+  {
+    "key": "settings.review.paused",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Pause all review execution for the project. Running work settles.",
+    "default": "off",
+    "values": [
+      "off",
+      "on"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_selection",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_execution"
+  },
+  {
+    "key": "settings.review.mode",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Review PRs one at a time in stack order (stacked) or each on its own (independent).",
+    "default": "independent",
+    "values": [
+      "independent",
+      "stacked"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_selection",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_execution"
+  },
+  {
+    "key": "settings.review.queue_sort",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Order the review queue automatically or keep the saved order.",
+    "default": "auto",
+    "values": [
+      "auto",
+      "manual"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_selection",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_execution"
+  },
+  {
+    "key": "settings.review.channels",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Review channels the project runs, comma separated: cli, hosted.",
+    "default": "cli,hosted",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_selection",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_execution"
+  },
+  {
+    "key": "settings.review.automatic_hosted",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Start Hosted reviews automatically. Turning it on records you and your worker as the authorizer.",
+    "default": "off",
+    "values": [
+      "off",
+      "on"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_automatic_review_request",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_scheduling"
+  },
+  {
+    "key": "settings.review.automatic_cli",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Start CLI reviews automatically. Turning it on records you and your worker as the authorizer.",
+    "default": "off",
+    "values": [
+      "off",
+      "on"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_automatic_review_request",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_scheduling"
+  },
+  {
+    "key": "settings.review.required_channels",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Review channels a PR needs before it counts as reviewed, comma separated: cli, hosted. Set this first; the other policy settings need it.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_policy_assessment",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_policy"
+  },
+  {
+    "key": "settings.review.max_files",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Most changed files a PR may have for review; 0 means no limit.",
+    "default": "0",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_request",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 0,
+    "maximum": 100000,
+    "unit": "count",
+    "store": "review_policy"
+  },
+  {
+    "key": "settings.review.block_on_incoming_findings",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Hold new reviews of a PR while it has incoming findings to decide.",
+    "default": "off",
+    "values": [
+      "off",
+      "on"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_review_selection",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_policy"
+  },
+  {
+    "key": "settings.review.round_defaults",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Fixed round limits for new PRs as JSON, for example {\"hosted\":{\"minimum\":1,\"maximum\":2},\"cli\":{\"minimum\":1,\"maximum\":3}}. Replaces round size tiers.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_pr_enrollment",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_policy"
+  },
+  {
+    "key": "settings.review.round_size_tiers",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Three file-count tiers that set new PRs' rounds, as JSON. Replaces fixed round limits. Unset uses the built-in tiers.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_pr_enrollment",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_policy"
+  },
+  {
+    "key": "settings.review.auto_enroll_authors",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Add open PRs by these GitHub accounts to the end of the review queue with the given review rounds, as JSON, for example [{\"author_id\":12345678,\"login\":\"deps-bot[bot]\",\"rounds\":{\"cli\":{\"closed\":true},\"hosted\":{\"closed\":true}}}]. Matches the account id only. Turning it on adds matching open PRs and records you and your worker as the authorizer. Empty turns it off.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_auto_enroll_pass",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "review_auto_enroll"
+  },
+  {
+    "key": "settings.ci.watched_branches",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_write"
+    },
+    "description": "Branches whose CI failures raise an alert, comma separated (at most ten).",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_branch_ci_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "watched_branches"
+  },
+  {
+    "key": "settings.health.operations_home",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Project that receives instance health issues. Changing it clears the operators.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_issue",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "instance_health"
+  },
+  {
+    "key": "settings.health.operators",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Workers in the operations home project who receive instance health issues, comma separated (at most 16).",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_issue",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "store": "instance_health"
+  },
+  {
+    "key": "settings.contact.feed",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers merges to the inbox without a wake; a red branch still wakes.",
+    "default": "off",
+    "values": [
+      "off",
+      "on",
+      "quiet"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_contact_notice_publication",
+    "instance_off_veto": false,
+    "restart_required": false
+  }
+]

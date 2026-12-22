@@ -7,5 +7,5 @@ export default defineConfig({
   // Keep the browser's Host header so fcd's same-origin check accepts sign-in through the proxy.
   server: { proxy: { '/api': { target: 'http://127.0.0.1:8080', changeOrigin: false } } },
   // snapshot/ runs only through vitest.snapshot.config.ts (make browser-snapshot), so it never gates a deploy.
-  test: { include: ['src/**/*.test.{ts,tsx}'] },
+  test: { include: ['{src,demo}/**/*.test.{ts,tsx}'] },
 });

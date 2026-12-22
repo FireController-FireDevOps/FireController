@@ -17,7 +17,7 @@ GitHub shows `main` by default, so pick `develop` in the branch menu (or when ch
 
 ## Run the web app locally
 
-The web app is a React and TypeScript single-page app in [`webapp/`](webapp/), built with Vite. In production it is embedded in the Go service `fcd`. For design work you run `fcd` for the API and the Vite dev server for the UI, which reloads styles and components as you save.
+The web app is a React and TypeScript single-page app in [`webapp/`](webapp/), built with Vite. In production it is embedded in the Go service `fcd`. To see how every page and state looks, run `make demo` after step 1: it needs no service and shows [made-up data that never moves](docs/demo.md). For design work on your own data you run `fcd` for the API and the Vite dev server for the UI, which reloads styles and components as you save.
 
 You need Linux, macOS or WSL with Go 1.27, Node.js 22.22 or newer, Make, `openssl`, `curl` and `sha256sum` (`shasum -a 256` on macOS).
 
