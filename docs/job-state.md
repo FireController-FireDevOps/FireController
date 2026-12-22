@@ -46,8 +46,11 @@ A quiet-work notice goes to the creator or current project contact at the next m
 
 - `progress`: the full current `{summary,next,evidence}` object, including explicit empty values.
 - `blockers`: live typed entries including their IDs. `quiet_timeout_seconds` gives the job override, with zero selecting the typed default.
+- `created_by` and `instructions_by`: `{writer,worker_id}` for the worker that created the job and the one that last changed its brief. `writer` is `contact`, `other_worker`, or `unknown` with no `worker_id` when none was recorded: an imported job, a call without a worker identity, or a brief last changed before this was recorded. Reassigning a job, or changing its title, status, progress or checklist, doesn't move `instructions_by`.
 - `checklist`: `{revision,remaining,completed,total}`. Remaining contains ordered unfinished `{id,text,done:false}` items; completed is a count. Full checklist/history remain explicit reads.
 - `notes`: one ordinary compact pending-note page attached to this exact job, default five entries. It uses existing preview/cursor/has-more semantics; source bodies and further pages require explicit reads. It does not include every note for the assigned worker.
+
+`contact` means the worker holding the project's [contact role](project-roles.md) now, not when the job was written. The two fields record who acted: they are not proof of authority and refuse nothing. The website can't create or edit jobs, so a website sign-in never appears here. A client gets them by sending `X-FC-Job-Writers: 1`, as `fc` and the MCP adapter do, because older clients refuse fields they don't know. The internal event for each job revision holds the writer, so there is no schema step and an older build ignores it. A job edited by such a build reads as `unknown` until its brief next changes.
 
 The complete brief and progress are never silently shortened. Reads use one authorized snapshot and perform no mutation or provider work. Do not attach unrelated worker inbox, focus, pause or copied PR state. The old combined job-context tool is removed from the normal agent surface; the default job read supplies the job's working context, while worker coordination retains its own deliberate tools.
 

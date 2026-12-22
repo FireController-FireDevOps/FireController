@@ -408,6 +408,9 @@ func getJob(store *core.Store) http.HandlerFunc {
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			item, err = readCurrentJob(ctx, tx, store, scope, r.PathValue("job_id"))
+			if err == nil && wantsJobWriters(r) {
+				item.CreatedBy, item.InstructionsBy, err = readJobWriters(ctx, tx, item.job)
+			}
 			return err
 		})
 		if err != nil {
@@ -613,8 +616,17 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if err := appendBlockerHistory(ctx, tx, scope, next, nextProgress, entries, timeout, resolution); err != nil {
 		return receipt{}, err
 	}
-	if err := core.AppendEvent(ctx, tx, scope, "job.updated", next.ID, next.Revision,
-		map[string]string{"status": next.Status, "worker_id": next.WorkerID}); err != nil {
+	updated := map[string]string{"status": next.Status, "worker_id": next.WorkerID}
+	briefWriter := scope.WorkerID
+	if next.Brief == current.Brief {
+		if briefWriter, err = readBriefWriter(ctx, tx, current); err != nil {
+			return receipt{}, err
+		}
+	}
+	if briefWriter != "" {
+		updated["brief_writer_worker_id"] = briefWriter
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "job.updated", next.ID, next.Revision, updated); err != nil {
 		return receipt{}, err
 	}
 	if err := appendAssignmentEvents(ctx, tx, scope, current.WorkerID, next); err != nil {

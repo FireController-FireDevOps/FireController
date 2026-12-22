@@ -395,6 +395,8 @@ type currentJob struct {
 	Notes               notePage           `json:"notes"`
 	Blockers            []jobblocker.Entry `json:"blockers"`
 	QuietTimeoutSeconds int                `json:"quiet_timeout_seconds"`
+	CreatedBy           *jobWriter         `json:"created_by,omitempty"`
+	InstructionsBy      *jobWriter         `json:"instructions_by,omitempty"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {

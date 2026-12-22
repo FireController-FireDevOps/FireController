@@ -120,6 +120,15 @@ type Job struct {
 	Notes               Page[NoteSummary]   `json:"notes"`
 	Blockers            []jobblocker.Entry  `json:"blockers"`
 	QuietTimeoutSeconds int                 `json:"quiet_timeout_seconds"`
+	CreatedBy           *JobWriter          `json:"created_by,omitempty"`
+	InstructionsBy      *JobWriter          `json:"instructions_by,omitempty"`
+}
+
+// JobWriter says who created a job or last changed its brief: the project's
+// contact, other_worker, or unknown when no worker was recorded.
+type JobWriter struct {
+	Writer   string `json:"writer"`
+	WorkerID string `json:"worker_id,omitempty"`
 }
 
 // JobState is immutable job history. Older source states may lack progress;

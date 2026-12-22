@@ -132,6 +132,11 @@ export interface JobChecklistSummary {
   total: number;
 }
 
+export interface JobWriter {
+  writer: 'contact'|'other_worker'|'unknown';
+  worker_id?: string;
+}
+
 export interface Job {
   id: string;
   project_id: string;
@@ -147,6 +152,8 @@ export interface Job {
   notes: NotePage;
   blockers: JobBlocker[];
   quiet_timeout_seconds: number;
+  created_by?: JobWriter;
+  instructions_by?: JobWriter;
 }
 
 export interface JobPublicSummary {
@@ -1332,7 +1339,7 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
@@ -1345,6 +1352,7 @@ export const apiShapes = {
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
   JobWorkstreamHistoryEntry: { revision: 'i', workstream_id: 's', workstream_title: 's', job_revision: 'i', actor_id: 's', created_at: 's' },
+  JobWriter: { writer: 's', worker_id: '?s' },
   LatestCheckpoint: { job_id: 's', job_revision: 'i', checkpoint: '~@Checkpoint' },
   Message: { kind: 's', question_state: '?s', close_reason: '?s', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
@@ -1480,6 +1488,7 @@ export interface ApiShapeTypes {
   JobUpdate: JobUpdate;
   JobWorkstream: JobWorkstream;
   JobWorkstreamHistoryEntry: JobWorkstreamHistoryEntry;
+  JobWriter: JobWriter;
   LatestCheckpoint: LatestCheckpoint;
   Message: Message;
   MessageEvent: MessageEvent;

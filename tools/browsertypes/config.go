@@ -54,6 +54,7 @@ var roots = []root{
 	{TS: "JobProgress", Pkg: "internal/jobs", Go: "progress"},
 	{TS: "JobProgressEntry", Pkg: "internal/jobs", Go: "progressEntry"},
 	{TS: "JobChecklistSummary", Pkg: "internal/jobs", Go: "remainingChecklist"},
+	{TS: "JobWriter", Pkg: "internal/jobs", Go: "jobWriter", Fields: map[string]string{"writer": "'contact'|'other_worker'|'unknown'"}},
 	{TS: "Job", Pkg: "internal/jobs", Go: "currentJob", Fields: map[string]string{"status": "JobStatus"}},
 	{TS: "JobPublicSummary", Pkg: "internal/jobs", Go: "Summary"},
 	{TS: "Checkpoint", Pkg: "internal/jobs", Go: "fullCheckpoint"},
