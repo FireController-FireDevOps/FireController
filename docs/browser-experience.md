@@ -44,7 +44,7 @@ Current PR review history expands retained results and reports the supported acc
 
 ## Surface hierarchy
 
-The selected project and connection context remain visible. Use the current project selector, separate navigation entries and explicit review views. Queue rows show stored PR status, base, changed-file information, CI and mergeability where established, not an independently verified merge-eligibility gate.
+The selected project and connection context remain visible. Use the current project selector, separate navigation entries and explicit review views. Queue rows show the PR number and title, stored status, observed head, CI and mergeability, run and attempt counts, and retained review history. Recent rows also show available queue position and parent hints. Open the [PR history detail](#pr-history-inspection) to see its observed head and base ref/SHA; neither view displays the changed-file count. These stored facts are not an independently verified merge-eligibility gate.
 
 The [review scheduling release boundary](review-scheduling.md) applies: this checkout does not expose per-PR pause/resume controls. Do not look for the donor Scheduling card, Delivery hero or dedicated front badges.
 
