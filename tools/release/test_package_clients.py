@@ -92,6 +92,31 @@ class InstalledGuidanceTests(unittest.TestCase):
                          + b"[guide]: references/docs/guide.md#heading\n"
                          + b"[^note]: See the [guide](references/docs/guide.md#heading).\n")
 
+    def test_keeps_inline_code_literal_without_hiding_actual_links(self):
+        examples = [
+            (b"Example `[demo](../../docs/example.md)` and [guide](../../docs/guide.md).\n",
+             b"Example `[demo](../../docs/example.md)` and [guide](references/docs/guide.md).\n"),
+            (b"Example ``[demo](../../docs/example.md) ` and ``` still code``.\n",
+             b"Example ``[demo](../../docs/example.md) ` and ``` still code``.\n"),
+            (b"Example ``\n[demo]: ../../docs/example.md\nend``.\n[guide]: ../../docs/guide.md\n",
+             b"Example ``\n[demo]: ../../docs/example.md\nend``.\n[guide]: references/docs/guide.md\n"),
+            (b"Escaped \\` [guide](../../docs/guide.md) ` remains unmatched.\n",
+             b"Escaped \\` [guide](references/docs/guide.md) ` remains unmatched.\n"),
+            (b"Unmatched `` [guide](../../docs/guide.md) `.\n",
+             b"Unmatched `` [guide](references/docs/guide.md) `.\n"),
+            (b"Example `[demo](../../docs/example.md) before a backslash\\` and [guide](../../docs/guide.md).\n",
+             b"Example `[demo](../../docs/example.md) before a backslash\\` and [guide](references/docs/guide.md).\n"),
+            (b"Unmatched ` [guide](../../docs/guide.md).\n\nSeparate paragraph `.\n",
+             b"Unmatched ` [guide](references/docs/guide.md).\n\nSeparate paragraph `.\n"),
+            (b"[Use `guide`](../../docs/guide.md)\n",
+             b"[Use `guide`](references/docs/guide.md)\n"),
+        ]
+        for body, expected in examples:
+            with self.subTest(body=body):
+                files = {"skills/test/SKILL.md": body, "docs/guide.md": b"# Guide\n"}
+                generated = clients.installed_skill_guidance(files, "a" * 40)
+                self.assertEqual(generated["skills/test/SKILL.md"], expected)
+
     def test_missing_docs_and_generated_namespace_collision_refuse_packaging(self):
         for files in [
             {"skills/test/SKILL.md": b"[missing](../../docs/missing.md)"},
@@ -603,6 +628,39 @@ else:
                         with self.assertRaisesRegex(ValueError, key + " conflicts between manifest layouts"):
                             clients.account_plugin_archive("a" * 40, base, output)
                     self.assertFalse(output.exists())
+
+    def test_account_overlay_preserves_matching_publication_policy_and_refuses_conflict(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        policy = {"fixtureAudience": "example", "fixtureSetting": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            for index, nested in enumerate((
+                {"fixtureSetting": True, "fixtureAudience": "example"},
+                {"fixtureSetting": True, "fixtureAudience": "other-example"},
+                {"fixtureSetting": 1, "fixtureAudience": "example"},
+            )):
+                with self.subTest(nested=nested):
+                    original = {
+                        "name": "synthetic", "version": "1.2.3", "publicationPolicy": policy,
+                        "extensions": {"com.openai": {"publicationPolicy": nested}},
+                    }
+                    base.write_text(json.dumps(original))
+                    output = Path(tmp) / f"overlay-{index}.tar.gz"
+                    with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                        if index:
+                            with self.assertRaisesRegex(ValueError, "publicationPolicy conflicts between manifest layouts"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    with tarfile.open(output) as archive:
+                        root = json.load(archive.extractfile("plugin.json"))
+                        legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                    self.assertEqual(root["extensions"]["com.openai"]["publicationPolicy"], policy)
+                    self.assertEqual(legacy["publicationPolicy"], policy)
+                    self.assertEqual(legacy["extensions"], original["extensions"])
 
     def test_account_overlay_retains_supplied_nested_app_and_refuses_ambiguity(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
