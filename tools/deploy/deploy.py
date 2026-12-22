@@ -1,11 +1,23 @@
 #!/usr/bin/env python3
-"""Deploy the pushed develop commit to the FireController host. One command, same steps every time.
+"""Deploy a qualified develop release to the FireController host.
 
-    python3 tools/deploy/deploy.py            # deploy origin/develop
+    python3 tools/deploy/deploy.py            # deploy the newest eligible release
     python3 tools/deploy/deploy.py --dry-run  # build and check only
 
-Build and verify the exact image and installation payload from origin/develop.
-The host verifies the package before starting the guarded rollout.
+After acquiring the deploy queue, a normal rollout selects the newest exact
+CI-green first-parent develop release within the supported lookback. The host
+verifies that release's package before starting the guarded rollout.
+
+A pending helper rollout is not a normal retry. The host may require the exact
+recorded source, helper hash and image; normal selection does not recover the
+original staging or browser-asset binding. Preserve the retained release and
+its evidence and have the deployment owner reconcile the exact retained outcome
+before selecting a different release. Do not infer the outcome from the
+visible image or choose another stage as the original.
+
+--confirm-prior-outcome is an operator confirmation that the earlier replacement
+cannot still arrive, not a release selector or a substitute for the original
+asset or catalog evidence.
 """
 import argparse
 import contextlib
@@ -109,6 +121,15 @@ def main(argv=None):
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
     a = p.parse_args(argv)
+    # Match the rollout driver's pure argument checks before doing any work.
+    if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
+        p.error("memory limit must look like 512Mi or 1Gi")
+    if a.tmp_size_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.tmp_size_limit):
+        p.error("tmp size limit must look like 512Mi or 1Gi")
+    if a.detach_coderabbit_mount is not None and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", a.detach_coderabbit_mount):
+        p.error("detaching CodeRabbit requires an exact volume name")
+    if not 0 <= a.drain_seconds <= 3600:
+        p.error("drain seconds must be from 0 through 3600")
     pinned = os.environ.get(PINNED_ENV)
     if pinned:
         tmp = Path(os.environ[WORK_ENV])

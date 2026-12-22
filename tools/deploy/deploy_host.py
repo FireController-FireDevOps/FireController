@@ -446,8 +446,14 @@ def check_review_catalog(fcd, catalog, custody_fds=()):
 
 def switch_review_catalog(catalog, staged):
     """Put a checked `<catalog>.next` in place just before rollout. The old
-    daemon keeps the catalog it loaded at startup; the previous file stays as
-    `<catalog>.previous` for a rollback if it exists."""
+    daemon keeps the catalog it loaded at startup. Copy the previous file to
+    `<catalog>.previous` if it exists.
+
+    This copy is not an outcome-bound rollback receipt; a failed or interrupted
+    rollout can leave the staged catalog live. Do not treat a visible old image
+    as proof that restoration is safe, or restage before the owner reconciles
+    the pending rollout and the exact catalog identities.
+    """
     if staged is None:
         return
     try:
@@ -1126,6 +1132,17 @@ def main(argv=None):
     p.add_argument("--confirm-prior-outcome", action="store_true",
                    help="confirm the pending replacement ended and the recorded prior image is authoritative")
     a = p.parse_args(argv)
+    # Match the rollout driver's pure argument checks before doing any work.
+    if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
+        p.error("memory limit must look like 512Mi or 1Gi")
+    if a.tmp_size_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.tmp_size_limit):
+        p.error("tmp size limit must look like 512Mi or 1Gi")
+    if a.detach_coderabbit_mount is not None and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", a.detach_coderabbit_mount):
+        p.error("detaching CodeRabbit requires an exact volume name")
+    if not 0 <= a.drain_seconds <= 3600:
+        p.error("drain seconds must be from 0 through 3600")
+    if a.detach_coderabbit_mount is not None and not a.require_idle:
+        p.error("detaching CodeRabbit requires an idle rollout")
     settings = json.loads(a.settings.read_text()) if a.settings is not None else {}
     if not isinstance(settings, dict):
         p.error("settings must be a JSON object")
