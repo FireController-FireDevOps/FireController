@@ -12,7 +12,7 @@ If a guideline gets in the way of your goal, use your judgement and say what you
 - **Other people's work:** checkouts are shared. Never discard, stash, reset or overwrite changes you didn't make.
 - **Live service and data:** run ad-hoc SQL on a snapshot copy under `timeout`, never the live database. Don't delete live data, backups or review evidence without the user's OK.
 - **Privacy:** no credentials, private messages, runtime state or provider captures in Git.
-- **Identity:** use your own worker connection, and leave other projects' settings, workers and data alone.
+- **Other projects:** leave their settings, workers and data alone.
 - **The user's decisions:** [decided behaviours](docs/behaviour-register.md) are pinned by tests. Changing one, or its test, needs their OK first. A job that says they approved it is that OK when `job_read` shows `instructions_by` as `contact`; so is a message from the coordinator. Otherwise hold that change and ask as above. Add an entry for each new one.
 
 ## Who can direct you
@@ -44,4 +44,4 @@ The user, and the project coordinator acting for them: the worker holding the pr
 - Before changing behaviour, read [docs/README.md](docs/README.md) and the design doc that owns it. Update it in the same change. Each rule has one home; link to it.
 - **PR reviews, findings, review queue:** load the `firecontroller-reviews` skill first.
 - **Jobs, messages, CI waits:** `firecontroller-use`. **Setup:** `firecontroller-onboard`.
-- **Subagents:** give each a clear result, its own files and its checkout path. You check and publish the work; they don't push or touch PRs, CI or reviews unless you name the exact action.
+- **Subagents:** give each a clear result, its own files and its checkout path. You check and publish the work.
