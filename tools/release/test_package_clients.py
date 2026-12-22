@@ -432,6 +432,21 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 clients.build_plugin(revision, output)
             self.assertEqual(marker.read_text(), "keep this")
 
+    def test_marketplace_comparison_keeps_actual_archive_source(self):
+        root = Path(__file__).resolve().parents[2]
+        env = clients.git_repository_env()
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=env).strip()
+        label = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=root, text=True, env=env).strip()
+        files = clients.plugin_files(revision, root=root, published_source=label)
+        marker = json.loads(files["source.json"])
+        self.assertEqual(marker["source_revision"], revision)
+        self.assertEqual(marker["comparison_label_revision"], label)
+        self.assertTrue(marker["comparison_only"])
+        readme = files["README.md"].decode()
+        self.assertIn("Generated from FireController " + revision, readme)
+        self.assertIn("/blob/" + label + "/docs/plugin.md", readme)
+        self.assertIn("Comparison only", readme)
+
     @unittest.skipUnless(os.name == "posix", "POSIX C locale required")
     def test_account_overlay_reads_utf8_manifest_under_c_locale(self):
         script = """
@@ -743,7 +758,10 @@ else:
             base = Path(tmp) / "base.json"
             synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
                            "plugins/firecontroller/NOTICE": b"fixture attribution",
-                           "source.json": b'{"version":"0.1.42"}'}
+                           "source.json": json.dumps({
+                               "version": "0.1.42", "source_revision": "a" * 40,
+                               "comparison_only": True, "comparison_label_revision": "b" * 40,
+                           }).encode()}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
                 for index, base_version, expected in (
                         (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),
@@ -762,6 +780,10 @@ else:
                             continue
                         clients.account_plugin_archive("a" * 40, base, output, published_source="b" * 40)
                         with tarfile.open(output) as archive:
+                            marker = json.load(archive.extractfile("source.json"))
+                            self.assertEqual(marker["source_revision"], "a" * 40)
+                            self.assertEqual(marker["comparison_label_revision"], "b" * 40)
+                            self.assertTrue(marker["comparison_only"])
                             for path in ("plugin.json", ".codex-plugin/plugin.json"):
                                 self.assertEqual(json.load(archive.extractfile(path))["version"], expected)
 
