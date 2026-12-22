@@ -610,7 +610,16 @@ def find_go(settings=None):
     found = shutil.which("go")
     if found:
         return found
-    for sdk in sorted(Path.home().glob("sdk/go*"), reverse=True):
+    def sdk_version(sdk):
+        match = re.fullmatch(r"go([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:(beta|rc)([0-9]+))?", sdk.name)
+        if match is None:
+            # Keep custom or unversioned layouts as a legacy fallback.
+            return (0, 0, 0, 0, 0, 0, sdk.name)
+        major, minor, patch, stage, serial = match.groups()
+        return (1, int(major), int(minor), int(patch or 0),
+                {"beta": 0, "rc": 1, None: 2}[stage], int(serial or 0), sdk.name)
+
+    for sdk in sorted(Path.home().glob("sdk/go*"), key=sdk_version, reverse=True):
         # Tarballs extract into go/; golang.org/dl installs into the SDK root.
         for candidate in (sdk / "go/bin/go", sdk / "bin/go"):
             if candidate.is_file():

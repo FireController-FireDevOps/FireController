@@ -282,11 +282,11 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
         _fsync_path(staging, directory=True)
         staging.rename(target_dir)
         _fsync_path(root, directory=True)
-    prune_snapshots(root, keep)
+    prune_snapshots(root, keep, preserve=target_dir)
     return target_dir / "firecontroller.sqlite"
 
 
-def prune_snapshots(root, keep):
+def prune_snapshots(root, keep, *, preserve=None):
     # Untagged legacy directories and incomplete staging dirs have no completion
     # evidence. Neither counts toward retention or becomes eligible for deletion.
     dirs = []
@@ -297,6 +297,10 @@ def prune_snapshots(root, keep):
         marker, database = path / ".snapshot-complete", path / "firecontroller.sqlite"
         if not marker.is_symlink() and marker.is_file() and not database.is_symlink() and database.is_file():
             dirs.append(path)
+    if keep > 0 and preserve in dirs:
+        # A backward clock step can give the new completion the oldest label.
+        dirs.remove(preserve)
+        keep -= 1
     dirs.sort(key=lambda path: path.name)
     for old in dirs[:-keep] if keep > 0 else dirs:
         shutil.rmtree(old)
