@@ -600,7 +600,7 @@ export const gallery: DemoProject = {
   tagline: 'One example of every state',
   description: 'Each item here is named after the state it shows.',
   workers: [
-    { key: 'keeper', name: 'Keeper', seen: 0, role: 'contact' },
+    { key: 'keeper', name: 'Keeper', seen: 0, role: 'coordinator' },
     { key: 'quiet', name: 'Quiet for a week', seen: 7 * days },
     {
       key: 'paused',

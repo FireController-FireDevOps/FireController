@@ -902,13 +902,13 @@
     "store": "instance_health"
   },
   {
-    "key": "settings.contact.feed",
+    "key": "settings.coordinator.feed",
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
       "project": "project_admin"
     },
-    "description": "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers merges to the inbox without a wake; a red branch still wakes.",
+    "description": "Send watched branch CI failures and verified queued PR merges to the project coordinator. Quiet delivers merges to the inbox without a wake; a red branch still wakes.",
     "default": "off",
     "values": [
       "off",
@@ -919,7 +919,7 @@
       "project"
     ],
     "effect": "live",
-    "effect_boundary": "before_contact_notice_publication",
+    "effect_boundary": "before_coordinator_notice_publication",
     "instance_off_veto": false,
     "restart_required": false
   }

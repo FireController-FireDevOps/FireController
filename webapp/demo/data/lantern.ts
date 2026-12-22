@@ -49,7 +49,7 @@ const jobs: DemoJob[] = [
     created: 6 * days,
     updated: 35,
     createdBy: { writer: 'other_worker', worker_id: w('coordinator') },
-    instructionsBy: { writer: 'contact', worker_id: w('coordinator') },
+    instructionsBy: { writer: 'coordinator', worker_id: w('coordinator') },
   },
   {
     key: 'search',
@@ -93,7 +93,7 @@ const jobs: DemoJob[] = [
     workstream: 'reading',
     created: 4 * days,
     updated: 7 * hours,
-    createdBy: { writer: 'contact', worker_id: w('coordinator') },
+    createdBy: { writer: 'coordinator', worker_id: w('coordinator') },
     instructionsBy: { writer: 'other_worker', worker_id: w('designer') },
   },
   {
@@ -158,7 +158,7 @@ export const lantern: DemoProject = {
       key: 'coordinator',
       name: 'Coordinator',
       seen: 0,
-      role: 'contact',
+      role: 'coordinator',
       brief: 'Plans the work, hands it out and answers questions about it.',
     },
     { key: 'builder', name: 'Builder', seen: 0, primary: 'offline' },
@@ -546,7 +546,7 @@ export const lantern: DemoProject = {
       ],
     },
     roles: [
-      { role: 'contact', worker_id: w('coordinator'), state: 'held', revision: 1, updated_at: ago(9 * days) },
+      { role: 'coordinator', worker_id: w('coordinator'), state: 'held', revision: 1, updated_at: ago(9 * days) },
       { role: 'design-lead', worker_id: w('designer'), state: 'held', revision: 2, updated_at: ago(4 * days) },
       { role: 'release-lead', worker_id: '', state: 'vacant', revision: 2, updated_at: ago(6 * days) },
       {

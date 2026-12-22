@@ -323,7 +323,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule:** giving a job or message to a paused worker is accepted, never refused. The receipt says the worker is paused and why, and suggests another worker for a job. A worker that nothing can wake gets a similar notice. A person who asks a question from a page is told the same about the project's coordinator. Only clients that ask for the notice get it, because older ones would take the unknown field for a failed send and send again. When an active job stops moving on a paused worker, the project's coordinator is told instead of that worker.
 - **Why:** a job given to a paused worker sat untouched because nothing told the sender.
-- **Origin:** Ben, 22 Dec 2026.
+- **Origin:** the user, 22 Dec 2026.
 - **Pinned by:** `internal/jobs/worker_pause_test.go`: `TestJobReceiptTellsSenderAboutUnreachableWorker`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/instancehealth/job_attention_test.go`: `TestQuietJobOnPausedWorkerReachesCoordinator`.
 
 ### Back from PR review history resumes the queue's reading position
@@ -383,5 +383,5 @@ Don't build or suggest these again unless the user raises them or important new 
 ### Spawning a worker always names its model and effort
 
 - **Rule.** Every request that starts a new worker chat names the model and the effort, for Codex and Claude Code alike: the API, MCP `worker_spawn`, `workers spawn` and the wake helper's manual launch. A request without either is refused with a message asking for it. There is no default, and both go to the runtime as given; `not_applicable` is the explicit effort for a model without effort levels. When Codex opens the chat with other settings, no task is sent and the launch fails.
-- **Origin.** Ben, 22 Dec 2026 (a worker meant for a cheap model opened on the host's more expensive default).
+- **Origin.** The user, 22 Dec 2026 (a worker meant for a cheap model opened on the host's more expensive default).
 - **Pinned by.** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerLaunchReportsStartedSettings`; `internal/mcpadapter/multiproject_remote_http_test.go`: `TestRemoteWorkerSpawnAdvertisedFields`; `internal/cli/project_owner_test.go`: `TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash`; `tools/wake/verified_launch_test.go`: `TestLaunchRefusesMissingSettings`, `TestCodexLaunchStopsOnOtherSettings`.
