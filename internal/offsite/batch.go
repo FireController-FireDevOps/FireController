@@ -114,19 +114,11 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, ta
 		if err != nil {
 			return r, err
 		}
-		stage, err := os.MkdirTemp(attempt, "inspect-")
-		if err != nil {
-			return Receipt{}, failure("offsite_storage_unavailable")
-		}
-		finishValidation := beginBatchPhase(ctx, p.destination, "archive_validation")
-		err = p.validateArchive(ctx, archive, stage, r, c)
-		finishValidation(err)
-		cleanup := os.RemoveAll(stage)
+		finishCheck := beginBatchPhase(ctx, p.destination, "archive_validation")
+		err = p.checkPackedArchive(ctx, archive, s, r, c)
+		finishCheck(err)
 		if err != nil {
 			return Receipt{}, err
-		}
-		if cleanup != nil {
-			return Receipt{}, failure("offsite_storage_unavailable")
 		}
 		p.archive, p.receipt = archive, &r
 	}
@@ -421,8 +413,9 @@ func pushBatch(ctx context.Context, b BatchConfig, configs []Config, transports 
 
 // offsiteStarvationBound is how old a destination's last verified copy may get
 // before a deploy-cancelled destination earns one uninterrupted retry. Below it,
-// deploys always cancel: the batch launcher starts again after each one.
-const offsiteStarvationBound = 6 * time.Hour
+// deploys always cancel: the batch launcher starts again after each one. It
+// leaves the retry an hour before health reports the copy as overdue at 3 hours.
+const offsiteStarvationBound = 2 * time.Hour
 
 var batchNow = time.Now
 

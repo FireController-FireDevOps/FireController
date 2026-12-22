@@ -137,10 +137,52 @@ func TestBatchVerificationRejectsAnotherOrdinaryArchiveWithoutAdmittingExpansion
 			return 0, nil
 		},
 	}
-	stage := t.TempDir()
-	err = p.validateArchive(t.Context(), secondArchive, stage, receipt, f.c)
-	wantCode(t, err, "offsite_archive_invalid")
-	if files, err := os.ReadDir(stage); err != nil || len(files) != 0 {
-		t.Fatalf("verification failure must leave stage empty: %v %v", files, err)
+	wantCode(t, p.checkPackedArchive(t.Context(), secondArchive, first, receipt, f.c), "offsite_archive_invalid")
+	// A valid archive of another bundle is not the one that was inspected.
+	wantCode(t, p.checkPackedArchive(t.Context(), secondArchive, first, other, f.c), "offsite_archive_invalid")
+	if p.verified[other] {
+		t.Fatal("rejected archive was trusted")
+	}
+}
+
+// The source can change between inspection and packing. The check reads only
+// the packed bytes, so each kind of drift must stop the archive being trusted.
+func TestBatchRefusesASourceThatChangedAfterInspection(t *testing.T) {
+	for name, change := range map[string]func(string) error{
+		"changed database": func(dir string) error {
+			file, err := os.OpenFile(filepath.Join(dir, "firecontroller.sqlite"), os.O_RDWR, 0)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			_, err = file.WriteAt([]byte{0xff}, 4000)
+			return err
+		},
+		"added file":      func(dir string) error { return os.WriteFile(filepath.Join(dir, "extra"), []byte("x"), 0600) },
+		"missing sidecar": func(dir string) error { return os.Remove(filepath.Join(dir, "manifest.sha256")) },
+		"changed manifest": func(dir string) error {
+			file, err := os.OpenFile(filepath.Join(dir, "manifest.json"), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			_, err = file.WriteString("\n")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			summary := f.bundle(t)
+			if err := change(summary.Path); err != nil {
+				t.Fatal(err)
+			}
+			p := &batchPreparation{work: t.TempDir()}
+			target := filepath.Join(t.TempDir(), "archive")
+			_, err := p.linkArchive(t.Context(), summary, target, f.c)
+			wantCode(t, err, "offsite_archive_invalid")
+			if _, err := os.Stat(target); !os.IsNotExist(err) || p.receipt != nil || len(p.verified) != 0 {
+				t.Fatalf("drifted source was kept: %v", err)
+			}
+		})
 	}
 }

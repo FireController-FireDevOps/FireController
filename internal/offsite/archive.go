@@ -208,14 +208,16 @@ func unpack(ctx context.Context, archive, destination string, r Receipt, c Confi
 	return unpackVerifiedArchive(ctx, f, destination, r, c)
 }
 
-// The caller must hold a descriptor already verified by openReceiptArchive.
-func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, r Receipt, c Config) (backup.Summary, error) {
+// walkArchive visits every file of an archive from the start, refusing unsafe or
+// repeated names and anything beyond the bundle limit. The caller must hold a
+// descriptor already verified by openReceiptArchive.
+func walkArchive(ctx context.Context, f *os.File, r Receipt, c Config, visit func(*tar.Header, io.Reader) error) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return backup.Summary{}, failure("offsite_archive_invalid")
+		return failure("offsite_storage_unavailable")
 	}
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return backup.Summary{}, failure("offsite_archive_invalid")
+		return failure("offsite_archive_invalid")
 	}
 	defer gz.Close()
 	limited := &io.LimitedReader{R: &contextReader{ctx: ctx, r: gz}, N: c.MaxBundleBytes + 1}
@@ -228,31 +230,48 @@ func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, 
 			break
 		}
 		if err != nil {
-			return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
+			return cancelOrFailure(ctx, "offsite_archive_invalid")
 		}
 		count++
 		if count > 100003 || hdr.Typeflag != tar.TypeReg || hdr.Size < 0 || hdr.Size > c.MaxBundleBytes || path.Clean(hdr.Name) != hdr.Name || strings.Contains(hdr.Name, "\\") || !strings.HasPrefix(hdr.Name, r.ID+"/") || seen[hdr.Name] {
-			return backup.Summary{}, failure("offsite_archive_invalid")
+			return failure("offsite_archive_invalid")
 		}
 		seen[hdr.Name] = true
+		if err := visit(hdr, tr); err != nil {
+			if ctx.Err() != nil {
+				return failure("offsite_cancelled")
+			}
+			return err
+		}
+	}
+	// Consume the gzip trailer so corruption after the tar end is not ignored.
+	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
+		return cancelOrFailure(ctx, "offsite_archive_invalid")
+	}
+	return nil
+}
+
+// The caller must hold a descriptor already verified by openReceiptArchive.
+func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, r Receipt, c Config) (backup.Summary, error) {
+	err := walkArchive(ctx, f, r, c, func(hdr *tar.Header, tr io.Reader) error {
 		file := filepath.Join(destination, filepath.FromSlash(hdr.Name))
-		if err = os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			return backup.Summary{}, failure("offsite_storage_unavailable")
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			return failure("offsite_storage_unavailable")
 		}
 		out, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return backup.Summary{}, failure("offsite_archive_invalid")
+			return failure("offsite_archive_invalid")
 		}
 		n, copyErr := io.Copy(out, tr)
 		syncErr := out.Sync()
 		closeErr := out.Close()
 		if copyErr != nil || syncErr != nil || closeErr != nil || n != hdr.Size {
-			return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
+			return failure("offsite_archive_invalid")
 		}
-	}
-	// Consume the gzip trailer so corruption after the tar end is not ignored.
-	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
-		return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
+		return nil
+	})
+	if err != nil {
+		return backup.Summary{}, err
 	}
 	s, err := backup.Inspect(ctx, filepath.Join(destination, r.ID))
 	if err != nil {
