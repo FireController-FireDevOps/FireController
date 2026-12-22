@@ -29,5 +29,8 @@ func (e *Engine) readSourceReadinessHTTP(w http.ResponseWriter, r *http.Request)
 		core.WriteError(w, err)
 		return
 	}
+	if value.gateUnsettled && mergeGateHoldRequested(r) {
+		value.MergeGateHold = e.readMergeGateHolds(r.Context(), scope, map[int64]string{number: value.Target.HeadSHA})[number]
+	}
 	core.WriteJSON(w, http.StatusOK, value)
 }

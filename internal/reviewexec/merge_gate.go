@@ -75,37 +75,43 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 			reasons = []string{"review_configuration_changed"}
 			return nil
 		}
-		capability := e.capabilities[current.Configuration.CapabilityID]
-		if current.PolicyRevision == 0 || !validPolicy(policy) || capability.Provider != "coderabbit" || e.validateConfiguration(current.Configuration) != nil {
-			reasons = []string{"review_policy_unconfigured"}
-			return nil
-		}
-		for _, channel := range policy.RequiredChannels {
-			if !slices.Contains(current.Configuration.Channels, channel) {
-				reasons = []string{"review_policy_unconfigured"}
-				return nil
-			}
-		}
-		reason, err := mergeGatePullReviewReason(ctx, tx, current, policy, number)
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			reasons = append(reasons, reason)
-		}
-		// A PR added without reviews passes only once its head's commits
-		// are checked to be its author's own.
-		held, err := e.autoEnrollHold(ctx, tx, project.ProjectID, number, head)
-		if err != nil {
-			return err
-		}
-		if held {
-			reasons = append(reasons, "author_commits_unchecked")
-		}
-		return nil
+		reasons, err = e.mergeGateReasons(ctx, tx, current, policy, number, head)
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	return reasons, nil
+}
+
+// mergeGateReasons is the review half of the gate's decision for one queued
+// PR, against the project's current configuration and policy.
+func (e *Engine) mergeGateReasons(ctx context.Context, tx *sql.Tx, current MergeGateProject, policy Policy, number int64, head string) ([]string, error) {
+	capability := e.capabilities[current.Configuration.CapabilityID]
+	if current.PolicyRevision == 0 || !validPolicy(policy) || capability.Provider != "coderabbit" || e.validateConfiguration(current.Configuration) != nil {
+		return []string{"review_policy_unconfigured"}, nil
+	}
+	for _, channel := range policy.RequiredChannels {
+		if !slices.Contains(current.Configuration.Channels, channel) {
+			return []string{"review_policy_unconfigured"}, nil
+		}
+	}
+	reason, err := mergeGatePullReviewReason(ctx, tx, current, policy, number)
+	if err != nil {
+		return nil, err
+	}
+	reasons := []string{}
+	if reason != "" {
+		reasons = append(reasons, reason)
+	}
+	// A PR added without reviews passes only once its head's commits are
+	// checked to be its author's own.
+	held, err := e.autoEnrollHold(ctx, tx, current.ProjectID, number, head)
+	if err != nil {
+		return nil, err
+	}
+	if held {
+		reasons = append(reasons, "author_commits_unchecked")
 	}
 	return reasons, nil
 }

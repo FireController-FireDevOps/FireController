@@ -402,6 +402,13 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // sourceWaitOptions is shared by explicit bounded provider waits. Each domain
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
+// readFacts opts a plain read into optional retained facts. It is not a
+// wait or watch handshake.
+type readFacts struct {
+	ciAssessment  bool
+	mergeGateHold bool // The merge gate hold reason on a readiness read.
+}
+
 type sourceWaitOptions struct {
 	reviewWatch        bool // Recognize only the old router's exact plain 404 for this read.
 	workerLaunch       bool // Recognize old router 404s on the host launch queue.
@@ -421,6 +428,7 @@ type sourceWaitOptions struct {
 	ciMainJobDetails   bool
 	incomingRoutes     bool // Opt into open incoming-route counts on CI and review waits.
 	ownPendingFixes    bool // Opt into the PR's own accepted-unfixed and undecided findings on CI and review waits.
+	mergeGateHold      bool // Opt into the merge gate hold reason on CI waits.
 	seconds            int
 	status             *int
 	budget             time.Duration // Optional domain-owned budget; zero preserves existing waits.
@@ -431,10 +439,10 @@ func (c *Client) requestBoundedOptions(ctx context.Context, method string, segme
 }
 
 func (c *Client) requestWithTimeout(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration) error {
-	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, false)
+	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, readFacts{})
 }
 
-func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool) error {
+func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
 	operation := requestOperation(method, segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
@@ -488,8 +496,11 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	r.Header.Set("Authorization", "Bearer "+c.token)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 	// Assessment facts are optional retained data, not a wait or watch handshake.
-	if ciAssessmentFacts {
+	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
+	}
+	if facts.mergeGateHold {
+		r.Header.Set("X-FC-Merge-Gate-Hold", "1")
 	}
 	if wait != nil {
 		r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
@@ -516,6 +527,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if wait.ownPendingFixes {
 			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
 			r.Header.Set("X-FC-Own-Undecided-Findings", "1")
+		}
+		if wait.mergeGateHold {
+			r.Header.Set("X-FC-Merge-Gate-Hold", "1")
 		}
 
 		if wait.reviewBlockers {

@@ -39,8 +39,10 @@ type ReviewSourceReadinessAssessment struct {
 	Channels                 []ReviewPolicyAssessmentChannel `json:"channels"`
 	IncomingRoutesPending    int64                           `json:"incoming_routes_pending,omitempty"`
 	IncomingRoutesCapacity   bool                            `json:"incoming_routes_capacity,omitempty"`
-	CI                       ReviewSourceCISummary           `json:"ci"`
-	ReviewState              ReviewSourceReviewStateSummary  `json:"review_state"`
+	// Why the required merge gate check has not passed, when it is unsettled.
+	MergeGateHold string                         `json:"merge_gate_hold,omitempty"`
+	CI            ReviewSourceCISummary          `json:"ci"`
+	ReviewState   ReviewSourceReviewStateSummary `json:"review_state"`
 }
 
 func validSourceReviewState(value ReviewSourceReviewStateSummary) bool {
@@ -62,7 +64,7 @@ func (c *Client) ReviewSourceReadiness(ctx context.Context, number int64) (Revie
 		return ReviewSourceReadinessAssessment{}, validation()
 	}
 	var value ReviewSourceReadinessAssessment
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "source", strconv.FormatInt(number, 10), "readiness"), nil, true, "", nil, http.StatusOK, false, &value, 16<<10, decodeReviewResponse); err != nil {
+	if err := c.requestWithCapabilities(ctx, http.MethodGet, c.projectPath("reviews", "source", strconv.FormatInt(number, 10), "readiness"), nil, true, "", nil, http.StatusOK, false, &value, 16<<10, decodeReviewResponse, nil, requestTimeout, readFacts{mergeGateHold: true}); err != nil {
 		return ReviewSourceReadinessAssessment{}, err
 	}
 	if value.UnassignedRoutesPending < 0 || value.UnassignedRoutesPending > maxIncomingRoutePending || value.SourceObligationsPending < 0 || value.SourceObligationsPending > maxIncomingRoutePending || value.ProjectID != c.identity.ProjectID || ValidateReviewSourceRefreshID(value.RefreshID) != nil || value.Source != "observed_comparison" || value.ConfigurationRevision < 0 || value.PolicyRevision < 0 || value.SourceObservedAt != value.Target.ObservedAt || !validSourceObservation(value.Target) || value.Target.PullNumber != number || !controlTime(value.EvaluatedAt) || !oneReviewOf(value.State, "ready_as_observed", "held", "unconfigured") || value.Reasons == nil || len(value.Reasons) > 16 || value.Channels == nil || len(value.Channels) > 2 || !validCISummary(value.CI, true) || value.CI.Selection == "head" && value.CI.SelectedCommitSHA != value.Target.HeadSHA || !validSourceReviewState(value.ReviewState) || value.IncomingRoutesPending < 0 || value.IncomingRoutesPending > maxIncomingRoutePending || value.IncomingRoutesCapacity && value.IncomingRoutesPending != 0 {

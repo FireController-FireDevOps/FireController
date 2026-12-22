@@ -98,6 +98,8 @@ type CIWatchTargetResult struct {
 	OwnPendingFixItems     []OwnFindingRef         `json:"own_pending_fix_items,omitempty"`
 	OwnUndecidedFindings   int64                   `json:"own_undecided_findings,omitempty"`
 	OwnUndecidedItems      []OwnFindingRef         `json:"own_undecided_finding_items,omitempty"`
+	// Why the required merge gate check has not passed, when it is unsettled.
+	MergeGateHold string `json:"merge_gate_hold,omitempty"`
 	// Every failed check came from a new run on a head and base whose CI had
 	// already passed, for example after a description edit.
 	FailedWithoutCodeChange bool `json:"failed_without_code_change,omitempty"`
@@ -207,7 +209,7 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 	var status int
 	read := func(ctx context.Context, remaining int) error {
 		value = CIWatchResult{}
-		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails, incomingRoutes: true, ownPendingFixes: true})
+		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails, incomingRoutes: true, ownPendingFixes: true, mergeGateHold: true})
 	}
 	if explicitBases {
 		err = resumeTracedResultWait(ctx, requested, seconds, read)

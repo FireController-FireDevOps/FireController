@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -195,6 +196,18 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 			if view.undecided {
 				result.Targets[i].OwnUndecidedFindings, result.Targets[i].OwnUndecidedItems = undecided[n].count, undecided[n].items
 			}
+		}
+	}
+	if mergeGateHoldRequested(r) {
+		heads := map[int64]string{}
+		for _, item := range result.Targets {
+			if slices.ContainsFunc(item.Checks, func(c SourceCIContext) bool { return gateUnsettled(c.Context, c.State) }) {
+				heads[item.PullNumber] = item.ObservedHeadSHA
+			}
+		}
+		holds := e.readMergeGateHolds(r.Context(), scope, heads)
+		for i := range result.Targets {
+			result.Targets[i].MergeGateHold = holds[result.Targets[i].PullNumber]
 		}
 	}
 	if changeAware && watchVersion == "change-v3" {

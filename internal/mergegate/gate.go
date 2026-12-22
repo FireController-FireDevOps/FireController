@@ -119,39 +119,8 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 		return gateHold{}
 	}
 
-	failed := false
-	messages := make([]string, 0, len(reasons))
-	for _, reason := range reasons {
-		var message string
-		switch reason {
-		case "review_rounds_pending":
-			message = "required reviews are still due"
-		case "review_evidence_pending":
-			message = "a review result still needs to be recorded"
-		case reviewexec.HostedFindingsMissingReason:
-			message = "some CodeRabbit findings could not be read"
-		case "review_operation_pending":
-			message = "a review is running or queued"
-		case "routed_findings_pending":
-			message = "routed findings are waiting"
-			failed = true
-		case "source_obligations_pending":
-			message = "review obligations are open"
-			failed = true
-		case "review_configuration_changed":
-			message = "review configuration or policy changed during proof"
-			failed = true
-		case "author_commits_unchecked":
-			message = "its commits are being checked to be only from the account that opened it"
-		case "review_policy_unconfigured":
-			message = "review policy is missing or incomplete"
-			failed = true
-		default:
-			message = "FireController reported an unrecognized review hold"
-		}
-		messages = append(messages, message)
-	}
-	return gateHold{message: fmt.Sprintf("PR #%d — %s", number, strings.Join(messages, ", ")), failed: failed}
+	text, failed := reviewexec.MergeGateHoldText(reasons)
+	return gateHold{message: fmt.Sprintf("PR #%d — %s", number, text), failed: failed}
 }
 
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {

@@ -51,6 +51,9 @@ type SourceReadinessAssessment struct {
 	ReviewState              SourceReviewStateSummary  `json:"review_state"`
 	IncomingRoutesPending    int64                     `json:"incoming_routes_pending,omitempty"`
 	IncomingRoutesCapacity   bool                      `json:"incoming_routes_capacity,omitempty"`
+	// Why the required merge gate check has not passed. Opt-in: X-FC-Merge-Gate-Hold.
+	MergeGateHold string `json:"merge_gate_hold,omitempty"`
+	gateUnsettled bool
 }
 
 type sourceReviewReader interface {
@@ -218,6 +221,11 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 			return refreshStorageError()
 		}
 		out = SourceReadinessAssessment{ProjectID: scope.ProjectID, RefreshID: r.ID, Source: "observed_comparison", SourceObservedAt: r.Observation.ObservedAt, EvaluatedAt: stamp(), Target: *r.Observation, State: "held", Reasons: []string{}, Channels: []PolicyAssessmentChannel{}, CI: *r.CI, ReviewState: *r.ReviewState}
+		if r.ciObservation != nil {
+			out.gateUnsettled = slices.ContainsFunc(r.ciObservation.Assessment.Checks, func(c reviewprovider.RequiredCIAssessmentCheck) bool {
+				return gateUnsettled(c.Context, c.State)
+			})
+		}
 		revision, reason, err := e.assessmentSourceBinding(ctx, tx, r)
 		if err != nil {
 			return err
