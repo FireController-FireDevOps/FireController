@@ -59,20 +59,22 @@ class BackupBudgetArgumentTests(unittest.TestCase):
         now = ["--backup-destination", "/managed-backups", "--backup-max-bytes", "5368709120",
                "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m"]
         expected = ["--backup-destination", "/managed-backups", "--backup-keep", "24", "--backup-timeout", "10m"]
-        self.assertEqual(deployment.backup_max_bytes_args(now, None), now)
-        self.assertEqual(deployment.backup_max_bytes_args(now, 16106127360), expected + ["--backup-max-bytes", "16106127360"])
-        self.assertEqual(deployment.backup_max_bytes_args(expected, 7), expected + ["--backup-max-bytes", "7"])
+        self.assertEqual(deployment.managed_backup_args(now, "--backup-max-bytes", None), now)
+        self.assertEqual(deployment.managed_backup_args(now, "--backup-max-bytes", 16106127360), expected + ["--backup-max-bytes", "16106127360"])
+        self.assertEqual(deployment.managed_backup_args(expected, "--backup-max-bytes", 7), expected + ["--backup-max-bytes", "7"])
+        self.assertEqual(deployment.managed_backup_args(["--data-dir", "/data", *expected], "--backup-keep", 2),
+                         ["--data-dir", "/data", "--backup-destination", "/managed-backups", "--backup-timeout", "10m", "--backup-keep", "2"])
         for bad in (0, -1, True, (1 << 40) + 1):
             with self.assertRaises(ValueError):
-                deployment.backup_max_bytes_args(now, bad)
+                deployment.managed_backup_args(now, "--backup-max-bytes", bad)
         with self.assertRaises(ValueError):
-            deployment.backup_max_bytes_args(["--backup-max-bytes"], 5)
+            deployment.managed_backup_args(["--backup-max-bytes"], "--backup-max-bytes", 5)
 
     def test_budget_changes_refuse_an_argument_terminator(self):
         current = ["--"]
-        self.assertIs(deployment.backup_max_bytes_args(current, None), current)
+        self.assertIs(deployment.managed_backup_args(current, "--backup-max-bytes", None), current)
         with self.assertRaisesRegex(ValueError, "argument terminator"):
-            deployment.backup_max_bytes_args(current, 5)
+            deployment.managed_backup_args(current, "--backup-max-bytes", 5)
 
 
 class InstanceHealthArgumentTests(unittest.TestCase):

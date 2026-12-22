@@ -1533,7 +1533,7 @@ class Postflight(unittest.TestCase):
     def test_already_live_source_without_receipts_runs_only_postflight(self):
         source = "a" * 40
         a = SimpleNamespace(dry_run=False, recover_crashloop=False, redeploy=False,
-                            retention_mode=None, backup_max_bytes=None, remote_mcp_mode=None, instance_health_mode=None,
+                            retention_mode=None, backup_max_bytes=None, backup_keep=None, remote_mcp_mode=None, instance_health_mode=None,
                             merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
         queued = Mock()
         with patch.object(deploy, "develop_after_wait", return_value=source), \

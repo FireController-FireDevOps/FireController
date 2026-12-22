@@ -113,7 +113,7 @@ class DeployCiSeamTest(unittest.TestCase):
                 exec(code, scope)
                 options = SimpleNamespace(
                     dry_run=False, recover_crashloop=recover,
-                    redeploy=redeploy, retention_mode=None, backup_max_bytes=None,
+                    redeploy=redeploy, retention_mode=None, backup_max_bytes=None, backup_keep=None,
                     remote_mcp_mode=None, instance_health_mode=None, merge_gate_mode=None,
                     tmp_size_limit=None, detach_coderabbit_mount=None,
                 )

@@ -217,32 +217,32 @@ def merge_gate_args(current, mode):
     return result
 
 
-MAX_BACKUP_BUDGET = 1 << 40
+MANAGED_BACKUP_LIMITS = {"--backup-max-bytes": 1 << 40, "--backup-keep": 1000}
 
 
-def backup_max_bytes_args(current, value):
-    """Set only the managed local backup byte budget, preserving all other arguments."""
+def managed_backup_args(current, option, value):
+    """Set only one managed local backup limit, preserving all other arguments."""
     if value is None:
         return current
     if not isinstance(current, list) or not all(isinstance(item, str) for item in current):
         raise ValueError("invalid existing controller arguments")
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= MAX_BACKUP_BUDGET:
-        raise ValueError("invalid managed backup byte budget")
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= MANAGED_BACKUP_LIMITS[option]:
+        raise ValueError("invalid managed backup limit")
     if "--" in current:
-        raise ValueError("cannot set a backup byte budget after an argument terminator")
+        raise ValueError("cannot set a backup limit after an argument terminator")
     args, skip = [], False
     for item in current:
         if skip:
             skip = False
             continue
         name = item.split("=", 1)[0]
-        if name in ("--backup-max-bytes", "-backup-max-bytes"):
+        if name in (option, option[1:]):
             skip = "=" not in item
             continue
         args.append(item)
     if skip:
         raise ValueError("invalid existing controller arguments")
-    return args + ["--backup-max-bytes", str(value)]
+    return args + [option, str(value)]
 
 
 def instance_health_args(current, mode):
@@ -398,6 +398,7 @@ def main():
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--backup-max-bytes", type=int, help="managed local backup byte budget; omit to preserve current args")
+    p.add_argument("--backup-keep", type=int, help="number of managed local backups to keep; omit to preserve current args")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
@@ -470,9 +471,10 @@ def main():
     desired_args = remote_mcp_args(selected.get("args", []), args.remote_mcp_mode, args.url)
     desired_args = retention_args(desired_args, args.retention_mode)
     desired_args = instance_health_args(desired_args, args.instance_health_mode)
-    desired_args = backup_max_bytes_args(desired_args, args.backup_max_bytes)
+    desired_args = managed_backup_args(desired_args, "--backup-max-bytes", args.backup_max_bytes)
+    desired_args = managed_backup_args(desired_args, "--backup-keep", args.backup_keep)
     desired_args = merge_gate_args(desired_args, args.merge_gate_mode)
-    change_args = (args.backup_max_bytes is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
+    change_args = (args.backup_max_bytes is not None or args.backup_keep is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
                    or args.instance_health_mode is not None or args.merge_gate_mode is not None)
     if not args.recover_crashloop:
         if api("GET", "/api/v1/instance").get("instance_id") != args.instance_id:

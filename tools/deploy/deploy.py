@@ -106,6 +106,7 @@ def main(argv=None):
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
+    p.add_argument("--backup-keep", type=int, help="set how many managed local backups the live Controller keeps; omit to preserve current value")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"], help="explicitly set database retention mode on the live Controller; omit to preserve current mode")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
@@ -198,7 +199,7 @@ def deploy_queue(a):
 def may_skip_rollout(a):
     return not (a.dry_run or a.recover_crashloop
                 or a.redeploy
-                or a.retention_mode is not None or a.backup_max_bytes is not None
+                or a.retention_mode is not None or a.backup_max_bytes is not None or a.backup_keep is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
                 or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
 
@@ -530,6 +531,8 @@ def deploy(a, source, tmp):
         host_cmd.append("--accept-review-replay")
     if a.backup_max_bytes is not None:
         host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
+    if a.backup_keep is not None:
+        host_cmd.extend(["--backup-keep", str(a.backup_keep)])
     if a.remote_mcp_mode is not None:
         host_cmd.extend(["--remote-mcp-mode", a.remote_mcp_mode])
     if a.instance_health_mode is not None:

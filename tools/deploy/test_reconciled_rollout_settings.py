@@ -54,7 +54,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         self.args = ["--source", self.source, "--fcd-sha256", self.digest, "--image", self.image,
                      "--fcd", str(root / "fcd"), "--memory-limit", "2048Mi",
                      "--retention-mode", "dry-run", "--tmp-size-limit", "256Mi",
-                     "--backup-max-bytes", "1048576", "--require-idle"]
+                     "--backup-max-bytes", "1048576", "--backup-keep", "2", "--require-idle"]
 
     def test_healthy_exact_retry_still_rolls_out_requested_settings_under_custody(self):
         self.assertEqual(host.main(self.args), 0)
@@ -64,7 +64,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         self.run_rollout.assert_called_once()
         command = self.run_rollout.call_args.args[0]
         for name, expected in (("--memory-limit", "2048Mi"), ("--retention-mode", "dry-run"),
-                               ("--tmp-size-limit", "256Mi"), ("--backup-max-bytes", "1048576")):
+                               ("--tmp-size-limit", "256Mi"), ("--backup-max-bytes", "1048576"), ("--backup-keep", "2")):
             self.assertEqual(command[command.index(name) + 1], expected)
         self.assertIn("--require-idle", command)
         self.assertEqual(self.run_rollout.call_args.kwargs["pass_fds"], (10, 11, 12))
