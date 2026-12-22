@@ -336,10 +336,7 @@ func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Opera
 	if !validSourceObservation(source) || !valid || source.PullNumber != operation.PullNumber || observed.After(now) || now.Sub(observed) > time.Minute {
 		return result, sourceHold("observation_incomplete")
 	}
-	entered, callbackFailed := false, false
-	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (writeErr error) {
-		entered = true
-		defer func() { callbackFailed = writeErr != nil }()
+	commitStarted, err := e.store.BackgroundWriteCommitStarted(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		o, err := readOperation(ctx, tx, operation.ProjectID, operation.ID)
 		if err != nil {
 			return err
@@ -386,7 +383,7 @@ func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Opera
 		result, err = e.rebindQueuedIntentTx(ctx, tx, o, source)
 		return err
 	})
-	*retryableRollback = !entered || callbackFailed
+	*retryableRollback = !commitStarted
 	if err == nil {
 		e.notifyOperation(operation.ID)
 		e.notifyOperation(result.ID)

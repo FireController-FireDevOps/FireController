@@ -176,6 +176,12 @@ type automaticBasisFact struct {
 	args  []any
 }
 
+// Both branches walk only one endpoint of the selected PR, already ordered
+// by ID. A self-route belongs to the source branch only, matching the old OR.
+const automaticFindingRoutesBasisQuery = `SELECT id,revision,state,disposition,has_fix FROM review_finding_routes WHERE project_id=?1 AND source_pull_number=?2
+UNION ALL SELECT id,revision,state,disposition,has_fix FROM review_finding_routes WHERE project_id=?1 AND target_pull_number=?2 AND source_pull_number<>?2
+ORDER BY id LIMIT 10001`
+
 // automaticBasisFacts lists the semantic facts behind one PR/channel intent.
 // Labels, not SQL text, identify each fact in the digest.
 func automaticBasisFacts(project string, pull int64, channel string, basisRevision int64, hasWorkspace bool) []automaticBasisFact {
@@ -189,7 +195,7 @@ func automaticBasisFacts(project string, pull int64, channel string, basisRevisi
 		{"pull_scheduling", `SELECT revision,paused,reason FROM review_pull_scheduling WHERE project_id=? AND pull_number=?`, []any{project, pull}},
 		{"round_control", `SELECT epoch,grant_revision,closed,minimum,maximum,maximum_unbounded,used,dry,tapered FROM review_round_controls WHERE project_id=? AND pull_number=? AND channel=?`, []any{project, pull, channel}},
 		{"adjudication", lane(automaticAdjudicationBasisQuery), []any{project, pull}},
-		{"finding_routes", `SELECT id,revision,state,disposition,has_fix FROM review_finding_routes WHERE project_id=? AND (source_pull_number=? OR target_pull_number=?) ORDER BY id LIMIT 10001`, []any{project, pull, pull}},
+		{"finding_routes", automaticFindingRoutesBasisQuery, []any{project, pull}},
 		{"adoption_obligations", `SELECT o.id,o.revision,o.status FROM review_adoption_targets t JOIN review_adoption_obligations o ON o.id=t.obligation_id AND o.project_id=t.project_id WHERE t.project_id=? AND t.pull_number=? ORDER BY o.id LIMIT 10001`, []any{project, pull}},
 	}
 	if hasWorkspace {

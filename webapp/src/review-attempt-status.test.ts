@@ -292,6 +292,24 @@ describe('attempt activity is separate from a PR review verdict', () => {
       )?.text,
     ).toBe('Queued');
   });
+  it.each(['hosted', 'cli'] as const)('shows an unknown stage after each %s stop cause', (channel) => {
+    for (const stop of [{ closed: true }, { tapered: true }, { used: progress.maximum }]) {
+      const unknown = {
+        ...progress,
+        channel,
+        closed: false,
+        ...stop,
+        pending: 1,
+        pending_execution: undefined,
+        pending_adjudication: undefined,
+      };
+      expect(reviewAttemptStatus(undefined, unknown)).toMatchObject({
+        text: 'Pending',
+        description: expect.stringContaining('stage of existing pending reviews is unavailable'),
+      });
+      expect(reviewAttemptStatus(undefined, { ...unknown, pending_adjudication: 1 })?.text).toBe('Needs adjudication');
+    }
+  });
   it.each(['hosted', 'cli'] as const)('does not close an unclassified pending %s lane', (channel) => {
     const unknown = {
       ...progress,
@@ -309,7 +327,7 @@ describe('attempt activity is separate from a PR review verdict', () => {
     expect(reviewAttemptStatus(undefined, { ...unknown, pending_execution: 0, pending_adjudication: 1 })?.text).toBe(
       'Needs adjudication',
     );
-    expect(reviewAttemptStatus(undefined, { ...unknown, used: unknown.maximum })?.text).toBe('Cap reached');
+    expect(reviewAttemptStatus(undefined, { ...unknown, used: unknown.maximum, pending: 0 })?.text).toBe('Cap reached');
   });
   it('keeps merged/closed history quiet and closed grants separate from unfinished activity', () => {
     expect(reviewAttemptStatus(attempt, progress, { text: 'Up next' }, true)).toMatchObject({

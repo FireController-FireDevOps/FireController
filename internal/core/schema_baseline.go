@@ -1104,6 +1104,8 @@ var baselineSchema = []string{
 	`CREATE INDEX review_evidence_hosted_run ON review_execution_evidence(project_id,coalesce(json_extract(body_json,'$.capture.hosted.submitted_review.provider_run_id'),json_extract(body_json,'$.capture.hosted.standing_summary.provider_run_id')))`,
 	`CREATE UNIQUE INDEX review_finding_routes_source_active ON review_finding_routes(project_id,source_evidence_id,finding_index) WHERE state='active'`,
 	`CREATE INDEX review_finding_routes_incoming ON review_finding_routes(project_id,target_pull_number,state,created_at DESC,id DESC)`,
+	reviewFindingRouteBasisSourceIndexSQL,
+	reviewFindingRouteBasisTargetIndexSQL,
 	`CREATE INDEX review_source_refresh_pending ON review_source_refreshes(state,created_at,id)`,
 	`CREATE INDEX review_source_refresh_project_pending ON review_source_refreshes(project_id,state) WHERE state IN ('queued','running')`,
 	`CREATE INDEX review_source_refresh_target ON review_source_refreshes(project_id,pull_number,state,created_at DESC,id DESC)`,
@@ -1320,7 +1322,7 @@ var baselineDomainVersions = map[string]int{
 	"review_comparison":                 2,
 	"review_evidence":                   6,
 	"review_execution":                  13,
-	"review_execution_indexes":          7,
+	"review_execution_indexes":          8,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
 	"review_hosted_continuations":       1,
@@ -1472,4 +1474,18 @@ const managedBackupPublicationsTable = `CREATE TABLE managed_backup_publications
 var ManagedBackupPublicationsStep = []string{
 	`DROP TABLE managed_backup_publication_holds`,
 	managedBackupPublicationsTable,
+}
+
+// Both endpoint indexes support the automatic intent digest's separate
+// project-scoped reads in ID order, across all retained route states.
+const (
+	reviewFindingRouteBasisSourceIndexSQL = `CREATE INDEX review_finding_routes_basis_source ON review_finding_routes(project_id,source_pull_number,id)`
+	reviewFindingRouteBasisTargetIndexSQL = `CREATE INDEX review_finding_routes_basis_target ON review_finding_routes(project_id,target_pull_number,id)`
+)
+
+// FindingRouteBasisIndexesStep upgrades review_execution_indexes v7 to v8.
+// Remove it after every supported store has run it.
+var FindingRouteBasisIndexesStep = []string{
+	reviewFindingRouteBasisSourceIndexSQL,
+	reviewFindingRouteBasisTargetIndexSQL,
 }

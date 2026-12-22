@@ -64,6 +64,8 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		DROP INDEX events_project_resource;
 		DROP INDEX review_transitions_admitted;
 		DROP INDEX review_hosted_preflight_chat_cooldown;
+		DROP INDEX review_finding_routes_basis_source;
+		DROP INDEX review_finding_routes_basis_target;
 		UPDATE metadata SET value='6' WHERE key='schema:review_execution_indexes';
 		DROP INDEX inbox_sender_unacknowledged_page;
 		ALTER TABLE inbox_messages DROP COLUMN close_reason;
@@ -88,10 +90,13 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	}
 	migrate()
 	migrate()
-	var indexes string
-	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_execution_indexes') ||
-		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('events_project_resource','review_transitions_admitted','review_hosted_preflight_chat_cooldown'))`).Scan(&indexes); err != nil || indexes != "73" {
-		t.Fatalf("review_execution_indexes upgrade left %q: %v", indexes, err)
+	var indexVersion string
+	var indexCount int
+	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_execution_indexes'),
+		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN
+		('events_project_resource','review_transitions_admitted','review_hosted_preflight_chat_cooldown',
+		 'review_finding_routes_basis_source','review_finding_routes_basis_target'))`).Scan(&indexVersion, &indexCount); err != nil || indexVersion != "8" || indexCount != 5 {
+		t.Fatalf("review_execution_indexes upgraded to %q with %d expected indexes: %v", indexVersion, indexCount, err)
 	}
 	var version string
 	var preserved int

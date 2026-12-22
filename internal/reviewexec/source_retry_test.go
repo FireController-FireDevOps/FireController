@@ -775,7 +775,7 @@ func TestSourceRetryTimingDiagnosticRejectsInvalidOptIns(t *testing.T) {
 	}
 }
 func TestSourceRetryLocalWriteOverloadAndAmbiguousCommit(t *testing.T) {
-	for _, fault := range []string{"before-callback", "after-commit", "after-rollback", "persistent-overload"} {
+	for _, fault := range []string{"before-callback", "after-commit", "after-rollback", "unproved-rollback", "persistent-overload"} {
 		t.Run(fault, func(t *testing.T) {
 			f, r, now := sourceFixture(t)
 			a := f.start(t, attemptProject, r)
@@ -783,32 +783,41 @@ func TestSourceRetryLocalWriteOverloadAndAmbiguousCommit(t *testing.T) {
 			defer cancel()
 			writes := 0
 			overload := core.Fail("overloaded", "synthetic writer overload", 503)
-			got, err := f.e.scheduleSourceRetryWithWrite(ctx, attemptProject, a.ID, a.Revision, sourceFailure(*now), func(ctx context.Context, apply func(context.Context, *sql.Tx) error) error {
+			got, err := f.e.scheduleSourceRetryWithWrite(ctx, attemptProject, a.ID, a.Revision, sourceFailure(*now), func(ctx context.Context, apply func(context.Context, *sql.Tx) error) (bool, error) {
 				writes++
 				if fault == "persistent-overload" {
 					cancel()
-					return overload
+					return false, overload
 				}
 				if fault == "before-callback" && writes == 1 {
-					return overload
+					return false, overload
 				}
-				if fault == "after-rollback" {
-					return f.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				if (fault == "after-rollback" || fault == "unproved-rollback") && writes == 1 {
+					writeCtx, stopWrite := context.WithCancel(ctx)
+					defer stopWrite()
+					started, err := f.store.BackgroundWriteCommitStarted(writeCtx, func(ctx context.Context, tx *sql.Tx) error {
 						if err := apply(ctx, tx); err != nil {
 							return err
 						}
-						return overload
+						stopWrite()
+						return nil
 					})
+					if started {
+						t.Fatal("cancellation before the Commit boundary must not invoke Commit")
+					}
+					// The uncertain injection withholds the placement proof, even
+					// though the test can independently see the transaction rolled back.
+					return fault == "unproved-rollback", err
 				}
-				err := f.store.BackgroundWrite(ctx, apply)
+				started, err := f.store.BackgroundWriteCommitStarted(ctx, apply)
 				if err == nil && fault == "after-commit" {
-					return overload
+					return started, overload
 				}
-				return err
+				return started, err
 			})
-			want := fault == "before-callback" || fault == "after-commit"
+			want := fault == "before-callback" || fault == "after-commit" || fault == "after-rollback"
 			wantWrites := 1
-			if fault == "before-callback" {
+			if fault == "before-callback" || fault == "after-rollback" {
 				wantWrites = 2
 			}
 			if got != want || (err == nil) != want || writes != wantWrites {

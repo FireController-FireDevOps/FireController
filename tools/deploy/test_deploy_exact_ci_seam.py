@@ -8,6 +8,47 @@ from unittest.mock import MagicMock, Mock
 
 
 class DeployCiSeamTest(unittest.TestCase):
+    def test_older_ci_fallback_cannot_start_a_non_skip_rollout(self):
+        path = Path(__file__).with_name("deploy.py")
+        names = {"run_pinned", "require_forward_ci_fallback"}
+        functions = [node for node in ast.parse(path.read_text()).body
+                     if isinstance(node, ast.FunctionDef) and node.name in names]
+        live_source, selected, requested = "a" * 40, "b" * 40, "c" * 40
+        for live, relation in ((None, None), ("unverified", None), (live_source, 1), (live_source, 128)):
+            with self.subTest(live=live, relation=relation):
+                with TemporaryDirectory() as directory:
+                    class Scratch:
+                        def __enter__(self):
+                            return directory
+
+                        def __exit__(self, *_):
+                            return False
+
+                    ancestor = Mock(return_value=SimpleNamespace(returncode=relation))
+                    run, phase, queue = Mock(), Mock(), Mock()
+                    scope = dict(
+                        may_skip_rollout=lambda _: False,
+                        develop_after_wait=lambda head: head,
+                        read_live_source=Mock(return_value=live),
+                        already_live=lambda *_: False,
+                        tempfile=SimpleNamespace(TemporaryDirectory=lambda **_: Scratch()),
+                        Path=Path, REPO=Path(directory), re=__import__("re"),
+                        subprocess=SimpleNamespace(run=ancestor, DEVNULL=None),
+                        local_machine_lock=lambda: SimpleNamespace(held=lambda _: nullcontext()),
+                        require_develop_ci=lambda _: selected,
+                        run=run, run_phase=phase,
+                    )
+                    exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
+                    with self.assertRaisesRegex(SystemExit, "refusing CI fallback"):
+                        scope["run_pinned"](SimpleNamespace(dry_run=False), requested, [], queue)
+                    run.assert_not_called()
+                    phase.assert_not_called()
+                    queue.assert_not_called()
+                    if relation is None:
+                        ancestor.assert_not_called()
+                    else:
+                        self.assertEqual(ancestor.call_args.args[0][-2:], [live_source, selected])
+
     def test_unchanged_production_source_is_refused_before_worktree(self):
         # Load the actual orchestration function without importing any host machinery.
         path = Path(__file__).with_name("deploy.py")

@@ -107,7 +107,11 @@ The ordinary install merges package files into the two selected skill directorie
 
 For managed releases, activate the verified client generation through the existing `current` pointer first. Pass that path with `--managed-current` to verify the selected generation against the bundle and install links to its two skill directories. Existing links to the same `current` path are kept. A link pointing directly at a sibling immutable release is replaced only when its source manifest identifies that generation. The installer refuses other links and occupied directories. These operations leave the generation directories and pointer intact. Creating a link requires the local host to already permit it.
 
+Apply only to a user home or repository scope whose destination directories and ancestors are under trusted control and cannot be changed by untrusted accounts during installation. If you cannot ensure that, use a private scope or leave the operation in plan mode. The installer checks paths but does not provide isolation from concurrent directory changes.
+
 In default copy mode, apply replaces checked files individually, not as one bundle. Apply only one verified bundle at a time to a given scope. If apply stops partway through, stop consuming guidance from that scope until a complete apply of the intended verified bundle succeeds without another writer.
+
+A successful copy-mode apply updates only the files in the incoming bundle. It does not remove companion files retired by a newer release, because they cannot be distinguished from host-local resources. If retired guidance must not remain readable, use a fresh trusted scope. Do not delete files from an existing scope on the basis of absence from the new bundle alone.
 
 Managed installation updates each eligible skill link separately. If apply stops partway through, retain the previous verified generation, verify that `current` selects the intended revision, and rerun the same install before retiring the previous generation. If verification fails, stop rather than forcing the remaining links.
 

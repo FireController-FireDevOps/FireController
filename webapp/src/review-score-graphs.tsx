@@ -13,10 +13,10 @@ export interface RoundScore {
   smoothed?: number;
 }
 
-function severityOf(run: ReviewRunSummary): ReviewAcceptedSeverity | undefined {
+export function acceptedSeverityForDisplay(run: ReviewRunSummary): ReviewAcceptedSeverity | undefined {
   const current = run.current_accepted_severity;
   if (current?.complete) return current;
-  if (run.current_accepted !== undefined && run.current_accepted !== run.accepted) return undefined;
+  if (run.current_accepted !== undefined) return undefined;
   return run.accepted_severity?.complete ? run.accepted_severity : undefined;
 }
 
@@ -40,10 +40,10 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
   // Loaded runs are the newest ones; number them from the channel's total.
   const first = Math.max(1, total - completed.length + 1);
   const points: RoundScore[] = completed.map((run, index) => {
-    const counts = severityOf(run);
+    const counts = acceptedSeverityForDisplay(run);
     return {
       round: first + index,
-      score: counts
+      score: run.current_accepted === 0 ? 0 : counts
         ? counts.critical * SCORE_WEIGHTS.critical +
           counts.major * SCORE_WEIGHTS.major +
           counts.minor * SCORE_WEIGHTS.minor +

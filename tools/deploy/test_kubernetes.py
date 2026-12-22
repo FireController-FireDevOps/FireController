@@ -2,6 +2,7 @@ import importlib.util
 import contextlib
 import copy
 import io
+import http.client
 import json
 import os
 import subprocess
@@ -323,6 +324,22 @@ class DrainDeadlineTests(unittest.TestCase):
         self.assertTrue(deployment.wait_for_drain(lambda: {"draining": True, "active_dispatches": 1}, 3, sleep, lambda: clock[0]))
         self.assertEqual(clock[0], 3)
 
+    def test_transient_read_failure_must_be_followed_by_confirmed_drain(self):
+        for failure in (http.client.RemoteDisconnected, deployment.OperatorUnavailable):
+            with self.subTest(failure=failure):
+                read = mock.Mock(side_effect=[
+                    failure(),
+                    {"draining": True, "active_dispatches": 0},
+                ])
+                times = iter([0, 0])
+                sleep = mock.Mock()
+                self.assertFalse(deployment.wait_for_drain(read, 2, sleep, lambda: next(times)))
+                sleep.assert_called_once_with(2)
+                with self.assertRaisesRegex(RuntimeError, "did not reconfirm"):
+                    deployment.wait_for_drain(
+                        mock.Mock(side_effect=failure), 0, mock.Mock(), lambda: 0,
+                    )
+
     def test_invalid_or_cleared_drain_never_looks_safe(self):
         for state in [{}, {"draining": False, "active_dispatches": 0}, {"draining": True, "active_dispatches": -1}, {"draining": True, "active_dispatches": False}]:
             with self.subTest(state=state), self.assertRaises(ValueError):
@@ -343,6 +360,17 @@ class RecoveryWindowTests(unittest.TestCase):
         deployment.wait_for_recovery(read, "original", 3, sleep, lambda: clock[0])
         self.assertEqual(calls[0], 3)
         self.assertEqual(clock[0], 2)
+
+    def test_response_disconnect_retries_until_exact_instance_reopens(self):
+        read = mock.Mock(side_effect=[
+            http.client.RemoteDisconnected(),
+            ({"instance_id": "original"}, {"draining": False}),
+        ])
+        times = iter([0, 0])
+        sleep = mock.Mock()
+        deployment.wait_for_recovery(read, "original", 2, sleep, lambda: next(times))
+        sleep.assert_called_once_with(1)
+        self.assertEqual(read.call_count, 2)
 
     def test_wrong_instance_fails_immediately_and_closed_admission_is_bounded(self):
         with self.assertRaises(ValueError):

@@ -353,10 +353,10 @@ func validateUnusedSourceGateFacts(ctx context.Context, tx EvidenceQuery, id str
 // False means ineligible or exhausted: the supervisor must settle normally.
 // This API accepts only the typed runtime preparation failure, never wire input.
 func (e *Engine) ScheduleSourceRetry(ctx context.Context, project, attemptID string, revision int64, failure error) (bool, error) {
-	return e.scheduleSourceRetryWithWrite(ctx, project, attemptID, revision, failure, e.store.BackgroundWrite)
+	return e.scheduleSourceRetryWithWrite(ctx, project, attemptID, revision, failure, e.store.BackgroundWriteCommitStarted)
 }
 
-func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, attemptID string, revision int64, failure error, write func(context.Context, func(context.Context, *sql.Tx) error) error) (bool, error) {
+func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, attemptID string, revision int64, failure error, write func(context.Context, func(context.Context, *sql.Tx) error) (bool, error)) (bool, error) {
 	var stage *preparationFailure
 	var provider *reviewprovider.Error
 	if !errors.As(failure, &stage) || (stage.stage != "source_resolution" && stage.stage != "source_refresh") || !errors.As(stage.err, &provider) || provider.Code != "provider_rate_limited" || (provider.Status != 429 && provider.Status != 403) || provider.OutcomeUnknown || (provider.RetryTiming.State != "proven" && provider.RetryTiming.State != "unknown") {
@@ -504,23 +504,20 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 	var unreconciled error
 	err := retryRunSelectionLocal(local, func() error {
 		scheduled = false
-		entered := false
-		writeErr := write(local, func(ctx context.Context, tx *sql.Tx) error {
-			entered = true
-			return apply(ctx, tx)
-		})
+		commitStarted, writeErr := write(local, apply)
 		if writeErr == nil {
 			return nil
 		}
 		var overload *core.Error
-		if !entered && errors.As(writeErr, &overload) && overload.Code == "overloaded" {
-			// No callback ran, so this attempt cannot have written anything.
+		if !commitStarted && errors.As(writeErr, &overload) && overload.Code == "overloaded" {
+			// The writer never invoked Commit; revalidate the same preparation
+			// within the existing local settlement deadline.
 			return writeErr
 		}
-		if entered && scheduled && e.recordedSourceRetry(local, project, operationID, attemptID, timing, conservative) {
+		if commitStarted && scheduled && e.recordedSourceRetry(local, project, operationID, attemptID, timing, conservative) {
 			return nil
 		}
-		// An entered callback is not a generic retryable admission refusal.
+		// An unproved commit outcome is not a retryable admission refusal.
 		// Keep the reservation/state for inspection on any unresolved outcome.
 		unreconciled = writeErr
 		return nil

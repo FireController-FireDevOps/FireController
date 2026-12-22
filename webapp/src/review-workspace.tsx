@@ -117,7 +117,7 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
-import { ReviewScoreGraphs } from './review-score-graphs';
+import { acceptedSeverityForDisplay, ReviewScoreGraphs } from './review-score-graphs';
 
 const pageSize = 20;
 // GUI times stay relative to now, never a clock time.
@@ -1467,12 +1467,16 @@ export async function readCompletedRunPreview(
       if (run.outcome === 'completed') completed.push(run);
     }
     if (page.cursor) cursors.add(page.cursor);
-    if (completed.length >= capacity || !page.has_more || pages === Math.ceil(capacity / 100) * 3 - 1)
+    if (completed.length >= capacity || !page.has_more || pages === Math.ceil(capacity / 100) * 3 - 1) {
+      const omittedCompleted = completed.length > capacity;
       return {
         ...page,
         items: completed.slice(0, capacity),
-        ...(completed.length < capacity && page.has_more ? { previewLimited: true } : {}),
+        // The raw cursor comes after every item in this page, including omitted completed runs.
+        ...(omittedCompleted ? { has_more: true, cursor: undefined } : {}),
+        ...(omittedCompleted || (completed.length < capacity && page.has_more) ? { previewLimited: true } : {}),
       };
+    }
     cursor = page.cursor;
   }
   throw new ApiError('invalid_response', 'The retained round preview is unavailable.');
@@ -3137,7 +3141,7 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
   const changed = acceptedChangedText(run);
   if (changed) {
     // Later decisions changed the accepted set: show the current split.
-    const current = run.current_accepted_severity;
+    const current = acceptedSeverityForDisplay(run);
     const was = <small className="review-count-was"> (was {run.accepted})</small>;
     if (!current?.complete)
       return (
@@ -3154,7 +3158,7 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
     );
   }
   const captured = run.current_accepted === undefined ? <small className="review-count-was"> (captured)</small> : null;
-  const counts = run.current_accepted_severity?.complete ? run.current_accepted_severity : run.accepted_severity;
+  const counts = acceptedSeverityForDisplay(run);
   if (!counts?.complete)
     return (
       <span

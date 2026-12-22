@@ -23,7 +23,19 @@ func (s *Store) WriteAfterRead(ctx context.Context, scope Scope, fn func(context
 // supervisors. It does not authenticate a user or manufacture a user receipt.
 // A domain must recheck its retained actor/configuration before external work.
 // Callbacks perform local statements only and use the supplied context.
-func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error) (resultErr error) {
+func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
+	return s.backgroundWrite(ctx, fn, nil)
+}
+
+// BackgroundWriteCommitStarted performs the same bounded write as BackgroundWrite.
+// A false result means this call never invoked Commit. A true result with an
+// error is not evidence of rollback: callers must reconcile the exact write.
+func (s *Store) BackgroundWriteCommitStarted(ctx context.Context, fn func(context.Context, *sql.Tx) error) (commitStarted bool, err error) {
+	err = s.backgroundWrite(ctx, fn, &commitStarted)
+	return commitStarted, err
+}
+
+func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error, commitStarted *bool) (resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	started := time.Now()
@@ -73,6 +85,9 @@ func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *s
 		return storageError(ctx.Err())
 	}
 	stage = "commit"
+	if commitStarted != nil {
+		*commitStarted = true
+	}
 	if err = tx.Commit(); err != nil {
 		return mutationError(ctx, err)
 	}
