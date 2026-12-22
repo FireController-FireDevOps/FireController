@@ -13,7 +13,7 @@ Read when creating, substantially rewriting or cleaning up a job. Routine update
 - **Checklist, optional:** distinct unfinished steps worth checking off. It is not another copy of the brief.
 - **Attached note, optional:** a distinct unresolved reminder or source record. Resolve a reminder when handled; substantial separate work becomes another job. Do not move every technical paragraph into notes merely to make the card shorter.
 
-A shareable job summary is optional audience-facing prose with an independent publication boundary. Ordinary job work does not require another human-facing summary or a publication-maintenance step. Delivery reads current progress for its overview; detailed instructions remain on the full job.
+A shareable job summary is optional audience-facing prose with an independent publication boundary. Ordinary job work does not require another human-facing summary or a publication-maintenance step. In the browser, open the job from Jobs to see its Current progress section; detailed instructions remain in the full job brief.
 
 ## Make the current position easy to understand
 
