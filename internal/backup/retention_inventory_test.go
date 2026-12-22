@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/maintenance"
 	"github.com/FireController-FireDevOps/FireController/internal/retention"
 )
 
@@ -56,6 +57,68 @@ func TestRetentionPassRecordPassesStartupSourceValidation(t *testing.T) {
 	}
 	if err := StartupGuard(ctx, f.store); err != nil {
 		t.Fatal("a recorded maintenance pass failed the startup guard", err)
+	}
+}
+
+// Every clean-up the daemon runs must leave a database the next start accepts.
+// Everything in the fixtures is made old, so each clean-up removes real rows.
+// The fixtures hold no old checkpoint revisions or source refreshes.
+func TestEveryCleanupLeavesADatabaseThatStarts(t *testing.T) {
+	longAfter := time.Now().UTC().Add(400 * 24 * time.Hour)
+	for name, fixture := range map[string]struct {
+		build   func(*testing.T) *restoreFixture
+		removes []string
+	}{
+		"finished review": {func(t *testing.T) *restoreFixture {
+			f, _, _ := submittedReviewInventoryFixture(t)
+			return f
+		}, []string{"hosted_capture_files", "review_snapshots", "inbox_conversations", "inbox_messages", "receipts", "events"}},
+		"held selection": {func(t *testing.T) *restoreFixture {
+			f, held := selectionInventoryFixture(t, "held")
+			// The newest selection of a channel always stays; make this one older.
+			for _, statement := range []string{
+				`CREATE TEMP TABLE newer AS SELECT * FROM review_selections WHERE id=?1`,
+				`UPDATE newer SET id='review_selection_'||lower(hex(randomblob(16))),created_at='` + longAfter.Format(time.RFC3339Nano) + `',updated_at='` + longAfter.Format(time.RFC3339Nano) + `' WHERE id=?1`,
+				`INSERT INTO review_selections SELECT * FROM newer WHERE ?1<>''`,
+			} {
+				if _, err := f.store.DB().Exec(statement, held); err != nil {
+					t.Fatal(statement, err)
+				}
+			}
+			return f
+		}, []string{"review_selections"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fixture.build(t)
+			ctx := t.Context()
+			for _, row := range restoreRows(t, f.store.DB(), `SELECT id FROM inbox_messages`) {
+				f.request(t, "POST", "/api/v1/projects/"+f.project+"/messages/"+row[0].(string)+"/ack", map[string]any{})
+			}
+			cfg := maintenance.Passes(f.store, f.dir, retention.Config{ReviewHistory: retention.DefaultHistory, JobHistory: retention.DefaultHistory, Receipts: retention.DefaultHistory, Diagnostics: retention.DefaultDiagnostics})
+			removed := map[string]int64{}
+			// The second pass finds what the first one's removals made eligible.
+			for pass := range 2 {
+				report, skipped, err := retention.RunPass(ctx, f.store, cfg, longAfter.Add(time.Duration(pass)*time.Hour))
+				if err != nil || skipped || report.Error != "" {
+					t.Fatal(report, skipped, err)
+				}
+				for table, n := range report.Deleted {
+					removed[table] += n
+				}
+				if err := ValidateSource(ctx, f.dir); err != nil {
+					t.Fatal("the next start would refuse this database after removing", report.Deleted, err)
+				}
+				if err := StartupGuard(ctx, f.store); err != nil {
+					t.Fatal("the startup guard refuses this database after removing", report.Deleted, err)
+				}
+			}
+			t.Log("removed", removed)
+			for _, table := range fixture.removes {
+				if removed[table] == 0 {
+					t.Errorf("the fixture proves nothing for %s: %v", table, removed)
+				}
+			}
+		})
 	}
 }
 

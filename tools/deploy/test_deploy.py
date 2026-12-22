@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 import deploy
 import deploy_host as h
 import helper_generation as g
+import trial_start
 
 OLD = "b59eb13e2406075995b037ce594a03c9f760f4af"
 NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
@@ -1416,6 +1417,87 @@ class ReviewReplay(unittest.TestCase):
         with patch.object(h.subprocess, "run", return_value=done):
             h.rehearse_migration("fcd", snapshot, work_root=self.root, on_copy=lambda copy: seen.append((copy / "firecontroller.sqlite").read_bytes()))
         self.assertEqual(seen, [b"database"])
+
+
+FAKE_SERVICE = """#!/usr/bin/env python3
+import http.server, json, os, pathlib, signal, sys, threading
+mode = pathlib.Path(__file__).with_name("mode").read_text()
+if mode == "refuses":
+    sys.exit('{"error":{"code":"backup_invalid"}}')
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path
+        body = {"/": '<script src="/assets/app.js"></script>', "/api/v1/instance": '{"instance_id":"instance_1"}',
+                "/api/v1/projects": '{"items":[{"id":"project_1"}]}'}.get(path, "{}")
+        known = path in ("/", "/readyz", "/assets/app.js") or self.headers["Authorization"].startswith("Bearer fc_admin_")
+        self.send_response(500 if mode == "breaks" and path.endswith("/reviews/queue") else 200 if known else 401)
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def log_message(self, *_):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+signal.signal(signal.SIGTERM, lambda *_: os._exit(3 if mode == "untidy" else 0))
+print(json.dumps({"event": "listening", "address": "127.0.0.1:%d" % server.server_port, "instance_id": "instance_1"}), flush=True)
+while True:
+    signal.pause()
+"""
+
+
+class TrialStart(unittest.TestCase):
+    """The new release serves a copy of the live database once before it goes live."""
+
+    LIVE = ["--data-dir", "/data", "--listen", "127.0.0.1:8081", "--review-catalog", "/operator/catalog.json",
+            "--backup-destination", "/managed-backups", "--backup-interval", "1h", "--github-webhook-secret-file=/operator/secret",
+            "--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--history-collection"]
+    WITHHELD = ["backup-destination", "backup-interval", "github-webhook-secret-file", "review-catalog"]
+
+    def test_no_live_file_reaches_the_copy(self):
+        self.assertEqual(h.trial_options(self.LIVE), (
+            ["--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--history-collection"], self.WITHHELD))
+
+    def start(self, code=0, known=None, accept=""):
+        help_text = "".join("  -%s string\n    \tusage\n" % name for name in (self.WITHHELD if known is None else known))
+        answers = [subprocess.CompletedProcess([], 0, "", help_text), subprocess.CompletedProcess([], code, '{"reads": 17}', "it exited with 3")]
+        with patch.object(h.subprocess, "run", side_effect=answers) as run:
+            return h.start_trial("/new/fcd", Path("/copy"), self.LIVE, accept=accept), run.call_args.args[0]
+
+    def test_the_copy_runs_sealed_and_gently_and_a_failure_stops_the_deploy(self):
+        result, command = self.start()
+        self.assertEqual((result["state"], result["reads"], result["withheld"]), ("passed", 17, self.WITHHELD))
+        self.assertEqual(command[:len(h.COPY_SCOPE) + 2], [*h.COPY_SCOPE, "unshare", "--net"])
+        self.assertFalse([part for part in command if "operator" in part or "managed-backups" in part])
+        with self.assertRaisesRegex(h.DeployError, "live service unchanged.*it exited with 3"):
+            self.start(code=1)
+        accepted = self.start(code=1, accept="known slow page")[0]
+        self.assertEqual((accepted["state"], accepted["failure_accepted_because"]), ("failed", "known slow page"))
+        with self.assertRaisesRegex(h.DeployError, "no longer takes the live option --review-catalog"):
+            self.start(known=[name for name in self.WITHHELD if name != "review-catalog"])
+
+    def trial(self, mode):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fcd").write_text(FAKE_SERVICE)
+            (root / "fcd").chmod(0o700)
+            (root / "mode").write_text(mode)
+            with contextlib.closing(sqlite3.connect(root / "firecontroller.sqlite")) as db, db:
+                db.execute("CREATE TABLE credentials(id,principal_id,token_sha256,is_admin,revoked)")
+            return trial_start.trial(root / "fcd", root, [])
+
+    def test_it_must_start_answer_and_stop(self):
+        result = self.trial("works")
+        self.assertEqual((result["projects"], result["reads"]), (1, 5 + len(trial_start.PROJECT_READS)))
+        for mode, reason in (("refuses", "while starting: it exited with 1 .*backup_invalid"),
+                             ("breaks", "while answering: .*/reviews/queue answered 500"), ("untidy", "while stopping: it exited with 3")):
+            with self.subTest(mode=mode), self.assertRaisesRegex(trial_start.TrialError, reason):
+                self.trial(mode)
+
+    def test_it_refuses_a_network_with_a_way_out(self):
+        with patch.object(trial_start.socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]), \
+                patch.object(trial_start.subprocess, "run") as run, \
+                self.assertRaisesRegex(trial_start.TrialError, "eth0"):
+            trial_start.require_sealed_network()
+        run.assert_not_called()
 
 
 class MigrationPause(unittest.TestCase):
