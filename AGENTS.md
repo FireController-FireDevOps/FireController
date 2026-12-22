@@ -1,6 +1,6 @@
 # How we work on FireController
 
-FireController coordinates AI workers through jobs, messages and code reviews. Its own agents are its main users. This page is the short version of how we work: a few firm limits, then how to use your judgement. Step-by-step procedures live in skills and docs, linked where you need them.
+FireController coordinates AI workers through jobs, messages and code reviews. People and AI workers count equally as its users. This page is the short version of how we work: a few firm limits, then how to use your judgement. Step-by-step procedures live in skills and docs, linked where you need them.
 
 If a guideline gets in the way of the goal you were given, use your judgement and say what you did. That never applies to the firm limits: hold that one action, ask once, and carry on with the rest.
 
