@@ -10,7 +10,7 @@ Add an entry when an approved pull request establishes or changes a behavior, in
 
 ## Ideas Ben turned down
 
-Don't build or suggest these again unless Ben raises them.
+Don't build or suggest these again unless Ben raises them or important new facts change the answer.
 
 - Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). He wants full rounds.
 - A delay or quiet period before `develop` CI starts after a push (Dec 2026).
