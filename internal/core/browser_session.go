@@ -30,6 +30,9 @@ type browserSessionClaims struct {
 	AllowWrites         bool   `json:"allow_writes"`
 	CanEditPresentation bool   `json:"can_edit_presentation"`
 	ProjectGrants       string `json:"ps,omitempty"`
+	// Picture marks a page picture session; WorkerID is its default worker.
+	Picture  bool   `json:"pic,omitempty"`
+	WorkerID string `json:"w,omitempty"`
 }
 
 type BrowserSession struct {
@@ -68,6 +71,11 @@ func BrowserSessionLocalHTTP(r *http.Request) bool {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
+	return LoopbackHost(host)
+}
+
+// LoopbackHost accepts only localhost and literal loopback addresses.
+func LoopbackHost(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback()
 }
 
@@ -193,6 +201,10 @@ func (s *Store) RenewBrowserSession(r *http.Request) (BrowserSession, *http.Cook
 		return BrowserSession{}, nil, Fail("unauthorized", "The browser session has expired; connect again.", 401)
 	}
 	expires := now.Truncate(time.Second).Add(browserSessionLifetime)
+	if claims.Picture {
+		// The page still asks on opening; its answer never extends the session.
+		expires = time.Unix(claims.ExpiresAt, 0).UTC()
+	}
 	claims.ExpiresAt = expires.Unix()
 	cookie := browserSessionCookie(r, claims.SessionID)
 	cookie.Value, err = s.browserSessionCodec().Encode(cookie.Name, claims)
@@ -271,14 +283,25 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	var claims browserSessionClaims
-	if s.browserSessionCodec().Decode(cookie.Name, value, &claims) != nil || claims.SessionID != values[0] || claims.InstanceID != s.instanceID || !browserSessionIdentity.MatchString(claims.InstanceID) || !browserSessionIdentity.MatchString(claims.ProjectID) || !browserCredentialHash.MatchString(claims.CredentialHash) || !browserSessionExpiryValid(claims.ExpiresAt, time.Now()) {
+	if s.browserSessionCodec().Decode(cookie.Name, value, &claims) != nil || claims.SessionID != values[0] || claims.InstanceID != s.instanceID || !browserSessionIdentity.MatchString(claims.InstanceID) || !browserSessionIdentity.MatchString(claims.ProjectID) || !browserClaimsShape(claims, time.Now()) {
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	if !browserProjectGrantsValid(claims) {
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	var principal string
-	err := s.db.QueryRowContext(r.Context(), `SELECT principal_id FROM credentials WHERE token_sha256=? AND revoked=0 AND NOT EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=credentials.id)`, claims.CredentialHash).Scan(&principal)
+	var err error
+	if claims.Picture {
+		var credential bearerCredential
+		credential, err = currentCredential(r.Context(), s.db, claims.CredentialHash)
+		var refused *Error
+		if errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
+			return Scope{}, browserSessionClaims{}, bad
+		}
+		principal = credential.principal
+	} else {
+		err = s.db.QueryRowContext(r.Context(), `SELECT principal_id FROM credentials WHERE token_sha256=? AND revoked=0 AND NOT EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=credentials.id)`, claims.CredentialHash).Scan(&principal)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return Scope{}, browserSessionClaims{}, bad
 	}
@@ -288,6 +311,9 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	worker := r.Header.Get("X-FC-Worker")
 	if len(r.Header.Values("X-FC-Worker")) > 1 || len(worker) > 128 {
 		return Scope{}, browserSessionClaims{}, Fail("validation_failed", "Select at most one valid worker identity.", 400)
+	}
+	if worker == "" {
+		worker = claims.WorkerID
 	}
 	if len(r.Header.Values("X-FC-Instance")) != 1 {
 		return Scope{}, browserSessionClaims{}, Fail("validation_failed", "Provide one expected instance identity.", 400)
@@ -310,7 +336,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	if project != claims.ProjectID {
 		return Scope{}, browserSessionClaims{}, Fail("forbidden", "The browser session permits only its project reads.", 403)
 	}
-	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker, tokenHash: claims.CredentialHash, instanceID: s.instanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0), sessionProject: claims.ProjectID, sessionManage: claims.CanEditPresentation}
+	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker, tokenHash: claims.CredentialHash, instanceID: s.instanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0), sessionProject: claims.ProjectID, sessionManage: claims.CanEditPresentation, picture: claims.Picture}
 	// Every read remains attenuated, including /instance and administrator
 	// credentials. Only these explicit mutation routes can widen to write.
 	permission := "read"

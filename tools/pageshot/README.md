@@ -11,6 +11,8 @@ node tools/pageshot/pageshot.mjs delivery --project other-project
 
 It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. `--help` lists the options.
 
+Agents connected to a controller that has page pictures turned on can instead call the [`page_picture` tool](../../docs/page-pictures.md). `capture.mjs` takes the picture for both; `service.mjs` is the browser service behind the tool.
+
 ## Local copies
 
 `--base-url http://127.0.0.1:PORT` takes the picture from a site served on this computer instead, such as a static demo. It reads no profile, sends no key and does not sign in, and it refuses any address that is not this computer. Give the full page path, or name the project with `--project`.
@@ -47,4 +49,4 @@ Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 }
 ```
 
-`TestPackagedPageShot` in `tools/packagedsmoke` runs the command against a built server, as part of `make browser-smoke`.
+`TestPackagedPageShot` in `tools/packagedsmoke` runs the command against a built server, as part of `make browser-smoke`. `TestPackagedPagePictures` and `TestPagePictureServiceIsolation` do the same for the browser service.

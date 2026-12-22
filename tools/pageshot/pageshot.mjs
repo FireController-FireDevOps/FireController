@@ -2,19 +2,14 @@
 // See README.md. Nothing here may print the credential: errors name a fixed
 // cause, never a raw library message, because those can quote request headers.
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { capture, launch, SIZES, Stop, stop, MAX_FULL_HEIGHT } from './capture.mjs';
 
-const SIZES = {
-  desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
-  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
-};
 const PAGES = ['project', 'jobs', 'changes', 'search', 'health', 'workers', 'notes', 'inbox', 'reviews'];
-const MAX_FULL_HEIGHT = 8000;
 const KEEP = 100;
 const SHOT = /^\d{8}T\d{6}-[a-z0-9-]+-[0-9a-f]{6}\.(?:png|txt)$/u;
 const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
@@ -34,11 +29,6 @@ below one (jobs/JOB_ID, reviews/pulls/12) or a path (/projects/HANDLE/reviews).
   --profile NAME         profile name (default page-shot)`;
 
 const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
-
-class Stop extends Error {}
-const stop = (message) => {
-  throw new Stop(message);
-};
 
 async function privateFile(file, limit, what) {
   let handle;
@@ -149,64 +139,7 @@ async function signIn({ origin, instance, project, token }) {
   if (!line) stop('The server returned no sign-in cookie.');
   const pair = line.split(';', 1)[0];
   const at = pair.indexOf('=');
-  return {
-    name: pair.slice(0, at),
-    value: pair.slice(at + 1),
-    url: origin,
-    secure: origin.startsWith('https:'),
-    httpOnly: true,
-    sameSite: 'Strict',
-  };
-}
-
-// The site asks for Inter and otherwise falls back to the machine's own font.
-// Linux fallbacks are wider and lack middle weights, which shows false wraps.
-async function installFont(context, webapp) {
-  const file = path.join(webapp, 'node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2');
-  const data = (await readFile(file)).toString('base64');
-  await context.addInitScript((encoded) => {
-    const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
-    for (const family of ['Inter', 'ui-sans-serif']) {
-      const face = new FontFace(family, bytes, { weight: '100 900' });
-      document.fonts.add(face);
-      void face.load();
-    }
-  }, data);
-}
-
-// Live pages keep an event stream open, so "network idle" never comes. Wait
-// until nothing on screen says it is loading and the layout stopped moving.
-// The sign-in form also flashes up while the site picks up the cookie, so it
-// only counts once the server refused the cookie or the form stayed.
-async function settle(page, budget, refused) {
-  const deadline = Date.now() + budget;
-  let previous = '';
-  let still = 0;
-  let formSince = 0;
-  while (Date.now() < deadline) {
-    const now = await page.evaluate(() => {
-      const visible = (node) => {
-        const box = node.getBoundingClientRect();
-        return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0;
-      };
-      const waiting = [
-        ...document.querySelectorAll(
-          '.page-skeleton, .public-project-skeleton, .review-round-placeholder, [aria-busy="true"]',
-        ),
-      ].some(visible);
-      const signedIn = Boolean(document.querySelector('nav.navigation'));
-      const signInForm = Boolean(document.querySelector('#project-credential'));
-      const root = document.documentElement;
-      return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
-    });
-    formSince = now.signInForm ? formSince || Date.now() : 0;
-    if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
-    still = now.signedIn && !now.waiting && now.shape === previous ? still + 1 : 0;
-    previous = now.shape;
-    if (still >= 4) return 'ready';
-    await page.waitForTimeout(250);
-  }
-  return 'still-loading';
+  return { name: pair.slice(0, at), value: pair.slice(at + 1) };
 }
 
 async function prune(directory) {
@@ -249,54 +182,16 @@ async function main() {
   const target = pagePath(positionals[0], values.project ?? profile.project);
   const directory = await outputDirectory(values.out);
 
-  const webapp = fileURLToPath(new URL('../../webapp/', import.meta.url));
-  let chromium;
-  try {
-    ({ chromium } = await import(new URL('../../webapp/node_modules/@playwright/test/index.mjs', import.meta.url)));
-  } catch {
-    stop('The browser tools are missing. Run "npm --prefix webapp ci" in this checkout first.');
-  }
   const cookie = profile.token ? await signIn(profile) : null;
-  let browser;
+  const browser = await launch();
   try {
-    browser = await chromium.launch({
-      args: ['--font-render-hinting=none'],
-      executablePath: process.env.FC_BROWSER_EXECUTABLE || undefined,
+    const { image, text, ...shot } = await capture(browser, {
+      origin: profile.origin,
+      target,
+      size: values.size,
+      full: values.full,
+      cookie,
     });
-  } catch {
-    stop('The browser could not start. Run "npx --no-install playwright install chromium" in webapp first.');
-  }
-  try {
-    const context = await browser.newContext({
-      ...SIZES[values.size],
-      reducedMotion: 'reduce',
-      serviceWorkers: 'block',
-    });
-    if (cookie) await context.addCookies([cookie]);
-    await installFont(context, webapp);
-    const page = await context.newPage();
-    const failed = new Set();
-    let signInRefused = false;
-    page.on('response', (response) => {
-      if (response.status() < 400) return;
-      const { pathname } = new URL(response.url());
-      if (pathname.endsWith('/browser-session/adopt')) signInRefused = true;
-      // Asked behind the sign-in form; 404 only means the project is unpublished.
-      if (!pathname.startsWith('/api/v1/public/project-locations/')) failed.add(`${response.status()} ${pathname}`);
-    });
-    const response = await page
-      .goto(profile.origin + target, { waitUntil: 'domcontentloaded', timeout: 30000 })
-      .catch(() => null);
-    if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    const state = await settle(page, 25000, () => signInRefused);
-    if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const height = await page.evaluate(() => document.documentElement.scrollHeight);
-    const { width } = SIZES[values.size].viewport;
-    const image = await page.screenshot(
-      values.full ? { fullPage: true, clip: { x: 0, y: 0, width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {},
-    );
-    const text = await page.evaluate(() => document.body.innerText);
     const stamp = new Date().toISOString().replace(/[-:]|\.\d+Z/gu, '');
     const slug = target
       .replace(/^\/projects\//u, '')
@@ -312,12 +207,8 @@ async function main() {
       JSON.stringify({
         image: `${base}.png`,
         text: `${base}.txt`,
-        page: new URL(page.url()).pathname,
         size: values.size,
-        state,
-        page_height: height,
-        cut_off: height > (values.full ? MAX_FULL_HEIGHT : SIZES[values.size].viewport.height),
-        failed_requests: [...failed].slice(0, 10),
+        ...shot,
       }),
     );
   } finally {

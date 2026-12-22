@@ -27,6 +27,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.health.stuck_work_seconds` | 600–604800 seconds | 7200 | instance | Age of queued review work with no progress that is reported as stuck. |
 | `settings.health.hosted_stuck_seconds` | 600–604800 seconds | 3600 | instance | Age of a running Hosted review with no progress that is reported as stuck. |
 | `settings.health.restore_proof_max_age_days` | 1–60 days | 8 | instance | Age at which a missing restore proof raises a health issue. |
+| `settings.pages.pictures` | `off`, `on` | `off` | instance | Lets agents take [pictures of FireController's own pages](page-pictures.md) they can already read. Mainly for working on those pages; needs the page picture service. |
 | `settings.inbox.reminder_first_seconds` | 300–604800 seconds | 3600 | instance, project | First reminder for an owned condition or pending inbox. The wake helper receives the project's cadence with each digest. |
 | `settings.inbox.reminder_second_seconds` | 300–604800 seconds | 14400 | instance, project | Spacing of later reminders. |
 | `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |

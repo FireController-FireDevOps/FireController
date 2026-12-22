@@ -222,7 +222,7 @@ func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permi
 		return Fail("forbidden", "Instance administrator permission is required.", 403)
 	}
 	if credential.connector {
-		if scope.sessionProject != "" {
+		if scope.sessionProject != "" && !scope.picture {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
 		matches, err := connectorMayActAs(ctx, q, credential.id, scope.ProjectID, scope.WorkerID)

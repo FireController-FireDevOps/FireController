@@ -1,0 +1,216 @@
+package pagepicture
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+)
+
+const site = "http://127.0.0.1:9"
+
+type fixture struct {
+	store   *core.Store
+	mux     *http.ServeMux
+	handler *handler
+	// asked receives each capture request; reply answers it.
+	asked chan map[string]string
+	reply chan int
+}
+
+// setup gives "agent" read access to project-a only, as a connector bound to
+// its worker, and turns the setting on.
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := opvars.EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(agentToken))
+	for _, statement := range []string{
+		`INSERT INTO projects VALUES('project-a','A',1,'synthetic/a'),('project-b','B',2,'synthetic/b')`,
+		`INSERT INTO workers VALUES('project-a','worker','Worker'),('project-a','other','Other'),('project-b','worker','Worker')`,
+		`INSERT INTO credentials VALUES('agent','agent-principal','` + hex.EncodeToString(sum[:]) + `',0,0)`,
+		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent','project-a',1,1,0)`,
+		`INSERT INTO connector_credentials VALUES('agent','project-a','worker')`,
+	} {
+		if _, err := store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fixture{store: store, mux: http.NewServeMux(), asked: make(chan map[string]string, 32), reply: make(chan int, 32)}
+	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		f.asked <- body
+		select {
+		case status := <-f.reply:
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "text": "words", "image": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrest"))})
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(browser.Close)
+	f.handler = &handler{store: store, config: Config{Service: browser.URL, Origin: site}, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: 5 * time.Second, client: browser.Client()}
+	f.handler.register(f.mux)
+	f.set(t, settingsmodel.On)
+	return f
+}
+
+const agentToken = "synthetic-agent-token-1234567890123456"
+
+func (f *fixture) set(t *testing.T, value string) {
+	t.Helper()
+	setting, _ := settingsmodel.Lookup(settingsmodel.PagePictures)
+	if _, err := f.store.DB().Exec(`INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at)
+		SELECT '',?,COALESCE(MAX(revision),0)+1,?,'test','2026-12-23T00:00:00Z' FROM operator_variable_history WHERE key=?`, setting.StorageKey(), value, setting.StorageKey()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) get(ctx context.Context, project, worker, query string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+project+"/page-picture?"+query, nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+agentToken)
+	r.Header.Set("X-FC-Worker", worker)
+	w := httptest.NewRecorder()
+	f.mux.ServeHTTP(w, r)
+	return w
+}
+
+func code(t *testing.T, w *httptest.ResponseRecorder, status int, want string) {
+	t.Helper()
+	if w.Code != status || !strings.Contains(w.Body.String(), `"`+want+`"`) {
+		t.Fatalf("got %d %s, want %d %s", w.Code, w.Body, status, want)
+	}
+}
+
+const jobsPage = "page=jobs&size=desktop"
+
+func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
+	f := setup(t)
+	f.reply <- 200
+	w := f.get(t.Context(), "project-a", "worker", "page=job&id=job_1&size=phone")
+	var picture pagepicturemodel.Picture
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &picture) != nil || picture.Path != "/projects/project-a/jobs/job_1" || picture.Text != "words" || len(picture.Image) == 0 {
+		t.Fatalf("picture: %d %s", w.Code, w.Body)
+	}
+	asked := <-f.asked
+	if asked["origin"] != site || asked["path"] != picture.Path || asked["size"] != "phone" || strings.Contains(asked["cookie_value"], agentToken) {
+		t.Fatalf("browser was asked for %v", asked)
+	}
+
+	// Refused before the browser is asked for anything.
+	code(t, f.get(t.Context(), "project-b", "worker", jobsPage), 403, "forbidden")
+	code(t, f.get(t.Context(), "project-a", "other", jobsPage), 403, "forbidden")
+	for _, query := range []string{"page=job&size=desktop", "page=job&id=../../project-b&size=desktop", "page=https://example.invalid&size=desktop", "page=jobs&size=desktop&url=https://example.invalid", ""} {
+		code(t, f.get(t.Context(), "project-a", "worker", query), 400, "validation_failed")
+	}
+	if len(f.asked) != 0 {
+		t.Fatal("a refused request reached the browser")
+	}
+
+	// Access that ends while the browser works gets no picture.
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- f.get(t.Context(), "project-a", "worker", jobsPage) }()
+	<-f.asked
+	if _, err := f.store.DB().Exec(`UPDATE grants SET can_read=0,can_write=0 WHERE credential_id='agent'`); err != nil {
+		t.Fatal(err)
+	}
+	f.reply <- 200
+	code(t, <-done, 401, "unauthorized")
+}
+
+func TestOffUnavailableAndFailedAnswers(t *testing.T) {
+	f := setup(t)
+	f.reply <- 502
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 502, pagepicturemodel.CodeFailed)
+	<-f.asked
+	f.set(t, settingsmodel.Off)
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 409, pagepicturemodel.CodeOff)
+	f.set(t, settingsmodel.On)
+	f.handler.config = Config{}
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 503, pagepicturemodel.CodeUnavailable)
+	if len(f.asked) != 0 {
+		t.Fatal("the browser was asked while pictures were off")
+	}
+}
+
+func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
+	f := setup(t)
+	type answer struct {
+		page string
+		w    *httptest.ResponseRecorder
+	}
+	done := make(chan answer, 32)
+	ask := func(page string) {
+		held := len(f.handler.waiting)
+		go func() { done <- answer{page, f.get(t.Context(), "project-a", "worker", "page="+page+"&size=desktop")} }()
+		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) == held; {
+			if time.Now().After(deadline) {
+				t.Fatal("request never joined the line")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(20 * time.Millisecond) // Let it block on its turn before the next.
+	}
+	pages := []string{"delivery", "project", "jobs", "changes", "health", "workers", "notes", "inbox", "reviews"}
+	for _, page := range pages {
+		ask(page)
+	}
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
+	for i, page := range pages {
+		if len(f.asked) > 1 {
+			t.Fatal("two pictures at once")
+		}
+		<-f.asked
+		status := 200
+		if i == 1 {
+			status = 502 // A failed picture does not stop the line.
+		}
+		f.reply <- status
+		if got := <-done; got.page != page || got.w.Code != status {
+			t.Fatalf("turn %d went to %s (%d), want %s", i, got.page, got.w.Code, page)
+		}
+	}
+
+	// A wait that would outlast the tool's time gets a busy answer.
+	f.handler.wait = 30 * time.Millisecond
+	f.handler.turn <- struct{}{}
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
+	if len(f.asked) != 0 {
+		t.Fatal("a request that gave up reached the browser")
+	}
+}
+
+func TestConfigNamesOneSite(t *testing.T) {
+	for _, tc := range []struct {
+		config Config
+		ok     bool
+	}{
+		{Config{}, true}, {Config{"http://pictures:8090", "https://fc.example.net"}, true}, {Config{"http://pictures:8090", "http://127.0.0.1:8081"}, true},
+		{Config{"http://pictures:8090", ""}, false}, {Config{"", "https://fc.example.net"}, false}, {Config{"http://pictures:8090/x", "https://fc.example.net"}, false},
+		{Config{"http://pictures:8090", "http://fc.example.net"}, false}, {Config{"http://pictures:8090", "https://fc.example.net/"}, false},
+	} {
+		if err := tc.config.Validate(); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc.config, err)
+		}
+	}
+}

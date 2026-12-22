@@ -34,6 +34,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 	"github.com/FireController-FireDevOps/FireController/internal/oauth"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
@@ -86,6 +87,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	dataDir := flags.String("data-dir", "", "private local data directory (required)")
 	listen := flags.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
 	var remoteMCP mcpadapter.RemoteConfig
+	var pagePictures pagepicture.Config
+	flags.StringVar(&pagePictures.Service, "page-picture-service", "", "origin of the separate page picture browser service; requires --page-picture-origin")
+	flags.StringVar(&pagePictures.Origin, "page-picture-origin", "", "this site's canonical origin, as the page picture browser opens it")
 	flags.StringVar(&remoteMCP.Origin, "remote-mcp-origin", "", "canonical HTTPS origin; explicitly enables worker-bound Streamable HTTP at /mcp")
 	flags.Func("remote-mcp-allowed-origin", "additional permitted HTTPS Origin header (repeatable)", func(origin string) error {
 		remoteMCP.AllowedOrigins = append(remoteMCP.AllowedOrigins, origin)
@@ -137,6 +141,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 2
 	}
 	if err := remoteMCP.Validate(); err != nil {
+		diagnostic(stderr, "configuration_invalid", err.Error())
+		return 2
+	}
+	if err := pagePictures.Validate(); err != nil {
 		diagnostic(stderr, "configuration_invalid", err.Error())
 		return 2
 	}
@@ -425,7 +433,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	index := search.New(store, *dataDir)
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, index, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
 			return instancehealth.ObserveWake(ctx, store, project, worker, detail)
@@ -738,7 +746,7 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, clientBundles *clientbundle.Catalog, index *search.Index, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
@@ -748,6 +756,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	presentation.Register(mux, store)
 	opvars.Register(mux, store, append(execution.SettingStores(), instancehealth.SettingStores()...)...)
 	inbox.Register(mux, store)
+	pagepicture.Register(mux, store, pagePictures)
 	coordimport.Register(mux, store)
 	index.Register(mux)
 	instancehealth.Register(mux, store, monitor)

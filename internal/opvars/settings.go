@@ -210,6 +210,17 @@ func Held(ctx context.Context, tx *sql.Tx, project, key string) bool {
 	return err != nil || detail.Value == settingsmodel.Hold
 }
 
+// On reports whether an off/on setting is on. An unreadable value counts as off.
+func On(ctx context.Context, store *core.Store, project, key string) bool {
+	on := false
+	_ = store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		detail, err := ReadSetting(ctx, tx, project, key)
+		on = err == nil && detail.Value == settingsmodel.On
+		return err
+	})
+	return on
+}
+
 // ReadInt resolves an integer setting in its own read snapshot, for loops that
 // hold no transaction. Errors are logged and the default is used.
 func ReadInt(ctx context.Context, store *core.Store, project, key string) int {

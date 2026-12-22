@@ -35,6 +35,7 @@ const labels: Record<string, string> = {
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.coordinator.feed': 'Coordinator feed',
+  'settings.pages.pictures': 'Page pictures for agents',
   'settings.review.paused': 'Pause reviews',
   'settings.review.mode': 'Review mode',
   'settings.review.queue_sort': 'Queue sorting',

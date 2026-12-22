@@ -189,7 +189,7 @@ func (s *Store) browserCurrentGrants(ctx context.Context, tx *sql.Tx, source Sco
 func browserTargetScope(source Scope, claims browserSessionClaims, grant browserProjectGrant) Scope {
 	return Scope{PrincipalID: source.PrincipalID, ProjectID: grant.id, tokenHash: claims.CredentialHash,
 		instanceID: claims.InstanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0),
-		sessionProject: grant.id, sessionManage: grant.presentation}
+		sessionProject: grant.id, sessionManage: grant.presentation, picture: claims.Picture, WorkerID: claims.WorkerID}
 }
 
 func (s *Store) browserSelectableProjects(ctx context.Context, tx *sql.Tx, source Scope, claims browserSessionClaims) (*[]BrowserSessionProject, error) {

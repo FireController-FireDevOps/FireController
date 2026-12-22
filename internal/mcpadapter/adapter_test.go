@@ -196,6 +196,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["wait_for_messages"] = true
 			expected["wait_for_ci"] = true
 			expected["review_activity_read"], expected["review_deferred_list"], expected["review_hosted_unread_read"], expected["project_search"] = true, true, true, true
+			expected["page_picture"] = true
 			expected["actions_liveness_read"] = true
 			expected["actions_run_read"], expected["actions_job_log_read"] = true, true
 			expected["review_scheduling_read"], expected["review_pull_scheduling_read"], expected["review_pull_scheduling_update"] = true, true, true

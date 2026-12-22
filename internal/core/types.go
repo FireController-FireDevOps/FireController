@@ -24,8 +24,10 @@ type Scope struct {
 	expiresAt        time.Time
 	sessionProject   string
 	sessionManage    bool
-	clientSession    string
-	workerContact    *workerContactRegistration
+	// picture marks a page picture session, which may belong to a connector.
+	picture       bool
+	clientSession string
+	workerContact *workerContactRegistration
 	// allowArchived lets project archive restore and deletion act on an
 	// archived (read-only) project. Nothing else sets it.
 	allowArchived bool

@@ -56,6 +56,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project management](local-api.md): explicit project-scoped management grants, bound credential administration and supported operation discovery; [architecture](architecture.md#projects-and-actors) keeps instance administration separate.
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
 - [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
+- [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
 - [Page questions](page-questions.md): "Ask about this" on PR and job pages, answered by the project coordinator through the inbox.
 - [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.

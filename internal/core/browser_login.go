@@ -39,7 +39,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) []browserCookieCandidat
 		seen[cookie.Name] = true
 		id := strings.TrimPrefix(cookie.Name, prefix)
 		var claims browserSessionClaims
-		if !browserSessionID.MatchString(id) || codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserSessionExpiryValid(claims.ExpiresAt, now) {
+		if !browserSessionID.MatchString(id) || codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserClaimsShape(claims, now) {
 			continue
 		}
 		out = append(out, browserCookieCandidate{id, claims})

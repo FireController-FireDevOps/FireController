@@ -12,6 +12,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
@@ -67,6 +68,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 }
 
 type arguments struct {
+	pagePicture                pagepicturemodel.Request
 	actionsDiagnostic          client.ActionsDiagnosticOptions
 	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
 	actionsJobLog              client.ActionsJobLogOptions
@@ -183,7 +185,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, trackingDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
 	definitions = append(definitions, ciWatchDefinition())
-	definitions = append(definitions, fleetWakeReportDefinition(), reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition(), searchDefinition())
+	definitions = append(definitions, fleetWakeReportDefinition(), reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition(), searchDefinition(), pagePictureDefinition())
 	definitions = append(definitions, actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
 	definitions = append(definitions, reviewSchedulingDefinitions()...)
 	definitions = append(definitions, operationListDefinition(), reviewWatchDefinition())
@@ -439,6 +441,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 						assessment, err = service.ReviewSourceCIAssessment(ctx, args.pullNumber)
 					}
 					value = client.AgentReviewCI(assessment)
+				case pagePictureTool:
+					value, err = service.PagePicture(ctx, args.pagePicture)
 				case "actions_run_read":
 					value, err = service.ActionsRun(ctx, args.actionsRunDiagnostic)
 				case "actions_job_log_read":
@@ -644,6 +648,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				}
 				return resultFailure(err), nil
 			}
+			if picture, ok := value.(pagepicturemodel.Picture); ok {
+				return pagePictureResult(picture), nil
+			}
 			return result(value, false), nil
 		}
 		handlers[tool.name] = handler
@@ -658,7 +665,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "The requested tool is unavailable."}
 				}
 			}
-			return next(ctx, method, request)
+			response, err := next(ctx, method, request)
+			if method == "tools/list" && err == nil && remote != nil && remote.store != nil {
+				hidePagePictures(ctx, remote.store, response)
+			}
+			return response, err
 		}
 	})
 	return s
@@ -692,6 +703,8 @@ func toolCallBudget(name string, args arguments) time.Duration {
 	switch name {
 	case "actions_liveness_read", "actions_run_read", "actions_job_log_read":
 		timeout = client.ActionsDiagnosticBudget
+	case pagePictureTool:
+		timeout = pagepicturemodel.RequestBudget
 	case "wait_for_messages":
 		timeout = client.MessageWaitBudget(args.messageWaitSeconds)
 	case "review_source_refresh", "review_checkpoint_publish", "review_checkpoint_recover":

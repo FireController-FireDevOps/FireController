@@ -70,6 +70,7 @@ const (
 	AutoEnroll       = Prefix + "review.auto_enroll_authors"
 	OperationsHome   = Prefix + "health.operations_home"
 	Operators        = Prefix + "health.operators"
+	PagePictures     = Prefix + "pages.pictures"
 
 	// Stores that keep a setting outside the variable history.
 	StoreExecution  = "review_execution"
@@ -185,6 +186,7 @@ var registry = []spec{
 	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: Operators, description: "Workers in the operations home project who receive instance health issues, comma separated (at most 16).", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: CoordinatorFeed, description: "Send watched branch CI failures and verified queued PR merges to the project coordinator. Quiet delivers merges to the inbox without a wake; a red branch still wakes.", boundary: "before_coordinator_notice_publication", def: Off, values: []string{Off, On, Quiet}, scopes: projectScope},
+	{key: PagePictures, description: "Let agents take pictures of FireController's own pages they can already read. Mainly for working on those pages; needs the page picture service.", boundary: "before_page_picture", def: Off, values: []string{Off, On}, scopes: instanceScope},
 }
 
 func (s spec) descriptor() Descriptor {

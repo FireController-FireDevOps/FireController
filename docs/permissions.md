@@ -85,6 +85,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/outbox/{worker_id}` | client | read | |
+| `GET /api/v1/projects/{project_id}/page-picture` | client | read | |
 | `GET /api/v1/projects/{project_id}/page-questions` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history` | client | read | |
@@ -389,6 +390,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `note_revision_read` | read | |
 | `note_update` | write | |
 | `outbox_list` | read | |
+| `page_picture` | read | |
 | `presentation_history` | read | |
 | `presentation_read` | read | |
 | `presentation_replace` | manager | |

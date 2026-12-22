@@ -1,0 +1,52 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
+)
+
+func ValidatePagePicture(r pagepicturemodel.Request) error {
+	if _, ok := r.Path("project"); !ok {
+		return validation()
+	}
+	return nil
+}
+
+// PagePicture asks for a picture of one page of the bound project.
+func (c *Client) PagePicture(ctx context.Context, r pagepicturemodel.Request) (pagepicturemodel.Picture, error) {
+	if err := ValidatePagePicture(r); err != nil {
+		return pagepicturemodel.Picture{}, err
+	}
+	query := url.Values{"page": {r.Page}, "size": {r.Size}}
+	if r.ID != "" {
+		query.Set("id", r.ID)
+	}
+	var out pagepicturemodel.Picture
+	err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("page-picture"), query, true, "", nil, http.StatusOK, false, &out, pagepicturemodel.MaxResponseBytes, decodeResponse, nil, pagepicturemodel.RequestBudget)
+	if err != nil {
+		return pagepicturemodel.Picture{}, pagePictureFailure(err)
+	}
+	return out, nil
+}
+
+func pagePictureFailure(err error) error {
+	var failure *Error
+	if !errors.As(err, &failure) {
+		return err
+	}
+	switch failure.Code {
+	case pagepicturemodel.CodeOff:
+		failure.Message, failure.Action = "Page pictures are turned off on this FireController.", "Don't retry. An operator can turn on settings.pages.pictures."
+	case pagepicturemodel.CodeUnavailable:
+		failure.Message, failure.Action = "Page pictures are turned on, but the page picture service is not set up.", "Don't retry. Tell the operator."
+	case pagepicturemodel.CodeBusy:
+		failure.Message, failure.Action = "Too many page pictures are waiting.", "Try again in about 30 seconds."
+	case pagepicturemodel.CodeFailed:
+		failure.Message, failure.Action = "The page picture could not be taken.", "Try once more. If it fails again, report it with request_id."
+	}
+	return failure
+}

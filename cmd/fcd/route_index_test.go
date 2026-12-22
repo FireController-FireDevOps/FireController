@@ -18,6 +18,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/oauth"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
@@ -66,7 +67,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 			if installedHook {
 				hook = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(418) })
 			}
-			mux := newDaemonRoutes(ctx, store, execution, collection, hook, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()))
+			mux := newDaemonRoutes(ctx, store, execution, collection, hook, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{})
 			if installedHook {
 				oauth.New(store, "https://permission-test.invalid").Register(mux)
 				// Named CI watch enrollment is mounted only when a reader is
@@ -222,7 +223,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `UPDATE credentials SET revoked=1 WHERE id='index-credential'`); err != nil {
 		t.Fatal(err)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()))
+	mux := newDaemonRoutes(ctx, store, execution, collection, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{})
 	r := httptest.NewRequest("GET", "/api/v1", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()

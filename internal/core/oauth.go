@@ -200,6 +200,9 @@ func (s *Store) oauthManagedProjects(r *http.Request, current bool) (OAuthApprov
 	if err != nil {
 		return OAuthApprover{}, nil, err
 	}
+	if login.claims.Picture {
+		return OAuthApprover{}, nil, Fail("forbidden", "A page picture session cannot view or approve connected apps.", 403)
+	}
 	approver := OAuthApprover{principal: login.scope.PrincipalID, credentialHash: login.claims.CredentialHash}
 	var projects []OAuthProject
 	err = s.Read(r.Context(), login.scope, func(ctx context.Context, tx *sql.Tx) error {

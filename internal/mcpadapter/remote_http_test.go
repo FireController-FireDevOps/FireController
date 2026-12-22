@@ -229,6 +229,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 	connectorNative(t, f, "POST", path+"/browser-session", bearer, f.sender, "",
 		map[string]string{"session_id": "00000000000000000000000000000000"}, 403)
 
+	pagePicturesOn(t, f)
 	remote := connectorSDK(t, service, bearer, "2026-07-28")
 	legacy := connectorSDK(t, service, bearer, "2025-11-25")
 	credFile := filepath.Join(t.TempDir(), "connector.token")

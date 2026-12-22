@@ -91,6 +91,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if name == "review_deferred_list" {
 		return reviewDeferredArguments(data)
 	}
+	if name == pagePictureTool {
+		return pagePictureArguments(data)
+	}
 	if name == "review_hosted_unread_read" {
 		return hostedUnreadArguments(data)
 	}
