@@ -1,8 +1,8 @@
 import type { ReviewAcceptedSeverity, ReviewChannel, ReviewRunCounts, ReviewRunSummary } from './types';
 
-// Accepted-finding score per review round: major 3, minor 2, trivial 1.
-// Weights from Ben, 12 Dec 2026.
-export const SCORE_WEIGHTS = { major: 3, minor: 2, trivial: 1 } as const;
+// Accepted-finding score per review round: major 5, minor 2, trivial 1.
+// Weights from the user, 23 Dec 2026.
+export const SCORE_WEIGHTS = { major: 5, minor: 2, trivial: 1 } as const;
 const SMOOTHING_ROUNDS = 3;
 
 export interface RoundScore {
@@ -171,7 +171,7 @@ export function ReviewScoreGraphs({
   return (
     <div className="review-score-graphs">
       <p className="small-label">
-        Accepted-finding score per round (major 3, minor 2, trivial 1); the line is a {SMOOTHING_ROUNDS}-round average.
+        Accepted-finding score per round (major {SCORE_WEIGHTS.major}, minor {SCORE_WEIGHTS.minor}, trivial {SCORE_WEIGHTS.trivial}); the line is a {SMOOTHING_ROUNDS}-round average.
         {partial && ' Shows only the rounds loaded below.'}
       </p>
       <div className="review-score-graph-row">

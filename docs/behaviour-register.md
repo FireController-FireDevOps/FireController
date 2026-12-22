@@ -398,6 +398,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 ("the apps, as far as I'm concerned, only supports 3 types").
 - **Pinned by.** `internal/reviews/timeline_test.go`; `internal/reviewexec/adjudication_severity_test.go`; `internal/reviewprovider/hosted_findings_test.go`.
 
+### Review rounds are scored major 5, minor 2, trivial 1
+
+- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. See [the review graphs](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
+- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
+
 ### Findings are listed by severity, then decision
 
 - **Rule.** An expanded review on a PR's page, and the single review page, list findings Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
