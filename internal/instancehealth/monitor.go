@@ -241,7 +241,11 @@ func (m *Monitor) backupFinding(f *finding, kind, subject string, row backupheal
 		delete(m.unknownSince, key)
 	}
 	switch row.State {
-	case "healthy", "running", "unconfigured":
+	case "healthy", "unconfigured":
+	case "running":
+		// Starting another attempt is not a recovery. It must not clear a failed
+		// or overdue copy; only its outcome can.
+		f.keep[subject] = true
 	case "failed", "overdue":
 		f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now)})
 	default:
@@ -379,6 +383,8 @@ func (m *Monitor) restoreProof(now time.Time, limits thresholds) finding {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "critical", detail: fmt.Sprintf("The last restore proof, %s, failed (%s). Last success %s.", ago(now, proof.LastAttemptAt), proof.Reason, ago(now, proof.LastSuccessAt))})
 		return f
 	}
+	// A new attempt says nothing yet about the one that failed before it.
+	f.keep[""] = proof.State == "running"
 	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > limits.restoreProofMaxAge {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than %d days (last success %s).", int(limits.restoreProofMaxAge/(24*time.Hour)), ago(now, proof.LastSuccessAt))})
 	}

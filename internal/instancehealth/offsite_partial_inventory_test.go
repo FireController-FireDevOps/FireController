@@ -75,6 +75,11 @@ func TestOffsitePartialInventoryKeepsUnseenIssueAndClearsVerifiedPeer(t *testing
 	state("Backup A", "open")
 	state("Backup B", "resolved")
 	now = now.Add(time.Minute)
+	// Another attempt starting is not a recovery.
+	write(0, "Backup A", "running")
+	poll()
+	state("Backup A", "open")
+	now = now.Add(time.Minute)
 	write(0, "Backup A", "complete")
 	poll()
 	state("Backup A", "resolved")
