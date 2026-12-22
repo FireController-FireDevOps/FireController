@@ -22,4 +22,5 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 ReadOnlyPaths=/var/lib/firecontroller/managed-backups
+# Never list a destination's rclone.conf in ReadOnlyPaths: rclone must be able to replace it.
 ReadWritePaths=/var/lib/firecontroller-offsite
