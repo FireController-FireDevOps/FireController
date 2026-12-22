@@ -2,40 +2,48 @@
 
 ## Implementation status
 
-The offline legacy migration utility and its source converter were removed on 12 Dec 2026 after the one installation finished adopting. The native preview/apply paths below remain, because adopted records and open obligations are live data. The native administrator HTTP preview/apply API preserves private source provenance and subsequent native edits or message handling. [Operational review adoption (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-round-controls.md#prepared-operational-adoption) carries remaining limits and original taper state separately from native captured credit. The historical source-helper and optional source-owner acquisition are not a converter supplied by this release and do not establish a durable source-writer fence. Focused SQLite/HTTP/client and backup proof is recorded at the owners; the combined packaged conversion/application results and their source checkpoints are recorded in the [executed adoption proof](records/legacy-adoption.md#executed-message-and-operational-adoption-proof). Notes, updates, checklists and full prior job histories remain outside the selected path. Prepared review and project-map imports retain their separate guarded application paths. Native backup restore/schema upgrade does not convert a legacy controller. A selected paused-source hosted load has qualified coordination and project content, completed display history, a complete source-owner carried frame, native controls/holds and distinct authenticated worker bindings. Full-data recovery and worker resume remain separate cutover boundaries.
+The offline legacy migration utility and source converter were removed after
+the one installation finished adopting. This checkout retains coordination
+import storage and backup validation, but its daemon does not register the
+coordination import routes. It does not ship an `fc import` command group or
+legacy source converter. Native backup restore and schema upgrade are not
+legacy-controller conversion.
+
+Separate, guarded [prepared review history import](review-import.md) and
+[carried review-rule adoption](review-round-controls.md#carried-rule-adoption)
+remain available. Neither restores all prior job history or grants native
+review credit. Full-data recovery and worker resume are separate cutover
+boundaries.
+
+The complete [historical donor adoption contract](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/legacy-adoption.md)
+describes the original workflow and source checkpoints, not commands
+supported by this checkout.
 
 ## Selected job snapshot import
 
-The version-one prepared batch contains `version`, positive `repository_id`, explicit `expected_revision`, a stable `source` namespace, sealed `source_sha256` and one to twenty-five `jobs`. Each job contains an opaque unique `source_key`, original `source_revision`, title/brief/status, an explicitly mapped native `worker_id`, original creation/update timestamps and selected checkpoints. There are at most one hundred checkpoints per batch, and the complete normalized apply wrapper fits 256 KiB. Ordinary native text/byte/time constraints apply; a source document that needs summarizing or editing is refused rather than silently rewritten.
-
-This format imports an explicitly selected current job snapshot as native revision 1. Original source revision remains in provenance; this is not a reconstruction of every prior native revision. Selected checkpoints retain their source keys, original text, timestamp and input order. Their native `job_revision` is 1, the selected imported snapshot. A source without recorded checkpoint authors uses the reserved `imported-history` attribution with no actor worker, explicitly meaning unavailable original attribution. It does not guess authors from current assignment. Original named source pointer JSON is retained as inert evidence text when it fits native limits.
-
-`GET /api/v1/projects/{project_id}/coordination/imports` returns the compact current import revision, initially 0. Administrator `POST .../coordination/imports/preview` accepts the prepared batch and returns selected/new/unchanged counts with payload and preview fingerprints. `POST .../coordination/imports/apply` accepts `{preview_sha256,batch}` and an explicit idempotency key. All require current administrator authority and explicit importing-worker context. Preview binds content, instance, project, principal and worker. New apply rechecks repository identity, import revision, worker references and source mappings in the ordinary two-second transaction. It calls no provider.
-
-Stable source identities produce project-bound native job/checkpoint IDs. Source mappings, normalized originals, sealed source digest, original source revision and import actor/time remain private durable provenance. Existing mappings accept identical source items without overwriting later native edits; conflicting items refuse. Same-key exact replay returns the original compact receipt before checking a newer import revision, with current authorization still required. A new-key unchanged import records a receipt without advancing import revision, duplicating records or emitting another event. A changed import commits native records, provenance, revision, receipt and one compact `coordination.imported` metadata event atomically. Active job, inbox and conversation views refresh; historical message-delivery events are never replayed.
-
-This release does not ship the `fc import` command group or a legacy source converter. Use the administrator HTTP routes above for an explicitly prepared native batch; a sealed raw export is not a batch accepted by the API. Keep the exact prepared document, fingerprint, key and instance/project/worker binding for uncertain-output recovery. These setup operations do not add worker MCP mutation tools or make imported source history native review coverage.
+Historical selected snapshots retained stable source identities, original
+revisions and explicitly mapped workers and checkpoints. They did not
+reconstruct full prior job histories or infer missing attribution. There is
+no registered coordination import action for these batches in this checkout.
 
 ## Selected message import
 
-The existing version-one prepared coordination batch accepts up to one hundred selected messages, optionally alongside twenty-five jobs and one hundred checkpoints, within the same 256 KiB apply budget. Message-only batches contain `jobs: []`. Each message retains its stable source key, original body and creation/handling timestamps, explicit mapped sender/recipient and optional reply source key. Native recipient flags reflect the original known handling state; original handling times remain in private provenance. No author, receipt or acknowledgement is inferred.
-
-A reply parent must be in the selected batch or have an existing retained mapping in the same source namespace. The service resolves bounded selected graphs independently of input order and refuses missing, cyclic, foreign or mismatched participant relationships. Stable project/source identities create native messages and conversations. Preview performs no writes; apply commits jobs/messages, original provenance, revision, receipt and one compact import metadata event together. It emits no historical send, delivery or handling events. Imported pending messages remain visible in deliberate inbox/context reads.
-
-Exact replay preserves the original receipt. A new unchanged batch does not duplicate messages or undo subsequent native acknowledgement. Snapshot validation checks immutable originals and the monotone recipient-state path; inactive restore preserves both original source facts and later native handling. No `prepare-messages` converter is bundled. An explicitly prepared batch must supply selected IDs, stable worker mappings and retained parent references; it must not guess missing authors or dependencies or truncate bodies.
+Historical selected messages retained original bodies, sender/recipient
+mappings, handling state and reply provenance without replaying delivery
+events. A sealed export is not a native import request. This checkout does
+not register message-import preview or apply.
 
 ## Selected completed review history
 
-The historical source-specific `prepare_source_reviews.py` prepared explicitly selected completed, finalized review runs and their known findings from a sealed export. It produced a bounded [additive review transfer](review-import.md#additive-mixed-producer-transfer), independently of effective round-control preparation. A canonical policy frame is not a display-history export: it does not contain finding text, individual decisions or fix proof.
-
-That historical workflow required an explicitly trusted source package, sealed snapshot, explicit run IDs and offline PR metadata. This release does not ship it; do not load unverified legacy exports as code. The declared repository identity and PR metadata are operator-supplied facts bound into private provenance, rather than newly verified provider observations. Native preview checks the destination identity and retained metadata before application.
-
-Selected runs retain their source identities, channel, reviewer, scope, genuine completion times and known finding text. Where the source retains original finalized counts, those remain distinct from later effective count corrections. Otherwise the converter preserves canonical exported counts and records that original finalization counts are unavailable; it does not reconstruct them from decision times. Effective source decisions and supported fixes retain their original actors, reasons, times and proof; private provenance preserves correction details. Where later corrections differ from original counts, a coverage note makes that distinction visible without rewriting either fact. Missing or unrepresentable selected facts refuse preparation rather than being shortened or invented. A run declares complete finding coverage only when the retained findings match its exported count. Every transferred PR declares partial coverage.
-
-Attempts, raw captures and receiving-route ledger history stay in the private source archive. They are not required to display the selected runs and findings, and the omissions remain explicit. This import creates neither native captured review credit nor current control settings, and does not resolve old obligations. Effective controls still use their separate settled source-owner acquisition and adoption path. Imported text remains inert data.
-
-The destination's ordinary administrator transfer preview/apply remains the authority for admissibility and conflict handling.
+Use the current [review history contract](review-import.md#additive-mixed-producer-transfer)
+for the separately registered bounded preview/apply workflow. Imported review
+history is display evidence, not native captured review credit or current
+control settings. Do not infer missing source actors, findings or proof.
+Historical legacy source-specific preparation is not supplied here.
 
 ## Proof records
 
-Executed proof, QA and validation records for this contract are in [records/legacy-adoption.md](records/legacy-adoption.md).
+The [legacy adoption proof records](records/legacy-adoption.md) describe
+executed historical qualification at their named checkpoints. They do not
+prove a retired converter or unregistered endpoint is available in this
+checkout.

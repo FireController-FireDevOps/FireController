@@ -21,25 +21,18 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B02 Blocked work reminds its owner: at once, 1 hour, then every 4 hours
 
-- **Historical donor rule:** a review lane blocked on a PR (an owned condition) sends its owner a notice when it opens, a reminder an hour later, then one every four hours. It never escalates to the operator and never turns critical. It clears silently.
-- **Current checkout:** no `review_blocked` owner reminders or stopped-request notices are sent. Inspect [retained review operations](review-operations.md#discovery-and-compact-status) and notify the responsible person explicitly if action is needed.
-- **Why:** the owner is the one who can unblock it; operator escalation of agent work waits was noise.
-- **Origin:** 9c903ab6 (9 Dec 2026); 24 hour escalation removed in a375cfd0 (11 Dec 2026).
-- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestBlockedReviewRemindsOnlyTheOwner`.
+- **Current checkout:** review blocks and stopped requests are inspected through [retained review operations](review-operations.md#discovery-and-compact-status). If someone must act, notify them explicitly.
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits and stalled reviews. Overdue job or launch conditions were historical donor behavior, not inputs to this checkout's `stuck_review_operation` projection. See [quiet-work status](job-state.md#quiet-work) and [instance health](instance-health.md). Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits and stalled reviews. Overdue job or launch conditions were historical donor behavior, not inputs to this checkout's `stuck_review_operation` projection. See [quiet-work status](job-state.md#quiet-work) and [instance health](instance-health.md). In this checkout the browser health banner, including its stuck-work content, is visible only in the operations-home project with authorized browser access. See [browser health access](browser-guide.md#connect-and-navigate).
 - **Why:** a banner full of normal waits hides the faults that need Ben.
 - **Origin:** a375cfd0 (11 Dec 2026); project scoping, Ben 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
 
 ### B04 A stack is a queue; the merge gate judges only its front PR
 
-- **Rule:** stacked PRs merge one at a time from the front. The merge gate judges each queue's front PR on its own, not the stack as a whole.
-- **Why:** Ben merges slices one at a time; judging the whole stack blocked the front PR on work behind it.
-- **Origin:** 2aff5903 (11 Dec 2026).
-- **Pinned by:** `internal/mergegate/gate_test.go`: `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`, `TestMergeGateHoldsIncompleteReviewAndUnqueued`.
+- **Rule:** stacked PRs are reviewed in configured stack order. Inspect the front PR's retained review and CI state separately; the donor GitHub merge-gate publisher is not included.
 
 ### B05 GUI times are relative
 
@@ -65,37 +58,29 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B08 An unreadable CodeRabbit review is shown raw, never read by AI
 
-- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
+- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. The read is bounded; see [unread Hosted review recovery](hosted-settlement.md#unread-hosted-reviews) for omitted comments, truncated bodies and capture-release precautions. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
 - **Why:** an unread review used to hold its lane with nothing a person or agent could act on.
 - **Origin:** b8f35df7 (11 Dec 2026).
 - **Pinned by:** `internal/reviewexec/hosted_unread_comments_test.go`: `TestReadUnreadHostedShowsTheRawReview`; `internal/reviewruntime/hosted_unread_comments_test.go`.
 
 ### B09 Every controller fault carries a plain-lookup triage bundle
 
-- **Rule:** a `controller_fault` report shows, on its health issue and in its alert, GitHub's and CodeRabbit's last answers for that PR, deploys in the last 24 hours, the same fault earlier this week, matching log lines and a one-line likely cause. Plain lookups only, no AI.
-- **Why:** each fault otherwise started with the same manual digging.
-- **Origin:** e2ffc953 (11 Dec 2026).
-- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestControllerFaultReachesOperatorsFromAnyProject`.
+- **Current checkout:** [Instance health](instance-health.md) reports retained faults. Controller fault triage bundles are not part of this checkout.
 
 ### B10 Auto-restack is off by default and silent on success
 
-- **Rule:** [Auto-restack (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-source.md#auto-restack) defaults to off, and instance off overrides a project opt-in. A pass already preparing checks the live switch before pushing. Off restores ordinary moved-parent notices and suppresses restack conflict wording. When enabled, every queued PR whose parent moved or merged is restacked, parents first, while it still owes a review or a PR owing a review waits behind it. Stacked PRs whose parent moved or merged get the parent merged into their branch (never rebased: a rebase dropped #163 commits on 12 Dec 2026) and are pushed with a lease (the PR is never merged, never over someone else's commits; PRs under review, with pending fixes or freshly pushed are skipped). A clean restack sends nothing. Only a conflict (or a restack failing for an hour) on a PR whose review is blocked reaches its owner, through that PR's one `review_blocked` notice worded as a conflict, on the B02 schedule. Never a health issue or banner entry.
-- **Why:** Ben: it is a notice that review is blocked, not stack staleness; a PR that keeps changing must not spam its owner.
-- **Origin:** auto-restack commit (12 Dec 2026). The next-in-line-only rule (62bfccee, to spare CI on the runners then shared with FireMUD) stranded #140, #163 and #143 three ways the same day; Ben approved replacing it with restack-all on 12 Dec 2026 now that FC has its own runner pool (one CI run per stale slice).
-- **Pinned by:** `internal/reviewexec/restack_test.go`: `TestRestackOnlyAConflictBlocksTheOwner`; `internal/reviewworkspace/restack_test.go`.
+- **Current checkout:** this checkout has no automatic restack control. Verify current source and parent identity through the [review source contract](review-source.md).
 
 ### B11 A stale review request is replaced or reported, never silently rebound
 
-- **Rule:** a review request stays pinned to its exact head. A queued, undispatched automatic request whose PR head moved is cancelled as soon as the PR's metadata read shows it, and the scheduler asks for the current head. An explicit request is never moved or cancelled for a new head; it ends held `target_changed` at preparation and its requester is told once to ask again.
+- **Rule:** a review request stays pinned to its exact head. A queued, undispatched automatic request whose PR head moved is cancelled as soon as the PR's metadata read shows it, and the scheduler asks for the current head. An explicit request is never moved or cancelled for a new head; it ends held `target_changed` at preparation; inspect the [retained operation](review-operations.md#discovery-and-compact-status) instead of waiting for a notice.
 - **Why:** a request authorizes one comparison (overrides, quota baselines and markers are bound to it); waiting for its turn lost the lane's slot, and stale explicit requests went unnoticed.
 - **Origin:** pinning 61e982b4 and e3e52656 (1-2 Nov 2026); retire and notice added 12 Dec 2026.
-- **Pinned by:** `internal/reviewexec/moved_head_retire_test.go`: `TestMovedHeadRetiresOnlyQueuedAutomaticRequests`; `internal/instancehealth/instancehealth_test.go`: `TestStaleExplicitRequestTellsItsRequesterOnce`.
+- **Pinned by:** `internal/reviewexec/moved_head_retire_test.go`: `TestMovedHeadRetiresOnlyQueuedAutomaticRequests`.
 
 ### B12 Wake enrollment without a manager step (historical donor)
 
 - **Current release:** an instance administrator approves the worker's exact self-claim. Run one helper for each selected project and host. Follow the [current wake enrollment procedure](worker-wake.md).
-- **Historical donor rule:** a worker's own Codex wake claim did not need manager opt-in, and one manager login covered every managed project on that machine. A location claimed for a worker by another worker was not served. Worker rename needed the same write access as worker creation.
-- **Origin:** manager opt-in added in 26f35964 (10 Dec 2026); the donor removed it on 12 Dec 2026.
 
 ### B13 Watched branches are picked at project setup, never derived
 
@@ -113,10 +98,7 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B15 One request provisions a worker and queues its chat
 
-- **Rule:** a manager can create a worker, set its role, assign a new or existing job and request a Codex or Claude Code chat with one idempotency key. The launch happens on an opted-in host.
-- **Why:** handing off work is routine, and a worker, job, role and chat request should not require separate setup calls.
-- **Origin:** Ben, 12 Dec 2026.
-- **Pinned by:** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch`.
+- **Current checkout:** create the worker and its private connection separately through [onboarding](onboarding.md). Automatic worker chat creation is not part of this checkout.
 
 ### B16 Full race is the default at the front and on protected branches
 
@@ -140,61 +122,35 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B19 A person-facing job blocker alerts the job creator
 
-- **Historical donor rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
 - **Current checkout:** person and text blockers create no automatic notice or reminder. Send an explicit inbox message to the responsible person; see [blocker notices](job-state.md#blocker-notices).
-- **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
-- **Origin:** Ben, 12 Dec 2026.
-- **Pinned by (historical donor):** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
-- **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** Ben selected options 1A and 2A on 12 Dec 2026.
-- **Pinned by:** `webapp/src/health-page.test.tsx` checks visibility in any project, URL filters, details, handoff and writer controls.
+- **Current checkout:** the operations-home project can show a Health tab; see the [browser guide](browser-guide.md#connect-and-navigate) for access and resolution requirements. The page has issue filters, a copyable handoff and an authorized resolution with a note.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
-- **Historical donor rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
 - **Current checkout.** Unacknowledged incoming messages block retirement and must be handled explicitly before retrying. See [the current retirement procedure](worker-retirement.md#clear-unfinished-work-first).
-- **Why.** Pending coordination needs a new owner when a worker retires.
-- **Origin.** Ben selected option B on 12 Dec 2026.
-- **Pinned by (historical donor).** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
 
 ### B22 Restore proof and offsite batch wait for each other
 
-- **Rule.** The second service waits before allocating scratch and gets its full active-run budget afterward. A running proof or a batch queued behind it leaves deploy free to take its existing locks and prune helper releases.
-- **Why.** Restore scratch and offsite staging use the same volume. Their overlap can consume the batch's required headroom before any destination receives a backup.
-- **Origin.** 12 Dec 2026 offsite headroom failure.
-- **Pinned by.** `test_proof_waits_for_batch_before_allocating_scratch` and `test_batch_waits_for_proof_but_deploy_can_switch_and_prune` in `tools/restore-proof/test_restore_proof.py`.
+- **Current checkout:** follow the [managed backup contract](backups.md) and preserve storage custody. The host-side restore-proof and deployment helpers are not part of this checkout.
 
 ### B23 Claude.ai routine wakes coalesce per worker
 
-- **Rule.** Routine workers get one automatic wake for a burst, with a live per-worker minimum interval that defaults to 15 minutes. Events arriving during the hold join the next wake. [Worker wakes (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval) owns the contract.
-- **Why.** Each routine wake can spend a Claude turn.
-- **Origin.** Ben, 12 Dec 2026.
-- **Pinned by.** `TestRoutineWakeCoalescesAndUsesLiveInterval` and `TestRoutineWakeFailureKeepsCursor` in `tools/wake/notifier_test.go`.
+- **Current checkout:** use the [Codex worker wake procedure](worker-wake.md) for supported wake enrollment; Claude wake enrollment is not included.
 
 ### B24 Review dispatch holds stop new provider work
 
-- **Historical donor rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
 - **Current checkout.** There is no dispatch-hold control; see the availability boundary in [operator settings](settings.md). Feature-specific controls are not substitutes for these holds.
-- **Origin.** Ben approved the live settings slice on 12 Dec 2026.
-- **Pinned by.** `TestDispatchHoldBlocksSelectionReservationAndAdmission`, `TestObserveHostedAllowanceStopsPreparingBeforeNewQuery`, `TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled`, and the dispatch-hold cases in `TestHostedDriverFinalGuardsPreventReviewPOST` and `TestCLIDriverFinalGuardsPreventProcessStart`.
 
 ### B25 Optional review facts sit below the desktop slots
 
-- **Rule:** the desktop [review fact strip](browser-experience.md#default-delivery-homepage) gives optional content full-width lines below the slots and keeps Diff, CI and Merge aligned across rows.
-- **Why:** an observation on one row should leave its PR facts aligned with the rest of the queue.
-- **Origin:** 3d76ddd50 (13 Dec 2026).
-- **Gap:** local Chromium measured the layout with and without the observation badge. The committed row snapshot checks visible text and has no geometry assertions.
+- **Current checkout:** the donor Delivery layout is not part of this checkout. See [browser implementation status](browser-experience.md#implementation-status).
 
 ### B26 Worker chats start in the project's main checkout
 
-- **Rule:** [worker spawn and manual launch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#spawn-a-worker) open Codex and Claude Code in the host's configured main checkout for that project. The spawned worker creates its own worktree from there when editing the repository.
-- **Why:** the Codex app groups chats by their launch directory, and workers still need isolated edits.
-- **Origin:** Ben, 13 Dec 2026.
-- **Pinned by:** `tools/wake/worker_spawn_test.go`: `TestWorkerLaunchHostDelivery`; `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`.
+- **Current checkout:** the [onboarding procedure](onboarding.md) registers a worker and its connection; automatic chat creation is not included.
 
 ### B27 Inbox reminders use the worker's existing wake
 
@@ -209,46 +165,33 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B28 Schema changes made a fresh managed backup due at startup (historical donor)
 
-- **Rule (historical donor).** A schema version mismatch in the newest retained managed bundle advances the local schedule to startup. The [offsite batch (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source. This checkout’s [managed schedule](backups.md#managed-scheduling-and-retention) preserves a future due time on restart when the current generation and configuration are unchanged; a schema change alone does not make the backup immediately due.
-- **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
-- **Pinned by (historical donor).** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
+- **Current checkout:** the [managed schedule](backups.md#managed-scheduling-and-retention) preserves a future due time on restart when the current generation and configuration are unchanged; a schema change alone does not make the backup immediately due.
 
 ### Deploy requests a safe stop for running backups
 
-- **Rule.** A deploy that needs [backup custody (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Only when deploys have starved an offsite destination (last attempt cancelled by deploy and no verified copy in the last 6 hours) does deploy wait for the scheduled batch to try all destinations within its ordinary bounds. Deploy proceeds only after acquiring both custody locks.
-- **Origin.** Ben, 13 Dec 2026. `89eeb000b` moved custody before bulk receipt and image import. `0c9d023c7` separated the earlier finite custody waits, and `69beb6b4c` removed the deadline from the host deploy queue.
-- **Pinned by.** `TestDeployCancelsOffsiteAtSafePoint`, `TestDeployCancelsManagedCreationAndKeepsPreviousSuccess` and `test_deploy_requests_cooperative_cancellation_before_bulk_receipt`.
+- **Current checkout:** the deployment helper is not included. Follow [hosting](hosting.md) and the current [backup contract](backups.md); do not assume an automatic deploy cancellation or handoff.
 
 ### B29 The merge gate explains review holds
 
-- **Rule.** The [GitHub merge gate](github-merge-gate.md#what-the-signal-proves) names the front PR and its specific review hold in the published status, including when the final recheck finds the hold.
-- **Why.** A generic failure gives the PR owner no way to tell whether the current comparison needs review or existing review work is still pending.
-- **Pinned by.** `TestMergeGatePublishesSpecificReviewHold`.
+- **Current checkout:** the donor GitHub merge-gate publisher is not included. Inspect [review readiness](reviews.md) and [required CI](review-ci.md) independently.
 
 ### B30 The merge gate uses retained review lane completion
 
-- **Rule.** A new head or base preserves the [merge gate's review lane completion](github-merge-gate.md#what-the-signal-proves). Required lanes must be finished or explicitly closed, and pending review work still holds the gate.
-- **Why.** Updating the comparison does not reopen reviews that the queue already shows as done.
-- **Origin.** Ben, 13 Dec 2026.
-- **Pinned by.** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges`.
+- **Current checkout:** inspect retained round controls and unresolved review work using [review readiness](reviews.md) and [round controls](review-round-controls.md). The donor GitHub merge-gate publisher is not included.
 
 ### B31 The merge gate checks review lanes and native CI
 
-- **Rule.** The [merge gate](github-merge-gate.md#what-the-signal-proves) evaluates a front PR's review lanes by PR number and selects native CI for the verified test merge or the existing exact-head fallback when that merge has no other results. The linked gate contract governs those selection rules and the passing-status requirements. When front PRs share a test-merge SHA, a single GitHub status reports their combined result.
-- **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
-- **Origin.** Ben, 13 Dec 2026.
-- **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
+- **Current checkout:** inspect [review readiness](reviews.md) and [required CI](review-ci.md) separately; neither is an instruction to merge. The donor GitHub merge-gate publisher is not included.
 
 ### Typed job waits and missing work
 
 - **Current release:** [typed blockers](job-state.md#typed-blockers) clear by identity. When the last wait clears and a blocked job returns to active, FireController emits `job.ready` for its current assignee, if it has one. This is not an inbox message and does not wake a native incoming-message wait.
-- **Historical donor behavior:** the ready transition sent an inbox notice, and overdue launch receipts and quiet jobs used owned notices and a separate stuck-work display. This release does not run a quiet-work monitor or send quiet-work notices; see [quiet work](job-state.md#quiet-work).
+- **Current checkout:** this release does not run a quiet-work monitor or send quiet-work notices; see [quiet work](job-state.md#quiet-work).
 - **Origin:** Ben, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
 
 ### B32 The contact feed covers watched-branch CI and verified queued merges
 
-- **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers to the inbox without starting or re-arming a wake. Existing recipients take precedence for the same event.
-- **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
+- **Current checkout:** watched-branch CI has its own [health notification contract](instance-health.md#watched-branch-ci). This checkout does not expose the [project roles and contact-feed controls](project-roles.md).
 
 ### Chat lifecycle notices go to the project contact
 
@@ -269,26 +212,16 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B33 Historical donor: derived-data backfills run online after startup
 
-- **Historical donor rule:** a schema step adds schema and a pending marker only. Filling derived data for existing rows runs after the daemon serves, in short resumable batches that share the writer with live traffic, and readers fall back to the source rows for keys not yet covered. Startup refuses a pending backfill the binary does not know.
 - **Separate comparison-schema contract:** installing or repairing the comparison ledger runs its backfill in one exclusive startup transaction under the [per-domain migration budget](hosting.md#startup-schema-migrations). A failed retry starts the domain from the beginning; it cannot resume a partial result. See [the comparison ledger contract](reviews.md).
 - **Current route-policy schema contract:** installation backfills receiving-route facts from retained route authority before the daemon can serve. Failure rolls back the installation and blocks serving until it succeeds. See [the routing contract](review-routes.md#source-and-receiving-authority).
-- **Why:** a migration that walked all review history took ~9 minutes on 4 Dec 2026, overran the pod's 30 s per-domain startup deadline and caused an outage that rollback could not fix.
-- **Origin:** this change (19 Dec 2026), job_771d4e59.
-- **Pinned by (historical donor):** [`internal/core/backfill_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/core/backfill_test.go): `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; [`cmd/fcd/migrate_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/migrate_test.go): `TestMigrateRefusesUnknownPendingBackfill`.
 
 ### B34 Lock-capable deploys hand over without a gap
 
-- **Rule:** when both images support the daemon lock, a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests reaching the successor are held for up to 30 s. If still waiting, they receive a retryable 503 with `Retry-After: 1`. Only one daemon ever has the database open ([zero-gap handover (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`, which stops the old instance before starting its replacement and can temporarily refuse requests. A schema change whose rehearsed migration exceeds 5 s is refused unless the operator accepts the pause.
-- **Why:** the 19 Dec 2026 deploy of 8da92daf had a 13 s gap of 502 and 503 responses while the old pod stopped and the new one started.
-- **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
-- **Pinned by (historical donor):** [`cmd/fcd/handover_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/handover_test.go): `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; [`tools/deploy/test_kubernetes.py`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/deploy/test_kubernetes.py): `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; [`tools/deploy/test_deploy.py`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/deploy/test_deploy.py): `test_slow_schema_change_refuses_before_helpers_or_rollout`; [`cmd/fcd/handover_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/handover_test.go): `TestSchemaChangeValidatesSourceAfterServing`.
+- **Current checkout:** run one active SQLite service writer as described by [hosting](hosting.md). No zero-gap deployment helper or locked handover procedure is supplied here.
 
 ### B35 Routing a finding out of a PR releases that PR's merge gate
 
-- **Rule:** the [merge gate](github-merge-gate.md#what-the-signal-proves) holds a PR on open work routed to it, not on work routed out of it. An unassigned route, the default when no fixing PR is obvious, stays visible as backlog and in readiness's `unassigned_routes_pending` warning but does not hold its source PR, the same as a route assigned to another PR.
-- **Why:** routing exists so a finding can leave its source PR. On 19 Dec 2026 #203 was held by its own 90 unassigned routes while assigning them anywhere would have released it.
-- **Origin:** Ben, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
-- **Pinned by:** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges` (outbound unassigned and assigned routes pass; the receiving PR is held).
+- **Current checkout:** [routing](review-routes.md#source-and-receiving-authority) preserves the original source finding and receiving obligation. Source coverage requires source finalization and satisfied receiving obligations; receiving policy also holds unresolved incoming routes. CI success cannot clear either obligation. The donor merge-gate publisher is not supplied.
 
 ### Back from PR review history resumes the queue's reading position
 
@@ -316,17 +249,11 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### Delivery and Review queue have separate tabs
 
-- **Historical donor rule.** [Delivery](browser-experience.md#default-delivery-homepage) shows worker and job lanes. Review queue opens the standalone queue. Both use the shared project shell, merge-head hero and notices. Existing queue fragments on Delivery redirect to the matching queue position.
 - **Current checkout.** The project root opens Jobs; Reviews and Project Map are separate navigation entries. There is no Delivery tab or merge-head hero. See the [current browser implementation status](browser-experience.md#implementation-status).
-- **Origin.** Ben, 14 Dec 2026.
-- **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
 
 ### Historical donor: routed findings reach the receiving PR's worker
 
-- **Historical donor rule.** A finding routed to a PR sends that PR's review worker an inbox message when it is routed and again when it is accepted without a fix, even when that PR's own review lanes are closed and even when the worker made the change itself. See [PR inbox notifications](review-notifications.md#following-and-delivery).
 - **Current checkout.** Routing records the route event but sends no implicit worker message. If someone needs to act, notify them explicitly. See [the current routing contract](review-routes.md#source-and-receiving-authority).
-- **Origin.** Ben, 18 Dec 2026 (PR #206 showed an incoming finding after its Hosted rounds were used up, and nothing told its fixer).
-- **Pinned by (historical donor).** `TestIncomingRouteNotifiesReceivingPRWorker`.
 
 ### Queue rows keep their height on phones
 

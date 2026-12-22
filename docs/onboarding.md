@@ -10,7 +10,7 @@ Let a user ask their AI to add FireController to an existing project and receive
 
 1. Discover the intended repository, remotes, current project instructions, and available FireController instance. Report the selected repository identity; do not infer that another checkout or an already-configured instance is the intended project.
 2. Offer simple local installation or connection to an existing instance. Resolve the repository's stable provider identity before creating its project. If that repository already belongs to a project in the instance, report the duplicate and offer to connect to the existing project within the caller's access; do not silently create another. Otherwise create an isolated project. An instance administrator registers it through the [project setup API](project-lifecycle.md#registering-a-project). Create the first worker separately with project write access. Keep credential handling in the application, not generated shell arguments or tracked files.
-3. Select project display name and appearance, worker names/roles, and preferred CLI/native-tool integration. Create private per-agent profiles and any distinct launchers through the supported application commands. The [client contract](agent-client.md) prevents shared mutable actor context.
+3. Select project display name and appearance, worker names, and preferred CLI/native-tool integration. Create private per-agent profiles and any distinct launchers through the supported application commands. The [client contract](agent-client.md) prevents shared mutable actor context.
 4. Ask what history should be imported before broad provider collection: date range or PR range, open work only versus selected completed history, review captures if available, and approved repository documents or existing controller exports. Explain expected provider scope and the distinction between public and private source material.
 5. Discover candidate project-map tracks, phases, return points, current jobs, and history from those selected sources. Mark AI-inferred structure as a proposal, with source pointers and confidence/uncertainty; do not present an inferred milestone or historical completion as a verified fact.
 6. Preview the normalized import, conflicts, public fields, source provenance, missing evidence, and proposed map. Let the user adjust scope and approve the concrete import when required by their onboarding request. An explicit approved plan may be applied without asking again for each row.
@@ -36,13 +36,13 @@ These steps are optional and separate from registration. Each owner document has
 
   Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
 
-- **Wake-ups.** Configure only the wake integration supported by the connected instance and host. The [worker wake guide](worker-wake.md) covers the current binding. The [wake-helper installation guide (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/wake/README.md) is reference material; this release does not ship that installer.
+- **Wake-ups.** Configure only the wake integration supported by the connected instance and host. The [worker wake guide](worker-wake.md) covers the current binding. This release does not ship the wake-helper installer.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 
 ## Server-side CodeRabbit connections
 
-CodeRabbit authentication is separate from the client profile below. A local developer login does not authenticate the connected server. Ask the instance operator to verify and bind a supported server-side capability; see [review execution configuration](review-execution.md#operator-capabilities-and-project-configuration). The [named CLI authentication-profile design (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-execution.md#named-cli-authentication-profiles) does not establish support in this checkout.
+CodeRabbit authentication is separate from the client profile below. A local developer login does not authenticate the connected server. Ask the instance operator to verify and bind a supported server-side capability; see [review execution configuration](review-execution.md#operator-capabilities-and-project-configuration). Named CLI authentication profiles are not part of this checkout.
 
 ## Private agent setup commands
 
