@@ -1141,6 +1141,8 @@ def main(argv=None):
         p.error("detaching CodeRabbit requires an exact volume name")
     if not 0 <= a.drain_seconds <= 3600:
         p.error("drain seconds must be from 0 through 3600")
+    if a.backup_max_bytes is not None and not 0 < a.backup_max_bytes <= (1 << 40):
+        p.error("managed backup byte budget must be from 1 through 1099511627776")
     if a.detach_coderabbit_mount is not None and not a.require_idle:
         p.error("detaching CodeRabbit requires an idle rollout")
     settings = json.loads(a.settings.read_text()) if a.settings is not None else {}

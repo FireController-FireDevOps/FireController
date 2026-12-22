@@ -1577,6 +1577,10 @@ class RolloutArgumentValidation(unittest.TestCase):
             (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
             (["--drain-seconds", "3601"], "drain seconds"),
             (["--drain-seconds", "-1"], "drain seconds"),
+            (["--backup-max-bytes", "0"], "managed backup byte budget"),
+            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
+            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
+            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
         )
         for argv, message in cases:
             for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
@@ -1606,7 +1610,8 @@ class RolloutArgumentValidation(unittest.TestCase):
         class ReachedSettings(Exception):
             pass
 
-        for argv in ([], ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
+        for argv in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
+                     ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
                           "--detach-coderabbit-mount", "a" + "-" * 61 + "z", "--require-idle",
                           "--drain-seconds", "3600"]):
             for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
