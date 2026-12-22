@@ -1,0 +1,82 @@
+# The optional page picture service, for a FireController that runs in the same
+# namespace behind a Service named "firecontroller". See docs/page-pictures.md.
+# Set the image, then: kubectl -n firecontroller apply -f page-pictures.kubernetes.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: firecontroller-page-pictures
+spec:
+  podSelector:
+    matchLabels: {app: firecontroller-page-pictures}
+  policyTypes: [Ingress, Egress]
+  # Only FireController may ask for a picture, and FireController is the only
+  # place the browser can reach: no internet, no other service, not even DNS.
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: firecontroller}
+      ports: [{protocol: TCP, port: 8090}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: firecontroller}
+      # The container port behind the firecontroller Service, not its port 80.
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: firecontroller-page-pictures
+spec:
+  selector: {app: firecontroller-page-pictures}
+  ports: [{name: http, protocol: TCP, port: 8090, targetPort: 8090}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: firecontroller-page-pictures
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: firecontroller-page-pictures}
+  template:
+    metadata:
+      labels: {app: firecontroller-page-pictures}
+    spec:
+      automountServiceAccountToken: false
+      # Puts the firecontroller Service's address in the environment, so the
+      # browser needs no DNS.
+      enableServiceLinks: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: browser
+          image: localhost/firecontroller-page-pictures@sha256:REPLACE
+          imagePullPolicy: IfNotPresent
+          env:
+            # Pages open on a loopback name that leads straight to FireController
+            # inside the cluster, so no public address or certificate is involved.
+            - {name: FC_PAGE_PICTURE_ORIGIN, value: "http://127.0.0.1"}
+            - {name: FC_PAGE_PICTURE_CONNECT_TO, value: "$(FIRECONTROLLER_SERVICE_HOST):$(FIRECONTROLLER_SERVICE_PORT)"}
+          ports: [{name: http, containerPort: 8090, protocol: TCP}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}

@@ -187,34 +187,10 @@ def remote_mcp_args(current, mode, origin):
 HEALTH_FLAGS = {"--health-push-url-file": "/operator/health-push.url",
                 "--restore-proof-health-file": "/operator-health/restore-proof.json"}
 
-
-MERGE_GATE_FLAG, MERGE_GATE_PATH = "--merge-gate-config", "/operator/merge-gate.json"
-
-
-def merge_gate_args(current, mode):
-    """Set or remove only the GitHub merge gate config flag at its fixed pod path."""
-    if mode is None:
-        return current
-    if not isinstance(current, list) or not all(isinstance(value, str) for value in current):
-        raise ValueError("invalid existing controller arguments")
-    if mode not in ("enable", "disable"):
-        raise ValueError("invalid merge gate mode")
-    names = {MERGE_GATE_FLAG, MERGE_GATE_FLAG[1:]}
-    result, index = [], 0
-    while index < len(current):
-        flag, equals, _ = current[index].partition("=")
-        index += 1
-        if flag not in names:
-            result.append(current[index - 1])
-        elif not equals:
-            if index == len(current):
-                raise ValueError("missing existing merge gate value")
-            index += 1
-    if mode == "enable":
-        if "--" in result:
-            raise ValueError("cannot enable the merge gate after an argument terminator")
-        result.extend([MERGE_GATE_FLAG, MERGE_GATE_PATH])
-    return result
+MERGE_GATE_FLAGS = {"--merge-gate-config": "/operator/merge-gate.json"}
+# The Service and the origin in examples/page-pictures.kubernetes.yaml.
+PAGE_PICTURE_FLAGS = {"--page-picture-service": "http://firecontroller-page-pictures:8090",
+                      "--page-picture-origin": "http://127.0.0.1"}
 
 
 MANAGED_BACKUP_LIMITS = {"--backup-max-bytes": 1 << 40, "--backup-keep": 1000}
@@ -245,15 +221,15 @@ def managed_backup_args(current, option, value):
     return args + [option, str(value)]
 
 
-def instance_health_args(current, mode):
-    """Set or remove only the instance health file flags at their fixed pod paths."""
+def fixed_flag_args(current, mode, flags):
+    """Set or remove only the given daemon flags at their fixed values."""
     if mode is None:
         return current
     if not isinstance(current, list) or not all(isinstance(value, str) for value in current):
         raise ValueError("invalid existing controller arguments")
     if mode not in ("enable", "disable"):
-        raise ValueError("invalid instance health mode")
-    names = set(HEALTH_FLAGS) | {flag[1:] for flag in HEALTH_FLAGS}
+        raise ValueError("invalid Controller option mode")
+    names = set(flags) | {flag[1:] for flag in flags}
     result, index = [], 0
     while index < len(current):
         flag, equals, _ = current[index].partition("=")
@@ -262,13 +238,13 @@ def instance_health_args(current, mode):
             result.append(current[index - 1])
         elif not equals:
             if index == len(current):
-                raise ValueError("missing existing instance health value")
+                raise ValueError("missing value of an existing Controller option")
             index += 1
     if mode == "enable":
         if "--" in result:
-            raise ValueError("cannot enable instance health after an argument terminator")
-        for flag, path in HEALTH_FLAGS.items():
-            result.extend([flag, path])
+            raise ValueError("cannot enable a Controller option after an argument terminator")
+        for flag, value in flags.items():
+            result.extend([flag, value])
     return result
 
 
@@ -402,6 +378,7 @@ def main():
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first; omit to preserve current args")
     p.add_argument("--review-catalog", type=PurePosixPath, help="path of the review catalog inside the controller; the image preflight loads it there as the controller's user")
     p.add_argument("--switch-review-catalog", type=Path, help="host path of the review catalog: check its staged .next instead and rename that into place just before the replacement")
     args = p.parse_args()
@@ -470,12 +447,14 @@ def main():
                     if args.detach_coderabbit_mount is not None else None)
     desired_args = remote_mcp_args(selected.get("args", []), args.remote_mcp_mode, args.url)
     desired_args = retention_args(desired_args, args.retention_mode)
-    desired_args = instance_health_args(desired_args, args.instance_health_mode)
+    desired_args = fixed_flag_args(desired_args, args.instance_health_mode, HEALTH_FLAGS)
     desired_args = managed_backup_args(desired_args, "--backup-max-bytes", args.backup_max_bytes)
     desired_args = managed_backup_args(desired_args, "--backup-keep", args.backup_keep)
-    desired_args = merge_gate_args(desired_args, args.merge_gate_mode)
+    desired_args = fixed_flag_args(desired_args, args.merge_gate_mode, MERGE_GATE_FLAGS)
+    desired_args = fixed_flag_args(desired_args, args.page_picture_mode, PAGE_PICTURE_FLAGS)
     change_args = (args.backup_max_bytes is not None or args.backup_keep is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
-                   or args.instance_health_mode is not None or args.merge_gate_mode is not None)
+                   or args.instance_health_mode is not None or args.merge_gate_mode is not None
+                   or args.page_picture_mode is not None)
     if not args.recover_crashloop:
         if api("GET", "/api/v1/instance").get("instance_id") != args.instance_id:
             p.error("unexpected service instance")

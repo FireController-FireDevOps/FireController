@@ -1379,6 +1379,7 @@ def main(argv=None):
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first (docs/page-pictures.md); omit to preserve current args")
     a = p.parse_args(argv)
     # Match the rollout driver's pure argument checks before doing any work.
     if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
@@ -1508,6 +1509,8 @@ def main(argv=None):
             rollout_cmd.extend(["--instance-health-mode", health_mode])
         if gate_mode is not None:
             rollout_cmd.extend(["--merge-gate-mode", gate_mode])
+        if a.page_picture_mode is not None:
+            rollout_cmd.extend(["--page-picture-mode", a.page_picture_mode])
         if a.recover_crashloop:
             rollout_cmd.append("--recover-crashloop")
         if catalog is not None:

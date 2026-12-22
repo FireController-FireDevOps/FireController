@@ -29,7 +29,7 @@ The browser starts for the first request, works through the line and closes shor
 
 | Setting | Value |
 | --- | --- |
-| `FC_PAGE_PICTURE_ORIGIN` | FireController's own address, such as `https://controller.example.net`. The browser opens nothing else. |
+| `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. The browser opens nothing else. |
 | `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network. |
 | `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
@@ -37,8 +37,14 @@ The browser starts for the first request, works through the line and closes shor
 
 While the setting is off, hosted connections don't list the tool, any call is told that page pictures are off, and the browser never starts. The local `fcmcp` adapter always lists the tool because its tool list never contacts the service. If the setting is on but no service is set up, a call says so.
 
+### On Kubernetes
+
+[page-pictures.kubernetes.yaml](../examples/page-pictures.kubernetes.yaml) holds the container, its service and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Apply the file in FireController's namespace, then connect FireController to it with the next deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. `disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
+
+There the browser opens pages on `http://127.0.0.1`, which leads straight to FireController inside the cluster. That way the network rule can allow FireController and nothing else, with no public address and no DNS.
+
 ## Running the service safely
 
-The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController's address and, if needed, DNS. The browser itself also refuses every other address.
+The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController. The browser itself also refuses every other address.
 
 For the length of one picture it receives a sign-in that can read one project, so treat it as part of FireController: don't share it with anything else, and keep the link between them on a private network.

@@ -1784,7 +1784,7 @@ class Postflight(unittest.TestCase):
         source = "a" * 40
         a = SimpleNamespace(dry_run=False, recover_crashloop=False, redeploy=False,
                             retention_mode=None, backup_max_bytes=None, backup_keep=None, remote_mcp_mode=None, instance_health_mode=None,
-                            merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
+                            merge_gate_mode=None, page_picture_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
         queued = Mock()
         with patch.object(deploy, "develop_after_wait", return_value=source), \
                 patch.object(deploy, "read_live_source", return_value=source), \

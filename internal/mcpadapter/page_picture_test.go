@@ -70,6 +70,10 @@ func TestPagePictureToolFollowsTheSettingAndReturnsAnImage(t *testing.T) {
 	for _, args := range []map[string]any{{"page": "reviews", "project_id": other}, {"page": "/projects/" + other}, {"page": "reviews", "url": "https://example.invalid"}, {"page": "job"}} {
 		errorResult(t, call(t, remote, "page_picture", args), "invalid_arguments", bearer)
 	}
+	// A batch would drop the images, so it refuses the tool before any call runs.
+	if refused := call(t, remote, "batch", map[string]any{"calls": []any{map[string]any{"tool": "page_picture", "arguments": page}}}); !refused.IsError {
+		t.Fatal("batch accepted a page picture")
+	}
 	if asked != 2 {
 		t.Fatalf("browser asked %d times", asked)
 	}

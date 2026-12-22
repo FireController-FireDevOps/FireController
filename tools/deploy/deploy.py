@@ -112,6 +112,7 @@ def main(argv=None):
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first (docs/page-pictures.md); omit to preserve current args")
     a = p.parse_args(argv)
     if a.urgent is not None and not a.urgent.strip():
         p.error("--urgent needs a reason")
@@ -213,7 +214,7 @@ def may_skip_rollout(a):
                 or a.redeploy
                 or a.retention_mode is not None or a.backup_max_bytes is not None or a.backup_keep is not None
                 or a.remote_mcp_mode is not None or a.instance_health_mode is not None
-                or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
+                or a.merge_gate_mode is not None or a.page_picture_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
 
 
 def read_live_source(a, *, require_requested_memory=True):
@@ -615,6 +616,8 @@ def deploy(a, source, tmp):
         host_cmd.extend(["--instance-health-mode", a.instance_health_mode])
     if a.merge_gate_mode is not None:
         host_cmd.extend(["--merge-gate-mode", a.merge_gate_mode])
+    if a.page_picture_mode is not None:
+        host_cmd.extend(["--page-picture-mode", a.page_picture_mode])
     if a.recover_crashloop:
         host_cmd.append("--recover-crashloop")
     transport = [*ssh[:-1], "-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", ssh[-1]]

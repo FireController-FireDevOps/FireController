@@ -77,33 +77,20 @@ class BackupBudgetArgumentTests(unittest.TestCase):
             deployment.managed_backup_args(current, "--backup-max-bytes", 5)
 
 
-class InstanceHealthArgumentTests(unittest.TestCase):
+class FixedFlagArgumentTests(unittest.TestCase):
     def test_enable_replaces_existing_spellings_and_disable_removes(self):
         unrelated = ["--data-dir", "/data", "--backup-offsite-health-file", "/operator-health/s3.json"]
-        enabled = unrelated + ["--health-push-url-file", "/operator/health-push.url",
-                               "--restore-proof-health-file", "/operator-health/restore-proof.json"]
-        for existing in ([], ["--health-push-url-file", "/old"], ["-restore-proof-health-file=/old"]):
-            now = unrelated[:2] + existing + unrelated[2:]
-            with self.subTest(existing=existing):
-                self.assertIs(deployment.instance_health_args(now, None), now)
-                self.assertEqual(deployment.instance_health_args(now, "enable"), enabled)
-                self.assertEqual(deployment.instance_health_args(now, "disable"), unrelated)
-        with self.assertRaises(ValueError):
-            deployment.instance_health_args(["--health-push-url-file"], "enable")
-
-
-class MergeGateArgumentTests(unittest.TestCase):
-    def test_enable_replaces_existing_spellings_and_disable_removes(self):
-        unrelated = ["--data-dir", "/data", "--review-catalog", "/operator/catalog.json"]
-        enabled = unrelated + ["--merge-gate-config", "/operator/merge-gate.json"]
-        for existing in ([], ["--merge-gate-config", "/old"], ["-merge-gate-config=/old"]):
-            now = unrelated[:2] + existing + unrelated[2:]
-            with self.subTest(existing=existing):
-                self.assertIs(deployment.merge_gate_args(now, None), now)
-                self.assertEqual(deployment.merge_gate_args(now, "enable"), enabled)
-                self.assertEqual(deployment.merge_gate_args(now, "disable"), unrelated)
-        with self.assertRaises(ValueError):
-            deployment.merge_gate_args(["--merge-gate-config"], "enable")
+        for flags in (deployment.HEALTH_FLAGS, deployment.MERGE_GATE_FLAGS, deployment.PAGE_PICTURE_FLAGS):
+            enabled = unrelated + [part for pair in flags.items() for part in pair]
+            first, last = list(flags)[0], list(flags)[-1]
+            for existing in ([], [first, "/old"], [last[1:] + "=/old"]):
+                now = unrelated[:2] + existing + unrelated[2:]
+                with self.subTest(flags=flags, existing=existing):
+                    self.assertIs(deployment.fixed_flag_args(now, None, flags), now)
+                    self.assertEqual(deployment.fixed_flag_args(now, "enable", flags), enabled)
+                    self.assertEqual(deployment.fixed_flag_args(now, "disable", flags), unrelated)
+            with self.assertRaises(ValueError):
+                deployment.fixed_flag_args([first], "enable", flags)
 
 
 class RemoteMCPArgumentTests(unittest.TestCase):

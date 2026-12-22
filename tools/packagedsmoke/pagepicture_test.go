@@ -18,8 +18,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -119,8 +121,11 @@ func TestPackagedPagePictures(t *testing.T) {
 	key := seedConnector(t, ctx, data, bootstrap.instance, project, worker, adminToken)
 
 	address := "127.0.0.1:" + freeLoopbackPort(t)
-	pictures, pid := startPictureService(t, ctx, in.node, "http://"+address, env, "FC_PAGE_PICTURE_IDLE_MS=1000")
-	daemon := startDaemonWithPhase(t, ctx, in.binary, data, env, "page-pictures-restart", "--listen", address, "--page-picture-service", pictures, "--page-picture-origin", "http://"+address)
+	// As in examples/page-pictures.kubernetes.yaml: a loopback name that leads
+	// to the daemon's real address.
+	const origin = "http://127.0.0.1"
+	pictures, pid := startPictureService(t, ctx, in.node, origin, env, "FC_PAGE_PICTURE_IDLE_MS=1000", "FC_PAGE_PICTURE_CONNECT_TO="+address)
+	daemon := startDaemonWithPhase(t, ctx, in.binary, data, env, "page-pictures-restart", "--listen", address, "--page-picture-service", pictures, "--page-picture-origin", origin)
 	health(t, ctx, daemon.address)
 	call := func(method, path, token, body string) (int, []byte) {
 		t.Helper()
@@ -249,4 +254,81 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	if reached.Load() != 0 {
 		t.Fatal("a page reached another address")
 	}
+}
+
+// TestPagePictureServiceRecoversFromAStuckBrowser: a browser that never starts,
+// or stops answering, costs its own picture only and does not hold up the next.
+func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
+	in := packagedBrowserInput(t, "page-picture-stuck", 55*time.Second)
+	hang := make(chan struct{})
+	opened := make(chan struct{}, 1)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/projects/p/jobs" {
+			opened <- struct{}{}
+			select {
+			case <-hang:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `<nav class="navigation">Words</nav>`)
+	}))
+	defer site.Close()
+	defer close(hang)
+	env := []string{"HOME=" + in.private, "TMPDIR=" + in.private, "PATH="}
+	executable, _ := playwrightEnvironment(t, env)
+	if executable == "" {
+		cache, _ := os.UserCacheDir()
+		if set := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); set != "" {
+			cache = filepath.Dir(set)
+		}
+		found, _ := filepath.Glob(filepath.Join(cache, "ms-playwright", "chromium_headless_shell-*", "*", "*headless*shell"))
+		if len(found) == 0 {
+			t.Fatal("browser executable not found")
+		}
+		executable = found[len(found)-1]
+	}
+	// The first start hangs, later ones are the real browser.
+	wrapper, marker := filepath.Join(in.private, "browser"), filepath.Join(in.private, "started")
+	script := fmt.Sprintf("#!/bin/sh\nif [ ! -e '%s' ]; then : > '%s'; exec /bin/sleep 60; fi\nexec '%s' \"$@\"\n", marker, marker, executable)
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 8 * time.Second
+	service, pid := startPictureService(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	ask := func(path string, status int, within time.Duration) {
+		t.Helper()
+		started := time.Now()
+		body, _ := json.Marshal(map[string]string{"origin": site.URL, "path": path, "size": "desktop", "cookie_name": "fc-local-browser-" + strings.Repeat("a", 32), "cookie_value": "value"})
+		response, err := http.Post(service+"/capture", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer response.Body.Close()
+		if took := time.Since(started); response.StatusCode != status || took > within {
+			t.Errorf("%s: %d after %s, want %d within %s", path, response.StatusCode, took, status, within)
+		}
+	}
+	// A start may use half the picture's time.
+	ask("/projects/p", 502, limit/2+2*time.Second)
+	ask("/projects/p", 200, limit)
+
+	failed := make(chan struct{})
+	go func() { defer close(failed); ask("/projects/p/jobs", 502, limit+2*time.Second) }()
+	<-opened
+	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", pid, pid))
+	if err != nil || len(strings.Fields(string(children))) == 0 {
+		t.Fatal("no browser to stop", err)
+	}
+	for _, child := range strings.Fields(string(children)) {
+		id, _ := strconv.Atoi(child)
+		if err := syscall.Kill(id, syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = syscall.Kill(id, syscall.SIGKILL) })
+	}
+	<-failed
+	// Closing waits at most twice three seconds before the next one starts.
+	ask("/projects/p", 200, limit+6*time.Second)
 }
