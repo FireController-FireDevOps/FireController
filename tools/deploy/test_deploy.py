@@ -1516,7 +1516,7 @@ class DeploySettings(unittest.TestCase):
         saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
                                                      "HELPER_LAUNCHER", "HELPER_SELECTOR", "DEPLOY_LOCK", "INSTANCE_FILE", "CREDENTIAL",
                                                      "URL", "KUBECTL_COMMAND", "NAMESPACE", "DEPLOYMENT", "KUBECTL", "KEEP_SNAPSHOTS",
-                                                     "HEALTH_HOST_FILES")}
+                                                     "HEALTH_HOST_FILES", "MERGE_GATE_HOST_FILES")}
         self.addCleanup(lambda: [setattr(h, name, value) for name, value in saved.items()])
         h.apply_settings({"data_root": "/srv/fc", "deploy_root": "/srv/deploy", "instance_file": "/srv/instance",
                           "url": "https://fc.example.net", "kubectl": ["kubectl", "--context", "x"], "namespace": "fc",
@@ -1528,6 +1528,8 @@ class DeploySettings(unittest.TestCase):
         self.assertEqual(h.KUBECTL, ["kubectl", "--context", "x", "-n", "fc"])
         self.assertEqual((h.URL, h.DEPLOYMENT, h.KEEP_SNAPSHOTS), ("https://fc.example.net", "controller", 4))
         self.assertTrue(all(str(path).startswith("/srv/fc/") for path in h.HEALTH_HOST_FILES))
+        self.assertEqual(h.MERGE_GATE_HOST_FILES, (Path("/srv/fc/operator-hosted-v1/merge-gate.json"),
+                                                  Path("/srv/fc/operator-hosted-v1/merge-gate.pem")))
         with self.assertRaises(h.DeployError):
             h.apply_settings({"data_root": "relative"})
         with self.assertRaises(h.DeployError):
@@ -1535,6 +1537,8 @@ class DeploySettings(unittest.TestCase):
 
     def test_reference_defaults_unchanged(self):
         self.assertEqual(h.DATA_DB, Path("/var/lib/firecontroller/data/firecontroller.sqlite"))
+        self.assertEqual(h.MERGE_GATE_HOST_FILES, (Path("/var/lib/firecontroller/operator-hosted-v1/merge-gate.json"),
+                                                  Path("/var/lib/firecontroller/operator-hosted-v1/merge-gate.pem")))
         self.assertEqual(h.KUBECTL, ["k3s", "kubectl", "-n", "firecontroller"])
         self.assertIsNone(deploy.HOST)
         self.assertIsNone(h.URL)

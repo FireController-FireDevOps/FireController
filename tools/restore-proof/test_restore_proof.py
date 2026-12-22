@@ -155,6 +155,33 @@ class RestoreProofLocalIO(unittest.TestCase):
             with self.assertRaisesRegex(restore_proof.Failure, "^representative_read_failed$"):
                 restore_proof.check_database(valid)
 
+    def test_check_database_accepts_valid_empty_jobs_without_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fresh.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id PRIMARY KEY, title, status, updated_at);
+                    CREATE TABLE grants (id);
+                    CREATE TABLE review_operations (id, state, updated_at);
+                    CREATE TABLE job_refs (job_id REFERENCES jobs(id));
+                """)
+            finally:
+                db.close()
+            original = path.read_bytes()
+            restore_proof.check_database(path)
+            self.assertEqual(path.read_bytes(), original)
+            # Empty jobs is allowed; a broken foreign-key reference still is not.
+            db = sqlite3.connect(path)
+            try:
+                db.execute("PRAGMA foreign_keys=OFF")
+                db.execute("INSERT INTO job_refs VALUES ('missing')")
+                db.commit()
+            finally:
+                db.close()
+            with self.assertRaisesRegex(restore_proof.Failure, "^foreign_key_check_failed$"):
+                restore_proof.check_database(path)
+
     def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "local #1?"

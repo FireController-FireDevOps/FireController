@@ -1,6 +1,7 @@
 import ast
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -221,7 +222,7 @@ class GoSDKLookupTest(unittest.TestCase):
                 binary.touch()
             which = Mock(return_value="/synthetic/path/go")
             home_path = Mock(return_value=home)
-            scope = dict(shutil=SimpleNamespace(which=which), Path=SimpleNamespace(home=home_path))
+            scope = dict(shutil=SimpleNamespace(which=which), Path=SimpleNamespace(home=home_path), re=re)
             exec(code, scope)
             find_go = scope["find_go"]
 

@@ -203,12 +203,11 @@ def check_database(path):
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Failure("foreign_key_check_failed")
         # Representative reads across coordination, access and review domains.
-        jobs = db.execute("SELECT count(*) FROM jobs").fetchone()[0]
+        # An installation may have no jobs; the inspected bundle proves the content.
+        db.execute("SELECT count(*) FROM jobs").fetchone()
         db.execute("SELECT id,title,status FROM jobs ORDER BY updated_at DESC LIMIT 1").fetchall()
         db.execute("SELECT count(*) FROM grants").fetchone()
         db.execute("SELECT id,state,updated_at FROM review_operations ORDER BY updated_at DESC LIMIT 1").fetchall()
-        if jobs < 1:
-            raise Failure("restored_jobs_missing")
     except sqlite3.Error:
         raise Failure("representative_read_failed") from None
     finally:
