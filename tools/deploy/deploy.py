@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import shlex
@@ -35,7 +36,7 @@ DATA_ROOT = "/var/lib/firecontroller"
 # required; other missing keys keep the defaults above. Host keys go to
 # deploy_host.py --settings.
 SETTINGS_FILE = Path(os.environ.get("FIRECONTROLLER_DEPLOY_SETTINGS", str(Path.home() / ".config/firecontroller/deploy.json")))
-LOCAL_SETTINGS = ("host", "go", "wake_unit", "clients", "plugin", "managed_coderabbit_cli")
+LOCAL_SETTINGS = ("host", "go", "clients", "plugin", "managed_coderabbit_cli")
 REQUIRED_HOST_SETTINGS = ("url", "instance_file")
 HOST_ONLY_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment",
                       "keep_snapshots", "cancel_running_backups")
@@ -142,16 +143,12 @@ def main(argv=None):
     phase = os.environ[PHASE_ENV]
     if phase == "build":
         build(a, pinned, tmp)
-        if not a.dry_run:
-            prepare_local_clients(pinned, tmp, a.settings_values)
-            prepare_wake_helper(tmp, a.settings_values)
         return 0
     if phase == "host":
         return deploy(a, pinned, tmp)
     if phase == "postflight":
         # The release is already live; finish only its unrecorded follow-ups.
         prepare_local_clients(pinned, tmp, a.settings_values)
-        prepare_wake_helper(tmp, a.settings_values)
         return finish_release(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)],
                               machine_lock_held=True)
     raise SystemExit("invalid pinned deploy phase")
@@ -383,9 +380,12 @@ def build(a, source, tmp):
     config.mkdir()
     git = ["git", "--no-replace-objects", "-C", str(REPO)]
     run(git + ["archive", "--output", str(context), source, *CONTEXT])
+    client_bundles = tmp / CLIENT_BUNDLES
+    prepare_client_bundles(source, client_bundles, a.settings_values, offered_platforms(a.settings_values))
     managed_target = ["--target", "runtime-managed-cli"] if a.managed_coderabbit_cli else []
     with context.open("rb") as stream:
         run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--load", "--provenance=false", *managed_target,
+             "--build-context", "clients=" + str(client_bundles),
              "--metadata-file", str(metadata), "-t", tag, "--label", "org.opencontainers.image.revision=" + source,
              "--label", "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController", "-"],
             stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
@@ -530,7 +530,7 @@ def postflight_complete(a, source):
     """Whether this host and this machine both recorded every finished follow-up for source.
 
     A ready image proves the rollout only; host unit installation, this
-    machine's client and wake-helper refresh, and the plugin publication each
+    machine's client refresh, and the plugin publication each
     keep their own receipt."""
     try:
         host = out(a.ssh + [shlex.join(["cat", "--", a.data_root + "/" + HOST_POSTFLIGHT])], timeout=10).strip()
@@ -578,9 +578,7 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
     machine = (contextlib.nullcontext() if machine_lock_held else
                local_machine_lock().held("deploy.py local postflight " + source))
     with machine:
-        clients = refresh_local_clients(source, tmp, a.settings_values)
-        wake = refresh_wake_helper(source, tmp, a.settings_values)
-        if not (clients and wake):
+        if not refresh_local_clients(source, tmp, a.settings_values):
             print("this machine's postflight is incomplete; rerun deploy.py to retry it", flush=True)
             return 1
         record_machine_step(a, source)
@@ -631,41 +629,6 @@ def find_go(settings=None):
             if candidate.is_file():
                 return str(candidate)
     return None
-
-
-def prepare_wake_helper(tmp, settings):
-    """Build alongside the server so activation needs no workstation lock."""
-    unit = Path(settings.get("wake_unit", str(Path.home() / ".config/systemd/user/fc-wake.service")))
-    if not unit.is_file():
-        return
-    go = find_go(settings)
-    if go is None:
-        print("fc-wake NOT refreshed: no Go toolchain found; run tools/wake/install.sh", flush=True)
-        return
-    try:
-        run([go, "build", "-trimpath", "-o", str(tmp / "fc-wake"), "./tools/wake"],
-            cwd=REPO, env={**os.environ, "CGO_ENABLED": "0"})
-    except (OSError, subprocess.CalledProcessError) as error:
-        (tmp / "fc-wake").unlink(missing_ok=True)
-        print("fc-wake NOT refreshed: %s" % error, flush=True)
-
-
-def refresh_wake_helper(source, tmp, settings=None):
-    """True when fc-wake is at source, or this machine runs no fc-wake."""
-    unit = Path((settings or {}).get("wake_unit", str(Path.home() / ".config/systemd/user/fc-wake.service")))
-    binary = tmp / "fc-wake"
-    if not binary.is_file():
-        return not unit.is_file()
-    result = subprocess.run(["sh", str(REPO / "tools/wake/install.sh"), str(binary)], cwd=REPO,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        print("fc-wake NOT refreshed (install.sh exit %d): %s" % (result.returncode, result.stderr.strip()[-500:]), flush=True)
-        return False
-    for line in (result.stdout + result.stderr).splitlines():
-        if line.startswith("fc-wake:"):
-            print(line, flush=True)
-    print("fc-wake refreshed at", source, flush=True)
-    return True
 
 
 RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "firecontroller-restore-proof.timer")
@@ -726,83 +689,76 @@ RELEASE_DIR = re.compile(r"[0-9a-f]{40}")
 PINNED_LAUNCHER = r"/[0-9a-f]{40}/bin/"
 
 
-LOCAL_CLIENT_ARCHIVE = "firecontroller-linux-amd64.tar.gz"
+CLIENT_BUNDLES = "client-bundles"
+CLIENT_PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-arm64")
+
+
+def offered_platforms(settings):
+    """Which machines the service can update; an empty list offers none."""
+    return list((settings.get("clients") or {}).get("platforms", CLIENT_PLATFORMS))
+
+
+def local_platform():
+    machine = platform.machine().lower()
+    return platform.system().lower() + "-" + {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+
+
+def client_root(settings):
+    return Path((settings.get("clients") or {}).get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
+
+
+def prepare_client_bundles(source, output, settings, platforms):
+    """Build the client bundles the image carries, all from source."""
+    if not platforms:
+        output.mkdir()
+        return
+    go = find_go(settings)
+    if go is None:
+        raise SystemExit('no Go toolchain found to build the client bundles; install Go, set "go" in the deploy '
+                         'settings, or set "clients": {"platforms": []} to offer none')
+    env = {**os.environ, "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
+    run([sys.executable, str(REPO / "tools/release/package-clients.py"), "build-server-bundles",
+         "--source", source, "--output", str(output), "--platforms", *platforms], cwd=REPO, env=env, stdout=subprocess.DEVNULL)
 
 
 def prepare_local_clients(source, tmp, settings):
-    """Stage the client bundle under the same machine lock as the server build."""
-    clients = settings.get("clients") or {}
-    root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
-    if not (root / "current").is_symlink():
-        return
-    try:
-        go = find_go(settings)
-        if go is None:
-            raise ValueError("no Go toolchain found")
-        env = {**os.environ, "CGO_ENABLED": "0", "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
-        with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-clients-") as work:
-            bins, out = Path(work) / "bin", Path(work) / "out"
-            for name in ("fc", "fcd", "fcmcp"):
-                run([go, "build", "-trimpath", "-o", str(bins / name), "./cmd/" + name], cwd=REPO, env=env)
-            run([sys.executable, str(REPO / "tools/release/package-clients.py"), str(bins), "linux-amd64", str(out), source],
-                cwd=REPO, env=env, stdout=subprocess.DEVNULL)
-            out.rename(tmp / "local-clients")
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
-        print("local clients NOT refreshed: %s" % error, flush=True)
-
-
-class LocalClientRefreshIncomplete(Exception):
-    """The new local release is selected, but a follow-up did not finish."""
+    """Rebuild this machine's bundle when only the postflight of a live release runs."""
+    if (client_root(settings) / "current").is_symlink() and local_platform() in offered_platforms(settings):
+        try:
+            prepare_client_bundles(source, tmp / CLIENT_BUNDLES, settings, [local_platform()])
+        except (OSError, subprocess.CalledProcessError, SystemExit) as error:
+            print("local clients NOT refreshed: %s" % error, flush=True)
 
 
 def refresh_local_clients(source, tmp, settings):
-    """Bring this machine's fc, fcd, fcmcp, launchers and skills to the deployed source.
+    """Bring this machine's clients, launchers and skills to the deployed source.
 
     Runs only where the clients are installed (<root>/current exists). The new
-    release goes to <root>/<source> and `current` moves to it atomically;
-    launchers that pinned an older release are moved to `current`; skills are
-    installed for the configured scopes; old releases are pruned to `keep`.
-    Open chats keep their running fcmcp and loaded skills until restarted.
-    A failure before the switch leaves `current` where it was. A later
-    failure reports the active source and the incomplete follow-up.
-    Returns True when this machine is done, including when it has no clients.
+    release's own `fc clients update` checks, tries and selects it, exactly as
+    on every other machine (docs/client-updates.md); launchers that pinned an
+    older release are then moved to `current`, and skills are installed for the
+    configured scopes. Returns True when this machine is done, including when it
+    has no clients.
     """
-    archive = tmp / "local-clients" / LOCAL_CLIENT_ARCHIVE
     clients = settings.get("clients") or {}
-    root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
+    root = client_root(settings)
     current = root / "current"
     if not current.is_symlink():
         return True
-    if not archive.is_file():
-        return False
-    try:
-        _refresh_local_clients(source, clients, root, current, archive)
+    if local_platform() not in offered_platforms(settings):
+        print("local clients left alone: this release has none for", local_platform(), flush=True)
         return True
-    except LocalClientRefreshIncomplete as error:
-        print("local clients at %s; refresh incomplete: %s" % (source, error), flush=True)
-    except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
-        print("local clients NOT refreshed: %s" % error, flush=True)
-    return False
-
-
-def _refresh_local_clients(source, clients, root, current, archive):
-    release = root / source
-    checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
-    if not release.exists():
-        staging = Path(tempfile.mkdtemp(prefix="." + source + ".", dir=root))
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(staging, filter="data")
-        staging.chmod(0o700)
-        os.replace(staging, release)
-    link = root / (".current." + source)
-    if link.is_symlink():
-        link.unlink()
-    link.symlink_to(release.name)
-    os.replace(link, current)
-    print("local clients at", source, flush=True)
-    step = "install fctl"
+    archive = tmp / CLIENT_BUNDLES / ("firecontroller-" + local_platform() + ".tar.gz")
+    step = "update"
     try:
-        install_fctl(current, Path.home() / ".local/bin")
+        manifest = json.loads((archive.parent / "manifest.json").read_text())
+        checksum = next(b["sha256"] for b in manifest["bundles"] if b["platform"] == local_platform())
+        with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-client-") as work:
+            with tarfile.open(archive) as bundle:
+                bundle.extract("bin/fc", work, filter="data")
+            run([str(Path(work) / "bin/fc"), "clients", "update", "--root", str(root), "--bundle", str(archive),
+                 "--sha256", checksum, "--source", source])
+        # Older releases stay only while a launcher names them.
         step = "repin launchers"
         repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
             "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
@@ -822,31 +778,14 @@ def _refresh_local_clients(source, clients, root, current, archive):
                 skipped.append(scope["client"])
             else:
                 print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
-        step = "prune old releases"
-        removed = prune_releases(root, current, int(clients.get("keep", 3)))
-        if removed:
-            print("pruned %d old client releases" % removed, flush=True)
-        step = "report local restart guidance"
         print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
               "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
         if skipped:
-            step = "install skills"
             raise ValueError("skills not installed for " + ", ".join(skipped))
-
-    except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
-        raise LocalClientRefreshIncomplete("%s: %s" % (step, error)) from error
-
-
-def install_fctl(current, bin_dir):
-    """Expose the installed CLI under a name that works in shells with an fc builtin."""
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    launcher = bin_dir / "fctl"
-    target = current.absolute() / "bin/fc"
-    try:
-        launcher.symlink_to(target)
-    except FileExistsError:
-        if not launcher.is_symlink() or launcher.readlink() != target:
-            print("fctl NOT installed: existing path belongs to another installation:", launcher, flush=True)
+        return True
+    except (OSError, KeyError, StopIteration, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
+        print("local client refresh incomplete (%s): %s" % (step, error), flush=True)
+        return False
 
 
 def publish_plugin(source, settings=None):
@@ -1088,34 +1027,6 @@ def repin_launchers(root, directories):
                 os.replace(temporary, path)
                 changed.append(str(path))
     return changed
-
-
-def prune_releases(root, current, keep):
-    """Keep `current` plus the newest releases up to `keep`; remove the rest."""
-    active = current.resolve().name
-    referenced = set()
-    for directory in (Path.home() / ".local/bin", Path.home() / ".config/firecontroller"):
-        if directory.is_dir():
-            for path in directory.rglob("*"):
-                if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384:
-                    try:
-                        referenced.update(re.findall(re.escape(str(root)) + r"/([0-9a-f]{40})/", path.read_text()))
-                    except (OSError, UnicodeDecodeError):
-                        pass
-    releases = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and RELEASE_DIR.fullmatch(p.name)),
-                      key=lambda p: p.stat().st_mtime, reverse=True)
-    kept = {active}
-    pinned = referenced - kept  # still named by a launcher outside the repinned folders
-    for release in releases:
-        if len(kept) >= max(keep, 1):
-            break
-        kept.add(release.name)
-    removed = 0
-    for release in releases:
-        if release.name not in kept and release.name not in pinned:
-            shutil.rmtree(release)
-            removed += 1
-    return removed
 
 
 if __name__ == "__main__":

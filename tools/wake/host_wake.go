@@ -120,6 +120,7 @@ func superviseHostWake(ctx context.Context, config *Config, source profileRef) e
 	if err != nil {
 		return err
 	}
+	reached.Store(true)
 	defer c.Close()
 	running := map[string]context.CancelFunc{}
 	refused := map[string]bool{}

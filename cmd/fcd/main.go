@@ -22,6 +22,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/clientbundle"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
@@ -110,6 +111,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	flags.Var(&backupHealthFiles, "backup-offsite-health-file", "optional redacted offsite status file (repeatable, maximum eight)")
 	restoreProofFile := flags.String("restore-proof-health-file", "", "optional redacted restore-proof result file written by the host restore-proof unit")
 	healthPushFile := flags.String("health-push-url-file", "", "optional private file holding one https ntfy topic URL for critical instance health pushes")
+	clientBundleDir := flags.String("client-bundles", clientbundle.DefaultDirectory, "directory holding the client bundles this service offers to its users' machines; a missing directory offers none")
 	retentionInterval := flags.Duration("retention-interval", retention.DefaultInterval, "database history maintenance interval; 0 disables maintenance")
 	retentionDryRun := flags.Bool("retention-dry-run", false, "report eligible database history without pruning or incremental reclamation")
 	retentionReviewHistory := flags.Duration("retention-review-history", retention.DefaultHistory, "review history horizon (default 720h)")
@@ -409,7 +411,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	clientBundles, err := clientbundle.Load(*clientBundleDir)
+	if err != nil {
+		// Clients keep what they have; the service itself is unaffected.
+		diagnostic(stderr, "client_bundles_unavailable", "The client bundles beside this service could not be used: "+err.Error())
+	}
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		handler, closeRemote, err := mcpadapter.NewRemoteHandler(ctx, store, remoteMCP, listener.Addr().String())
 		if err != nil {
@@ -696,7 +703,7 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, clientBundles *clientbundle.Catalog, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
@@ -708,6 +715,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	inbox.Register(mux, store)
 	coordimport.Register(mux, store)
 	instancehealth.Register(mux, store, monitor)
+	clientbundle.Register(mux, store, clientBundles, ctx)
 	reviews.Register(mux, store, execution.ObservationHealth)
 	for _, path := range []string{"/about", "/privacy", "/backup-info.css"} {
 		mux.Handle(path, webui.BackupInfoHandler())

@@ -204,7 +204,9 @@ func (n *notifier) run(ctx context.Context) {
 			}
 		}
 		if wait == 0 {
+			activity.RLock()
 			wait = n.fire(ctx)
+			activity.RUnlock()
 			if wait == 0 {
 				continue
 			}

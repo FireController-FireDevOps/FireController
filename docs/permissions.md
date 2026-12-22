@@ -28,6 +28,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` | client | write | |
 | `GET /api/v1` | client | read | A current credential suffices. No project grant is required. |
+| `GET /api/v1/client-bundles` | client | read | A current credential suffices. No project grant is required. |
+| `GET /api/v1/client-bundles/{platform}/{sha256}` | client | read | A current credential suffices. No project grant is required. |
 | `GET /api/v1/instance` | client | read | A current credential suffices. No project grant is required. |
 | `GET /api/v1/oauth/apps` | private | read | Requires a current browser sign-in. Lists apps that have at least one project the credential manages. |
 | `GET /api/v1/oauth/authorization` | private | read | Requires a current browser sign-in for project or app data. OAuth error redirects may be returned without a sign-in. |

@@ -55,6 +55,8 @@ func (p *problems) resolve(w *Worker, kind string) {
 }
 
 func report(w *Worker, kind, state, detail string) {
+	activity.RLock()
+	defer activity.RUnlock()
 	c := w.client.Load()
 	if c == nil {
 		log.Printf("worker %s: health report %s %s skipped: not connected", w.name(), kind, state)

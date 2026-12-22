@@ -17,6 +17,11 @@ import tempfile
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 
+RELEASE_BINARIES = ("fc", "fcd", "fcmcp")
+# What a service hands to the machines that use it: no fcd, plus the wake helper.
+SERVER_BUNDLE_BINARIES = {"fc": "./cmd/fc", "fcmcp": "./cmd/fcmcp", "fc-wake": "./tools/wake"}
+SERVER_BUNDLE_FILES = ("tools/wake/install.sh",)
+SERVER_BUNDLE_PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-arm64")
 REPOSITORY = "https://github.com/FireController-FireDevOps/FireController"
 OPERATIONAL_SKILLS = ("firecontroller-use", "firecontroller-reviews")
 SKILL_ROOTS = {
@@ -156,11 +161,11 @@ def build_target(metadata):
     return target.get("GOOS"), target.get("GOARCH")
 
 
-def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
+def qualified_native_binaries(binary_dir, suffix, revision, expected_target, names=RELEASE_BINARIES):
     """Qualify a private copy of exactly the bytes retained for the archive."""
     binaries = {}
     with tempfile.TemporaryDirectory(prefix=".fc-client-build-") as temporary:
-        for name in ("fc", "fcd", "fcmcp"):
+        for name in names:
             filename = name + suffix
             body = (Path(binary_dir) / filename).read_bytes()
             snapshot = Path(temporary) / filename
@@ -175,7 +180,7 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
     return binaries
 
 
-def package(binary_dir, platform, destination, revision):
+def package(binary_dir, platform, destination, revision, names=RELEASE_BINARIES, extra=()):
     artifact_lease_options()  # Refuse invalid enrollment before packaging writes.
     root = Path(__file__).resolve().parents[2]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
@@ -187,8 +192,8 @@ def package(binary_dir, platform, destination, revision):
         raise ValueError("package revision does not match this checkout")
     expected_target = tuple(platform.split("-"))
     suffix = ".exe" if expected_target[0] == "windows" else ""
-    binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target)
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
+    binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target, names)
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills", *extra], cwd=root, env=git_repository_env(), **artifact_lease_options())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / ("firecontroller-" + platform + ".tar.gz")
@@ -230,6 +235,30 @@ def package(binary_dir, platform, destination, revision):
         staged_checksum.write_text(checksum + "  " + archive.name + "\n", encoding="ascii")
         publish_release_pair(staged, archive, staged_checksum, checksum_path)
     print(archive)
+    return checksum
+
+
+def build_server_bundles(revision, output, platforms):
+    """Build what the service image carries: one bundle for each platform and a manifest."""
+    root = Path(__file__).resolve().parents[2]
+    output = Path(output)
+    output.mkdir(parents=True)
+    bundles = []
+    for platform in platforms:
+        system, _, machine = platform.partition("-")
+        if system not in ("linux", "darwin"):
+            raise ValueError("the clients on this platform cannot update themselves: " + platform)
+        with tempfile.TemporaryDirectory(prefix=".fc-server-bundle-") as binaries:
+            env = {**git_repository_env(), "CGO_ENABLED": "0", "GOOS": system, "GOARCH": machine}
+            for name, source in SERVER_BUNDLE_BINARIES.items():
+                subprocess.run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", str(Path(binaries) / name), source],
+                               cwd=root, env=env, check=True, **artifact_lease_options())
+            checksum = package(binaries, platform, output, revision, tuple(SERVER_BUNDLE_BINARIES), SERVER_BUNDLE_FILES)
+        archive = output / f"firecontroller-{platform}.tar.gz"
+        archive.with_name(archive.name + ".sha256").unlink()  # the manifest has it
+        bundles.append({"platform": platform, "sha256": checksum, "bytes": archive.stat().st_size})
+    # Last: a folder without it offers nothing.
+    (output / "manifest.json").write_text(json.dumps({"source_revision": revision, "bundles": bundles}, indent=2) + "\n")
 
 
 def publish_release_pair(staged, archive, staged_checksum, checksum_path):
@@ -642,6 +671,21 @@ def build_plugin_command(arguments):
         parser.exit(1, f"build-plugin: {error}\n")
 
 
+def server_bundles_command(arguments):
+    parser = argparse.ArgumentParser(
+        prog="package-clients.py build-server-bundles",
+        description="Build the client bundles and manifest a service image offers, in a new output directory.",
+    )
+    parser.add_argument("--source", required=True, help="full source revision")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--platforms", nargs="+", default=SERVER_BUNDLE_PLATFORMS, help="default: %(default)s")
+    parsed = parser.parse_args(arguments)
+    try:
+        build_server_bundles(parsed.source, parsed.output, parsed.platforms)
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+        parser.exit(1, f"build-server-bundles: {error}\n")
+
+
 def install_skill_command(arguments):
     parser = argparse.ArgumentParser(
         prog="package-clients.py install-skills",
@@ -665,6 +709,8 @@ def install_skill_command(arguments):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["install-skills"]:
         install_skill_command(sys.argv[2:])
+    elif sys.argv[1:2] == ["build-server-bundles"]:
+        server_bundles_command(sys.argv[2:])
     elif sys.argv[1:2] == ["build-plugin"]:
         build_plugin_command(sys.argv[2:])
     elif sys.argv[1:2] == ["account-plugin-archive"]:

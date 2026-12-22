@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
@@ -34,6 +36,7 @@ func main() {
 	profilesDir := flag.String("profiles", filepath.Join(profile.ConfigDirectory(environ()), "firecontroller"), "directory holding worker profiles")
 	check := flag.Bool("check", false, "validate local configuration, list workers and check managed project launch checkouts, then exit")
 	testWake := flag.String("test-wake", "", "deliver one wake to the named worker's chat now, then exit")
+	verify := flag.Bool("verify", false, "read the local settings and profiles, print this build's revision, then exit; a client update runs it before using a new helper")
 	launch := flag.Bool("launch", false, "start one approved Codex launch, register wakes before sending its first job message, then exit")
 	launchKind := flag.String("kind", "codex", "with -launch: codex (shared Codex app-server) or claude (background Claude Code session with Remote Control)")
 	launchPermission := flag.String("permission-mode", "", "with -launch -kind claude: Claude Code permission mode for the session")
@@ -49,6 +52,11 @@ func main() {
 	launchMessage := flag.String("message-file", "", "with -launch: file holding the first message")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
+	updates := newSelfUpdate()
+	if !*check && !*verify && !*launch && *testWake == "" {
+		// Before anything a broken new helper could stop at.
+		updates.start()
+	}
 	config, err := loadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)
@@ -78,6 +86,10 @@ func main() {
 	if err := config.discover(*profilesDir); err != nil {
 		log.Fatal(err)
 	}
+	if *verify {
+		_ = json.NewEncoder(os.Stdout).Encode(buildinfo.Current(""))
+		return
+	}
 	if *check || *testWake != "" {
 		os.Exit(oneShot(config, *check, *testWake))
 	}
@@ -86,6 +98,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var wg sync.WaitGroup
+	go updates.run(ctx)
 	for _, w := range config.Workers {
 		n := newNotifier(config, w, cursors)
 		wg.Add(2)
@@ -249,6 +262,7 @@ func listen(ctx context.Context, w *Worker, n *notifier) {
 			failover("connect", err)
 			continue
 		}
+		reached.Store(true)
 		w.client.Store(c)
 		streaming := false
 		err = follow(ctx, w, c, n, &cursor, firstStart, func() {

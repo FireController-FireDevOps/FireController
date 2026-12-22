@@ -31,6 +31,10 @@ COPY --from=web /src/internal/webui/assets/ ./internal/webui/assets/
 COPY skills/firecontroller-use/SKILL.md skills/firecontroller-use/mcp_guidance.go ./skills/firecontroller-use/
 RUN go build -mod=readonly -trimpath -buildvcs=false -o /out/fcd ./cmd/fcd
 
+# Client bundles the service offers. Empty here: builds that have them pass
+# --build-context clients=DIR (tools/release/package-clients.py build-server-bundles).
+FROM scratch AS clients
+
 FROM ${RUNTIME_IMAGE} AS runtime-base
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
@@ -40,6 +44,7 @@ RUN apt-get update \
     && test -s /usr/share/doc/ca-certificates/copyright \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 65532 -g 65532 -m 0700 /data
+COPY --from=clients --chmod=0555 / /usr/share/firecontroller/clients/
 COPY --from=build --chmod=0555 /out/fcd /fcd
 COPY LICENSE /usr/share/doc/firecontroller/copyright
 COPY NOTICE /usr/share/doc/firecontroller/NOTICE

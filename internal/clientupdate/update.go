@@ -1,0 +1,457 @@
+package clientupdate
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/clientbundlemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+)
+
+const (
+	// checkEvery is how often one machine asks, however many programs run.
+	checkEvery = 15 * time.Minute
+	// maxAttempts is how often automatic updates try one revision before they
+	// report it and wait for the next.
+	maxAttempts = 3
+	lockWait    = 2 * time.Minute
+)
+
+var (
+	ErrUnsupported  = errors.New("client updates need Linux or macOS")
+	ErrNotInstalled = errors.New("this machine has no managed client installation")
+)
+
+// Binding is the profile whose service this installation follows. Its file
+// also marks automatic updates as switched on.
+type Binding struct {
+	ProfilesFile string `json:"profiles_file"`
+	Profile      string `json:"profile"`
+}
+
+func (b Binding) arguments() []string {
+	return []string{"--profiles-file", b.ProfilesFile, "--profile", b.Profile}
+}
+
+// Failure is the revision this machine could not move to.
+type Failure struct {
+	Revision string `json:"revision"`
+	Attempts int    `json:"attempts"`
+	Reason   string `json:"reason"`
+	Reported bool   `json:"reported"`
+}
+
+// State is kept between checks by whichever program made the last one.
+type State struct {
+	CheckedAt time.Time `json:"checked_at"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	Failure   *Failure  `json:"failure,omitempty"`
+}
+
+func (i Installation) bindingPath() string { return filepath.Join(i.Root, "auto-update.json") }
+func (i Installation) statePath() string   { return filepath.Join(i.Root, "update-state.json") }
+
+// readState treats unreadable bookkeeping as none: the worst case is one more
+// check.
+func (i Installation) readState() State {
+	var state State
+	if _, err := readJSON(i.statePath(), &state); err != nil {
+		return State{}
+	}
+	return state
+}
+
+func (i Installation) writeState(state State) error { return writeJSON(i.statePath(), state) }
+
+// AutoUpdate returns the followed profile, or nil when updates are off.
+func (i Installation) AutoUpdate() (*Binding, error) {
+	var binding Binding
+	found, err := readJSON(i.bindingPath(), &binding)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &binding, nil
+}
+
+// SetAutoUpdate switches automatic updates on for binding, or off with nil.
+func (i Installation) SetAutoUpdate(binding *Binding) error {
+	if !supported {
+		return ErrUnsupported
+	}
+	if i.Current() == "" {
+		return ErrNotInstalled
+	}
+	if binding == nil {
+		if err := os.Remove(i.bindingPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return writeJSON(i.bindingPath(), binding)
+}
+
+// Status describes the installation without changing it.
+type Status struct {
+	Root            string   `json:"root"`
+	SourceRevision  string   `json:"source_revision"`
+	HelperRevision  string   `json:"wake_helper_revision,omitempty"`
+	HelperOnTrial   bool     `json:"wake_helper_on_trial,omitempty"`
+	AutoUpdate      bool     `json:"auto_update"`
+	FollowedProfile string   `json:"followed_profile,omitempty"`
+	CheckedAt       string   `json:"checked_at,omitempty"`
+	UpdatedAt       string   `json:"updated_at,omitempty"`
+	Failure         *Failure `json:"failure,omitempty"`
+}
+
+func (i Installation) Status() (Status, error) {
+	binding, err := i.AutoUpdate()
+	if err != nil {
+		return Status{}, err
+	}
+	state := i.readState()
+	status := Status{Root: i.Root, SourceRevision: i.Current(), HelperRevision: i.HelperRevision(), HelperOnTrial: i.HelperOnTrial(), AutoUpdate: binding != nil, Failure: state.Failure}
+	if binding != nil {
+		status.FollowedProfile = binding.Profile
+	}
+	if !state.CheckedAt.IsZero() {
+		status.CheckedAt = state.CheckedAt.UTC().Format(time.RFC3339)
+	}
+	if !state.UpdatedAt.IsZero() {
+		status.UpdatedAt = state.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	return status, nil
+}
+
+// Result is what one update did.
+type Result struct {
+	// State is updated, unchanged or none_offered.
+	State            string `json:"state"`
+	SourceRevision   string `json:"source_revision"`
+	PreviousRevision string `json:"previous_revision,omitempty"`
+	// WakeHelper is restarting when a running fc-wake still has to move over.
+	WakeHelper string `json:"wake_helper,omitempty"`
+}
+
+// LocalBundle installs an archive already on this machine.
+type LocalBundle struct {
+	Archive, SHA256, SourceRevision string
+}
+
+// Install selects a local bundle. create makes a new installation.
+func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bool) (Result, error) {
+	if !clientbundlemodel.ValidRevision(bundle.SourceRevision) || !clientbundlemodel.ValidDigest(bundle.SHA256) {
+		return Result{}, errors.New("a local bundle needs its full source revision and SHA-256")
+	}
+	return i.exclusive(ctx, create, func() (Result, error) {
+		binding, err := i.AutoUpdate()
+		if err != nil {
+			return Result{}, err
+		}
+		result, err := i.move(ctx, bundle.SourceRevision, binding, func(_ context.Context, path string) error {
+			if digest, err := fileDigest(bundle.Archive); err != nil {
+				return err
+			} else if digest != bundle.SHA256 {
+				return errors.New("the bundle does not match the given SHA-256")
+			}
+			return copyProgram(bundle.Archive, path)
+		})
+		if err == nil {
+			state := i.readState()
+			state.UpdatedAt = time.Now()
+			err = i.writeState(state)
+		}
+		return result, err
+	})
+}
+
+// Update moves to the release the bound service offers, whatever happened
+// before. create makes a new installation.
+func (i Installation) Update(ctx context.Context, binding Binding, create bool) (Result, error) {
+	return i.exclusive(ctx, create, func() (Result, error) {
+		return i.follow(ctx, binding, false)
+	})
+}
+
+func (i Installation) exclusive(ctx context.Context, create bool, act func() (Result, error)) (Result, error) {
+	if !supported {
+		return Result{}, ErrUnsupported
+	}
+	if create {
+		if err := os.MkdirAll(i.Root, 0o700); err != nil {
+			return Result{}, err
+		}
+	} else if i.Current() == "" {
+		return Result{}, ErrNotInstalled
+	}
+	deadline := time.Now().Add(lockWait)
+	for {
+		release, held, err := i.lock()
+		if err != nil {
+			return Result{}, err
+		}
+		if held {
+			defer release()
+			i.removeStaged()
+			return act()
+		}
+		if time.Now().After(deadline) {
+			return Result{}, errors.New("another client update is still running")
+		}
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// follow asks the service which release it offers and moves to it. The caller
+// holds the lock.
+func (i Installation) follow(ctx context.Context, binding Binding, automatic bool) (Result, error) {
+	bound, profileErr := profile.LoadBinding(binding.ProfilesFile, binding.Profile)
+	if profileErr != nil {
+		return Result{}, profileErr
+	}
+	// Recorded first, so an unreachable service is asked no more often.
+	state := i.readState()
+	state.CheckedAt = time.Now()
+	if err := i.writeState(state); err != nil {
+		return Result{}, err
+	}
+	service, err := client.New(ctx, bound)
+	if err != nil {
+		return Result{}, err
+	}
+	defer service.Close()
+	// A helper that went back on its own could not report it.
+	defer func() { i.report(ctx, service) }()
+	manifest, err := service.ClientBundles(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	if manifest.SourceRevision == "" {
+		return Result{State: "none_offered", SourceRevision: i.Current()}, nil
+	}
+	offered, ok := manifest.For(Platform())
+	if !ok {
+		return Result{State: "none_offered", SourceRevision: i.Current()}, nil
+	}
+	if automatic && state.Failure != nil && state.Failure.Revision == manifest.SourceRevision && state.Failure.Attempts >= maxAttempts {
+		return Result{State: "unchanged", SourceRevision: i.Current()}, nil
+	}
+	result, err := i.move(ctx, manifest.SourceRevision, &binding, func(ctx context.Context, path string) error {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		err = service.DownloadClientBundle(ctx, offered, file)
+		return errors.Join(err, file.Close())
+	})
+	if err != nil {
+		// The trial talks to the service too, so check that it still answers.
+		if _, unreachable := service.ClientBundles(ctx); outage(ctx, err) || unreachable != nil {
+			return result, err
+		}
+		if state.Failure == nil || state.Failure.Revision != manifest.SourceRevision {
+			state.Failure = &Failure{Revision: manifest.SourceRevision, Reported: state.Failure != nil && state.Failure.Reported}
+		}
+		state.Failure.Attempts++
+		state.Failure.Reason = err.Error()
+		return result, errors.Join(err, i.writeState(state))
+	}
+	if result.State == "updated" {
+		state.UpdatedAt = time.Now()
+	}
+	if state.Failure != nil && state.Failure.Reported {
+		// Keep it until the open report is closed.
+		state.Failure.Revision, state.Failure.Attempts, state.Failure.Reason = "", 0, ""
+	} else {
+		state.Failure = nil
+	}
+	return result, i.writeState(state)
+}
+
+// outage tells an unreachable service or a stopping program from a bad release.
+func outage(ctx context.Context, err error) bool {
+	var failure *client.Error
+	return ctx.Err() != nil || errors.As(err, &failure) && failure.Code != "client_bundle_mismatch"
+}
+
+// move makes revision the selected release. fetch writes its archive.
+func (i Installation) move(ctx context.Context, revision string, binding *Binding, fetch func(context.Context, string) error) (Result, error) {
+	previous := i.Current()
+	helper := i.HelperRevision()
+	if previous == revision && (helper == "" || helper == revision) {
+		return Result{State: "unchanged", SourceRevision: revision}, nil
+	}
+	release := filepath.Join(i.Root, revision)
+	source := release
+	if verifyRelease(release, revision) != nil {
+		staged, err := os.MkdirTemp(i.Root, stagedPrefix)
+		if err != nil {
+			return Result{}, err
+		}
+		defer os.RemoveAll(staged)
+		archive := filepath.Join(staged, "bundle.tar.gz")
+		if err := fetch(ctx, archive); err != nil {
+			return Result{}, err
+		}
+		source = filepath.Join(staged, "release")
+		if err := os.Mkdir(source, 0o700); err != nil {
+			return Result{}, err
+		}
+		file, err := os.Open(archive)
+		if err != nil {
+			return Result{}, err
+		}
+		err = extract(ctx, file, source)
+		_ = file.Close()
+		if err != nil {
+			return Result{}, err
+		}
+		if err := verifyRelease(source, revision); err != nil {
+			return Result{}, err
+		}
+	}
+	if err := i.tryRelease(ctx, source, revision, binding); err != nil {
+		return Result{}, err
+	}
+	if source != release {
+		syncDisk()
+		// Set a differing folder of the same revision aside; removeStaged and
+		// this call's cleanup drop it.
+		if _, err := os.Lstat(release); err == nil {
+			if err := os.Rename(release, filepath.Join(filepath.Dir(source), "replaced")); err != nil {
+				return Result{}, err
+			}
+		}
+		if err := os.Rename(source, release); err != nil {
+			return Result{}, err
+		}
+	}
+	now := time.Now()
+	_ = os.Chtimes(release, now, now) // pruning keeps the most recently selected
+	if err := i.selectRelease(revision); err != nil {
+		return Result{}, err
+	}
+	result := Result{State: "updated", SourceRevision: revision, PreviousRevision: previous}
+	if helper != "" && helper != revision {
+		if err := i.installHelper(release, revision); err != nil {
+			return result, fmt.Errorf("fc and fcmcp moved, fc-wake did not: %w", err)
+		}
+		result.WakeHelper = "restarting"
+	}
+	if err := i.linkFctl(); err != nil {
+		log.Printf("client update: fctl not linked: %v", err)
+	}
+	if _, err := i.prune(); err != nil {
+		log.Printf("client update: old releases not removed: %v", err)
+	}
+	return result, nil
+}
+
+// report opens or closes this machine's one health issue about updates.
+func (i Installation) report(ctx context.Context, service *client.Client) {
+	state := i.readState()
+	failure := state.Failure
+	if failure == nil {
+		return
+	}
+	host, _ := os.Hostname()
+	digest := sha256.Sum256([]byte(host + "\x00" + i.Root))
+	machine := hex.EncodeToString(digest[:16])
+	send := func(kind, detail string) bool {
+		key := fmt.Sprintf("client-update-%s-%s-%d", kind, machine[:12], time.Now().UnixNano())
+		if _, err := service.ReportHealthIssue(ctx, key, "", "controller_fault", kind, detail, "machine_"+machine); err != nil {
+			log.Printf("client update: health report not sent: %v", err)
+			return false
+		}
+		return true
+	}
+	switch {
+	case failure.Attempts >= maxAttempts && !failure.Reported:
+		if !send("open", fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason)) {
+			return
+		}
+		failure.Reported = true
+	case failure.Attempts == 0 && failure.Reported:
+		if !send("resolved", "") {
+			return
+		}
+		state.Failure = nil
+	default:
+		return
+	}
+	if err := i.writeState(state); err != nil {
+		log.Printf("client update: %v", err)
+	}
+}
+
+// Check runs one automatic check when updates are on and the last one, by any
+// program on this machine, is old enough.
+func (i Installation) Check(ctx context.Context) (Result, error) {
+	idle := Result{State: "unchanged", SourceRevision: i.Current()}
+	if !supported || idle.SourceRevision == "" {
+		return idle, nil
+	}
+	binding, err := i.AutoUpdate()
+	if err != nil || binding == nil {
+		return idle, err
+	}
+	if since := time.Since(i.readState().CheckedAt); since >= 0 && since < checkEvery {
+		return idle, nil
+	}
+	release, held, err := i.lock()
+	if err != nil || !held {
+		return idle, err
+	}
+	defer release()
+	// Another program may have checked while this one looked.
+	if since := time.Since(i.readState().CheckedAt); since >= 0 && since < checkEvery {
+		return idle, nil
+	}
+	i.removeStaged()
+	return i.follow(ctx, *binding, true)
+}
+
+// Watch checks for the life of a long-running client program. Programs that
+// run from outside a managed installation never update it.
+func Watch(ctx context.Context) {
+	installation, managed, err := Locate()
+	if err != nil || !managed || !supported {
+		return
+	}
+	// Chats often start together; spread their first look.
+	wait := time.Minute + rand.N(2*time.Minute)
+	lastProblem := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		result, err := installation.Check(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			if problem := err.Error(); problem != lastProblem {
+				log.Printf("client update: %s", problem)
+				lastProblem = problem
+			}
+		case result.State == "updated":
+			lastProblem = ""
+			log.Printf("client update: %s selected (was %s)", result.SourceRevision, result.PreviousRevision)
+		}
+		wait = time.Minute + rand.N(time.Minute)
+	}
+}

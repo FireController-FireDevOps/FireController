@@ -200,8 +200,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 send = stack.enter_context(mock.patch.object(deploy, "send_release", stages.send))
                 stack.enter_context(mock.patch.object(Path, "read_bytes", return_value=b"fixture-binary"))
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
-                for operation in ("prepare_local_clients", "prepare_wake_helper", "refresh_local_clients",
-                                  "refresh_wake_helper", "publish_plugin"):
+                for operation in ("prepare_client_bundles", "refresh_local_clients", "publish_plugin"):
                     stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
                 lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -222,9 +221,9 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 if not dry_run:
                     os.environ[deploy.PHASE_ENV] = "host"
                     self.assertEqual(deploy.main(argv), result)
-                operations = [] if dry_run else ["prepare_local_clients", "prepare_wake_helper", "send"]
+                operations = ["prepare_client_bundles"] if dry_run else ["prepare_client_bundles", "send"]
                 if not dry_run and result == 0:
-                    operations.extend(["refresh_local_clients", "refresh_wake_helper", "publish_plugin"])
+                    operations.extend(["refresh_local_clients", "publish_plugin"])
                 self.assertEqual([call[0] for call in stages.mock_calls], operations)
                 if not dry_run and result == 0:
                     lock.return_value.held.assert_called_once_with("deploy.py local postflight " + revision)

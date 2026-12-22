@@ -22,6 +22,7 @@ var discoveryGroups = map[string]string{
 	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
 	"health":                    "list read resolve settings test-push report",
+	"clients":                   "status update auto-update",
 	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
 	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release hosted-unread settle-hosted queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
@@ -105,6 +106,18 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		args = "--profile NAME --profiles-file ABSOLUTE_PATH --output NEW_ABSOLUTE_PATH [--executable ABSOLUTE_PATH]"
 		semantics = "Create a POSIX launcher from an existing local profile; never overwrites a different file or contacts the service."
 		out.Documentation = "docs/onboarding.md"
+	case "clients status":
+		args = "[--root DIR]"
+		semantics = "Read this machine's installed clients, wake helper, automatic-update choice and last failure. No service access."
+		out.Documentation = "docs/client-updates.md"
+	case "clients update":
+		args = "[--bundle FILE --sha256 HEX --source REVISION] [--create] [--root DIR]"
+		semantics = "Move this machine's fc, fcmcp and installed fc-wake to the release the service offers, or to a local bundle. The release is checked and tried before it is selected; a failure leaves the current one. --create starts a new installation. Running chats keep their fcmcp until they reconnect."
+		out.Documentation = "docs/client-updates.md"
+	case "clients auto-update":
+		args = "on|off [--root DIR]"
+		semantics = "Choose whether fc-wake and fcmcp on this machine keep the clients matched to the selected profile's service. On lets that service replace these programs."
+		out.Documentation = "docs/client-updates.md"
 	case "jobs list", "jobs assigned":
 		args = "[--limit N] [--cursor CURSOR] [--status open|active|blocked|parked|completed]"
 		semantics = "Read one compact page; continue has_more explicitly with the returned cursor and the same filters. No full brief, history, provider work or writes."

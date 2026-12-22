@@ -35,7 +35,8 @@ On a `message.sent` or `job.ready` event it waits for the burst to settle (`sett
 ## Run
 
 ```sh
-GO=/path/to/go tools/wake/install.sh                      # build, install and (re)start the user service
+sh ~/.local/lib/firecontroller/current/tools/wake/install.sh   # install and (re)start the user service
+GO=/path/to/go tools/wake/install.sh                      # the same, built from a checkout
 journalctl --user -u fc-wake -f                           # watch wakes
 ~/.local/lib/firecontroller/wake/fc-wake -check           # each worker and the chat it lives in
 ~/.local/lib/firecontroller/wake/fc-wake -test-wake NAME  # wake the worker's chat now
@@ -49,7 +50,7 @@ A routine bound to a claude.ai project chat is not listed at claude.ai/code/rout
 
 ## Start a chat for a new worker
 
-Install or upgrade `fc-wake` before adding a new config field. A managed deploy with `deploy.py` refreshes the installed helper. Add `project_checkouts` and the existing manager login to the wake configuration on the launch machine (default `~/.config/firecontroller/wake/config.json`). Run the installed `fc-wake -check` against that config before restarting the user service. The check rejects invalid known values and warns about unknown top-level fields, which the helper ignores. Use the canonical project handles listed by `fc-wake -check`.
+Install or upgrade `fc-wake` before adding a new config field. [Client updates](../../docs/client-updates.md#the-wake-helper) keep an installed helper on the service's release. Add `project_checkouts` and the existing manager login to the wake configuration on the launch machine (default `~/.config/firecontroller/wake/config.json`). Run the installed `fc-wake -check` against that config before restarting the user service. The check rejects invalid known values and warns about unknown top-level fields, which the helper ignores. Use the canonical project handles listed by `fc-wake -check`.
 
 ```json
 {

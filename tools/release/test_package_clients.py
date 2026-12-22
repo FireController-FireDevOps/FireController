@@ -312,6 +312,34 @@ class BundleTargetTests(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
 
+class ServerBundleTests(unittest.TestCase):
+    def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
+        revision = "a" * 40
+        built = []
+
+        def package(binaries, platform, output, source, names, extra):
+            built.append((platform, source, names))
+            (Path(output) / f"firecontroller-{platform}.tar.gz").write_bytes(platform.encode())
+            (Path(output) / f"firecontroller-{platform}.tar.gz.sha256").touch()
+            return hashlib.sha256(platform.encode()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(clients, "package", side_effect=package), \
+                patch.object(clients.subprocess, "run") as build:
+            output = Path(temp) / "out"
+            clients.build_server_bundles(revision, output, ["linux-arm64", "darwin-arm64"])
+            manifest = json.loads((output / "manifest.json").read_text())
+            self.assertEqual({path.name for path in output.iterdir()}, {
+                "manifest.json", "firecontroller-linux-arm64.tar.gz", "firecontroller-darwin-arm64.tar.gz"})
+            with self.assertRaisesRegex(ValueError, "windows-amd64"):
+                clients.build_server_bundles(revision, Path(temp) / "windows", ["windows-amd64"])
+        self.assertEqual(manifest["source_revision"], revision)
+        self.assertEqual(manifest["bundles"], [
+            {"platform": name, "sha256": hashlib.sha256(name.encode()).hexdigest(), "bytes": len(name)}
+            for name in ("linux-arm64", "darwin-arm64")])
+        self.assertEqual(built, [(name, revision, ("fc", "fcmcp", "fc-wake")) for name in ("linux-arm64", "darwin-arm64")])
+        self.assertEqual([call.kwargs["env"]["GOOS"] for call in build.call_args_list], ["linux"] * 3 + ["darwin"] * 3)
+
+
 class AccountArchivePublicationTests(unittest.TestCase):
     def test_write_failure_leaves_no_output_and_allows_retry(self):
         with tempfile.TemporaryDirectory() as root:
@@ -792,7 +820,7 @@ class ArtifactLeaseTests(unittest.TestCase):
         import ast
         tree=ast.parse(Path(clients.__file__).read_text())
         calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),6)
+        self.assertEqual(len(calls),7)
         for call in calls:
             self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
 

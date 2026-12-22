@@ -309,17 +309,31 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           ref: ${{ needs.changes.outputs.comparison }}
+      # Only a pushed image is published, so only that one carries the clients.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: github.event_name == 'push'
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Build the client bundles the service offers
+        if: github.event_name == 'push'
+        run: python3 tools/release/package-clients.py build-server-bundles --source "$GITHUB_SHA" --output "$RUNNER_TEMP/client-bundles"
       - name: Build and check provider container runtime
         env:
           CI_COMPARISON_SHA: ${{ needs.changes.outputs.comparison }}
         run: |
-          docker build --platform linux/amd64 \
+          clients=()
+          if [ -d "$RUNNER_TEMP/client-bundles" ]; then
+            clients=(--build-context "clients=$RUNNER_TEMP/client-bundles")
+          fi
+          docker build --platform linux/amd64 "${clients[@]}" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$CI_COMPARISON_SHA" \
             --label "org.opencontainers.image.licenses=Apache-2.0" \

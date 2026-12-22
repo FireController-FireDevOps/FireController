@@ -78,6 +78,7 @@ type invocation struct {
 	vars                  *varsInvocation
 	roles                 *rolesInvocation
 	health                *healthInvocation
+	clients               *clientsInvocation
 	publication           *publicationInvocation
 	helpOperation         string
 	argumentDiagnostic    *diagnostic
@@ -213,6 +214,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.command == "profile" && call.subcommand == "create" {
 		return createProfile(ctx, call, stdout, stderr)
+	}
+	if call.clients != nil {
+		return executeClients(ctx, call, env, stdout, stderr)
 	}
 	if !call.hasProfile {
 		call.profile = env["FC_PROFILE"]
@@ -567,7 +571,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.command, call.helpOperation = "help", operation
 		return call, validHelpOptions(call.options)
 	}
-	if len(remaining) == 2 && ((call.command == "reviews" || call.command == "jobs" || call.command == "workers" || call.command == "credentials" || call.command == "projects" || call.command == "inbox" || call.command == "notes" || call.command == "vars" || call.command == "roles" || call.command == "health") && (remaining[1] == "help" || remaining[1] == "--help") || remaining[0] == "help" && (remaining[1] == "reviews" || remaining[1] == "jobs" || remaining[1] == "workers" || remaining[1] == "credentials" || remaining[1] == "projects" || remaining[1] == "inbox" || remaining[1] == "notes" || remaining[1] == "vars" || remaining[1] == "roles" || remaining[1] == "health")) {
+	if len(remaining) == 2 && ((call.command == "reviews" || call.command == "jobs" || call.command == "workers" || call.command == "credentials" || call.command == "projects" || call.command == "inbox" || call.command == "notes" || call.command == "vars" || call.command == "roles" || call.command == "health" || call.command == "clients") && (remaining[1] == "help" || remaining[1] == "--help") || remaining[0] == "help" && (remaining[1] == "reviews" || remaining[1] == "jobs" || remaining[1] == "workers" || remaining[1] == "credentials" || remaining[1] == "projects" || remaining[1] == "inbox" || remaining[1] == "notes" || remaining[1] == "vars" || remaining[1] == "roles" || remaining[1] == "health" || remaining[1] == "clients")) {
 		group := call.command
 		if group == "help" {
 			group = remaining[1]
@@ -600,7 +604,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -651,6 +655,11 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "health" {
 		var ok bool
 		call.health, ok = parseHealth(call.subcommand, operationArgs)
+		return call, ok
+	}
+	if call.command == "clients" {
+		var ok bool
+		call.clients, ok = parseClients(call.subcommand, operationArgs)
 		return call, ok
 	}
 	if call.command == "presentation" {

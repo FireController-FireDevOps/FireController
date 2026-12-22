@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -37,9 +38,10 @@ class LocalImageStore(unittest.TestCase):
                     json.dumps({"containerimage.digest": digest, "containerimage.config.digest": digest}))
 
         with tempfile.TemporaryDirectory() as directory, patch.object(deploy, "run", side_effect=run_command), \
+                patch.object(deploy, "prepare_client_bundles"), \
                 patch.object(deploy, "out") as docker, contextlib.redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(SystemExit, "containerd image store"):
-            deploy.build(SimpleNamespace(managed_coderabbit_cli=False), NEW, Path(directory))
+            deploy.build(SimpleNamespace(managed_coderabbit_cli=False, settings_values={}), NEW, Path(directory))
         docker.assert_not_called()
 
 
@@ -1229,40 +1231,6 @@ class RestoreProofInstall(unittest.TestCase):
         self.assertIn("/etc/needrestart/conf.d/" + deploy.NEEDRESTART, install)
 
 
-class WakeHelperRefresh(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.home = Path(self.temporary.name)
-
-    def test_skips_a_machine_without_the_helper(self):
-        with patch.object(Path, "home", return_value=self.home), patch.object(deploy.subprocess, "run") as run:
-            deploy.prepare_wake_helper(self.home, {})
-            deploy.refresh_wake_helper(NEW, self.home)
-        run.assert_not_called()
-
-    def test_builds_an_installed_helper_then_passes_it_to_the_installer(self):
-        unit = self.home / ".config/systemd/user/fc-wake.service"
-        unit.parent.mkdir(parents=True)
-        unit.write_text("[Unit]\n")
-        binary = self.home / "fc-wake"
-        failed = SimpleNamespace(returncode=1, stderr="build failed")
-        with patch.object(Path, "home", return_value=self.home), \
-                patch.object(deploy, "find_go", return_value="/sdk/go"), \
-                patch.object(deploy, "run") as build, \
-                patch.object(deploy.subprocess, "run", return_value=failed) as run, \
-                patch("builtins.print") as printed:
-            deploy.prepare_wake_helper(self.home, {})
-            build.assert_called_once()
-            self.assertEqual(build.call_args.args[0], ["/sdk/go", "build", "-trimpath", "-o", str(binary), "./tools/wake"])
-            run.assert_not_called()
-            binary.touch()
-            deploy.refresh_wake_helper(NEW, self.home)
-        command = run.call_args.args[0]
-        self.assertEqual(command, ["sh", str(deploy.REPO / "tools/wake/install.sh"), str(binary)])
-        self.assertIn("NOT refreshed", printed.call_args.args[0])
-
-
 class DeployQueue(unittest.TestCase):
     def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
         tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40
@@ -1472,13 +1440,11 @@ class Postflight(unittest.TestCase):
             self.assertFalse(receipt.exists())
             with patch.object(deploy, "install_restore_proof"), \
                     patch.object(deploy, "refresh_local_clients", return_value=False), \
-                    patch.object(deploy, "refresh_wake_helper", return_value=True), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 1)
             self.assertFalse(receipt.exists())
             with patch.object(deploy, "install_restore_proof"), \
-                    patch.object(deploy, "refresh_local_clients", return_value=True), \
-                    patch.object(deploy, "refresh_wake_helper", return_value=True):
+                    patch.object(deploy, "refresh_local_clients", return_value=True):
                 self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 0)
                 machine.return_value.held.assert_called_with("deploy.py local postflight " + source)
                 machine.reset_mock()
@@ -1589,48 +1555,51 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertEqual(pinned.stat().st_mode & 0o777, 0o755)
         self.assertIn("b" * 40, other.read_text())
 
-    def test_fctl_follows_current_and_preserves_existing_command(self):
-        first = self.release("b" * 40, 0)
-        second = self.release("c" * 40, 0)
-        for release in (first, second):
-            (release / "bin/fc").touch()
-        current = self.root / "current"
-        current.symlink_to(first.name)
-        bin_dir = self.home / ".local/bin"
-        deploy.install_fctl(current, bin_dir)
-        launcher = bin_dir / "fctl"
-        self.assertEqual(launcher.resolve(), first / "bin/fc")
-        current.unlink()
-        current.symlink_to(second.name)
-        deploy.install_fctl(current, bin_dir)
-        self.assertEqual(launcher.resolve(), second / "bin/fc")
-        launcher.unlink()
-        launcher.write_text("user command")
-        deploy.install_fctl(current, bin_dir)
-        self.assertEqual(launcher.read_text(), "user command")
+    def bundle(self, exit_code):
+        """A built bundle whose fc records how it was called."""
+        folder = self.home / deploy.CLIENT_BUNDLES
+        folder.mkdir()
+        archive = folder / ("firecontroller-%s.tar.gz" % deploy.local_platform())
+        program = ("#!/bin/sh\nprintf '%%s\\n' \"$@\" >%s/called\nexit %d\n" % (self.home, exit_code)).encode()
+        with tarfile.open(archive, "w:gz") as out:
+            info = tarfile.TarInfo("bin/fc")
+            info.mode, info.size = 0o755, len(program)
+            out.addfile(info, io.BytesIO(program))
+        (folder / "manifest.json").write_text(json.dumps(
+            {"source_revision": NEW, "bundles": [{"platform": deploy.local_platform(), "sha256": "d" * 64}]}))
+        return archive
 
-    def test_prune_keeps_current_newest_and_pinned(self):
-        active = self.release("a" * 40, 1000)
-        newest = self.release("c" * 40, 10)
-        old = self.release("d" * 40, 500)
-        pinned = self.release("e" * 40, 900)
-        (self.root / "current").symlink_to(active.name)
-        launcher = self.home / ".local/bin/fc-legacy"
-        launcher.parent.mkdir(parents=True)
-        launcher.write_text("exec %s/bin/fc\n" % pinned)
-        with patch.object(Path, "home", return_value=self.home):
-            removed = deploy.prune_releases(self.root, self.root / "current", 2)
-        self.assertEqual(removed, 1)
-        self.assertFalse(old.exists())
-        self.assertTrue(active.exists() and newest.exists() and pinned.exists())
+    def test_the_new_release_updates_this_machine_before_launchers_follow(self):
+        (self.root / "current").symlink_to("b" * 40)
+        settings = {"clients": {"root": str(self.root), "skills": [], "platforms": [deploy.local_platform()]}}
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code), patch.object(deploy, "repin_launchers", return_value=[]) as repin, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                archive = self.bundle(exit_code)
+                self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), exit_code == 0)
+                self.assertEqual((self.home / "called").read_text().splitlines(),
+                                 ["clients", "update", "--root", str(self.root), "--bundle", str(archive),
+                                  "--sha256", "d" * 64, "--source", NEW])
+                self.assertEqual(repin.called, exit_code == 0)
+                shutil.rmtree(archive.parent)
 
-    def test_skips_machine_without_clients(self):
-        settings = {"clients": {"root": str(self.root)}}
-        with patch.object(deploy, "run") as build, patch.object(deploy, "_refresh_local_clients") as inner:
-            deploy.prepare_local_clients(NEW, self.root, settings)
-            deploy.refresh_local_clients(NEW, self.root, settings)
-        build.assert_not_called()
-        inner.assert_not_called()
+    def test_only_an_installed_and_offered_platform_is_refreshed(self):
+        offered = {"clients": {"root": str(self.root)}}
+        none = {"clients": {"root": str(self.root), "platforms": []}}
+        with patch.object(deploy, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+            deploy.prepare_local_clients(NEW, self.home, offered)
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, offered))
+            (self.root / "current").symlink_to("b" * 40)
+            deploy.prepare_local_clients(NEW, self.home, none)
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, none))
+        run.assert_not_called()
+
+    def test_bundles_need_go_unless_none_are_offered(self):
+        with patch.object(deploy, "find_go", return_value=None):
+            deploy.prepare_client_bundles(NEW, self.home / "none", {}, [])
+            self.assertEqual(list((self.home / "none").iterdir()), [])
+            with self.assertRaisesRegex(SystemExit, "Go toolchain"):
+                deploy.prepare_client_bundles(NEW, self.home / "some", {}, ["linux-amd64"])
 
 
 class PluginPublication(unittest.TestCase):

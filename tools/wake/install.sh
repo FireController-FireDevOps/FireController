@@ -8,6 +8,9 @@ config="$HOME/.config/firecontroller/wake/config.json"
 mkdir -p "$lib" "$HOME/.config/systemd/user"
 if [ "$#" -gt 0 ]; then
   install -m 0755 "$1" "$lib/fc-wake.new"
+elif [ ! -f go.mod ]; then
+  # Run from an installed client release instead of a checkout.
+  install -m 0755 bin/fc-wake "$lib/fc-wake.new"
 else
   CGO_ENABLED=0 "${GO:-go}" build -trimpath -o "$lib/fc-wake.new" ./tools/wake
 fi

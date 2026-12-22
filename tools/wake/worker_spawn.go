@@ -54,6 +54,8 @@ func followWorkerLaunches(ctx context.Context, host, project, checkout string, s
 }
 
 func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host, id, project, checkout string, start func(context.Context, launchRequest) (string, error)) error {
+	activity.RLock()
+	defer activity.RUnlock()
 	key := rand.Text()
 	claim, err := service.ClaimWorkerLaunch(ctx, id, host, key)
 	if outcomeUnknown(err) && ctx.Err() == nil {
