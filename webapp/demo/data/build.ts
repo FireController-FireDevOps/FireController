@@ -185,7 +185,9 @@ export const baseOf = (at: string) => sha(`${at}/main`);
 export function pull(at: string, input: PullInput): DemoPull {
   const runs = input.runs ?? [];
   const attempts = input.attempts ?? [];
-  const count = (channel: string) => runs.filter((run) => run.channel === channel).length;
+  // Like the server, a channel counts completed reviews only; run_count holds every record.
+  const count = (channel: string) =>
+    runs.filter((run) => run.channel === channel && run.outcome === 'completed').length;
   return {
     pull: {
       number: input.number,
