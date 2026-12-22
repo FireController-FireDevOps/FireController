@@ -3285,11 +3285,7 @@ export function ReviewHistoryRow({
             {!run.attributable && <span className="review-warning">Attribution unconfirmed</span>}
           </>
         )}
-        {!head || !run.head_sha ? (
-          <span className="review-warning">Head association unknown</span>
-        ) : head !== run.head_sha ? (
-          <span>Different observed head</span>
-        ) : null}
+        {!head || !run.head_sha ? <span className="review-warning">Head association unknown</span> : null}
       </div>
       <div id={findingsID} hidden={!open}>
         {open && <InlineReviewFindings number={number} run={run} snapshot={snapshot} />}

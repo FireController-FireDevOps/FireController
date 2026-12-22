@@ -389,7 +389,8 @@ describe('per-PR inline retained review history', () => {
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="other-head" />);
     for (const text of ['Incomplete record', 'Attribution unconfirmed', `dateTime="${value.started_at}"`])
       expect(html).toContain(text);
-    expect(html).toContain('Different observed head');
+    // Older rounds always sit on an older commit, so the row does not say so.
+    expect(html).not.toContain('observed head');
     const missing = markup(
       <ReviewHistoryRow number={27} run={{ ...value, started_at: '', head_sha: '' }} snapshot={snapshot} head="head" />,
     );
