@@ -266,3 +266,60 @@ func testRetryingStopRetired(t *testing.T, rebound bool) {
 		t.Fatal("retired stop failed backup validation", err)
 	}
 }
+
+// A release before 23 Dec 2026 left an automatic request stopped by the chat
+// limit held and retried it later. Startup puts such a stop back in the queue,
+// so it keeps its turn, and leaves one that got further than that alone.
+func TestStartupRequeuesEarlierChatStops(t *testing.T) {
+	for _, used := range []bool{false, true} {
+		t.Run(fmt.Sprint("used=", used), func(t *testing.T) {
+			f := schedulingFixtureWithQueue(t, []int64{2, 4})
+			f.e.publishAttempt = publishAttemptTransition
+			schedulingEnable(t, f, 0, true)
+			schedulingGenerate(t, f, true)
+			selectionNext(t, f, &refreshTestReader{})
+			id := schedulingLatest(t, f).OperationID
+			a := f.start(t, attemptProject, Receipt{ID: id})
+			due := time.Now().Add(40 * time.Minute)
+			chatLimitElsewhere(t, f, due)
+			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", hostedChatGateHold, ""); err != nil {
+				t.Fatal(err)
+			}
+			// As the earlier release left it.
+			admissionSQL(t, f, `UPDATE review_operations SET state='held',reason=?,attempt_id=? WHERE id=?`, hostedChatGateHold, a.ID, id)
+			if used {
+				admissionSQL(t, f, `UPDATE review_execution_attempts SET intent='review intent' WHERE id=?`, a.ID)
+			}
+			held := cliWaitRead(t, f, id)
+			for range 2 {
+				if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := cliWaitRead(t, f, id)
+			if used {
+				if got.State != "held" || got.Revision != held.Revision {
+					t.Fatal("a stop that got further was put back", got)
+				}
+				return
+			}
+			if got.State != "queued" || got.AttemptID != "" || got.Reason != "" || got.Revision != held.Revision+1 || got.CreatedAt != held.CreatedAt {
+				t.Fatal("the earlier stop was not put back once", got)
+			}
+			if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				return ValidateOperationWaitsSnapshot(ctx, tx)
+			}); err != nil {
+				t.Fatal("backup validation refuses it", err)
+			}
+			now := due.Add(-time.Second)
+			f.e.schedulingNow = func() time.Time { return now }
+			if a, err := f.e.StartAttempt(t.Context(), attemptProject, id); err != nil || a.ID != "" {
+				t.Fatal("started during the chat limit", a, err)
+			}
+			now = due.Add(time.Second)
+			if a, err := f.e.StartAttempt(t.Context(), attemptProject, id); err != nil || a.ID == "" {
+				t.Fatal("did not start after the chat limit", err)
+			}
+		})
+	}
+}

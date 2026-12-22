@@ -252,6 +252,8 @@ func (e *Engine) requeueUnusedPreparation(ctx context.Context, tx *sql.Tx, o Ope
 	}
 	action := "retry_transient_source"
 	switch o.Reason {
+	case hostedChatGateHold:
+		action = "retry_chat_cooldown"
 	case cliAllowanceLookupHold, cliAllowanceTimeoutHold:
 		action = "retry_allowance_lookup"
 	case "supervisor_stopping":

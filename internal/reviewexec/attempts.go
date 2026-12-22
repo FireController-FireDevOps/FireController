@@ -688,7 +688,10 @@ func (e *Engine) RecoverInterrupted(ctx context.Context) error {
 }
 
 func (e *Engine) recoverInterrupted(ctx context.Context, skipped map[string]bool) error {
-	return e.recoverInterruptedSelected(ctx, skipped, nil)
+	if err := e.recoverInterruptedSelected(ctx, skipped, nil); err != nil {
+		return err
+	}
+	return e.requeueChatStops(ctx)
 }
 
 // Startup exclusions preserve preparations whose original replay driver is absent.
