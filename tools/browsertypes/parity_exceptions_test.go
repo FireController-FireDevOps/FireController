@@ -227,6 +227,7 @@ var agentOnlyRoutes = map[string]string{
 	"GET coordination/imports":                        "by design: operator set-up and import tools",
 	"GET history/collections/*":                       "by design: operator set-up and import tools",
 	"GET map/imports/*":                               "by design: operator set-up and import tools",
+	"GET page-picture":                                "by design: gives agents a picture of a page the user already sees",
 	"GET publication":                                 "by design: operator set-up and import tools",
 }
 
@@ -234,6 +235,7 @@ var agentOnlyRoutes = map[string]string{
 var oneSidedOperations = map[string]string{
 	"ReadReviewQueuePriority": "gap: MCP has no priority tool",
 	"SetReviewQueuePriority":  "gap: MCP has no priority tool",
+	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
 	"SetOperatorVariable":     "by design: MCP has no variable write (docs/operator-variables.md)",
 	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
 	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
