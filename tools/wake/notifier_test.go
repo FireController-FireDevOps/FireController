@@ -296,6 +296,21 @@ func fakeAppServer(t *testing.T, thread, turnStatus string) (string, *[]map[stri
 	return socket, &steers
 }
 
+func TestCheckPeerRefusesAnotherUsersSocket(t *testing.T) {
+	socket, _ := fakeAppServer(t, "thread-1", "inProgress")
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := checkPeer(conn, os.Getuid()); err != nil {
+		t.Fatal("own socket refused:", err)
+	}
+	if checkPeer(conn, os.Getuid()+1) == nil {
+		t.Fatal("another user's socket accepted")
+	}
+}
+
 func TestSteerCodexOnlySteersARunningTurn(t *testing.T) {
 	socket, steers := fakeAppServer(t, "thread-1", "inProgress")
 	if err := steerCodex(t.Context(), socket, "thread-1", "wake"); err != nil {

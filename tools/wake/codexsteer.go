@@ -126,10 +126,35 @@ type appServerRPC struct {
 	next   int
 }
 
+// checkPeer refuses a socket served by another user, who could otherwise read
+// the messages meant for a chat.
+func checkPeer(conn net.Conn, want int) error {
+	socket, ok := conn.(*net.UnixConn)
+	if !ok {
+		return errors.New("not a Unix socket")
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return err
+	}
+	uid, err := peerUID(raw)
+	if err != nil {
+		return err
+	}
+	if uid != want {
+		return fmt.Errorf("the socket belongs to user %d, not %d", uid, want)
+	}
+	return nil
+}
+
 func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
+		return nil, fmt.Errorf("%w: shared Codex app-server: %v", errNotSteered, err)
+	}
+	if err := checkPeer(conn, os.Getuid()); err != nil {
+		conn.Close()
 		return nil, fmt.Errorf("%w: shared Codex app-server: %v", errNotSteered, err)
 	}
 	if deadline, ok := ctx.Deadline(); ok {
