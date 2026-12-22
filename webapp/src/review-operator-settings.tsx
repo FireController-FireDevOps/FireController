@@ -221,6 +221,11 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
         {detail.descriptor.scopes.includes('project') &&
           `Project ${detail.project.value ?? 'inherited'}  revision ${detail.project.revision}.`}
       </p>
+      {detail.notice && (
+        <p className="notice" role="status">
+          {detail.notice}
+        </p>
+      )}
       {refusal && <p className="field-note">{refusal}</p>}
       {canEdit && (
         <div className="recipient-actions">

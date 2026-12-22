@@ -291,6 +291,20 @@ Add an entry when an approved pull request establishes or changes a behavior, in
 - **Origin:** Ben, 21 Dec 2026, job_ec945792.
 - **Pinned by:** `internal/backup/managed_registration_test.go`: `TestManagedUnregisteredBundleIsRegisteredByTheNextAttempt`, `TestManagedInterruptedStagingIsDiscardedByTheNextAttempt`; `internal/backup/managed_retention_cancel_test.go`: `TestManagedRetentionInterruptedRemovalIsFinishedNextPass`; `tools/deploy/test_pending_recovery_handoff.py`; `tools/restore-proof/test_restore_proof.py`.
 
+### B37 PRs queued by their author wait for nobody until reviews open
+
+- **Rule:** a PR that [author-based queueing](review-execution.md#queueing-prs-by-author) added, while every lane its rule closed is still closed, is not next to review, not an owner work wait and not a stuck line. It counts as waiting work again once its lanes open.
+- **Why:** dependency-bot PRs sit on the queue only for the merge gate; reporting them as waiting or stuck would bury real work.
+- **Origin:** Ben, 22 Dec 2026 (dependency-bot PRs on the queue).
+- **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits` (`AutoEnrolledUnreviewed` before and after reviews open).
+
+### B38 A PR queued by its author passes unreviewed only on the author's own commits
+
+- **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project contact hears once and the setting shows it.
+- **Why:** skipping review is safe only while the PR is exactly what the trusted account produced.
+- **Origin:** Ben, 22 Dec 2026.
+- **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestForeignCommit`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.

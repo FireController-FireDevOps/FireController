@@ -37,6 +37,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.channels` | `cli`, `hosted`, comma separated | `cli,hosted` | project | Review channels the project runs. Store `execution`. |
 | `settings.review.automatic_hosted` | `on`, `off` | `off` | project | Starts Hosted reviews automatically; turning it on records the writer and their bound worker as the authorizer. Store `scheduling`. |
 | `settings.review.automatic_cli` | `on`, `off` | `off` | project | Starts CLI reviews automatically, with the same authorizer. Store `scheduling`. |
+| `settings.review.auto_enroll_authors` | JSON list of up to 16 author rules | empty | project | Queues open PRs by these GitHub accounts with the given rounds ([queueing PRs by author](review-execution.md#queueing-prs-by-author)); saving rules records the writer and their bound worker as the authorizer, so a browser sign-in without a worker is refused. Store `review_auto_enroll`. |
 | `settings.review.required_channels` | `cli`, `hosted`, comma separated | none | project | Channels a PR needs before it counts as reviewed. Set it first; the other policy settings build on it. Store `policy`. |
 | `settings.review.max_files` | 0–100000 | 0 | project | Most changed files a PR may have for review; 0 means no limit. Store `policy`. |
 | `settings.review.block_on_incoming_findings` | `on`, `off` | `off` | project | Holds new reviews of a PR while it has incoming findings to decide. Store `policy`. |

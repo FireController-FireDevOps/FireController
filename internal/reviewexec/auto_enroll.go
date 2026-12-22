@@ -268,27 +268,36 @@ func parseAutoEnrollKey(key string) (number, author int64, ok bool) {
 	return n, a, true
 }
 
-// MergeGateAutoEnrollHeld reports whether an auto-enrolled PR that still
-// passes without review has a head whose commits are not yet checked.
-func (e *Engine) autoEnrollHold(ctx context.Context, tx *sql.Tx, project string, number int64, head string) (bool, error) {
+// AutoEnrolledUnreviewed reports whether this feature added the PR and every
+// lane its rule closed is still closed: the PR is on the queue for its merge
+// check only, so it is not waiting for review and its owner owes nothing yet.
+func AutoEnrolledUnreviewed(ctx context.Context, tx *sql.Tx, project string, number int64) (bool, error) {
 	var added bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM receipts WHERE project_id=? AND operation='reviews.queue.add' AND key LIKE ?)`, project, autoEnrollKeyPrefix+strconv.FormatInt(number, 10)+":%").Scan(&added); err != nil || !added {
 		return false, err
 	}
 	r, err := readAutoEnroll(ctx, tx, project)
 	if err != nil {
-		return true, err
+		return false, err
 	}
 	rules, _ := settingsmodel.ParseAutoEnrollRules(r.Rules)
 	pulls, err := autoEnrolledPulls(ctx, tx, project, rules)
 	if err != nil {
-		return true, err
+		return false, err
 	}
 	p, ok := pulls[number]
-	if !ok || !p.unreviewed {
-		return false, nil
+	return ok && p.unreviewed, nil
+}
+
+// autoEnrollHold reports whether an auto-enrolled PR that still passes
+// without review has a head whose commits are not yet checked. A failed read
+// holds: the gate never passes on an unknown.
+func (e *Engine) autoEnrollHold(ctx context.Context, tx *sql.Tx, project string, number int64, head string) (bool, error) {
+	unreviewed, err := AutoEnrolledUnreviewed(ctx, tx, project, number)
+	if err != nil {
+		return true, err
 	}
-	return !e.autoEnroll.checked(project, number, head), nil
+	return unreviewed && !e.autoEnroll.checked(project, number, head), nil
 }
 
 // AutoEnrollPass adds matching open PRs, checks the commits of PRs it added

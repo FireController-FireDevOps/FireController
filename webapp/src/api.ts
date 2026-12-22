@@ -261,6 +261,7 @@ export type SettingDetail = {
   vetoed: boolean;
   instance: SettingScopeValue;
   project: SettingScopeValue;
+  notice?: string;
 };
 export type SettingRevision = { revision: number; set: boolean; value?: string; actor_id: string; created_at: string };
 type SettingReceipt = { key: string; scope: SettingScope; revision: number; outcome: 'updated' | 'unchanged' };

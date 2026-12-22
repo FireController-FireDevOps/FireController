@@ -156,6 +156,12 @@ func readReviewIdlePR(ctx context.Context, tx *sql.Tx, now time.Time, ref review
 	if !d.DraftKnown {
 		return nil, false, "", false, nil
 	}
+	// A PR queued automatically by its author with its lanes still closed
+	// is there for its merge check only: nobody owes it anything yet, so it
+	// is never a work wait or a stuck line.
+	if auto, err := reviewexec.AutoEnrolledUnreviewed(ctx, tx, ref.project, ref.pull); err != nil || auto {
+		return nil, err == nil, "", false, err
+	}
 	// While the PR's base branch is itself red (an open branch_ci_failed
 	// issue), the base is the cause: hold the PR's failing-CI reminders.
 	if !d.CIFailureSince.IsZero() && d.BaseRef != "" {

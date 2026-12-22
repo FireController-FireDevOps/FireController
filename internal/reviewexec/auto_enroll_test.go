@@ -59,7 +59,7 @@ func botCommit(sha string) reviewprovider.PullCommit {
 func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 	f := autoEnrollFixture(t)
 	scope := selectionScope(t, f, attemptProject, f.writer, "write")
-	rules := `[{"author_id":29139614,"login":"renovate[bot]","rounds":{"cli":{"closed":true},"hosted":{"closed":true}}}]`
+	rules := `[{"author_id":29139614,"login":"deps-bot[bot]","rounds":{"cli":{"closed":true},"hosted":{"closed":true}}}]`
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 0)
 		return err
@@ -93,6 +93,21 @@ func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 		if c := roundRead(t, f, 7, channel); !c.Closed {
 			t.Fatalf("%s lane open: %+v", channel, c)
 		}
+	}
+	unreviewed := func(number int64) bool {
+		t.Helper()
+		var got bool
+		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			got, err = AutoEnrolledUnreviewed(ctx, tx, attemptProject, number)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if !unreviewed(7) || unreviewed(2) {
+		t.Fatal("only the auto-added PR with closed lanes is out of the work waits")
 	}
 	reasons := func(head string) []string {
 		t.Helper()
@@ -128,6 +143,9 @@ func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 		if c := roundRead(t, f, 7, channel); c.Closed {
 			t.Fatalf("%s lane still closed after a foreign commit: %+v", channel, c)
 		}
+	}
+	if unreviewed(7) {
+		t.Fatal("a PR under review must count as waiting work again")
 	}
 	if got := reasons(enrollHead2); slices.Contains(got, "author_commits_unchecked") || !slices.Contains(got, "review_rounds_pending") {
 		t.Fatalf("reviewed PR reasons %v", got)
