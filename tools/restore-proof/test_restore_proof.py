@@ -292,6 +292,69 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                     self.assertEqual(mirror.get("bundle_bytes"), 5 if not fetches else None)
 
 
+    def test_repeat_sigterm_does_not_interrupt_cleanup_or_final_mirror(self):
+        stamp = "2026-12-07T00:00:00Z"
+        for first_signal, reason in ((True, "proof_interrupted"), (False, "unexpected_error")):
+            with self.subTest(first_signal=first_signal):
+                handler, mirrors, cleanups = None, [], []
+                output = io.StringIO()
+                previous = {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": 5}
+
+                def install(sig, new_handler):
+                    nonlocal handler
+                    self.assertEqual(sig, signal.SIGTERM)
+                    handler = new_handler
+
+                def send_sigterm():
+                    if callable(handler):
+                        handler(signal.SIGTERM, None)
+
+                def fetch(*_args, **_kwargs):
+                    if first_signal:
+                        try:
+                            send_sigterm()
+                        except restore_proof.ProofInterrupted:
+                            self.assertEqual(handler, signal.SIG_IGN)
+                            send_sigterm()
+                            raise
+                        self.fail("the first signal did not interrupt proof work")
+                    raise RuntimeError("synthetic proof failure")
+
+                def cleanup(path):
+                    self.assertEqual(handler, signal.SIG_IGN)
+                    send_sigterm()
+                    cleanups.append(path)
+
+                with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
+                      patch.object(restore_proof, "now", return_value=stamp),
+                      patch.object(restore_proof, "open", create=True,
+                                   return_value=io.StringIO(json.dumps({"instance_id": INSTANCE}))),
+                      patch.object(restore_proof, "read_mirror", return_value=previous),
+                      patch.object(restore_proof, "write_mirror",
+                                   side_effect=lambda path, uid, value: mirrors.append(value.copy())),
+                      patch.object(restore_proof, "clear_scratch", side_effect=cleanup),
+                      patch.object(restore_proof.os, "makedirs"),
+                      patch.object(restore_proof, "sweep_abandoned_scratch"),
+                      patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
+                          (4096, 4096, 0, 100, 100, 0, 0, 0, 0, 0)
+                      )),
+                      patch.object(restore_proof.tempfile, "mkdtemp", return_value="/synthetic/scratch"),
+                      patch.object(restore_proof.signal, "signal", side_effect=install),
+                      patch.object(restore_proof, "fcd", side_effect=fetch),
+                      redirect_stdout(output)):
+                    status = restore_proof.main([
+                        "--fcd-fd", "3", "--lease-fd", "4", "--custody-acquired-at", stamp,
+                        "--attempt-deadline-at", "2026-12-07T02:00:00Z", "--config", "/synthetic/config",
+                        "--work", "/synthetic/work", "--mirror", "/synthetic/mirror", "--fetch-attempts", "1",
+                    ])
+                self.assertEqual(status, 1)
+                self.assertEqual(json.loads(output.getvalue())["reason"], reason)
+                self.assertEqual(cleanups, ["/synthetic/scratch"])
+                self.assertEqual([state["state"] for state in mirrors], ["running", "failed"])
+                self.assertEqual(mirrors[-1]["reason"], reason)
+                self.assertEqual(mirrors[-1]["last_success_at"], stamp)
+
+
 class RestoreProofManagedScratchGuard(unittest.TestCase):
     def test_fdinfo_requires_the_exact_inherited_write_lock(self):
         fd = os.memfd_create("synthetic-proof-lease")

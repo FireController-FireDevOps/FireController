@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import unittest
@@ -8,6 +9,23 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 import deploy_helper_package as p
+
+
+def temporary_git_environment():
+    env = p.git_repository_env()
+    for key in tuple(env):
+        if key in ("GIT_NO_REPLACE_OBJECTS", "GIT_DEFAULT_HASH", "GIT_DEFAULT_REF_FORMAT",
+                   "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+                   "GIT_CONFIG_SYSTEM", "GIT_TEMPLATE_DIR") or key.startswith(
+                ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            env.pop(key)
+    # The positive replacement control needs normal replacement refs and no
+    # user/system signing, hook, or template configuration.
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false",
+               GIT_CONFIG_KEY_1="core.hooksPath", GIT_CONFIG_VALUE_1=os.devnull,
+               GIT_CONFIG_KEY_2="init.templateDir", GIT_CONFIG_VALUE_2="")
+    return env
 
 
 class DeploymentPackageTests(unittest.TestCase):
@@ -56,11 +74,31 @@ class DeploymentPackageTests(unittest.TestCase):
 
 
 class ExactGitObjectTests(unittest.TestCase):
+    def test_fixture_environment_accepts_replacements_and_disables_caller_config(self):
+        poisoned = {
+            "GIT_DIR": "synthetic", "GIT_INDEX_FILE": "synthetic",
+            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_CONFIG_COUNT": "8",
+            "GIT_CONFIG_KEY_7": "commit.gpgsign", "GIT_CONFIG_VALUE_7": "true",
+            "GIT_CONFIG_PARAMETERS": "synthetic", "GIT_TEMPLATE_DIR": "synthetic",
+            "PATH": "/synthetic/path",
+        }
+        with patch.dict(os.environ, poisoned, clear=True):
+            env = temporary_git_environment()
+            self.assertEqual(dict(os.environ), poisoned)
+        self.assertTrue((poisoned.keys() - {"PATH", "GIT_CONFIG_COUNT"}).isdisjoint(env))
+        self.assertEqual(env["PATH"], poisoned["PATH"])
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "3")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "commit.gpgsign")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "false")
+
     def test_commit_and_blob_replace_refs_cannot_substitute_package_bytes(self):
         for replacement in ('commit', 'blob'):
-            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, temporary_git_environment(), clear=True):
                 repo = Path(directory)
-                env = p.git_repository_env()
+                env = os.environ.copy()
 
                 def git(*args):
                     return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL, env=env).decode().strip()

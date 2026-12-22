@@ -65,6 +65,7 @@ class ProofInterrupted(Exception):
 
 
 def interrupted(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise ProofInterrupted
 
 
@@ -441,6 +442,8 @@ def main(argv=None):
         mirror["state"], mirror["reason"] = "failed", "unexpected_error"
         report["reason"] = "unexpected_error"
     finally:
+        # Custody is released only after synchronous cleanup and final publication.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if scratch is not None:
             try:
                 clear_scratch(scratch)
