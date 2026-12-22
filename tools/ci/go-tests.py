@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -341,15 +342,10 @@ def failure_text(log):
     return "".join(text)
 
 
-def record(log_dir, path=DURATIONS):
-    """Merge top-level test and package durations from JSON logs into the file."""
-    try:
-        existing = json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        existing = {"packages": {}}
-    packages = existing.setdefault("packages", {})
+def observe(log_dir):
+    """Top-level test and package call durations from one run's JSON logs."""
     observed = {}
-    for log in sorted(Path(log_dir).glob("*.json")):
+    for log in sorted(Path(log_dir).glob("**/*.json")):
         for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 event = json.loads(line)
@@ -362,14 +358,63 @@ def record(log_dir, path=DURATIONS):
             if test is None:
                 entry["seconds"] += event["Elapsed"]
             elif "/" not in test:
-                entry["tests"][test] = round(entry["tests"].get(test, 0.0) + event["Elapsed"], 2)
-    for package, entry in observed.items():
+                entry["tests"][test] = entry["tests"].get(test, 0.0) + event["Elapsed"]
+    return observed
+
+
+def record(log_dirs, path=DURATIONS, replace=False):
+    """Merge top-level test and package durations from JSON logs into the file.
+
+    Each directory holds one run's logs. With several runs, each test and
+    package gets its median, so one slow runner does not move the split.
+    replace drops a recorded package's tests that no run reported (renamed
+    or deleted); use it only for full-suite runs.
+    """
+    if isinstance(log_dirs, (str, Path)):
+        log_dirs = [log_dirs]
+    try:
+        existing = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        existing = {"packages": {}}
+    packages = existing.setdefault("packages", {})
+    runs = [observe(d) for d in log_dirs]
+    for package in sorted(set().union(*runs)):
+        seen = [run[package] for run in runs if package in run]
+        names = set().union(*(entry["tests"] for entry in seen))
+        tests = {n: round(statistics.median(e["tests"][n] for e in seen if n in e["tests"]), 2) for n in names}
         current = packages.setdefault(package, {"seconds": 0.0, "tests": {}})
-        current["tests"].update(entry["tests"])
+        if replace:
+            current["tests"] = tests
+        else:
+            current["tests"].update(tests)
         # Split runs report each call separately; keep the larger whole figure.
-        current["seconds"] = round(max(entry["seconds"], sum(current["tests"].values())), 2)
+        calls = statistics.median(entry["seconds"] for entry in seen)
+        current["seconds"] = round(max(calls, sum(current["tests"].values())), 2)
+        current["tests"] = dict(sorted(current["tests"].items()))
     existing["packages"] = dict(sorted(packages.items()))
     Path(path).write_text(json.dumps(existing, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def refresh(path=DURATIONS, runs=6, shards=12, repository=PREFIX.removeprefix("github.com/").rstrip("/")):
+    """Record the median of the latest successful develop push runs' race timings."""
+    listing = json.loads(subprocess.run(
+        ["gh", "api", f"repos/{repository}/actions/workflows/ci.yml/runs?branch=develop&event=push&status=success&per_page=30"],
+        check=True, capture_output=True, text=True).stdout)
+    with tempfile.TemporaryDirectory(prefix="fc-race-durations-") as directory:
+        used = []
+        for run in listing["workflow_runs"]:
+            target = Path(directory) / str(run["id"])
+            done = subprocess.run(["gh", "run", "download", str(run["id"]), "-R", repository, "-p", "go-test-durations-*", "-D", str(target)],
+                                  capture_output=True, text=True)
+            # A run that reused heavy results or lost a shard has no full set.
+            if done.returncode == 0 and len(list(target.glob("**/shard-*.json"))) == shards:
+                used.append(target)
+            if len(used) == runs:
+                break
+        if not used:
+            raise SystemExit("no successful develop run with a full set of race timings")
+        record(used, path, replace=True)
+    print(f"recorded the median of {len(used)} develop runs: " + " ".join(p.name for p in used))
 
 
 def main():
@@ -377,9 +422,12 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     plan_parser = sub.add_parser("plan", help="print the calls one shard would run")
     run_parser = sub.add_parser("run", help="run a shard's calls on concurrent workers")
-    record_parser = sub.add_parser("record", help="merge go test -json timing logs (*.json in a directory) into the durations file")
-    record_parser.add_argument("logs", type=Path)
+    record_parser = sub.add_parser("record", help="record full-suite go test -json timing logs (one directory per run; the median of several) in the durations file")
+    record_parser.add_argument("logs", type=Path, nargs="+")
     record_parser.add_argument("--durations", type=Path, default=DURATIONS)
+    refresh_parser = sub.add_parser("refresh", help="record the median race timings of the latest successful develop push runs (needs gh)")
+    refresh_parser.add_argument("--runs", type=int, default=6)
+    refresh_parser.add_argument("--durations", type=Path, default=DURATIONS)
     for p in (plan_parser, run_parser):
         p.add_argument("--packages", default="./...", help="go list patterns, space separated")
         p.add_argument("--shards", type=int, default=1)
@@ -400,7 +448,10 @@ def main():
     run_parser.add_argument("--disk-temp", action="store_true", help="keep test temp files on disk instead of a capped tmpfs directory")
     args = parser.parse_args()
     if args.command == "record":
-        record(args.logs, args.durations)
+        record(args.logs, args.durations, replace=True)
+        return 0
+    if args.command == "refresh":
+        refresh(args.durations, args.runs)
         return 0
     go = os.environ.get("GO", "go")
     if args.shards < 1 or not 0 <= args.shard < args.shards:
