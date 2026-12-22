@@ -18,7 +18,7 @@ The gate reports `pending` while it waits for required CI, review rounds, runnin
 
 ## Configuration
 
-Install a dedicated GitHub App on the selected repositories with **Commit statuses: Read and write**. The App publishes status. Source, executable review and GitHub Actions observation use the private native review catalog already configured for the project. Use owner-private regular files with absolute paths for the JSON config and PEM key. Give the App a unique identity and use one installation per configured daemon. Values below are examples.
+Install a dedicated GitHub App on the selected repositories with **Commit statuses: Read and write**. The App publishes status. Source, executable review and GitHub Actions observation use the private native review catalog already configured for the project. Use owner-private regular files with absolute paths for the JSON config and PEM key. Give the App a unique identity and one daemon. When the configured repositories belong to different accounts, the App must be public so each account can install it, and each project names its account's installation in its own `installation_id`; a project without one uses the top-level `installation_id`. The daemon mints tokens only for the configured repository and installation pairs and refuses any other repository, so other accounts installing a public App gain nothing. Values below are examples.
 
 ```json
 {
@@ -30,6 +30,7 @@ Install a dedicated GitHub App on the selected repositories with **Commit status
       "project_id": "project_0123456789abcdef0123456789abcdef",
       "repository": "owner/repository",
       "repository_id": 24680,
+      "installation_id": 67891,
       "default_branch": "main",
       "native_checks": [
         { "context": "Test", "app_id": 15368 }

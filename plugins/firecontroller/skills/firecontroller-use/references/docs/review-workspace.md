@@ -41,7 +41,7 @@ All paths below are relative to `/api/v1/projects/{project_id}`. Existing instan
 | `POST /reviews/import/preview` | Project write; provider-free prepared observation preview; no receipt or write. |
 | `POST /reviews/import/apply` | Project write; prepared observation apply bound to its preview, with the existing observation receipt semantics. |
 | `POST /reviews/queue/edits` | Project write; bounded selected metadata, retirement and reactivation; preserves omitted history. |
-| `GET /reviews/fronts` | Provider-free current per-channel assessment over a bounded verified source frame; see [fronts](review-fronts.md). |
+| `GET /reviews/next` | Provider-free current per-channel assessment over a bounded verified source frame; see [next reviews](next-reviews.md). |
 | `GET /reviews/activity` | Scoped current Hosted/CLI completions, separately classified attempts and undated coverage in an exact bounded time window. |
 | `GET /reviews/queue` | Compact ordered PR summaries, including merged and closed history. |
 | `GET /reviews/pulls/{number}` | One compact PR summary, including latest attempt facts per channel. |
@@ -101,7 +101,7 @@ Normal native queue selection and explicit source refresh reuse the verified PR 
 
 Before provider I/O, pin each selected current entry's display facts. At publication, update only entries whose facts still match that baseline. Preserve concurrent attempts, findings, decisions, queue order and all historical snapshots. A concurrent display edit wins over an older in-flight provider response; a retired or missing entry is never reactivated by this path. Unchanged facts produce no snapshot or event. A changed head clears inherited completeness. Changing the head or base makes previously stored CI and mergeability unknown until separately observed. Optional display facts preserve known same-head values when the provider did not supply a replacement.
 
-Partial source publication does not advance the whole queue's observation timestamp. It is distinct from review history acquisition, explicit project queue edits and the initial missing-projection fallback. Review-front badges additionally require an authoritative per-channel selection projection; merge-head order and retained review counts cannot establish that permission.
+Partial source publication does not advance the whole queue's observation timestamp. It is distinct from review history acquisition, explicit project queue edits and the initial missing-projection fallback. Lane positions additionally require an authoritative per-channel selection projection; merge-head order and retained review counts cannot establish that permission.
 
 Merged PRs remain in the queue as completed history. Removing a previously visible queue entry requires an explicit `superseded` or `defunct` retirement in the new observation. A PR already hidden by a retirement in that same previous snapshot may be omitted without repeating its reason. Explicit repeat retirement remains valid for a known previous parent or current retirement marker; an unknown target is refused. Full observations still replace current membership, while immutable retirement history prevents later native publication from silently resurfacing an omitted retired PR. Lifecycle changes never remove visible entries implicitly. Snapshots and retirement provenance remain retained; this slice does not introduce a pruning or project-deletion API.
 
