@@ -29,6 +29,7 @@ var (
 	docInlineCode = regexp.MustCompile("`([^`\n]+)`")
 	docWord       = regexp.MustCompile(`^[a-z][a-z-]*$`)
 	docToolName   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$`)
+	docToolCall   = regexp.MustCompile(`^([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\([^()\n]*\)$`)
 	mcpTableRow   = regexp.MustCompile("^\\| `([a-z][a-z0-9_]*)` \\|")
 )
 
@@ -296,7 +297,7 @@ func documentedCLIPath(words []string, routes map[string]bool) bool {
 	// Help is a separate local discovery grammar, not every routed path.
 	if len(words) > 1 && (words[0] == "help" || words[len(words)-1] == "help" || words[len(words)-1] == "--help") {
 		call, ok := parseInvocation(words)
-		return ok && call.operationHelp != ""
+		return ok && (call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
 	}
 	if routes[path] {
 		return true
@@ -336,6 +337,17 @@ func mcpDocumentedTools(t *testing.T) map[string]bool {
 		t.Fatal("docs/mcp.md has no tool table")
 	}
 	return tools
+}
+
+// documentedToolName accepts a bare tool name or a simple callable example.
+func documentedToolName(span string) string {
+	if docToolName.MatchString(span) {
+		return span
+	}
+	if match := docToolCall.FindStringSubmatch(span); match != nil {
+		return match[1]
+	}
+	return ""
 }
 
 // unknownMCPTool reports whether name is shaped like a tool of this tree
@@ -417,10 +429,10 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 			}
 			continue
 		}
-		if docToolName.MatchString(span.text) {
+		if name := documentedToolName(span.text); name != "" {
 			toolNames++
-			if unknownMCPTool(span.text, tools, prefixes, verbs) {
-				t.Errorf("%s:%d names MCP tool `%s`, which this tree does not have (docs/mcp.md lists its tools)", span.file, span.line, span.text)
+			if unknownMCPTool(name, tools, prefixes, verbs) {
+				t.Errorf("%s:%d names MCP tool `%s`, which this tree does not have (docs/mcp.md lists its tools)", span.file, span.line, name)
 			}
 		}
 	}
@@ -428,6 +440,22 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		t.Fatalf("found %d fc invocations and %d tool-shaped names; the scan is broken", commands, toolNames)
 	}
 	t.Logf("checked %d fc invocations and %d tool-shaped names", commands, toolNames)
+
+	for _, test := range []struct {
+		span, name string
+		unknown    bool
+	}{
+		{`inbox_list()`, "inbox_list", false},
+		{`inbox_list(profile="project-builder")`, "inbox_list", false},
+		{`inbox_lsit()`, "inbox_lsit", true},
+		{`inbox_lsit(profile="project-builder")`, "inbox_lsit", true},
+		{`prefix inbox_list()`, "", false},
+	} {
+		name := documentedToolName(test.span)
+		if name != test.name || unknownMCPTool(name, tools, prefixes, verbs) != test.unknown {
+			t.Errorf("documentedToolName(%q) = %q; want name %q and unknown %v", test.span, name, test.name, test.unknown)
+		}
+	}
 
 	for _, test := range []struct {
 		name string
@@ -467,7 +495,7 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 			t.Errorf("accepted malformed global options in %q", example)
 		}
 	}
-	for _, command := range []string{"fc workers retire WORKER_ID --key KEY", "fc jobs read JOB_ID --include-blockers", "fc help workers retire", "fc workers help", "fc workers retire --help", "fc jobs read --help"} {
+	for _, command := range []string{"fc workers retire WORKER_ID --key KEY", "fc jobs read JOB_ID --include-blockers", "fc help workers retire", "fc workers help", "fc workers retire --help", "fc jobs read --help", "fc reviews rounds --help", "fc reviews rounds read --help"} {
 		if words, malformed := fcCommandWords(command); malformed || !documentedCLIPath(words, cliPaths) {
 			t.Errorf("missing registered path %q: %v", command, words)
 		}
