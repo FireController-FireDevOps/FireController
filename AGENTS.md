@@ -2,7 +2,7 @@
 
 FireController coordinates AI workers through jobs, messages and code reviews. It is built equally for people and AI workers. "The user" is the person who runs this project. This page wins over saved notes and memory; keep only private or machine facts there; put rules here or in the docs.
 
-If a guideline gets in the way of your goal, use your judgement and say what you did. That never applies to the firm limits or any "never" rule: hold that one action, send the coordinator an inbox question (it stays open until answered), note on your job what's held, and carry on with the rest.
+If a guideline gets in the way of your goal, use your judgement and say what you did. That never applies to the firm limits or any "never" rule: hold that one action, send the coordinator an inbox question (it stays open until answered), and carry on with the rest.
 
 ## Firm limits
 
