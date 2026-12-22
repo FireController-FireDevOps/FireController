@@ -506,7 +506,7 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	}
 	if reader, ok := target.reader.(scopedStackCIReader); ok && pull.HeadRepositoryID == repo.ID &&
 		reviewprovider.ScopedStackCIEligible(repo.ID, pull.BaseRef) &&
-		(observation.State == "pending" || observation.State == "unproven") && !ciWatchRequiredFailure(observation) {
+		(observation.State == "pending" || observation.State == "unproven") && (!ciWatchRequiredFailure(observation) || onlyReportsFailed(observation)) {
 		proof, scopedErr := reader.ObserveScopedStackCI(readCtx, observation)
 		if scopedErr != nil {
 			if providerErr == nil || lifecycleProviderDelay(scopedErr, 0) > lifecycleProviderDelay(providerErr, 0) {
@@ -540,6 +540,9 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	}
 	if ciWatchRequiredFailure(observation) {
 		item.State, item.Reason = "failed", "ci_required_checks_failed"
+	}
+	if item.State == "failed" && ciWatchHoldsEarlyReport(observation) {
+		item.State, item.Reason = "pending", "ci_watch_check_pending"
 	}
 	item.ObservationKey = ciWatchObservationKey(target.project, observation, item)
 	if item.State == "failed" {

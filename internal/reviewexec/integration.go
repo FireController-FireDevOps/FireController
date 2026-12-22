@@ -106,27 +106,16 @@ const (
 // never turns that branch red. Commit statuses are not read: an ancestry
 // status such as "Develop contains head" waits on this very merge.
 func IntegrationHeadCI(runs []reviewprovider.ActionsHeadRun) string {
-	type key struct {
-		workflow int64
-		event    string
-	}
-	latest := map[key]reviewprovider.ActionsHeadRun{}
-	for _, run := range runs {
-		k := key{run.WorkflowID, run.Event}
-		if have, ok := latest[k]; !ok || run.CreatedAt.After(have.CreatedAt) || run.CreatedAt.Equal(have.CreatedAt) && run.ID > have.ID {
-			latest[k] = run
-		}
-	}
+	latest := latestHeadRuns(runs)
 	if len(latest) == 0 {
 		return "pending"
 	}
 	verdict := "green"
 	for _, run := range latest {
 		switch {
-		case run.Status != "completed":
+		case headRunUnfinished(run):
 			verdict = "pending"
-		case run.Conclusion == "success" || run.Conclusion == "skipped" || run.Conclusion == "neutral":
-		default:
+		case !headRunPassed(run):
 			return "failed"
 		}
 	}

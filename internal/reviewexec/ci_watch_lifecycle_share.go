@@ -92,6 +92,9 @@ func lifecycleCIWatchItem(project string, o reviewprovider.CIObservation) (CIWat
 		item.State = "failed"
 		item.Reason = "ci_required_checks_failed"
 	}
+	if item.State == "failed" && ciWatchHoldsEarlyReport(o) {
+		item.State, item.Reason = "pending", "ci_watch_check_pending"
+	}
 	item.ObservationKey = ciWatchObservationKey(project, o, item)
 	return item, true
 }
