@@ -25,6 +25,126 @@ NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
 HEALTH_SOURCE = "9530c8a8660be56a5dbcae0952c4b053b430e352"
 
 
+def temporary_git_environment():
+    """Retarget synthetic Git work only, never the caller's repository or config."""
+    env = os.environ.copy()
+    for key in tuple(env):
+        if key in (
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_IMPLICIT_WORK_TREE", "GIT_NAMESPACE", "GIT_PREFIX",
+                "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+                "GIT_NO_REPLACE_OBJECTS", "GIT_DEFAULT_HASH", "GIT_DEFAULT_REF_FORMAT",
+                "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_SYSTEM", "GIT_TEMPLATE_DIR",
+        ) or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            env.pop(key)
+    # No user/system config, signers, hooks or templates are needed by fixtures.
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false",
+               GIT_CONFIG_KEY_1="core.hooksPath", GIT_CONFIG_VALUE_1=os.devnull,
+               GIT_CONFIG_KEY_2="init.templateDir", GIT_CONFIG_VALUE_2="")
+    return env
+
+
+def isolate_temporary_git_environment(test):
+    patcher = patch.dict(os.environ, temporary_git_environment(), clear=True)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+class GitFixtureEnvironmentTest(unittest.TestCase):
+    def test_fixture_environment_ignores_repository_config_and_replace_overrides(self):
+        poisoned = dict.fromkeys((
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_IMPLICIT_WORK_TREE", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_GRAFT_FILE",
+            "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
+            "GIT_DEFAULT_HASH", "GIT_DEFAULT_REF_FORMAT", "GIT_CONFIG",
+            "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_KEY_7", "GIT_CONFIG_VALUE_7", "GIT_TEMPLATE_DIR"), "fixture-poison")
+        poisoned["PATH"] = "/synthetic/path"
+        with patch.dict(os.environ, poisoned, clear=True):
+            env = temporary_git_environment()
+            self.assertEqual(dict(os.environ), poisoned)
+            self.assertEqual(env["PATH"], poisoned["PATH"])
+            self.assertTrue((poisoned.keys() - {"PATH", "GIT_CONFIG_COUNT"}).isdisjoint(env))
+            self.assertEqual(env["GIT_CONFIG_COUNT"], "3")
+            self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_CONFIG_KEY_0"], "commit.gpgsign")
+            self.assertEqual(env["GIT_CONFIG_VALUE_0"], "false")
+            self.assertEqual(env["GIT_CONFIG_KEY_1"], "core.hooksPath")
+            self.assertEqual(env["GIT_CONFIG_VALUE_1"], os.devnull)
+            self.assertEqual(env["GIT_CONFIG_KEY_2"], "init.templateDir")
+            self.assertEqual(env["GIT_CONFIG_VALUE_2"], "")
+            # Exercise patch lifetime as well as the pure sanitizer.
+            test = unittest.TestCase()
+            isolate_temporary_git_environment(test)
+            try:
+                self.assertEqual(dict(os.environ), env)
+            finally:
+                test.doCleanups()
+            self.assertEqual(dict(os.environ), poisoned)
+
+
+class RolloutArgumentValidation(unittest.TestCase):
+    host_args = ["--source", NEW, "--image", "localhost/firecontroller@sha256:" + "d" * 64,
+                 "--fcd-sha256", "e" * 64, "--settings", "synthetic-settings.json"]
+
+    def test_rollout_formats_refused_before_local_or_host_work(self):
+        cases = (
+            (["--memory-limit", "2G"], "memory limit"),
+            (["--memory-limit", "0Mi"], "memory limit"),
+            (["--tmp-size-limit", "01Gi"], "tmp size limit"),
+            (["--tmp-size-limit", "1000000Mi"], "tmp size limit"),
+            (["--detach-coderabbit-mount", "Bad-Volume", "--require-idle"], "exact volume name"),
+            (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
+            (["--drain-seconds", "3601"], "drain seconds"),
+            (["--drain-seconds", "-1"], "drain seconds"),
+        )
+        for argv, message in cases:
+            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
+                with self.subTest(entry=entry.__module__, argv=argv), \
+                        patch.object(deploy, "load_settings", side_effect=AssertionError("settings read")) as local_settings, \
+                        patch.object(h.Path, "read_text", side_effect=AssertionError("host settings read")) as host_settings, \
+                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")) as lock, \
+                        patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as refused:
+                        entry(prefix + argv)
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(message, stderr.getvalue())
+                    local_settings.assert_not_called()
+                    host_settings.assert_not_called()
+                    lock.assert_not_called()
+
+    def test_host_detach_without_idle_refused_before_settings(self):
+        with patch.object(h.Path, "read_text", side_effect=AssertionError("settings read")), \
+                patch.object(h, "flock_wait", side_effect=AssertionError("host custody")), \
+                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(SystemExit) as refused:
+                h.main(self.host_args + ["--detach-coderabbit-mount", "legacy-cli"])
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("idle rollout", stderr.getvalue())
+
+    def test_valid_rollout_formats_pass_preflight_without_work(self):
+        class ReachedSettings(Exception):
+            pass
+
+        for argv in ([], ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
+                          "--detach-coderabbit-mount", "a" + "-" * 61 + "z", "--require-idle",
+                          "--drain-seconds", "3600"]):
+            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
+                with self.subTest(entry=entry.__module__, argv=argv), \
+                        patch.dict(os.environ, {deploy.PINNED_ENV: ""}), \
+                        patch.object(deploy, "load_settings", side_effect=ReachedSettings), \
+                        patch.object(h.Path, "read_text", side_effect=ReachedSettings), \
+                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")):
+                    with self.assertRaises(ReachedSettings):
+                        entry(prefix + argv)
+
+
+
 class LocalImageStore(unittest.TestCase):
     def test_classic_store_is_refused_before_anything_is_created(self):
         digest = "sha256:" + "a" * 64
@@ -789,6 +909,44 @@ class MergeGateMode(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
+    def test_snapshot_past_its_time_limit_keeps_the_previous_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            source, root = Path(d) / "live.sqlite", Path(d) / "snapshots"
+            with contextlib.closing(sqlite3.connect(source)) as live:
+                live.execute("CREATE TABLE t(v)")
+                live.executemany("INSERT INTO t VALUES(?)", ((b"x" * 4000,) for _ in range(1000)))
+                live.commit()
+            h.snapshot(source, root, "s1")
+            with patch.object(h.time, "monotonic", side_effect=[0, 1, h.SNAPSHOT_COPY_TIMEOUT_SECONDS]):
+                with self.assertRaisesRegex(h.DeployError, "snapshot copy exceeded"):
+                    h.snapshot(source, root, "s2")
+            self.assertEqual([p.name for p in root.iterdir()], ["s1"])
+
+    def test_snapshot_finishes_while_another_connection_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "live.sqlite"
+            with contextlib.closing(sqlite3.connect(source)) as live:
+                live.execute("PRAGMA journal_mode=WAL")
+                live.execute("CREATE TABLE t(v)")
+                live.executemany("INSERT INTO t VALUES(?)", ((b"x" * 4000,) for _ in range(1000)))
+                live.commit()
+                clock, writes = [0.0], []
+
+                def tick():
+                    # One committed write between any two steps of the copy.
+                    clock[0] += 1
+                    writes.append(1)
+                    live.execute("UPDATE t SET v=? WHERE rowid=1", (b"y" * 4000,))
+                    live.commit()
+                    return clock[0]
+
+                with patch.object(h.time, "monotonic", side_effect=tick):
+                    copy = h.snapshot(source, Path(d) / "snapshots", "s1")
+            self.assertGreater(len(writes), 3)
+            with contextlib.closing(sqlite3.connect(copy)) as db:
+                self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                self.assertEqual(db.execute("SELECT count(*) FROM t").fetchone(), (1000,))
+
     def test_snapshot_copies_live_rows_from_literal_path_and_keeps_two(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -1311,6 +1469,9 @@ class RestoreProofInstall(unittest.TestCase):
 
 
 class DeployQueue(unittest.TestCase):
+    def setUp(self):
+        isolate_temporary_git_environment(self)
+
     def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
         tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40
         checked = []
@@ -1492,6 +1653,20 @@ class DeployQueue(unittest.TestCase):
         record = {"version": 1, "current": {"source": NEW}, "pending": None}
         with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
             self.assertEqual(deploy.read_live_source(a), NEW)
+        a.memory_limit = "2Gi"
+        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+            self.assertIsNone(deploy.read_live_source(a))
+        with (patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]),
+              patch.object(deploy, "already_live", return_value=True) as ancestry,
+              patch.object(deploy, "read_interrupted_sources") as interrupted):
+            deploy.require_forward_ci_fallback(a, NEW)
+        ancestry.assert_called_once_with(NEW, NEW)
+        interrupted.assert_not_called()
+        with (patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps({**record, "pending": {}})]),
+              patch.object(deploy, "read_interrupted_sources", return_value=None)):
+            with self.assertRaisesRegex(SystemExit, "exact live release could not be verified"):
+                deploy.require_forward_ci_fallback(a, NEW)
+        a.memory_limit = "1536Mi"
         for changed_record in ({**record, "pending": {}}, {**record, "current": {"source": OLD}}):
             with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(changed_record)]):
                 self.assertIsNone(deploy.read_live_source(a))
@@ -1788,6 +1963,7 @@ class LocalClientRefresh(unittest.TestCase):
 
 class PluginPublication(unittest.TestCase):
     def setUp(self):
+        isolate_temporary_git_environment(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -1890,6 +2066,9 @@ class ScriptEntry(unittest.TestCase):
 
 
 class PinnedSource(unittest.TestCase):
+    def setUp(self):
+        isolate_temporary_git_environment(self)
+
     def test_queued_deploy_ships_the_commit_validated_before_the_wait(self):
         # The child stands in for a deploy that waited on the lock: meanwhile the
         # caller's checkout gets an edit and a new commit. The child must still

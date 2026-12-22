@@ -115,6 +115,15 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.urgent is not None and not a.urgent.strip():
         p.error("--urgent needs a reason")
+    # Match the rollout driver's pure argument checks before doing any work.
+    if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
+        p.error("memory limit must look like 512Mi or 1Gi")
+    if a.tmp_size_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.tmp_size_limit):
+        p.error("tmp size limit must look like 512Mi or 1Gi")
+    if a.detach_coderabbit_mount is not None and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", a.detach_coderabbit_mount):
+        p.error("detaching CodeRabbit requires an exact volume name")
+    if not 0 <= a.drain_seconds <= 3600:
+        p.error("drain seconds must be from 0 through 3600")
     pinned = os.environ.get(PINNED_ENV)
     if pinned:
         tmp = Path(os.environ[WORK_ENV])
@@ -207,8 +216,8 @@ def may_skip_rollout(a):
                 or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
 
 
-def read_live_source(a):
-    """Require a ready deployment and its matching postflight helper selection."""
+def read_live_source(a, *, require_requested_memory=True):
+    """Verify the ready source and helper selection; compare memory only for rollout skipping."""
     settings = a.host_settings
     kubectl = settings.get("kubectl", ["k3s", "kubectl"])
     namespace = settings.get("namespace", "firecontroller")
@@ -225,7 +234,8 @@ def read_live_source(a):
         controller = next(c for c in template["spec"]["containers"] if c["name"] == "controller")
         if (status["observedGeneration"] == deployment["metadata"]["generation"]
                 and status["readyReplicas"] == status["updatedReplicas"] == status["replicas"] == 1
-                and controller["resources"]["limits"]["memory"] == a.memory_limit
+                and (not require_requested_memory
+                     or controller["resources"]["limits"]["memory"] == a.memory_limit)
                 and re.fullmatch(r"[0-9a-f]{40}", source)
                 and record["version"] == 1 and record["pending"] is None
                 and record["current"]["source"] == source):
@@ -394,7 +404,7 @@ def require_forward_ci_fallback(a, source):
 
     After an interrupted deploy any release it involved may be live, so the
     fallback must contain them all."""
-    live = read_live_source(a)
+    live = read_live_source(a, require_requested_memory=False)
     releases = [live] if re.fullmatch(r"[0-9a-f]{40}", live or "") else read_interrupted_sources(a)
     if not releases:
         raise SystemExit("refusing CI fallback: the exact live release could not be verified")

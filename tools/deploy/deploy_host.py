@@ -58,6 +58,7 @@ HELPER_UNITS = {
     "offsite-batch": "firecontroller-offsite-batch.service",
 }
 KEEP_SNAPSHOTS = 2
+SNAPSHOT_COPY_TIMEOUT_SECONDS = 300
 KUBECTL_COMMAND = ["k3s", "kubectl"]
 NAMESPACE = "firecontroller"
 DEPLOYMENT = "firecontroller"
@@ -278,7 +279,17 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
         src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
         dst = sqlite3.connect(str(target))
         try:
-            src.backup(dst)
+            # Read from one snapshot. Otherwise SQLite restarts a stepwise copy at
+            # every write by the running controller and it never finishes.
+            src.execute("BEGIN")
+            src.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+            deadline = time.monotonic() + SNAPSHOT_COPY_TIMEOUT_SECONDS
+
+            def check_copy_deadline(_status, _remaining, _total):
+                if time.monotonic() >= deadline:
+                    raise DeployError("SQLite snapshot copy exceeded its time limit")
+
+            src.backup(dst, pages=256, progress=check_copy_deadline, sleep=0.1)
         finally:
             dst.close()
             src.close()
@@ -1369,6 +1380,17 @@ def main(argv=None):
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
     a = p.parse_args(argv)
+    # Match the rollout driver's pure argument checks before doing any work.
+    if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
+        p.error("memory limit must look like 512Mi or 1Gi")
+    if a.tmp_size_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.tmp_size_limit):
+        p.error("tmp size limit must look like 512Mi or 1Gi")
+    if a.detach_coderabbit_mount is not None and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", a.detach_coderabbit_mount):
+        p.error("detaching CodeRabbit requires an exact volume name")
+    if not 0 <= a.drain_seconds <= 3600:
+        p.error("drain seconds must be from 0 through 3600")
+    if a.detach_coderabbit_mount is not None and not a.require_idle:
+        p.error("detaching CodeRabbit requires an idle rollout")
     settings = json.loads(a.settings.read_text()) if a.settings is not None else {}
     if not isinstance(settings, dict):
         p.error("settings must be a JSON object")

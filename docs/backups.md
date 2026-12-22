@@ -89,7 +89,7 @@ Use a short private destination path. The bundled SQLite VFS imposes a smaller d
 
 The automated restore probe is narrower than ordinary inactive restore. Its representative read accepts an installation with no jobs, so a pass does not show that the expected contents are present.
 
-The scratch root belongs to the proof alone, and only one proof runs at a time. Each run first removes the `run-*` directories an interrupted run left.
+The proof cleans its own scratch directory. Before allocating new scratch, it also removes abandoned `run-*` directories only in the dedicated root named by the installer-rendered restore-proof service (including a configured data root), with root ownership, mode 0700, non-symlink path components and the exact existing exclusive backup lease on the inherited file descriptor. The dedicated root is reserved for proof scratch; a `run-` prefix alone is not proof of ownership in any other directory. It refuses to follow symlinks or remove non-directory entries. An unqualified root with leftovers reports `scratch_leftovers_unmanaged` without removing them; an inaccessible or symlinked root, a foreign entry or failed removal reports `scratch_cleanup_failed`. The installation owner must reconcile those failures.
 
 ## Managed scheduling and retention
 

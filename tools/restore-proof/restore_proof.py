@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,8 @@ def stamp(value):
 
 def utc_argument(value):
     try:
-        instant = datetime.datetime.fromisoformat(value)
+        instant = datetime.datetime.fromisoformat(
+            value[:-1] + "+00:00" if value.endswith("Z") else value)
     except ValueError as error:
         raise argparse.ArgumentTypeError("expected a UTC instant") from error
     if instant.utcoffset() != datetime.timedelta():
@@ -87,6 +89,23 @@ def mirror_timestamp_key(value):
     except ValueError:
         return None
     return second, (fraction or "").ljust(9, "0")
+
+
+def ordered_observation(observed, *floors):
+    """Keep a mirror's timestamps ordered despite a backwards wall-clock step."""
+    valid = (value for value in (observed, *floors) if mirror_timestamp_key(value) is not None)
+    return stamp(max(valid, key=mirror_timestamp_key))
+
+
+def previous_success_floor(previous, instance):
+    if previous.get("instance_id") != instance:
+        return None
+    success = previous.get("last_success_at")
+    success_key = mirror_timestamp_key(success)
+    observation_key = mirror_timestamp_key(previous.get("observed_at"))
+    if success_key is not None and observation_key is not None and success_key <= observation_key:
+        return success
+    return None
 
 
 def retain_mirror_metadata(previous, mirror):
@@ -161,6 +180,134 @@ def clear_scratch(path):
         raise Failure("scratch_cleanup_failed") from None
 
 
+def open_directory(path, *, trusted=False):
+    """Open an absolute directory without following any path component."""
+    if not os.path.isabs(path) or os.path.normpath(path) != path:
+        raise OSError("not a canonical absolute directory")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.split("/")[1:]:
+            if trusted:
+                info = os.fstat(fd)
+                if info.st_uid != 0 or info.st_mode & 0o022:
+                    raise OSError("untrusted directory")
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        if trusted:
+            info = os.fstat(fd)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise OSError("untrusted directory")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def inode(info):
+    return info.st_dev, info.st_ino
+
+
+def managed_scratch_custody(work, work_fd, lease_fd):
+    """Only the installed service's dedicated root and inherited OFD qualify."""
+    if not work.endswith("/restore-proof-work"):
+        return False
+    base = work.removesuffix("/restore-proof-work")
+    script = base + "/operator-health-tools/restore_proof.py"
+    offsite = base + "/operator-offsite-v1"
+    if os.path.abspath(__file__) != script:
+        return False
+    try:
+        trusted_fd = open_directory(work, trusted=True)
+        try:
+            info = os.fstat(trusted_fd)
+            if (inode(info) != inode(os.fstat(work_fd)) or info.st_uid != 0
+                    or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700):
+                return False
+        finally:
+            os.close(trusted_fd)
+        unit_dir = open_directory("/etc/systemd/system", trusted=True)
+        try:
+            unit_fd = os.open("firecontroller-restore-proof.service",
+                              os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=unit_dir)
+            with os.fdopen(unit_fd, encoding="utf-8") as unit:
+                info = os.fstat(unit.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o644:
+                    return False
+                lines = unit.read().split("\n")
+        finally:
+            os.close(unit_dir)
+        # Match the installer-rendered command and its actual configured data root.
+        expected = (f"ExecStart=/usr/bin/python3 -I {offsite}/helper_generation.py restore-proof "
+                    f"--selector {offsite}/helper-generation.json --releases {offsite}/releases {script} "
+                    f"--config {offsite}/google/offsite.json --work {work} "
+                    f"--mirror {base}/operator-health/restore-proof.json --mirror-uid 65532")
+        if [line for line in lines if line.startswith("ExecStart=")] != [expected]:
+            return False
+        if "User=root" not in lines or "UMask=0077" not in lines:
+            return False
+        lease_dir = open_directory(offsite, trusted=True)
+        try:
+            named_fd = os.open("helper-generation.json.lease",
+                               os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lease_dir)
+            try:
+                info = os.fstat(named_fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o640
+                        or inode(info) != inode(os.fstat(lease_fd))):
+                    return False
+                # fdinfo describes locks on this open file description, not locks
+                # held by another description of the same inode. Never acquire
+                # or replace a lease here; the existing launcher must hold it.
+                with open(f"/proc/self/fdinfo/{lease_fd}", encoding="ascii") as fdinfo:
+                    return has_backup_lease(fdinfo.read(), info)
+            finally:
+                os.close(named_fd)
+        finally:
+            os.close(lease_dir)
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def has_backup_lease(fdinfo, info):
+    locks = [line.split() for line in fdinfo.split("\n") if line.startswith("lock:")]
+    if len(locks) != 1:
+        return False
+    lock = locks[0]
+    if len(lock) != 9 or lock[2:6] != ["OFDLCK", "ADVISORY", "WRITE", "-1"] or lock[7:] != ["0", "0"]:
+        return False
+    identity = lock[6].split(":")
+    try:
+        return (len(identity) == 3 and int(identity[0], 16) == os.major(info.st_dev)
+                and int(identity[1], 16) == os.minor(info.st_dev) and int(identity[2]) == info.st_ino)
+    except ValueError:
+        return False
+
+
+def sweep_abandoned_scratch(work, lease_fd):
+    """Never remove leftovers outside the attested managed root."""
+    try:
+        root_fd = open_directory(work)
+        try:
+            names = [name for name in os.listdir(root_fd) if name.startswith("run-")]
+            if not names:
+                return
+            if not managed_scratch_custody(work, root_fd, lease_fd):
+                raise Failure("scratch_leftovers_unmanaged")
+            if not shutil.rmtree.avoids_symlink_attacks:
+                raise Failure("scratch_cleanup_failed")
+            # Refuse a foreign entry (including a symlink) before deleting any.
+            if any(not stat.S_ISDIR(os.stat(name, dir_fd=root_fd, follow_symlinks=False).st_mode)
+                   for name in names):
+                raise Failure("scratch_cleanup_failed")
+            for name in names:
+                shutil.rmtree(name, dir_fd=root_fd)
+        finally:
+            os.close(root_fd)
+    except OSError:
+        raise Failure("scratch_cleanup_failed") from None
+
+
 def tree_bytes(root):
     total = 0
     for base, _, files in os.walk(root):
@@ -229,7 +376,8 @@ def main(argv=None):
     deadline = stamp(a.attempt_deadline_at.isoformat().removesuffix("+00:00"))
     mirror = {"version": 2, "instance_id": instance, "attempt_id": invocation,
               "custody_acquired_at": custody, "attempt_deadline_at": deadline,
-              "observed_at": stamp(now()), "state": "running", "last_attempt_at": custody}
+              "observed_at": ordered_observation(now(), custody, previous_success_floor(previous, instance)),
+              "state": "running", "last_attempt_at": custody}
     retain_mirror_metadata(previous, mirror)
     report = {"state": "failed"}
     scratch = None
@@ -237,11 +385,7 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, interrupted)
         write_mirror(a.mirror, a.mirror_uid, mirror)
         os.makedirs(a.work, mode=0o700, exist_ok=True)
-        # This run holds the exclusive backup lease, so an earlier run's copy was
-        # abandoned. It would otherwise stay on disk behind the next success.
-        for name in os.listdir(a.work):
-            if name.startswith("run-"):
-                clear_scratch(os.path.join(a.work, name))
+        sweep_abandoned_scratch(a.work, a.lease_fd)
         scratch = tempfile.mkdtemp(prefix="run-", dir=a.work)
         stat = os.statvfs(a.work)
         free = stat.f_bavail * stat.f_frsize
@@ -303,7 +447,7 @@ def main(argv=None):
             except Failure as failure:
                 mirror["state"], mirror["reason"] = "failed", failure.reason
                 report = {"state": "failed", "reason": failure.reason}
-        ended = stamp(now())
+        ended = ordered_observation(now(), mirror["observed_at"])
         mirror["observed_at"] = mirror["completed_at"] = ended
         if mirror["state"] == "succeeded":
             mirror["last_success_at"] = ended
