@@ -1277,6 +1277,9 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 		if missing := hostedListedMissing(result); missing > 0 {
 			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review lists %d more findings than FireController could read. "+HostedFindingsMissing, missing))
 		}
+		if rows := decoder.unreadSeverityRows(publication); rows > 0 {
+			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review has %d list rows with a severity that FireController could not read. "+HostedFindingsMissing, rows))
+		}
 	}
 	return result
 }

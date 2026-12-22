@@ -30,8 +30,8 @@ const HostedUnrecognisedKind = "unrecognised"
 const HostedLayoutUnrecognised = "Layout not recognised: "
 
 // rawCountedHeading heads a list under any name, such as "### Outside the diff
-// (2)", "### Architecture review (3)" and "### Additional findings (1)".
-var rawCountedHeading = regexp.MustCompile(`^### [A-Z][^()]* \(([1-9][0-9]{0,2})\)$`)
+// (2)", "### 🏛️ Architecture findings (3)" and "### Additional findings (1)".
+var rawCountedHeading = regexp.MustCompile(`^### (?:[^\w\s]+ )*[A-Z][^()]* \(([1-9][0-9]{0,2})\)$`)
 
 var rawInlineCount = regexp.MustCompile(`^\*\*([1-9][0-9]{0,2}) actionable comments? inline\*\*`)
 

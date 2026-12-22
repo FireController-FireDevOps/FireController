@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -116,17 +117,60 @@ func bulletedArchitectureRows(body string) (rows []ArchitectureFinding, ok bool)
 		if !listing || l.text == "" {
 			continue
 		}
-		if !l.code && l.quote == 0 && (l.hidden || strings.HasPrefix(l.text, "#") || strings.HasPrefix(l.text, "<details") || strings.HasPrefix(l.text, "**Actionable comments posted")) {
+		if l.hidden && !l.code && strings.TrimSpace(l.countText) == "" {
+			continue // A comment does not end the list.
+		}
+		if !l.hidden && l.quote == 0 && (strings.HasPrefix(l.text, "#") || strings.HasPrefix(l.text, "<details") || strings.HasPrefix(l.text, "**Actionable comments posted")) {
 			listing = false
 			continue
 		}
 		m := bulletedArchitectureRow.FindStringSubmatch(l.text)
-		if m == nil || l.code || l.quote != 0 || len(rows) >= 100 {
+		if m == nil || l.hidden || l.quote != 0 || len(rows) >= 100 {
 			return nil, false
 		}
 		rows = append(rows, ArchitectureFinding{Severity: m[1], Text: strings.TrimSpace(m[2])})
 	}
 	return rows, declared == len(rows) && (sound || declared == 0)
+}
+
+// severityRow is a list row that opens with a bold severity.
+var severityRow = regexp.MustCompile(`^(?:[-*+]|[0-9]{1,3}[.)]|<li(?: [^<>]*)?>)\s*(?:\*\*|__|<strong>|<b>)[^\w<>*]{0,8}(?:Trivial|Minor|Major|Critical)\b`)
+
+// unreadSeverityRows counts the visible severity rows of a review that are in
+// no imported finding, whatever heading they stand under.
+func (d *findingDecoder) unreadSeverityRows(publication HostedPublication) int {
+	unread := 0
+	for _, batch := range publication.Batches {
+		lines, _ := findingLines(batch.Body)
+		for _, l := range lines {
+			text := strings.TrimSpace(l.countText)
+			if l.code || !severityRow.MatchString(text) {
+				continue
+			}
+			if m := bulletedArchitectureRow.FindStringSubmatch(text); m != nil && d.seen[architectureFingerprint(ArchitectureFinding{Severity: m[1], Text: strings.TrimSpace(m[2])})] {
+				continue
+			}
+			if !slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool { return f.ReviewID == batch.ID && findingStates(f, text) }) {
+				unread++
+			}
+		}
+	}
+	return unread
+}
+
+// findingStates reports whether a finding's own text, from its title on, holds
+// this line. What stands before the title can belong to a section above it.
+func findingStates(f HostedFinding, text string) bool {
+	title := rawPlain(f.Title)
+	// A title the text does not repeat marks no beginning.
+	titled := !strings.Contains(rawPlain(f.Detail), title)
+	for line := range strings.SplitSeq(f.Detail, "\n") {
+		titled = titled || strings.Contains(rawPlain(line), title)
+		if titled && strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
 }
 
 func markedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
