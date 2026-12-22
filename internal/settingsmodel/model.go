@@ -67,15 +67,17 @@ const (
 	RoundDefaults    = Prefix + "review.round_defaults"
 	RoundSizeTiers   = Prefix + "review.round_size_tiers"
 	WatchedBranches  = Prefix + "ci.watched_branches"
+	AutoEnroll       = Prefix + "review.auto_enroll_authors"
 	OperationsHome   = Prefix + "health.operations_home"
 	Operators        = Prefix + "health.operators"
 
 	// Stores that keep a setting outside the variable history.
-	StoreExecution = "review_execution"
-	StoreSchedule  = "review_scheduling"
-	StorePolicy    = "review_policy"
-	StoreBranches  = "watched_branches"
-	StoreHealth    = "instance_health"
+	StoreExecution  = "review_execution"
+	StoreSchedule   = "review_scheduling"
+	StorePolicy     = "review_policy"
+	StoreBranches   = "watched_branches"
+	StoreHealth     = "instance_health"
+	StoreAutoEnroll = "review_auto_enroll"
 
 	RoutineWakeIntervalPrefix = Prefix + "wake.routine_interval_seconds."
 	RoutineWakeDefaultSeconds = 900
@@ -178,6 +180,7 @@ var registry = []spec{
 	{key: BlockOnIncoming, description: "Hold new reviews of a PR while it has incoming findings to decide.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StorePolicy, write: "project_write"},
 	{key: RoundDefaults, description: "Fixed round limits for new PRs as JSON, for example {\"hosted\":{\"minimum\":1,\"maximum\":2},\"cli\":{\"minimum\":1,\"maximum\":3}}. Replaces round size tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
 	{key: RoundSizeTiers, description: "Three file-count tiers that set new PRs' rounds, as JSON. Replaces fixed round limits. Unset uses the built-in tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: AutoEnroll, description: "Add open PRs by these GitHub accounts to the end of the review queue with the given review rounds, as JSON, for example [{\"author_id\":29139614,\"login\":\"renovate[bot]\",\"rounds\":{\"cli\":{\"closed\":true},\"hosted\":{\"closed\":true}}}]. Matches the account id only. Turning it on adds matching open PRs and records you and your worker as the authorizer. Empty turns it off.", boundary: "next_auto_enroll_pass", def: "", text: true, scopes: projectScope, store: StoreAutoEnroll, write: "project_write"},
 	{key: WatchedBranches, description: "Branches whose CI failures raise an alert, comma separated (at most ten).", boundary: "next_branch_ci_check", def: "", text: true, scopes: projectScope, store: StoreBranches, write: "project_write"},
 	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: Operators, description: "Workers in the operations home project who receive instance health issues, comma separated (at most 16).", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
@@ -264,6 +267,11 @@ func (d Descriptor) ValidValue(value string) bool {
 	if d.Key == IntegrationReport && value != "" && !workflowFile.MatchString(value) {
 		return false
 	}
+	if d.Key == AutoEnroll && value != "" {
+		if _, err := ParseAutoEnrollRules(value); err != nil {
+			return false
+		}
+	}
 	if d.Type == "text" {
 		return len(value) <= MaxTextBytes && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
 	}
@@ -297,6 +305,8 @@ type Detail struct {
 	Vetoed     bool       `json:"vetoed"`
 	Instance   ScopeValue `json:"instance"`
 	Project    ScopeValue `json:"project"`
+	// Notice explains a stored value that is not taking effect.
+	Notice string `json:"notice,omitempty"`
 }
 
 type SetRequest struct {

@@ -477,9 +477,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	mergeGateDone := startMergeGate(reviewCtx, mergeGate, execution, drivers, stderr)
+	var autoEnrollDone <-chan struct{}
+	if !recovery.ProvidersHeld {
+		autoEnrollDone = startAutoEnroll(reviewCtx, execution, drivers, stderr)
+	}
 	defer func() {
 		defer shutdown.phase("merge_gate")()
 		cancelReviews()
+		if autoEnrollDone != nil {
+			select {
+			case <-autoEnrollDone:
+			case <-time.After(12 * time.Second):
+				diagnostic(stderr, "shutdown_failed", "Automatic PR enrollment did not settle within the shutdown budget.")
+				exitCode = 3
+			}
+		}
 		if mergeGateDone != nil {
 			select {
 			case <-mergeGateDone:

@@ -24,6 +24,7 @@ func (e *Engine) SettingStores() []opvars.Store {
 		{Name: settingsmodel.StoreExecution, Read: readExecutionSetting, Write: e.writeExecutionSetting},
 		{Name: settingsmodel.StoreSchedule, Read: readSchedulingSetting, Write: e.writeSchedulingSetting, After: e.wakeScheduling, Reassert: true},
 		{Name: settingsmodel.StorePolicy, Read: readPolicySetting, Write: writePolicySetting},
+		{Name: settingsmodel.StoreAutoEnroll, Read: readAutoEnrollSetting, Write: e.writeAutoEnrollSetting, After: e.wakeAutoEnroll, Notice: e.autoEnrollNotice},
 	}
 }
 

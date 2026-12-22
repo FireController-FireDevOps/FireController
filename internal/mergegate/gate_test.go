@@ -47,7 +47,7 @@ func (f *gateFixture) MergeGateProject(context.Context, string) (reviewexec.Merg
 	return f.project, nil
 }
 
-func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.MergeGateProject, number int64) ([]string, error) {
+func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.MergeGateProject, number int64, _ string) ([]string, error) {
 	if f.pulls[number-1].BaseRef != "main" {
 		return nil, errors.New("the gate must judge a front PR")
 	}

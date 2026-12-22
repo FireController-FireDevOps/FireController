@@ -17,6 +17,9 @@ type MergeGatePull struct {
 	BaseRef          string
 	BaseSHA          string
 	MergeHint        string
+	// AuthorID is the GitHub account id that opened the PR, or 0 if GitHub
+	// did not say. Login names are never used to match it.
+	AuthorID int64
 }
 
 type mergeGatePullWire struct {
@@ -33,6 +36,9 @@ type mergeGatePullWire struct {
 		Repo githubParentRepository `json:"repo,required"`
 	} `json:"base,required"`
 	MergeCommitSHA *string `json:"merge_commit_sha"`
+	User           *struct {
+		ID int64 `json:"id,required"`
+	} `json:"user"`
 }
 
 // OpenMergeGatePulls supplies a complete, bounded inventory of the repository,
@@ -73,6 +79,12 @@ func (g *GitHub) OpenMergeGatePulls(ctx context.Context, repository Repository) 
 				return nil, invalidResponse(false, status)
 			}
 			pull.HeadRepositoryID = row.Head.Repo.ID
+		}
+		if row.User != nil {
+			if row.User.ID <= 0 {
+				return nil, invalidResponse(false, status)
+			}
+			pull.AuthorID = row.User.ID
 		}
 		if row.MergeCommitSHA != nil {
 			if !lowerCISHA(*row.MergeCommitSHA) {

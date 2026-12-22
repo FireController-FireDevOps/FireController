@@ -17,7 +17,7 @@ import (
 
 type ReviewStore interface {
 	MergeGateProject(context.Context, string) (reviewexec.MergeGateProject, error)
-	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64) ([]string, error)
+	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64, string) ([]string, error)
 }
 
 type Source interface {
@@ -110,8 +110,8 @@ func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprov
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, readFailure string) gateHold {
-	reasons, err := store.MergeGateReviewReasons(ctx, project, number)
+func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, head, readFailure string) gateHold {
+	reasons, err := store.MergeGateReviewReasons(ctx, project, number, head)
 	if err != nil {
 		return gateHold{message: readFailure}
 	}
@@ -139,6 +139,8 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 		case "review_configuration_changed":
 			message = "review configuration or policy changed during proof"
 			failed = true
+		case "author_commits_unchecked":
+			message = "its commits are being checked to be only from the account that opened it"
 		case "review_policy_unconfigured":
 			message = "review policy is missing or incomplete"
 			failed = true
@@ -178,7 +180,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	}
 	sha := candidate.MergeSHA
 	d.check = comparisonCheck(inv.repo.ID, sha)
-	d.hold = reviewHold(ctx, store, inv.project, pull.Number, "FireController review evidence could not be read")
+	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA, "FireController review evidence could not be read")
 	if d.hold.message != "" {
 		return d
 	}
@@ -232,7 +234,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	for i := range decisions {
 		d := &decisions[i]
 		if d.hold.message == "" {
-			d.hold = reviewHold(readCtx, store, inv.project, d.number, "FireController review evidence could not be reread during proof")
+			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head, "FireController review evidence could not be reread during proof")
 		}
 	}
 	if readCtx.Err() != nil {

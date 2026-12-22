@@ -60,7 +60,7 @@ func readMergeGateProject(ctx context.Context, tx *sql.Tx, projectID string) (Me
 
 // MergeGateReviewReasons evaluates one queued PR's review lane state in a
 // local snapshot. The caller selects the front PR and verifies its native CI.
-func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, number int64) ([]string, error) {
+func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, number int64, head string) ([]string, error) {
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(project.ProjectID) || number <= 0 || number > 2147483647 {
 		return nil, invalid()
 	}
@@ -92,6 +92,15 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 		}
 		if reason != "" {
 			reasons = append(reasons, reason)
+		}
+		// A PR added without reviews passes only once its head's commits
+		// are checked to be its author's own.
+		held, err := e.autoEnrollHold(ctx, tx, project.ProjectID, number, head)
+		if err != nil {
+			return err
+		}
+		if held {
+			reasons = append(reasons, "author_commits_unchecked")
 		}
 		return nil
 	})

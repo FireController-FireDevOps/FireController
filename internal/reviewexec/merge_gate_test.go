@@ -15,7 +15,7 @@ func TestMergeGateUsesLaneCompletionAcrossComparisonChanges(t *testing.T) {
 	}
 	assertReasons := func(number int64, want ...string) {
 		t.Helper()
-		got, err := f.e.MergeGateReviewReasons(t.Context(), project, number)
+		got, err := f.e.MergeGateReviewReasons(t.Context(), project, number, "")
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("merge gate reasons %v, want %v: %v", got, want, err)
 		}

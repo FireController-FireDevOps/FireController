@@ -22,6 +22,8 @@ type Store struct {
 	Write func(ctx context.Context, tx *sql.Tx, scope core.Scope, key string, value *string, expected int64) (int64, error)
 	// After runs once a write commits.
 	After func()
+	// Notice, when set, explains a stored value that is not taking effect.
+	Notice func(ctx context.Context, tx *sql.Tx, project, key string) (string, error)
 	// Reassert writes even an unchanged value: setting an automatic review
 	// channel on again rearms it and records the new authorizer.
 	Reassert bool
@@ -59,6 +61,11 @@ func (s stores) read(ctx context.Context, tx *sql.Tx, project string, desc setti
 		out.Instance = stored
 	} else {
 		out.Project = stored
+	}
+	if store.Notice != nil && project != "" {
+		if out.Notice, err = store.Notice(ctx, tx, project, desc.Key); err != nil {
+			return settingsmodel.Detail{}, err
+		}
 	}
 	return out, nil
 }

@@ -1,0 +1,195 @@
+package reviewexec
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+)
+
+const (
+	enrollBot   = int64(29139614)
+	enrollHuman = int64(5009589)
+	enrollHead  = "1111111111111111111111111111111111111111"
+	enrollHead2 = "2222222222222222222222222222222222222222"
+)
+
+type enrollSource struct {
+	pulls   []reviewprovider.MergeGatePull
+	commits map[int64][]reviewprovider.PullCommit
+	fail    bool
+	reads   int
+}
+
+func (s *enrollSource) Repository(context.Context, int64) (reviewprovider.Repository, error) {
+	return reviewprovider.Repository{ID: 1, FullName: "owner/repo", DefaultBranch: "main"}, nil
+}
+
+func (s *enrollSource) OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error) {
+	return s.pulls, nil
+}
+
+func (s *enrollSource) PullCommits(_ context.Context, _ reviewprovider.Repository, number int64, _ string) ([]reviewprovider.PullCommit, error) {
+	s.reads++
+	if s.fail {
+		return nil, errors.New("commit list incomplete")
+	}
+	return s.commits[number], nil
+}
+
+func autoEnrollFixture(t *testing.T) *attemptFixture {
+	t.Helper()
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4)
+	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, attemptProject)
+	return f
+}
+
+func botCommit(sha string) reviewprovider.PullCommit {
+	return reviewprovider.PullCommit{SHA: sha, AuthorID: enrollBot, CommitterID: githubWebFlowID, Verified: true}
+}
+
+// Automatic enrollment adds a matching PR once with its rules' rounds, never
+// re-adds one removed by hand, holds the gate until the head's commits are
+// checked, and turns on reviews when someone else commits.
+func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
+	f := autoEnrollFixture(t)
+	scope := selectionScope(t, f, attemptProject, f.writer, "write")
+	rules := `[{"author_id":29139614,"login":"renovate[bot]","rounds":{"cli":{"closed":true},"hosted":{"closed":true}}}]`
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	source := &enrollSource{pulls: []reviewprovider.MergeGatePull{
+		{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead},
+		{Number: 8, AuthorID: enrollHuman, HeadSHA: enrollHead},
+		{Number: 9, AuthorID: enrollBot, HeadSHA: enrollHead},
+	}, commits: map[int64][]reviewprovider.PullCommit{7: {botCommit(enrollHead)}, 9: {botCommit(enrollHead)}}}
+	sources := func(string) AutoEnrollSource { return source }
+	pass := func() {
+		t.Helper()
+		if err := f.e.AutoEnrollPass(t.Context(), attemptProject, sources); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// #9 was removed by hand before: it must stay out.
+	queueChangeHTTP(t, f, f.writer, "hand-add-9", "add", QueueChange{ExpectedConfigurationRevision: 1, PullNumber: 9})
+	queueChangeHTTP(t, f, f.writer, "hand-remove-9", "remove", QueueChange{ExpectedConfigurationRevision: 2, PullNumber: 9, Reason: "superseded"})
+	pass()
+	project, err := f.e.MergeGateProject(t.Context(), attemptProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(project.Configuration.Queue, []int64{2, 4, 7}) {
+		t.Fatalf("queue %v", project.Configuration.Queue)
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if c := roundRead(t, f, 7, channel); !c.Closed {
+			t.Fatalf("%s lane open: %+v", channel, c)
+		}
+	}
+	reasons := func(head string) []string {
+		t.Helper()
+		got, err := f.e.MergeGateReviewReasons(t.Context(), project, 7, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if !slices.Contains(reasons(enrollHead), "author_commits_unchecked") {
+		t.Fatal("unchecked new PR was not held")
+	}
+	pass()
+	if slices.Contains(reasons(enrollHead), "author_commits_unchecked") || !slices.Contains(reasons(enrollHead2), "author_commits_unchecked") {
+		t.Fatal("checked head should pass and a new head should hold")
+	}
+
+	// A failed commit read holds the new head and changes nothing.
+	source.pulls[0].HeadSHA = enrollHead2
+	source.fail = true
+	if err := f.e.AutoEnrollPass(t.Context(), attemptProject, sources); err == nil {
+		t.Fatal("failed commit read was not reported")
+	}
+	if !slices.Contains(reasons(enrollHead2), "author_commits_unchecked") || !roundRead(t, f, 7, "cli").Closed {
+		t.Fatal("unknown commits must hold without starting reviews")
+	}
+
+	// Someone else's commit turns on the normal rounds; the hold gives way.
+	source.fail = false
+	source.commits[7] = []reviewprovider.PullCommit{botCommit(enrollHead), {SHA: enrollHead2, AuthorID: enrollHuman, CommitterID: githubWebFlowID, Verified: true}}
+	pass()
+	for _, channel := range []string{"cli", "hosted"} {
+		if c := roundRead(t, f, 7, channel); c.Closed {
+			t.Fatalf("%s lane still closed after a foreign commit: %+v", channel, c)
+		}
+	}
+	if got := reasons(enrollHead2); slices.Contains(got, "author_commits_unchecked") || !slices.Contains(got, "review_rounds_pending") {
+		t.Fatalf("reviewed PR reasons %v", got)
+	}
+	reads := source.reads
+	pass()
+	if source.reads != reads {
+		t.Fatal("a reviewed PR's commits are read again")
+	}
+}
+
+// A lost authorizer stops adding, shows on the setting and is announced once.
+func TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess(t *testing.T) {
+	f := autoEnrollFixture(t)
+	scope := selectionScope(t, f, attemptProject, f.writer, "write")
+	rules := `[{"author_id":29139614,"rounds":{"cli":{"closed":true}}}]`
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id=(SELECT credential_id FROM review_auto_enroll WHERE project_id=?)`, attemptProject)
+	source := &enrollSource{pulls: []reviewprovider.MergeGatePull{{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead}}}
+	for range 2 {
+		if err := f.e.AutoEnrollPass(t.Context(), attemptProject, func(string) AutoEnrollSource { return source }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notice string
+	var noticed int64
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		if notice, err = f.e.autoEnrollNotice(ctx, tx, attemptProject, ""); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT notice_revision FROM review_auto_enroll WHERE project_id=?`, attemptProject).Scan(&noticed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.e.MergeGateProject(t.Context(), attemptProject)
+	if err != nil || slices.Contains(project.Configuration.Queue, 7) || !strings.HasPrefix(notice, "Stopped") || noticed != 1 {
+		t.Fatalf("queue %v notice %q noticed %d: %v", project.Configuration.Queue, notice, noticed, err)
+	}
+}
+
+func TestForeignCommit(t *testing.T) {
+	bot := botCommit(enrollHead)
+	for _, test := range []struct {
+		name    string
+		commits []reviewprovider.PullCommit
+		foreign bool
+	}{
+		{"bot only", []reviewprovider.PullCommit{bot}, false},
+		{"bot as committer", []reviewprovider.PullCommit{{SHA: enrollHead, AuthorID: enrollBot, CommitterID: enrollBot, Verified: true}}, false},
+		{"empty list", nil, true},
+		{"unsigned", []reviewprovider.PullCommit{{SHA: enrollHead, AuthorID: enrollBot, CommitterID: githubWebFlowID}}, true},
+		{"other author", []reviewprovider.PullCommit{bot, {SHA: enrollHead2, AuthorID: enrollHuman, CommitterID: githubWebFlowID, Verified: true}}, true},
+		{"other committer", []reviewprovider.PullCommit{{SHA: enrollHead, AuthorID: enrollBot, CommitterID: enrollHuman, Verified: true}}, true},
+	} {
+		if got := foreignCommit(test.commits, enrollBot, enrollHead) != ""; got != test.foreign {
+			t.Errorf("%s: foreign=%v", test.name, got)
+		}
+	}
+}
