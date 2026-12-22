@@ -37,6 +37,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.channels` | `cli`, `hosted`, comma separated | `cli,hosted` | project | Review channels the project runs. Store `execution`. |
 | `settings.review.automatic_hosted` | `on`, `off` | `off` | project | Starts Hosted reviews automatically; turning it on records the writer and their bound worker as the authorizer. Store `scheduling`. |
 | `settings.review.automatic_cli` | `on`, `off` | `off` | project | Starts CLI reviews automatically, with the same authorizer. Store `scheduling`. |
+| `settings.review.auto_enroll_authors` | JSON list of up to 16 author rules | empty | project | Queues open PRs by these GitHub accounts with the given rounds ([queueing PRs by author](review-execution.md#queueing-prs-by-author)); saving rules records the writer and their bound worker as the authorizer, so a browser sign-in without a worker is refused. Store `review_auto_enroll`. |
 | `settings.review.required_channels` | `cli`, `hosted`, comma separated | none | project | Channels a PR needs before it counts as reviewed. Set it first; the other policy settings build on it. Store `policy`. |
 | `settings.review.max_files` | 0–100000 | 0 | project | Most changed files a PR may have for review; 0 means no limit. Store `policy`. |
 | `settings.review.block_on_incoming_findings` | `on`, `off` | `off` | project | Holds new reviews of a PR while it has incoming findings to decide. Store `policy`. |
@@ -45,7 +46,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.ci.watched_branches` | branch names, comma separated, at most ten | none | project | Branches whose CI failures raise a [health alert](instance-health.md#watched-branch-ci). Store `branches`. |
 | `settings.health.operations_home` | project id | none | instance | Project that receives instance health issues. Changing it clears the operators. Store `health`. |
 | `settings.health.operators` | worker ids, comma separated, at most 16 | none | instance | Active workers in the operations home project who receive health issues. Store `health`. |
-| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers to the inbox. |
+| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers merges to the inbox without a wake; a red branch still wakes. |
 
 Integer descriptors carry `minimum`, `maximum` and `unit`. Text descriptors (`type: text`) take at most 2048 bytes of printable UTF-8. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
 

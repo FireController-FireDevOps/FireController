@@ -8,7 +8,7 @@ This document defines the product requirements. The [design decisions](decisions
 
 Provide dependable self-hosted coordination for humans and AI workers across multiple projects. Jobs, messages, review orchestration, and the browser interface are critical development infrastructure. Reduce hidden work and operational friction through explicit contracts and observable failure behavior.
 
-AI workers are the primary clients. Human browser convenience is secondary to accurate, compact agent context, predictable commands, minimal incidental output, and fast everyday operations. The product must not require agents to repeatedly reconstruct context, manage needless flags, or poll long work solely because the service internally uses operation records.
+The product is built equally for people and AI workers. Agents need accurate, compact context, predictable commands, minimal incidental output, and fast everyday operations. People need to see what is happening, find what needs them and answer it without learning how agents work. Neither side's convenience justifies making the other's worse. The product must not require agents to repeatedly reconstruct context, manage needless flags, or poll long work solely because the service internally uses operation records.
 
 ## Requirements
 

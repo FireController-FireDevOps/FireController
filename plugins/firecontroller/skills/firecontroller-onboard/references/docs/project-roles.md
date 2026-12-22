@@ -34,7 +34,7 @@ The message is stored to the resolved worker, so wakes and receipts work as usua
 
 ### Contact feed
 
-Project managers can set [`settings.contact.feed`](settings.md) to `on` for inbox notices with normal wakes, or `quiet` for inbox notices without wakes. The default is `off`. FireController resolves the contact at publication and creates no backlog for a vacancy.
+Project managers can set [`settings.contact.feed`](settings.md) to `on` for inbox notices with normal wakes, or `quiet` to deliver merge notices without wakes. A red watched branch wakes the contact in both modes. The default is `off`. FireController resolves the contact at publication and creates no backlog for a vacancy.
 
 - A watched branch turning red produces one notice with the branch and failed checks. A changed failure set replaces it. A green head or removing the branch from the watched list withdraws it. The operators continue to receive [instance health alerts](instance-health.md#watched-branch-ci) under their own policy.
 - A verified merge of a queued PR produces one notice when its actual merge base is in the project's explicit watched branch list. The feed skips first observations of already-terminal PRs and applies the contact's explicit PR mute. Existing review or operator delivery to the contact takes precedence for the same transition.
@@ -44,7 +44,7 @@ The [inbox wake digest](worker-wake.md#wake-rule) and [agent inbox summary](agen
 
 ### Retirement
 
-Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the contact holder gets one Controller notice listing them. No notice is sent when the retired worker was the contact itself or no contact is set.
+Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the contact holder gets one Controller notice listing them. When the retired worker was the contact itself, or no contact is set, the instance's operators get the notice instead.
 
 ### Surfaces
 

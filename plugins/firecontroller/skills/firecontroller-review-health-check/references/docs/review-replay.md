@@ -23,7 +23,7 @@ The replay shares the host with the live controller, so it runs in its own `syst
 
 ## Recordings in CI
 
-[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/835b2598e57fd14f29c196e1acabb13da3ce3d67/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
+[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
 
 A recording holds no review text. The recorder keeps CodeRabbit's own template lines, its markup, line numbers, and the phrases the reader looks for, and replaces every other word, commit, ID and name with a made-up one. The same word always gets the same replacement within a recording. `words.txt` lists every real word the recordings keep; `TestRecordedReviewsHoldNoReviewedText` fails on any other.
 
@@ -46,6 +46,10 @@ A recording holds no review text. The recorder keeps CodeRabbit's own template l
 
 3. Read the recording and the words it added to `words.txt`, then delete the private export.
 4. Undo the fix locally and check that the recording fails.
+
+### Check a reader fix against many reviews
+
+Copy the newest capture of each recent review off the live host, then read them all with the old and the new code in a scratch test and compare. Reading a capture alone, without its baseline, gives false warnings about unconfirmed finding counts; check those against the stored evidence.
 
 ## Limits
 
