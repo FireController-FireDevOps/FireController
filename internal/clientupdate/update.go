@@ -144,10 +144,14 @@ type Result struct {
 // LocalBundle installs an archive already on this machine.
 type LocalBundle struct {
 	Archive, SHA256, SourceRevision string
+	DeferPrune                      bool
 }
 
 // Install selects a local bundle. create makes a new installation.
 func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bool) (Result, error) {
+	if bundle.DeferPrune && create {
+		return Result{}, errors.New("deferred pruning needs an existing client installation")
+	}
 	if !clientbundlemodel.ValidRevision(bundle.SourceRevision) || !clientbundlemodel.ValidDigest(bundle.SHA256) {
 		return Result{}, errors.New("a local bundle needs its full source revision and SHA-256")
 	}
@@ -156,7 +160,7 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 		if err != nil {
 			return Result{}, err
 		}
-		result, err := i.move(ctx, bundle.SourceRevision, binding, func(_ context.Context, path string) error {
+		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, func(_ context.Context, path string) error {
 			if digest, err := fileDigest(bundle.Archive); err != nil {
 				return err
 			} else if digest != bundle.SHA256 {
@@ -170,6 +174,26 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 			err = i.writeState(state)
 		}
 		return result, err
+	})
+}
+
+// Prune removes normally eligible old releases after a local bundle's skills
+// have been installed. Check the exact selected release while holding the same
+// lock as updates; an interrupted or failed skill install must not call this.
+func (i Installation) Prune(ctx context.Context, revision string) (Result, error) {
+	if !clientbundlemodel.ValidRevision(revision) {
+		return Result{}, errors.New("pruning needs the full selected source revision")
+	}
+	return i.exclusive(ctx, false, func() (Result, error) {
+		target, err := os.Readlink(i.current())
+		if err != nil || target != revision {
+			return Result{}, errors.New("the selected client release changed before pruning")
+		}
+		if err := verifyRelease(filepath.Join(i.Root, revision), revision); err != nil {
+			return Result{}, err
+		}
+		_, err = i.prune()
+		return Result{State: "unchanged", SourceRevision: revision}, err
 	})
 }
 
@@ -248,7 +272,7 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if automatic && state.Failure != nil && state.Failure.Revision == manifest.SourceRevision && state.Failure.Attempts >= maxAttempts {
 		return Result{State: "unchanged", SourceRevision: i.Current()}, nil
 	}
-	result, err := i.move(ctx, manifest.SourceRevision, &binding, func(ctx context.Context, path string) error {
+	result, err := i.move(ctx, manifest.SourceRevision, &binding, false, func(ctx context.Context, path string) error {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
@@ -287,7 +311,7 @@ func outage(ctx context.Context, err error) bool {
 }
 
 // move makes revision the selected release. fetch writes its archive.
-func (i Installation) move(ctx context.Context, revision string, binding *Binding, fetch func(context.Context, string) error) (Result, error) {
+func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune bool, fetch func(context.Context, string) error) (Result, error) {
 	previous := i.Current()
 	helper := i.HelperRevision()
 	if previous == revision && (helper == "" || helper == revision) {
@@ -353,8 +377,10 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 	if err := i.linkFctl(); err != nil {
 		log.Printf("client update: fctl not linked: %v", err)
 	}
-	if _, err := i.prune(); err != nil {
-		log.Printf("client update: old releases not removed: %v", err)
+	if !deferPrune {
+		if _, err := i.prune(); err != nil {
+			log.Printf("client update: old releases not removed: %v", err)
+		}
 	}
 	return result, nil
 }

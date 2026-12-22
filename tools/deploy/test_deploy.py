@@ -1941,7 +1941,7 @@ class LocalClientRefresh(unittest.TestCase):
         folder = self.home / deploy.CLIENT_BUNDLES
         folder.mkdir()
         archive = folder / ("firecontroller-%s.tar.gz" % deploy.local_platform())
-        program = ("#!/bin/sh\nprintf '%%s\\n' \"$@\" >%s/called\nexit %d\n" % (self.home, exit_code)).encode()
+        program = ("#!/bin/sh\nprintf '%%s\\n' \"$@\" >%s/called-$2\nexit %d\n" % (self.home, exit_code)).encode()
         with tarfile.open(archive, "w:gz") as out:
             info = tarfile.TarInfo("bin/fc")
             info.mode, info.size = 0o755, len(program)
@@ -1958,11 +1958,39 @@ class LocalClientRefresh(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 archive = self.bundle(exit_code)
                 self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), exit_code == 0)
-                self.assertEqual((self.home / "called").read_text().splitlines(),
+                self.assertEqual((self.home / "called-update").read_text().splitlines(),
                                  ["clients", "update", "--root", str(self.root), "--bundle", str(archive),
-                                  "--sha256", "d" * 64, "--source", NEW])
+                                  "--sha256", "d" * 64, "--source", NEW, "--defer-prune"])
+                prune = self.home / "called-prune"
+                if exit_code == 0:
+                    self.assertEqual(prune.read_text().splitlines(),
+                                     ["clients", "prune", "--root", str(self.root), "--source", NEW])
+                    prune.unlink()
+                else:
+                    self.assertFalse(prune.exists())
                 self.assertEqual(repin.called, exit_code == 0)
                 shutil.rmtree(archive.parent)
+
+    def test_failed_skill_install_does_not_prune_local_releases(self):
+        settings = {"clients": {"root": str(self.root), "platforms": [deploy.local_platform()]}}
+        scope = {"client": "codex", "scope_root": str(self.home), "managed": True}
+        calls = []
+        for failure in (True, False):
+            with self.subTest(failure=failure), \
+                    patch.object(Path, "is_symlink", return_value=True), \
+                    patch.object(Path, "read_text", return_value=json.dumps(
+                        {"bundles": [{"platform": deploy.local_platform(), "sha256": "d" * 64}]})), \
+                    patch.object(deploy.tempfile, "TemporaryDirectory") as temp, \
+                    patch.object(deploy.tarfile, "open"), \
+                    patch.object(deploy, "repin_launchers", return_value=[]), \
+                    patch.object(deploy, "skill_scopes", return_value=[scope]), \
+                    patch.object(deploy, "run", side_effect=lambda args: calls.append(args[2])), \
+                    patch.object(deploy.subprocess, "run", side_effect=lambda *args, **kwargs: (
+                        calls.append("skills") or SimpleNamespace(returncode=int(failure), stderr="fixture"))):
+                temp.return_value.__enter__.return_value = str(self.home / "work")
+                calls.clear()
+                self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), not failure)
+                self.assertEqual(calls, ["update", "skills"] if failure else ["update", "skills", "prune"])
 
     def test_only_an_installed_and_offered_platform_is_refreshed(self):
         offered = {"clients": {"root": str(self.root)}}

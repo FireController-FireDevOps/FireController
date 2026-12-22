@@ -895,32 +895,34 @@ def refresh_local_clients(source, tmp, settings):
             with tarfile.open(archive) as bundle:
                 bundle.extract("bin/fc", work, filter="data")
             run([str(Path(work) / "bin/fc"), "clients", "update", "--root", str(root), "--bundle", str(archive),
-                 "--sha256", checksum, "--source", source])
-        # Older releases stay only while a launcher names them.
-        step = "repin launchers"
-        repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
-            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
-        if repinned:
-            print("launchers moved to current:", ", ".join(repinned), flush=True)
-        step = "install skills"
-        skipped = []
-        for scope in skill_scopes(clients, current):
-            command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
-                       "--sha256", checksum, "--source", source, "--client", scope["client"],
-                       "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
-            if scope.get("managed"):
-                command.extend(["--managed-current", str(current)])
-            result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
-            if result.returncode != 0:
-                print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
-                skipped.append(scope["client"])
-            else:
-                print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
-        print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
-              "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
-        if skipped:
-            raise ValueError("skills not installed for " + ", ".join(skipped))
-        return True
+                 "--sha256", checksum, "--source", source, "--defer-prune"])
+            # Keep predecessor releases until launcher and skill follow-up succeeds.
+            step = "repin launchers"
+            repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
+                "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
+            if repinned:
+                print("launchers moved to current:", ", ".join(repinned), flush=True)
+            step = "install skills"
+            skipped = []
+            for scope in skill_scopes(clients, current):
+                command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
+                           "--sha256", checksum, "--source", source, "--client", scope["client"],
+                           "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
+                if scope.get("managed"):
+                    command.extend(["--managed-current", str(current)])
+                result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+                if result.returncode != 0:
+                    print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
+                    skipped.append(scope["client"])
+                else:
+                    print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
+            print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
+                  "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
+            if skipped:
+                raise ValueError("skills not installed for " + ", ".join(skipped))
+            step = "prune old releases"
+            run([str(Path(work) / "bin/fc"), "clients", "prune", "--root", str(root), "--source", source])
+            return True
     except (OSError, KeyError, StopIteration, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         print("local client refresh incomplete (%s): %s" % (step, error), flush=True)
         return False
