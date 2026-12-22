@@ -58,7 +58,8 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B08 An unreadable CodeRabbit review is shown raw, never read by AI
 
-- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. The read is bounded; see [unread Hosted review recovery](hosted-settlement.md#unread-hosted-reviews) for omitted comments, truncated bodies and capture-release precautions. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
+- **Rule (historical donor):** the controller exposed the original comments from an unreadable Hosted review both through the raw-comment tool and on the PR page for manual recording. Each case was intended to become a parser fix with a test.
+- **Current checkout:** the bounded [unread Hosted review recovery](hosted-settlement.md#unread-hosted-reviews) is the raw-comment read (`reviews hosted-unread`, `review_hosted_unread_read`). The PR page shows retained review facts and the exact-attempt Hosted diagnostics, not raw provider comments. Keep the original PR, round, file and line provenance when recording findings; the recovery procedure owns capture availability, omitted comments, truncated bodies and release precautions. This read does not invoke AI or use an AI API key.
 - **Why:** an unread review used to hold its lane with nothing a person or agent could act on.
 - **Origin:** b8f35df7 (11 Dec 2026).
 - **Pinned by:** `internal/reviewexec/hosted_unread_comments_test.go`: `TestReadUnreadHostedShowsTheRawReview`; `internal/reviewruntime/hosted_unread_comments_test.go`.
@@ -154,8 +155,9 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B27 Inbox reminders use the worker's existing wake
 
-- **Rule.** Revisit pending inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#wake-rule) owns the wake contract.
-- **Pinned by.** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices`, `TestRemoteConnectorEvents` and `TestPendingInboxDefaultsFindUnhandledBehindHandledHistory`.
+- **Rule (historical donor).** Revisit pending inbox messages after an hour and every four hours thereafter. Coalesce reminder and arrival attention into one wake and build the digest at delivery. The acting worker’s CLI and MCP inbox lists start with the same pending summary line. [Worker wakes (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#wake-rule) owns that donor design.
+- **Current checkout.** The [Codex worker wake procedure](worker-wake.md) coalesces eligible pending attention for the bound worker and sends one fixed reminder to check the inbox and assigned jobs, not a digest of message or job contents. Read the work directly in FireController; a wake does not acknowledge it.
+- **Pinned by (historical donor).** `TestInboxReminderCoalescesAndStopsOnAcknowledgment`, `TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices`, `TestRemoteConnectorEvents` and `TestPendingInboxDefaultsFindUnhandledBehindHandledHistory`.
 
 ### Reports clear on read and questions stay open until resolved
 
@@ -231,9 +233,10 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### The queue merge control follows GitHub state after reviews close
 
-- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available.
+- **Rule (historical donor).** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its review closes. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available.
+- **Current checkout.** The [review workspace](review-workspace.md#implemented-boundary) provides stored review, CI and observed mergeability facts, not a merge-ready verdict or merge authority. Neither a merge control nor an auto-merge control is supplied on the queue. Keep authorization and provider merge decisions separate from the stored read.
 - **Origin.** Ben, 13 Dec 2026.
-- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
+- **Pinned by (historical donor).** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
@@ -263,12 +266,14 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### Edit popups open as a centered dialog
 
-- **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
+- **Rule (historical donor).** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
+- **Current checkout.** The donor Scheduling card and per-PR scheduling pause/resume controls are absent. See the [current scheduling procedure](review-scheduling.md) for the supported diagnostics and separate operation and round controls; these are not substitutes for an unavailable PR pause.
 - **Origin.** Ben, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
-- **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
+- **Pinned by (historical donor).** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
 
 ### Single PRs sit above every stack without Priority
 
-- **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
+- **Rule (historical donor).** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
+- **Current checkout.** The [stored queue](review-workspace.md#api-and-scope) sorts only proven components into their existing sortable slots (`topologyOrders`). Unresolved or otherwise unproven components retain their saved slots, even when an independent proven single is below one. Within the sortable slots, prioritized components precede ordinary components, with singles before stacks of the same priority and draft status only affecting peers. This is partial ordering, not proof that the whole queue is placed.
 - **Origin.** Ben, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
 - **Pinned by (historical donor).** [`internal/reviews/queue_topology_components_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/reviews/queue_topology_components_test.go): `TestTopologySinglesLeadEveryStackWithoutPriority`.
