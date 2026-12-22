@@ -92,7 +92,13 @@ describe('review score graphs', () => {
     expect(roundScores([changed], 'cli', 1)[0].score).toBeUndefined();
     expect(roundScores([{ ...changed, current_accepted: 2 }], 'cli', 1)[0].score).toBeUndefined();
     expect(roundScores([{ ...changed, current_accepted: 0 }], 'cli', 1)[0].score).toBe(0);
-    expect(roundScores([{ ...changed, channel: 'hosted', current_accepted: 2, current_accepted_severity: undefined }], 'hosted', 1)[0].score).toBeUndefined();
+    expect(
+      roundScores(
+        [{ ...changed, channel: 'hosted', current_accepted: 2, current_accepted_severity: undefined }],
+        'hosted',
+        1,
+      )[0].score,
+    ).toBeUndefined();
   });
 
   it('reports the latest completed round even when its score is unknown', () => {

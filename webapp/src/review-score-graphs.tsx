@@ -43,12 +43,15 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
     const counts = acceptedSeverityForDisplay(run);
     return {
       round: first + index,
-      score: run.current_accepted === 0 ? 0 : counts
-        ? counts.critical * SCORE_WEIGHTS.critical +
-          counts.major * SCORE_WEIGHTS.major +
-          counts.minor * SCORE_WEIGHTS.minor +
-          counts.trivial * SCORE_WEIGHTS.trivial
-        : undefined,
+      score:
+        run.current_accepted === 0
+          ? 0
+          : counts
+            ? counts.critical * SCORE_WEIGHTS.critical +
+              counts.major * SCORE_WEIGHTS.major +
+              counts.minor * SCORE_WEIGHTS.minor +
+              counts.trivial * SCORE_WEIGHTS.trivial
+            : undefined,
       unrated: counts?.unknown ?? 0,
     };
   });
