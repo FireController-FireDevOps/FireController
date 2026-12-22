@@ -52,8 +52,10 @@ func WithHostedUnreadReader(reader HostedUnreadReader) EngineOption {
 
 const hostedUnreadNextAction = "FireController could not read all of this CodeRabbit review. Read the comments below and record each finding it does not already hold by hand with review_subagent_record (CLI reviews subagent-record) on this head_sha, reviewer \"CodeRabbit (recorded by hand)\", scope \"Hosted round N couldn't read\", and adjudicate them as usual. Then release the hold with review_hosted_release, naming the recorded run in the reason, and report health_issue_report kind controller_fault with this operation_id as reference so the parser is fixed."
 
+const hostedUnrecognisedNextAction = "This review's findings are all imported, some as raw text titled \"Layout not recognised\". Decide those like any other finding; record nothing by hand. Release with review_hosted_release only to close the operators' alert once the parser is fixed."
+
 func hostedUnreadUnavailable() error {
-	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete), or was imported with a warning that findings may be missing, has unread comments.", 409)
+	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete), or was imported with a warning that findings may be missing or hold raw text, has unread comments.", 409)
 }
 
 func (e *Engine) readUnreadHostedHTTP(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +112,11 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 			return err
 		}
 		next := hostedUnreadNextAction
+		if missing, raw, err := hostedImportGaps(ctx, tx, o); err != nil {
+			return err
+		} else if raw && !missing {
+			next = hostedUnrecognisedNextAction
+		}
 		if reason.Valid {
 			next = "This review's hold was already released. No action is needed."
 		}

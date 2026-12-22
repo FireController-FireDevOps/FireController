@@ -132,11 +132,20 @@ func validateHostedEvidenceMetadata(h *HostedEvidenceMetadata, anchor Anchor, re
 				firstOutside = true
 			case source.Kind == "outside_diff" && source.ReviewID == h.ReviewIDs[1]:
 				latestOutside = true
+			case source.Kind == reviewprovider.HostedUnrecognisedKind:
+				// Raw text may be any part of the split review.
+				firstInline, firstOutside, latestOutside = true, true, true
 			default:
 				return invalid()
 			}
 		}
 		finding := review.Findings[index]
+		if source.Kind == reviewprovider.HostedUnrecognisedKind {
+			if !validHostedUnrecognisedSource(source, finding) {
+				return invalid()
+			}
+			continue
+		}
 		if finding.Path == "" {
 			return invalid()
 		}
@@ -183,6 +192,19 @@ func validateHostedEvidenceIdentity(a Attempt, o Operation, in ReviewEvidenceInp
 		return invalid()
 	}
 	return nil
+}
+
+// validHostedUnrecognisedSource accepts raw text of one inline comment, or of a
+// review body with the location it states, if any. An inline comment keeps the
+// key a proper reading gives it.
+func validHostedUnrecognisedSource(source HostedFindingSource, finding reviewprovider.ParsedFinding) bool {
+	if source.CommentID > 0 {
+		return finding.Path != "" && source.SourceKey == "hosted-comment:"+strconv.FormatInt(source.CommentID, 10)+":"+source.Fingerprint
+	}
+	located := finding.Path != "" && finding.StartLine > 0 && finding.EndLine >= finding.StartLine
+	unlocated := finding.Path == "" && finding.StartLine == 0 && finding.EndLine == 0
+	return source.CommentID == 0 && source.Side == "" && (located || unlocated) &&
+		source.SourceKey == "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":"+source.Kind+":"+source.Fingerprint
 }
 
 // hostedArchitectureKind marks a PR-level CodeRabbit architecture finding: it

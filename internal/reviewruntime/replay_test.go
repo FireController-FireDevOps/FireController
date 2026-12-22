@@ -57,6 +57,13 @@ func TestCompareReplayStopsOnlyForLosses(t *testing.T) {
 			}
 		})
 	}
+	// Raw text and its later proper reading share CodeRabbit's fingerprint, so
+	// they are one finding even when only one of them states a place.
+	raw, read := finding("raw", ":0", "low"), finding("read", "x:9", "low")
+	raw.Mark, read.Mark = "m", "m"
+	if pairs, lost := replayPairs([]ReplayFinding{raw}, []ReplayFinding{finding("other", ":0", "low"), read}); len(lost) != 0 || pairs[0][1].Key != "read" {
+		t.Fatal("the proper reading did not replace the raw text", pairs, lost)
+	}
 	// A review imported since the last results is held to what was imported.
 	lost := hosted(func(o *ReplayOutcome) { o.Capture, o.Imported, o.Differs = "new", true, true })
 	if got := CompareReplay([]ReplayOutcome{hosted(nil)}, []ReplayOutcome{lost}); len(got.Regressions) != 1 || got.Regressions[0].Kind != "import_lost" {

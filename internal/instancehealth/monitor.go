@@ -685,11 +685,11 @@ const stuckOperationSource = `WITH candidates(id) AS MATERIALIZED (
 const stuckOperationFrom = ` FROM candidates c CROSS JOIN review_operations o ON o.id=c.id JOIN projects p ON p.id=o.project_id`
 
 // partlyReadReviews lists recent completed Hosted reviews on open PRs that may
-// have findings FireController could not read. It parses stored results, so it
+// have findings FireController could not read, or hold some as raw text. It parses stored results, so it
 // runs outside the write transaction; stuckOperations rechecks each by ID.
 func partlyReadReviews(ctx context.Context, tx *sql.Tx, now time.Time) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT o.id FROM review_operations o
- WHERE o.channel='hosted' AND o.state='completed' AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND `+reviewexec.HostedPartlyReadSQL+`
+ WHERE o.channel='hosted' AND o.state='completed' AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND (`+reviewexec.HostedPartlyReadSQL+` OR `+reviewexec.HostedLayoutUnknownSQL+`)
  ORDER BY o.updated_at DESC,o.id LIMIT ?`, stamp(now.Add(-faultStopMaxAge)), stuckLimit)
 	if err != nil {
 		return nil, err
@@ -774,8 +774,8 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	if err != nil {
 		return f, err
 	}
-	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
- WHERE `+reviewexec.HostedPartlyReadSQL+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
+	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at,`+reviewexec.HostedPartlyReadSQL+stuckOperationFrom+`
+ WHERE (`+reviewexec.HostedPartlyReadSQL+` OR `+reviewexec.HostedLayoutUnknownSQL+`) AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
  ORDER BY o.created_at,o.id`, string(recent))
 	if err != nil {
 		return f, err
@@ -784,8 +784,13 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	for missing.Next() {
 		var id, project, updated string
 		var pull int64
-		if err = missing.Scan(&id, &project, &pull, &updated); err != nil {
+		var held bool
+		if err = missing.Scan(&id, &project, &pull, &updated, &held); err != nil {
 			return f, err
+		}
+		if !held {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s has findings in a layout FireController did not recognise. It imported their raw text, to be decided like any other finding, so nothing is missing. This is a FireController import fault: fix the decoder, then close this alert with review_hosted_release.", project, pull, ago(now, updated))})
+			continue
 		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
 	}

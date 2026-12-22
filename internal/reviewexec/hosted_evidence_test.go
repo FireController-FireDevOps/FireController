@@ -392,3 +392,43 @@ func TestHostedEvidenceMetadataAcceptsReviewArchitectureFinding(t *testing.T) {
 		t.Fatal("architecture finding keyed to another review accepted")
 	}
 }
+
+// Raw text of a finding whose layout was not recognised keeps its comment's
+// identity, or needs no location when it comes from a review body.
+func TestHostedEvidenceAcceptsUnrecognisedFindings(t *testing.T) {
+	const kind = reviewprovider.HostedUnrecognisedKind
+	fixture := func(split bool) (*HostedEvidenceMetadata, Anchor, reviewprovider.ParsedReview) {
+		h, anchor, review := hostedEvidenceMetadataFixture()
+		h.Sources[0].Kind = kind
+		last := &h.Sources[2]
+		last.Kind, last.Side = kind, ""
+		last.SourceKey = fmt.Sprintf("hosted-review:%d:%s:%s", last.ReviewID, kind, last.Fingerprint)
+		review.Findings[2] = reviewprovider.ParsedFinding{Title: "Raw", Severity: "unknown"}
+		if split {
+			h.PublicationID, h.ProviderAttemptID = "", ""
+			h.SubmittedReview = &HostedSubmittedReviewMetadata{ProviderRunID: "33333333-3333-4333-8333-333333333333", AcknowledgementCommentID: 102}
+		}
+		return h, anchor, review
+	}
+	for _, split := range []bool{false, true} {
+		h, anchor, review := fixture(split)
+		if err := validateHostedEvidenceMetadata(h, anchor, review); err != nil {
+			t.Fatal("raw findings rejected", split, err)
+		}
+	}
+	for name, change := range map[string]func(*HostedEvidenceMetadata, *reviewprovider.ParsedReview){
+		"inline without a file":    func(_ *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[0].Path = "" },
+		"line without a file":      func(_ *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[2].StartLine = 3 },
+		"file without a line":      func(_ *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[2].Path = "a.go" },
+		"another comment's key":    func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.Sources[0].CommentID++ },
+		"another review's key":     func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.Sources[2].ReviewID = 201 },
+		"side without a comment":   func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.Sources[2].Side = "LEFT" },
+		"other kinds stay located": func(h *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[1].Path = "" },
+	} {
+		h, anchor, review := fixture(false)
+		change(h, &review)
+		if validateHostedEvidenceMetadata(h, anchor, review) == nil {
+			t.Error("accepted:", name)
+		}
+	}
+}
