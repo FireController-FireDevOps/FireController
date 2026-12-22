@@ -518,10 +518,10 @@ func TestCooldownDetachedWorkspacesRetireWithoutTouchingCurrentAttempt(t *testin
 	if err != nil || disposable {
 		t.Fatal("current preparation workspace disposable", disposable, err)
 	}
-	admissionSQL(t, f, `DELETE FROM review_operation_waits WHERE operation_id=?`, a.OperationID)
+	admissionSQL(t, f, `UPDATE review_execution_attempts SET external_id='provider-work' WHERE id=?`, a.ID)
 	disposable, err = f.e.WorkspaceDisposable(t.Context(), "test-capability", a.ID, later)
 	if err != nil || disposable {
-		t.Fatal("unowned detached workspace disposable", disposable, err)
+		t.Fatal("detached workspace with provider work disposable", disposable, err)
 	}
 }
 

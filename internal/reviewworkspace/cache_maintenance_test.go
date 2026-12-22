@@ -2,6 +2,7 @@ package reviewworkspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestMaintainCachesRepacksOnlyIdleCachesAndKeepsPinnedHistory(t *testing.T) 
 	}
 	now := time.Now()
 	// Pins just moved: not idle yet.
-	if n, err := f.manager.MaintainCaches(t.Context(), now); err != nil || n != 0 {
+	if n, err := f.manager.MaintainCaches(t.Context(), now); !errors.Is(err, errCachesBusy) || n != 0 {
 		t.Fatal("repacked a cache whose pins just moved", n, err)
 	}
 	// A live workspace borrows cache objects: never repack under it.
@@ -42,7 +43,7 @@ func TestMaintainCachesRepacksOnlyIdleCachesAndKeepsPinnedHistory(t *testing.T) 
 		t.Fatal(err)
 	}
 	later := now.Add(2 * cacheIdle)
-	if n, err := f.manager.MaintainCaches(t.Context(), later); err != nil || n != 0 {
+	if n, err := f.manager.MaintainCaches(t.Context(), later); !errors.Is(err, errCachesBusy) || n != 0 {
 		t.Fatal("repacked under a live workspace", n, err)
 	}
 	if err := os.Remove(busy); err != nil {
@@ -50,7 +51,7 @@ func TestMaintainCachesRepacksOnlyIdleCachesAndKeepsPinnedHistory(t *testing.T) 
 	}
 	// A running fetch holds the gate.
 	f.manager.fetchGate <- struct{}{}
-	if n, err := f.manager.MaintainCaches(t.Context(), later); err != nil || n != 0 {
+	if n, err := f.manager.MaintainCaches(t.Context(), later); !errors.Is(err, errCachesBusy) || n != 0 {
 		t.Fatal("repacked during a fetch", n, err)
 	}
 	<-f.manager.fetchGate

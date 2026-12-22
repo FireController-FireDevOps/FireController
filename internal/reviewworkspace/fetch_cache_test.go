@@ -303,3 +303,66 @@ while [ ! -e %s ]; do sleep 0.01; done`, strconv.Quote(started), strconv.Quote(r
 		})
 	}
 }
+
+func TestFetchNegotiatesFromEarlierPinsWhenHistoriesAlternate(t *testing.T) {
+	f := realFetch(t, false, false)
+	fetch := func(candidate, base string) {
+		t.Helper()
+		if err := f.manager.Fetch(t.Context(), 77, "owner/repo", candidate, base, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(text string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.source, "source.txt"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fetchFixtureGit(t, f.source, "add", "source.txt")
+		fetchFixtureGit(t, f.source, "commit", "--quiet", "-m", text)
+		return fetchFixtureGit(t, f.source, "rev-parse", "HEAD")
+	}
+	fetch(f.candidate, f.base)
+	fetchFixtureGit(t, f.source, "checkout", "--quiet", "--orphan", "separate")
+	other := commit("separate history\n")
+	fetch(other, other)
+	fetchFixtureGit(t, f.source, "checkout", "--quiet", "--detach", f.candidate)
+	next := commit("first history again\n")
+	fetch(next, next)
+	calls := f.fetchCalls(t)
+	if last := strings.Join(calls[len(calls)-1].PriorRefs, "\n"); !strings.Contains(last, recentPinRefs+f.candidate+":"+f.candidate) {
+		t.Fatal("returning to the first history had no pin of it to negotiate from", last)
+	}
+	// Exactly the new commit, tree and blob came down, not the history again.
+	newest, size := "", 0
+	packs, _ := filepath.Glob(filepath.Join(f.cache, "objects", "pack", "*.idx"))
+	for _, pack := range packs {
+		listed := fetchFixtureGit(t, f.source, "verify-pack", "-v", pack)
+		if strings.Contains(listed, next) {
+			newest, size = pack, strings.Count(listed, " commit ")
+		}
+	}
+	if newest == "" || size != 1 {
+		t.Fatal("alternating fetch downloaded retained history again", newest, size)
+	}
+}
+
+func TestFetchKeepsABoundedNumberOfRecentPins(t *testing.T) {
+	f := realFetch(t, true, true)
+	gitDir := "--git-dir=" + f.cache
+	old := time.Now().Add(-time.Hour)
+	tree := fetchFixtureGit(t, f.source, gitDir, "rev-parse", f.base+"^{tree}")
+	for i := range recentPinLimit + 3 {
+		sha := fetchFixtureGit(t, f.source, gitDir, "commit-tree", tree, "-m", strconv.Itoa(i))
+		fetchFixtureGit(t, f.source, gitDir, "update-ref", recentPinRefs+sha, sha)
+		if err := os.Chtimes(filepath.Join(f.cache, recentPinRefs, sha), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, ""); err != nil {
+		t.Fatal(err)
+	}
+	refs := fetchFixtureGit(t, f.source, gitDir, "for-each-ref", "--format=%(objectname)", recentPinRefs)
+	if n := len(strings.Fields(refs)); n != recentPinLimit || !strings.Contains(refs, f.candidate) || !strings.Contains(refs, f.base) {
+		t.Fatal("recent pins are unbounded or dropped the newest", n)
+	}
+}

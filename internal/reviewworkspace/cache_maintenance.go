@@ -15,16 +15,20 @@ import (
 // cacheUnreachableExpiry are dropped, newer ones stay loose until they expire.
 const (
 	cacheMaintenancePacks  = 20
-	cacheIdle              = time.Hour
+	cacheIdle              = 10 * time.Minute
+	cacheCheckInterval     = time.Hour
 	cacheUnreachableExpiry = "2.days.ago"
 	cacheMaintenanceSpan   = 10 * time.Minute
 )
+
+var errCachesBusy = errors.New("review caches are in use")
 
 // MaintainCaches repacks each idle bare cache with more than
 // cacheMaintenancePacks packs. A cache is idle when no attempt workspace
 // exists (workspaces borrow cache objects through --shared) and its pins
 // have not moved for cacheIdle. The fetch gate is held throughout, so no fetch
-// or new pin can interleave. It returns the caches repacked.
+// or new pin can interleave. It returns the caches repacked, and errCachesBusy
+// when live work kept it from looking or a cache is due but not yet idle.
 func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error) {
 	if m == nil || ctx == nil || m.layout() != nil {
 		return 0, errConfiguration
@@ -33,17 +37,20 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 	case m.fetchGate <- struct{}{}:
 		defer func() { <-m.fetchGate }()
 	default:
-		return 0, nil // A fetch is running; the cache is not idle.
+		return 0, errCachesBusy // A fetch is running; the cache is not idle.
 	}
 	busy, err := m.workspacesPresent()
-	if err != nil || busy {
+	if err != nil {
 		return 0, err
+	}
+	if busy {
+		return 0, errCachesBusy
 	}
 	entries, err := os.ReadDir(filepath.Join(m.root, "repositories"))
 	if err != nil {
 		return 0, err
 	}
-	repacked := 0
+	repacked, waiting := 0, false
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return repacked, ctx.Err()
@@ -57,6 +64,10 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 			continue
 		}
 		due, err := cacheMaintenanceDue(cache, now)
+		if errors.Is(err, errCachesBusy) {
+			waiting = true
+			continue
+		}
 		if err != nil {
 			return repacked, err
 		}
@@ -75,6 +86,9 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 			return repacked, err
 		}
 		repacked++
+	}
+	if waiting {
+		return repacked, errCachesBusy
 	}
 	return repacked, nil
 }
@@ -101,7 +115,7 @@ func cacheMaintenanceDue(cache string, now time.Time) (bool, error) {
 			return false, err
 		}
 		if now.Sub(info.ModTime()) < cacheIdle {
-			return false, nil
+			return false, errCachesBusy
 		}
 	}
 	return true, nil

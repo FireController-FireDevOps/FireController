@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -119,7 +121,55 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 			return errMaterialize
 		}
 	}
+	m.keepRecentPins(operationCtx, cache, gitDir, candidateSHA, baseSHA)
 	return nil
+}
+
+const (
+	recentPinRefs  = "refs/firecontroller/cache/recent/"
+	recentPinLimit = 32
+)
+
+// keepRecentPins remembers the newest pins under refs named by their commit.
+// Pull requests on separate histories take turns in one cache; with only the
+// latest pair to negotiate from, each turn downloaded the other history whole.
+// It is best effort: losing one costs a larger download, never a wrong source.
+func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins ...string) {
+	directory := filepath.Join(cache, filepath.FromSlash(recentPinRefs))
+	now := time.Now()
+	for _, sha := range pins {
+		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", recentPinRefs+sha, sha); err != nil {
+			return
+		}
+		// An unchanged ref is not rewritten, so mark this use explicitly.
+		if err := os.Chtimes(filepath.Join(directory, sha), now, now); err != nil {
+			return
+		}
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	type pin struct {
+		name string
+		used time.Time
+	}
+	kept := make([]pin, 0, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return
+		}
+		if lowerHex(entry.Name(), 40) {
+			kept = append(kept, pin{entry.Name(), info.ModTime()})
+		}
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].used.After(kept[j].used) })
+	for i := recentPinLimit; i < len(kept); i++ {
+		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", "-d", recentPinRefs+kept[i].name); err != nil {
+			return
+		}
+	}
 }
 
 func (m *Manager) completeFetchObjects(ctx context.Context, cache, gitDir, candidateSHA, baseSHA string) bool {

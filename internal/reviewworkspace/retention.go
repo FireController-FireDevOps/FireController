@@ -275,12 +275,18 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
 			err := m.runPrunePass(pass, disposable, maintenance, (*os.Root).Rename)
 			cancel()
-			// Cache repacks get their own budget and run at most hourly.
-			if now := time.Now(); err == nil && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheIdle {
-				cachesChecked = now
+			// Cache repacks get their own budget and run at most hourly. A check
+			// that met live work is repeated on the next pass, so a busy day
+			// cannot keep missing the quiet minutes.
+			if now := time.Now(); err == nil && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheCheckInterval {
 				span, cancelSpan := context.WithTimeout(ctx, cacheMaintenanceSpan)
 				_, err = m.MaintainCaches(span, now)
 				cancelSpan()
+				if errors.Is(err, errCachesBusy) {
+					err = nil
+				} else {
+					cachesChecked = now
+				}
 			}
 			if err != nil && ctx.Err() == nil && report != nil {
 				report(err)

@@ -110,3 +110,27 @@ func TestWorkspaceRetentionCollectsDetachedDraftAttempt(t *testing.T) {
 		t.Fatal("detached dispatch intent was disposable", disposable, err)
 	}
 }
+
+func TestWorkspaceRetentionCollectsReplacedAttemptThatNeverReachedProvider(t *testing.T) {
+	for _, reason := range []string{"cli_capacity_busy", "allowance_timeout", "a_reason_added_later"} {
+		t.Run(reason, func(t *testing.T) {
+			f, a, _ := evidenceFixture(t, "cli", true)
+			for _, query := range []string{
+				`UPDATE review_execution_attempts SET state='held',anchor_json='null',intent='',external_id='' WHERE id=?`,
+				`UPDATE review_execution_transitions SET state='held',reason='` + reason + `' WHERE attempt_id=? AND revision=2`,
+				`DELETE FROM review_execution_reservations WHERE attempt_id=?`,
+				`UPDATE review_operations SET state='completed',attempt_id='replacement' WHERE attempt_id=?`,
+			} {
+				admissionSQL(t, f, query, a.ID)
+			}
+			later := time.Now().Add(time.Hour)
+			if disposable, err := f.e.WorkspaceDisposable(t.Context(), "test-capability", a.ID, later); err != nil || !disposable {
+				t.Fatal("replaced attempt's workspace leaked", disposable, err)
+			}
+			admissionSQL(t, f, `UPDATE review_execution_attempts SET external_id='provider-work' WHERE id=?`, a.ID)
+			if disposable, err := f.e.WorkspaceDisposable(t.Context(), "test-capability", a.ID, later); err != nil || disposable {
+				t.Fatal("replaced attempt with provider work was disposable", disposable, err)
+			}
+		})
+	}
+}
