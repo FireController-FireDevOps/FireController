@@ -288,14 +288,16 @@ type eventDispatcher struct {
 	lifetime context.Context
 	client   *http.Client
 	now      func() time.Time
+	// wakeResult is RemoteConfig.WakeResult, or nil.
+	wakeResult func(ctx context.Context, project, worker, detail string) error
 
 	mu       sync.Mutex
 	running  map[string]context.CancelFunc
 	verified map[string]time.Time
 }
 
-func newEventDispatcher(lifetime context.Context, store *core.Store) *eventDispatcher {
-	return &eventDispatcher{store: store, lifetime: lifetime, client: newCallbackClient(), now: time.Now,
+func newEventDispatcher(lifetime context.Context, store *core.Store, wakeResult func(ctx context.Context, project, worker, detail string) error) *eventDispatcher {
+	return &eventDispatcher{store: store, lifetime: lifetime, client: newCallbackClient(), now: time.Now, wakeResult: wakeResult,
 		running: map[string]context.CancelFunc{}, verified: map[string]time.Time{}}
 }
 
@@ -390,6 +392,16 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		hints, release, err = d.store.WatchConnectorWorker(sub.PrincipalID, sub.ProjectID, sub.WorkerID)
 	}
 	defer release()
+	watched := sub
+	defer func() {
+		// A subscription that ended can no longer succeed and clear its own
+		// alert. A shutdown keeps it.
+		if d.lifetime.Err() == nil {
+			if _, ok, err := d.store.ConnectorEventSubscriptionByID(d.lifetime, id); err == nil && !ok {
+				d.reportWake(watched, "")
+			}
+		}
+	}()
 	var first, last time.Time
 	var suppressedRereads int
 	lastDelivery := sub.LastReminderAt
@@ -570,6 +582,15 @@ func containsString(values []string, value string) bool {
 	return false
 }
 
+func (d *eventDispatcher) reportWake(sub core.ConnectorEventSubscription, detail string) {
+	if d.wakeResult == nil {
+		return
+	}
+	if err := d.wakeResult(d.lifetime, sub.ProjectID, sub.WorkerID, detail); err != nil && d.lifetime.Err() == nil {
+		slog.Warn("mcp_events_wake_report_failed", "subscription", sub.ID, "error", err)
+	}
+}
+
 // deliver posts one event, retrying with the same eventId. It reports false
 // when the subscription is gone and the loop should stop.
 func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, page attentionDeliveryPage, digest inbox.WakeSummary) bool {
@@ -590,12 +611,14 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 		switch {
 		case err == nil && status/100 == 2:
 			slog.Info("mcp_events_delivered", "subscription", sub.ID, "event", eventID)
+			d.reportWake(sub, "")
 			return true
 		case status == http.StatusGone:
 			logCallbackGoneDrop(slog.Default(), sub.ID, d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID))
 			return false
 		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
 			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "failure_class", callbackFailureClass(err))
+			d.reportWake(sub, fmt.Sprintf("The hosted chat's callback did not accept a wake (status %d, %s). Its messages wait unread until it is reached or subscribes again.", status, callbackFailureClass(err)))
 			return true
 		}
 		if !sleepCtx(ctx, eventRetryDelays[attempt]) {

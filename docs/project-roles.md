@@ -44,7 +44,7 @@ The [inbox wake digest](worker-wake.md#wake-rule) and [agent inbox summary](agen
 
 ### Retirement
 
-Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the contact holder gets one Controller notice listing them. No notice is sent when the retired worker was the contact itself or no contact is set.
+Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the contact holder gets one Controller notice listing them. When the retired worker was the contact itself, or no contact is set, the instance's operators get the notice instead.
 
 ### Surfaces
 

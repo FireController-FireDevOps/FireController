@@ -146,6 +146,7 @@ const serverErrorCodes = new Set([
   'project_presentation_revision_conflict',
   'worker_required',
   'worker_retirement_blocked',
+  'last_operator',
   'worker_retired',
   'no_role_holder',
   'review_conflict',

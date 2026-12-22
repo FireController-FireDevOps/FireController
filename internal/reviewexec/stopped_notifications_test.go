@@ -215,11 +215,14 @@ func TestStoppedNoticeQuietReasonsAndPreferences(t *testing.T) {
 			t.Fatal("quiet outcome would notify", tc)
 		}
 	}
-	for _, mode := range []string{"muted", "retired", "standalone", "cancelled"} {
+	// "moved": instance health already tells the requester to ask again.
+	for _, mode := range []string{"moved", "muted", "retired", "standalone", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			f, a := completionNoticeStartedFixture(t, "cli")
 			state, reason := "held", "preparation_failed"
 			switch mode {
+			case "moved":
+				reason = "target_changed"
 			case "muted":
 				if _, err := f.e.ConfigureFollowing(t.Context(), followingScope(t, f, "requester"), "mute-stops", 2, followingInput(1, false)); err != nil {
 					t.Fatal(err)
@@ -333,12 +336,10 @@ func TestStoppedNoticeProvenObsoleteTargetAndUnknownChange(t *testing.T) {
 			}
 			o := stoppedRead(t, f, r.ID)
 			wantReason := "target_" + kind
-			want := 0
 			if kind == "invalid_identity" {
-				wantReason = "target_changed"
-				want = 1
+				wantReason = "target_changed" // Instance health tells the requester.
 			}
-			if o.State != "held" || o.Reason != wantReason || completionNoticeCount(t, f) != want || driver.calls.Load() != 0 {
+			if o.State != "held" || o.Reason != wantReason || completionNoticeCount(t, f) != 0 || driver.calls.Load() != 0 {
 				t.Fatal("obsolete classification inferred unsupported facts or became noisy", kind, o)
 			}
 		})

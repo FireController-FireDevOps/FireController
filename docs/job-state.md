@@ -38,7 +38,7 @@ A person or text blocker on active work opens one owned notice to the creator or
 
 An active job with zero live blockers becomes quiet after two hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.
 
-A quiet-work notice goes to the creator or current project contact at the next monitor check. It repeats after one hour and every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
+A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project contact when there is no active assignee. From the first reminder, one hour later, it goes to the creator or contact. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
 
 ## Default reads
 

@@ -305,6 +305,13 @@ Add an entry when an approved pull request establishes or changes a behavior, in
 - **Origin:** Ben, 22 Dec 2026.
 - **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestForeignCommit`.
 
+### B39 Alerts reach someone who can act, once
+
+- **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the contact hears, then operations. So the last operator cannot retire, a retired contact's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
+- **Why:** one failing review sent seven unread notices before its real alert, while several real faults reached nobody or only the chat that could not be woken.
+- **Origin:** Ben, 22 Dec 2026, job_642ea685.
+- **Pinned by:** `internal/reviewexec/scheduling_cli_source_retry_test.go`: `TestAutomaticFaultStopRetriesUntilScheduleEnds`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeQuietReasonsAndPreferences`; `internal/instancehealth`: `TestFaultStopAlertsOnlyForRealFaults`, `TestStaleExplicitRequestTellsItsRequesterOnce`, `TestInstanceHealthLifecycle`, `TestCPUWarningNeedsSustainedSaturation`, `TestOverloadRefusalsNeedTwoBusyChecks`, `TestJobQuietAndLaunchAttention`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.

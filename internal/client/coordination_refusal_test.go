@@ -20,6 +20,7 @@ func TestCoordinationRefusalsExplainThemselves(t *testing.T) {
 	}{
 		{"no_role_holder", 409, "no active holder"},
 		{"job_unassigned", 409, "no assignee"},
+		{"last_operator", 409, "only one that receives"},
 		{"role_limit", 409, "64 roles"},
 		{"not_found", 404, "does not exist"},
 		{"job_not_found", 404, "does not exist"},

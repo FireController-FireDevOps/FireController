@@ -20,6 +20,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
@@ -68,7 +69,9 @@ func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan stru
 		}
 	}))
 	s.Config.WriteTimeout = 500 * time.Millisecond
-	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}}, s.Listener.Addr().String())
+	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}, WakeResult: func(ctx context.Context, project, worker, detail string) error {
+		return instancehealth.ObserveWake(ctx, f.store, project, worker, detail)
+	}}, s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}

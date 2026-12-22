@@ -50,6 +50,9 @@ func TestCPUWarningNeedsSustainedSaturation(t *testing.T) {
 		if f.ok != ok || f.keep["cpu"] != keep || (len(f.problems) == 1) != problem {
 			t.Fatalf("%s: unexpected cpu finding: %+v", name, f)
 		}
+		if problem && f.problems[0].escalate != time.Hour {
+			t.Fatal("a long overload must reach the phone")
+		}
 	}
 	busy, idle := 9*Tick/5, Tick/4 // 1.8 and 0.25 cores
 	step("baseline only", 2, 0, true, false, true, false)
@@ -76,6 +79,9 @@ func TestOverloadRefusalsNeedTwoBusyChecks(t *testing.T) {
 		f := m.refusedEstimate(total)
 		if f.ok != ok || f.keep["requests"] != keep || (len(f.problems) == 1) != problem {
 			t.Fatalf("%s: unexpected refusal finding: %+v", name, f)
+		}
+		if problem && f.problems[0].escalate != time.Hour {
+			t.Fatal("a long overload must reach the phone")
 		}
 	}
 	step("baseline only", 50, false, true, false)

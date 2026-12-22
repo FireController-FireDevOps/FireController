@@ -278,6 +278,11 @@ func TestAutomaticFaultStopRetriesUntilScheduleEnds(t *testing.T) {
 		t.Run(lane.channel+"/"+lane.state+"/"+lane.reason, func(t *testing.T) {
 			enable, generate := schedulingLaneHelpers(lane.channel)
 			f := schedulingFixtureWithQueue(t, []int64{2})
+			completionNoticeSchema(t, f)
+			admissionSQL(t, f, `INSERT INTO workers VALUES(?, 'participant', 'Participant')`, attemptProject)
+			if _, err := f.e.ConfigureFollowing(t.Context(), followingScope(t, f, "participant"), "follow-front", 2, followingInput(0, true)); err != nil {
+				t.Fatal(err)
+			}
 			enable(t, f, 0, true)
 			now := time.Now()
 			f.e.schedulingNow = func() time.Time { return now }
@@ -320,6 +325,11 @@ func TestAutomaticFaultStopRetriesUntilScheduleEnds(t *testing.T) {
 			generate(t, f, false)
 			if !faulty(o.ID) {
 				t.Fatal("exhausted fault retries did not alert")
+			}
+			// Instance health sends the one alert (FaultStopSQL above); no
+			// stop along the way messaged the PR's owner.
+			if n := completionNoticeCount(t, f); n != 0 {
+				t.Fatal("retrying fault stops sent notices", n)
 			}
 		})
 	}

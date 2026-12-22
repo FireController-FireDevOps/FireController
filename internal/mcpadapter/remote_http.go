@@ -36,6 +36,9 @@ var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", 
 type RemoteConfig struct {
 	Origin         string
 	AllowedOrigins []string
+	// WakeResult hears the outcome of each hosted chat wake: a failure's
+	// detail, or empty once a wake works or the subscription is gone.
+	WakeResult func(ctx context.Context, project, worker, detail string) error
 }
 
 func (c RemoteConfig) Validate() error {
@@ -95,7 +98,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 	remote := &remoteMCP{
 		store: store, destination: "http://" + address,
 		pool: client.NewTransportPool(), waits: make(chan struct{}, remoteWaits),
-		events: newEventDispatcher(lifetime, store),
+		events: newEventDispatcher(lifetime, store, c.WakeResult),
 	}
 	remote.events.start()
 	// Remote catalogs always offer as_worker: hosted clients such as ChatGPT

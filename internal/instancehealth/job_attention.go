@@ -92,7 +92,7 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 			return nil, err
 		}
 		if stillQuiet {
-			if err = addJobAttention(ctx, tx, &quiet, jobAttention{project: project, id: job, job: job}); err != nil {
+			if err = addJobAttention(ctx, tx, now, &quiet, jobAttention{project: project, id: job, job: job}); err != nil {
 				return nil, err
 			}
 		}
@@ -124,7 +124,7 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 		return nil, err
 	}
 	for _, target := range startupTargets {
-		if err = addJobAttention(ctx, tx, &startup, target); err != nil {
+		if err = addJobAttention(ctx, tx, now, &startup, target); err != nil {
 			return nil, err
 		}
 	}
@@ -168,7 +168,7 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 			return nil, err
 		}
 		for _, target := range targets {
-			if err = addJobAttention(ctx, tx, &quiet, target); err != nil {
+			if err = addJobAttention(ctx, tx, now, &quiet, target); err != nil {
 				return nil, err
 			}
 		}
@@ -180,7 +180,7 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 	return []finding{quiet, startup}, nil
 }
 
-func addJobAttention(ctx context.Context, tx *sql.Tx, f *finding, target jobAttention) error {
+func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding, target jobAttention) error {
 	subject := target.project + "/" + target.id
 	owner := ""
 	if target.launcher != "" {
@@ -198,17 +198,47 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, f *finding, target jobAtte
 		}
 	}
 	old, err := readOpenIssue(ctx, tx, f.kind, subject)
-	if err == nil && old.Recipient != "" && old.Recipient != owner {
+	detail := fmt.Sprintf("Job %s has had no progress within its quiet-work threshold.", target.job)
+	assignee := ""
+	if f.kind == jobQuietKind && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+		if assignee, err = jobAssignee(ctx, tx, target.project, target.job); err != nil {
+			return err
+		}
+		if assignee != "" && assignee != owner {
+			// The assigned agent hears first. Its creator takes over from the
+			// first reminder, while the agent's own notice stays pending.
+			first, _ := inbox.ReminderCadence(ctx, tx, target.project)
+			if owner == "" || old.Recipient == "" || old.Recipient == assignee && (old.NotifiedAt == "" || now.Before(parse(old.NotifiedAt).Add(first))) {
+				owner = assignee
+			} else {
+				detail += fmt.Sprintf(" Its assigned worker %s was told first and has not moved it. Check on that worker or reassign the job.", assignee)
+			}
+		}
+		if assignee != "" && owner == assignee {
+			detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
+		}
+	}
+	if err == nil && old.Recipient != "" && old.Recipient != owner && old.Recipient != assignee {
 		if err = inbox.SupersedeHealthAttention(ctx, tx, target.project, old.ID); err != nil {
 			return err
 		}
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	detail := fmt.Sprintf("Job %s has had no progress within its quiet-work threshold.", target.job)
 	if f.kind == workerStartupKind {
 		detail = fmt.Sprintf("The worker launch for job %s missed its startup receipt deadline.", target.job)
 	}
 	f.problems = append(f.problems, observation{kind: f.kind, subject: subject, detail: detail, project: target.project, recipient: owner, severity: "warning"})
 	return nil
+}
+
+// jobAssignee returns the job's assigned worker, or "" without an active one.
+func jobAssignee(ctx context.Context, tx *sql.Tx, project, job string) (string, error) {
+	var worker string
+	err := tx.QueryRowContext(ctx, `SELECT j.worker_id FROM jobs j WHERE j.project_id=? AND j.id=? AND coalesce(j.worker_id,'')<>''
+ AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=j.project_id AND r.worker_id=j.worker_id)`, project, job).Scan(&worker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return worker, err
 }

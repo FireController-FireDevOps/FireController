@@ -71,7 +71,7 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 		t.Fatal("startup notice not routed to launcher")
 	}
 	tick(31 * time.Minute)
-	if active(creator, quiet.ID) != 1 || active(creator, waiting.ID) != 0 {
+	if active(launcher, quiet.ID) != 1 || active(creator, quiet.ID) != 0 || active(launcher, waiting.ID) != 0 {
 		t.Fatal("quiet notice was missed or a legitimate wait was flagged")
 	}
 	// A plain project reader sees its project's stuck work but no platform
@@ -101,6 +101,10 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT reminders FROM instance_health_issues WHERE kind='job_quiet' AND subject=?`, f.other+"/"+quiet.ID).Scan(&reminders); err != nil || reminders != 1 {
 		t.Fatalf("first quiet reminder = %d: %v", reminders, err)
 	}
+	// The assigned agent has not moved it, so the first reminder is its creator's.
+	if active(creator, quiet.ID) != 1 || active(launcher, quiet.ID) != 1 {
+		t.Fatal("quiet job did not reach its creator after the assigned worker")
+	}
 	startup := project + "/workers/launches/" + launch.LaunchID + "/startup-receipt"
 	require(http.MethodPost, startup, token, creator, struct{}{}, nil, 404)
 	require(http.MethodPost, startup, token, launch.WorkerID, struct{}{}, nil, 409)
@@ -108,7 +112,7 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	require(http.MethodPost, startup, token, launch.WorkerID, struct{}{}, nil, 200)
 	require(http.MethodPatch, project+"/jobs/"+quiet.ID, token, creator, map[string]any{"expected_revision": 2, "status": "parked", "progress": map[string]any{"summary": "Resumed and handed over"}}, nil, 200)
 	tick(95 * time.Minute)
-	if active(launcher, launch.JobID) != 0 || active(creator, quiet.ID) != 0 {
+	if active(launcher, launch.JobID) != 0 || active(creator, quiet.ID) != 0 || active(launcher, quiet.ID) != 0 {
 		t.Fatal("recovery left pending reminders")
 	}
 	list = instancehealth.IssueList{}

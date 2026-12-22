@@ -802,6 +802,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "worker_retirement_blocked":
 			result.Message = "The worker still owns unfinished jobs or pending notes."
 			result.Action = "Read workers retirement WORKER_ID (MCP worker_retirement_read). Finish or reassign jobs and resolve or reassign pending notes before retrying retirement."
+		case "last_operator":
+			result.Message = "This worker is the only one that receives instance health alerts."
+			result.Action = "Ask the instance administrator to set another operator (settings.health.operators) before retiring it."
 		case "subagent_fix_sha_mismatch":
 			result.Message = "A fix's expected_sha does not match that finding's recorded fix SHA; nothing was changed."
 			result.Action = "Set expected_sha to the finding's current fix_sha from review_subagent_read (CLI: reviews subagent-read): empty for its first fix, the earlier fix_sha when replacing one. It is never the new fix_sha. Retry with the current run revision and a new idempotency key."

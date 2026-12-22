@@ -140,8 +140,8 @@ func resolveRecipient(ctx context.Context, tx *sql.Tx, project, address string) 
 }
 
 // NotifyRolesVacated tells the contact which roles a newly retired worker
-// held, so they do not go silently dead. It sends nothing when the retired
-// worker was the contact itself or no contact is set.
+// held, so they do not go silently dead. With no active contact, such as when
+// the contact itself retired, it tells the instance's operators instead.
 func NotifyRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string) error {
 	if ok, err := rolesInstalled(ctx, tx); err != nil || !ok {
 		return err
@@ -166,12 +166,45 @@ func NotifyRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worke
 		return err
 	}
 	contact, err := RoleHolder(ctx, tx, scope.ProjectID, RoleContact)
-	if err != nil || contact == "" {
+	if err != nil {
 		return err
+	}
+	if contact == "" {
+		return notifyOperatorsRolesVacated(ctx, tx, scope, worker, roles)
 	}
 	body := fmt.Sprintf("Worker %s was retired, so these roles are now vacant: %s. Move each to an active worker with project_role_set (CLI: fc roles set ROLE WORKER).", worker, strings.Join(roles, ", "))
 	_, err = PublishControllerMessage(ctx, tx, core.Scope{ProjectID: scope.ProjectID, PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, contact, body)
 	return err
+}
+
+func notifyOperatorsRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string, roles []string) error {
+	var project string
+	if err := tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, scope.ProjectID).Scan(&project); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT o.project_id,o.worker_id FROM instance_operators o JOIN instance_health_settings s ON s.id=1 AND s.operations_home_project_id=o.project_id ORDER BY o.worker_id LIMIT 16`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var operators [][2]string
+	for rows.Next() {
+		var o [2]string
+		if err := rows.Scan(&o[0], &o[1]); err != nil {
+			return err
+		}
+		operators = append(operators, o)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	body := fmt.Sprintf("Worker %s of project %s (%s) was retired and the project has no contact, so nobody there was told. These roles are now vacant: %s. Ask a manager of that project to set a contact (project_role_set, CLI: fc roles set contact WORKER) and then the other roles.", worker, project, scope.ProjectID, strings.Join(roles, ", "))
+	for _, o := range operators {
+		if _, err := PublishControllerMessage(ctx, tx, core.Scope{ProjectID: o[0], PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, o[1], body); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {

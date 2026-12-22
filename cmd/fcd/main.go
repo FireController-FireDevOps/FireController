@@ -424,6 +424,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	index := search.New(store, *dataDir)
 	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, index, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
+		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
+			return instancehealth.ObserveWake(ctx, store, project, worker, detail)
+		}
 		handler, closeRemote, err := mcpadapter.NewRemoteHandler(ctx, store, remoteMCP, listener.Addr().String())
 		if err != nil {
 			diagnostic(stderr, "configuration_invalid", err.Error())

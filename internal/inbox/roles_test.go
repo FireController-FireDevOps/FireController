@@ -3,6 +3,8 @@ package inbox_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -119,5 +121,33 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	var notices int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE recipient_worker_id=? AND origin_kind='controller' AND body LIKE '%review-queue-owner%'`, f.sender).Scan(&notices); err != nil || notices != 1 {
 		t.Fatal("contact not told about the vacant role", notices, err)
+	}
+
+	// When the contact itself retires nobody in the project can be told, so
+	// the operators are. The last active operator cannot retire.
+	if _, err := f.store.DB().Exec(`INSERT INTO instance_health_settings(id,operations_home_project_id,actor_id,updated_at) VALUES(1,?,'test','2026-12-22T00:00:00Z')`, f.b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO instance_operators(project_id,worker_id) VALUES(?,?)`, f.b, f.bRecipient); err != nil {
+		t.Fatal(err)
+	}
+	other := f.create(f.path(f.a, "workers"), map[string]any{"name": "Closer"}, "")
+	if r := f.request(http.MethodPost, f.path(f.a, "workers/"+f.sender+"/retire"), f.clientA, other, "retire-contact", map[string]any{}); r.Code != http.StatusOK {
+		t.Fatal("retire contact", r.Code, r.Body.String())
+	}
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE '%no contact%vacant: contact%'`, f.b, f.bRecipient).Scan(&notices); err != nil || notices != 1 {
+		t.Fatal("operations not told about a project without a contact", notices, err)
+	}
+	retireOperator := func(key string) *httptest.ResponseRecorder {
+		return f.request(http.MethodPost, f.path(f.b, "workers/"+f.bRecipient+"/retire"), f.clientB, f.bSender, key, map[string]any{})
+	}
+	if r := retireOperator("last-operator"); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "last_operator") {
+		t.Fatal("the last operator retired", r.Code, r.Body.String())
+	}
+	if _, err := f.store.DB().Exec(`INSERT INTO instance_operators(project_id,worker_id) VALUES(?,?)`, f.b, f.bSender); err != nil {
+		t.Fatal(err)
+	}
+	if r := retireOperator("second-operator"); r.Code != http.StatusOK {
+		t.Fatal("an operator with a colleague could not retire", r.Code, r.Body.String())
 	}
 }

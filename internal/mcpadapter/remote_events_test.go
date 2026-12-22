@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(key)
 	events := make(chan receivedEvent, 8)
+	var refuse atomic.Bool
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var control struct {
@@ -38,6 +40,10 @@ func TestRemoteConnectorEvents(t *testing.T) {
 		}
 		if json.Unmarshal(body, &control) == nil && control.Type == "verification" {
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": control.Challenge})
+			return
+		}
+		if refuse.Load() {
+			w.WriteHeader(http.StatusRequestEntityTooLarge) // Final at once; other failures retry first.
 			return
 		}
 		events <- receivedEvent{r.Header.Clone(), body}
@@ -172,13 +178,47 @@ func TestRemoteConnectorEvents(t *testing.T) {
 		t.Fatal("no inbox reminder delivered")
 	}
 
+	// A chat that cannot be woken opens the operators' wake_failed alert; the
+	// next wake that works, or ending the subscription, clears it.
+	wake := func(key string, refused bool, open int) {
+		t.Helper()
+		refuse.Store(refused)
+		apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, key, f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Wake"}`, 201)
+		wakeFailures(t, f.store, f.project+"/"+f.recipient, open)
+	}
+	wake("event-refused", true, 1)
+	wake("event-accepted", false, 0)
+	select {
+	case <-events:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no event after the failed wake")
+	}
+	wake("event-refused-again", true, 1)
+
 	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["result"] == nil {
 		t.Fatalf("unsubscribe failed: %v", out)
 	}
+	wakeFailures(t, f.store, f.project+"/"+f.recipient, 0)
+	refuse.Store(false)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-3", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"After unsubscribe"}`, 201)
 	select {
 	case extra := <-events:
 		t.Fatalf("delivered after unsubscribe: %s", extra.body)
 	case <-time.After(time.Second):
 	}
+}
+
+// wakeFailures waits for the number of open wake_failed issues for a worker.
+func wakeFailures(t *testing.T, store *core.Store, subject string, want int) {
+	t.Helper()
+	got := -1
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='wake_failed' AND subject=? AND state='open'`, subject).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got == want {
+			return
+		}
+	}
+	t.Fatalf("open wake failures = %d, want %d", got, want)
 }

@@ -133,6 +133,15 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if !status.CanRetire {
 				return nil, &core.Error{Code: "worker_retirement_blocked", Message: "Finish or reassign the listed jobs and resolve or reassign the listed notes before retiring this worker.", Status: 409, Details: status.Blockers}
 			}
+			var lastOperator bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)
+ AND NOT EXISTS(SELECT 1 FROM instance_operators o WHERE NOT (o.project_id=? AND o.worker_id=?)
+  AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=o.project_id AND r.worker_id=o.worker_id))`, scope.ProjectID, id, scope.ProjectID, id).Scan(&lastOperator); err != nil {
+				return nil, err
+			}
+			if lastOperator {
+				return nil, core.Fail("last_operator", "This worker is the only one that receives instance health alerts. Set another operator (settings.health.operators) before retiring it.", 409)
+			}
 			if err := inbox.ForwardOnRetirement(ctx, tx, scope, id); err != nil {
 				return nil, err
 			}
@@ -142,7 +151,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if err := recordWorkerLifecycle(ctx, tx, scope, id, "retired", 2); err != nil {
 				return nil, err
 			}
-			// Roles the worker held become vacant; tell the contact.
+			// Roles the worker held become vacant; tell the contact, or operations.
 			if err := inbox.NotifyRolesVacated(ctx, tx, scope, id); err != nil {
 				return nil, err
 			}

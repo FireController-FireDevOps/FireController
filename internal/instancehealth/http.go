@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -184,7 +185,11 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				} else if detail == "" {
 					detail = "Reported by the worker wake helper."
 				}
-				if err := observe(ctx, tx, operators{}, now, observation{kind: kind, subject: subject, severity: "warning", escalate: reportEscalate, detail: detail, deferOpeningNotice: true}); err != nil {
+				severity, err := reportSeverity(ctx, tx, kind, scope.ProjectID, worker)
+				if err != nil {
+					return nil, err
+				}
+				if err := observe(ctx, tx, operators{}, now, observation{kind: kind, subject: subject, severity: severity, escalate: reportEscalate, detail: detail, deferOpeningNotice: true}); err != nil {
 					return nil, err
 				}
 			} else {
@@ -219,6 +224,57 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 		}
 		respond(w, json.RawMessage(raw), err)
 	}
+}
+
+// reportSeverity makes a wake problem of an operator critical at once: its
+// notice lands in the inbox of the very chat that could not be woken, so the
+// phone has to carry it.
+func reportSeverity(ctx context.Context, tx *sql.Tx, kind, project, worker string) (string, error) {
+	if kind == "controller_fault" {
+		return "warning", nil
+	}
+	ops, err := readOperators(ctx, tx)
+	if err == nil && project == ops.home && slices.Contains(ops.workers, worker) {
+		return "critical", nil
+	}
+	return "warning", err
+}
+
+// ObserveWake records the server's own wake of a hosted chat (MCP Events) as
+// the wake helper reports its wakes: a failure opens wake_failed for the
+// worker, an empty detail clears it.
+func ObserveWake(ctx context.Context, store *core.Store, project, worker, detail string) error {
+	const kind = "wake_failed"
+	subject := project + "/" + worker
+	if detail == "" {
+		// Most wakes have nothing to clear; do not take the writer for them.
+		var open bool
+		if err := store.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_issues WHERE kind=? AND subject=? AND state='open')`, kind, subject).Scan(&open); err != nil || !open {
+			return err
+		}
+	}
+	return store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		ops, err := readOperators(ctx, tx)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if detail != "" {
+			severity, err := reportSeverity(ctx, tx, kind, project, worker)
+			if err != nil {
+				return err
+			}
+			return observe(ctx, tx, ops, now, observation{kind: kind, subject: subject, severity: severity, escalate: reportEscalate, detail: redact(detail)})
+		}
+		issue, err := readOpenIssue(ctx, tx, kind, subject)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return resolve(ctx, tx, ops, issue, stamp(now), "a later wake worked or the subscription ended")
+	})
 }
 
 func respond(w http.ResponseWriter, value any, err error) {

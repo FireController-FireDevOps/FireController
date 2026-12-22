@@ -24,14 +24,14 @@ Rules marked **Decided** are in the [behavior register](behaviour-register.md) o
 1. **Decided. Send it to whoever can fix it.** The same test decides which pages show it.
 2. **Decided. If FireController itself is at fault, tell operations,** even when the fault shows up on a PR. A PR owner cannot fix the controller.
 3. **Decided. If someone has to act on a PR, tell that PR's one owner.** Do not tell every follower.
-4. **Proposed. When both are true, tell both,** and say in each message what that reader should do. The code already does this for a review that keeps failing and for integration branch conflicts, but it is not a general rule yet.
+4. **Decided. When both are true, tell both,** and say in each message what that reader should do.
 5. **Decided. A broken shared branch goes to the project's contact.** Operations hears only when the project has no contact.
 6. **Decided. A job waiting on a person goes to the job's creator,** or the contact when the creator cannot be told, and never to the worker who recorded the wait.
 7. **Decided. Waiting work never becomes an operations alert because of its age.** Its owner is reminded, then it appears as stuck work on the project page.
 8. **Decided. Normal waits are silent.** A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
 9. **Decided. Only critical operations alerts go to the phone.**
-10. **Proposed. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out.
-11. **Proposed. An alert must not disappear because its role is empty.** Tell the next lane up: contact, then operations.
+10. **Decided. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out, or when a due retry does not run.
+11. **Decided. An alert must not disappear because its role is empty.** Tell the next lane up: contact, then operations. Waiting work without an owner follows rule 7 and shows on the project page.
 
 ## Delivery and repeats
 
@@ -53,10 +53,10 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `restore_proof` | No weekly restore test result, none passed for 8 days, or the last one failed | Operations | Operator reminders; critical at once if it failed | A recent test passes | As above |
 | `disk_low` | The data volume is under 25% free | Operations | Operator reminders; critical under 15% | It is back above 25% | As above |
 | `memory_high` | Memory is over 85% of its limit for 3 checks | Operations | Operator reminders; never critical | 2 checks at or below it | As above |
-| `overload` | CPU at 80% of its limit, or 10 or more requests refused, for 2 checks | Operations | Operator reminders; never critical | 2 checks below it | As above |
+| `overload` | CPU at 80% of its limit, or 10 or more requests refused, for 2 checks | Operations | Operator reminders; critical after 1 hour | 2 checks below it | As above |
 | `unclean_restart` | The previous run ended without a clean shutdown | Operations | Operator reminders; critical at 3 in an hour | 24 hours without another | As above |
 | `deploy_wait` | A deploy has waited 45 minutes for its turn | Operations | Operator reminders; never critical | The wait ends | As above |
-| `wake_failed`, `wake_stuck` | The wake helper could not wake a worker's chat, or a queued wake was not taken | Operations | Operator reminders; critical after 24 hours | A later wake works | The helper and its logins live on the host |
+| `wake_failed`, `wake_stuck` | The wake helper or the server could not wake a worker's chat, or a queued wake was not taken | Operations | Operator reminders; critical after 24 hours, or at once when the worker is itself an operator | A later wake works, or a hosted chat's subscription ends | The helper and its logins live on the host. An operator that cannot be woken will not read its own alert, so the phone carries it |
 | `controller_fault` | An agent in any project reports that FireController misbehaved or lacks access | Operations | Operator reminders; critical after 24 hours | The reporter or an operator resolves it | Agents need not know who runs the instance |
 | `restack_push_denied` | GitHub refuses the push permission that auto-restack needs (a `controller_fault`) | Operations | As `controller_fault` | An operator resolves it | Only an operator can change the credential |
 | `hosted_chat_limit_unparsed`, `hosted_allowance_reply_unsupported` | CodeRabbit's reply about limits has wording FireController cannot read (a `controller_fault`) | Operations | As `controller_fault` | An operator resolves it | The reader needs a code fix |
@@ -78,14 +78,14 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `review-ready` | A review finished with results | PR owner | Once | Acknowledged, the PR merges with every finding handled, or it closes unmerged | The owner decides the findings |
 | `review-partial-findings` | A CLI review ended early but returned findings or a usable partial result | PR owner | Once | As above | As above |
 | `review-capture-attention` | A Hosted review finished but its findings could not be read in full | PR owner | Once | It is recovered or settled, or the PR closes | The owner needs to know results are missing |
-| `review-stopped` | A review stopped without a result and the reason is not a quiet one | PR owner for automatic reviews, requester for requested ones | Once per stopped request | It is recovered or settled, or the PR closes. A newer routine stop replaces an older one | They may need to ask again |
+| `review-stopped` | A review stopped without a result and the reason is not a quiet one | PR owner for automatic reviews, requester for requested ones. Not sent for an automatic review that stopped on a fault: that is retried, then alerts as `stuck_review_operation`. Not sent for a request dropped because of a new head, which has its own `review_blocked` message | Once per stopped request | It is recovered or settled, or the PR closes. A newer routine stop replaces an older one | They may need to ask again |
 | `review-rounds` | Someone closed or reopened a PR's review lane, or cut its limit to what is already used | PR owner, unless they made the change | Once per change | A newer change replaces it | It changes the owner's next step |
 | `review-route` | A finding was routed to a PR, or accepted there without a fix | PR owner of the receiving PR | Once per step | Acknowledged | The receiving PR has to fix it |
 | `job_blocked` | Someone recorded that an active job waits on a person or an open question | Job: creator, never the worker who recorded it | Owner reminders | The wait is cleared, or the job is parked or done | The creator can usually answer |
-| `job_quiet` | An active job has had no progress for 2 hours | Job: creator; also the project page | Owner reminders | Progress, a recorded wait, or the job is no longer active | The creator can check on it or reassign it |
+| `job_quiet` | An active job has had no progress for 2 hours | Job: assignee first, then the creator from the first reminder on; also the project page | Owner reminders | Progress, a recorded wait, or the job is no longer active | The assignee can move it or say what it waits on; if not, the creator can check on it or reassign it |
 | `worker_startup_missing` | A newly launched worker did not report in on time | Job: launcher, then creator; also the project page | Owner reminders | It reports in, or the job is parked or done | The launcher can start it again |
 | `job-unblocked` | A job's last wait cleared | Job: assignee | Once | Acknowledged | The assignee can continue |
-| `roles-vacated` | A retired worker held project roles | Contact. Nobody if the contact itself retired | Once | Acknowledged | The contact assigns the roles |
+| `roles-vacated` | A retired worker held project roles | Contact; operations if there is none, such as when the contact itself retired | Once | Acknowledged | The contact assigns the roles |
 | `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Contact | Once | Acknowledged | The contact tidies up the chat |
 
 The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop.

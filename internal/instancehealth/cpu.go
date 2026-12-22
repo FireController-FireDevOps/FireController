@@ -19,7 +19,9 @@ import (
 const (
 	cpuWarnPercent = 80
 	cpuWarnTicks   = 2
-	cpuClearTicks  = 2
+	// An overload this long needs someone now, so it goes to the phone.
+	overloadEscalate = time.Hour
+	cpuClearTicks    = 2
 	// Requests refused as overloaded in one check that count as a symptom.
 	overloadWarnResponses = 10
 )
@@ -74,7 +76,7 @@ func (m *Monitor) refusedEstimate(total uint64) finding {
 	m.refusedLow = 0
 	m.refusedHigh++
 	if m.refusedHigh >= cpuWarnTicks {
-		f.problems = append(f.problems, observation{kind: "overload", subject: "requests", severity: "warning", detail: fmt.Sprintf("%d requests were refused as overloaded since the last check, for %d checks; pages may load partly.", refused, m.refusedHigh)})
+		f.problems = append(f.problems, observation{kind: "overload", subject: "requests", severity: "warning", escalate: overloadEscalate, detail: fmt.Sprintf("%d requests were refused as overloaded since the last check, for %d checks; pages may load partly.", refused, m.refusedHigh)})
 	} else {
 		f.keep["requests"] = true
 	}
@@ -114,7 +116,7 @@ func (m *Monitor) cpuEstimate(now time.Time, cores float64, usage uint64, availa
 	m.cpuLow = 0
 	m.cpuHigh++
 	if m.cpuHigh >= cpuWarnTicks {
-		f.problems = append(f.problems, observation{kind: "overload", subject: "cpu", severity: "warning", detail: fmt.Sprintf("CPU use is %.0f%% of a %.1f-core cgroup limit for %d checks; writes may be starved.", percent, cores, m.cpuHigh)})
+		f.problems = append(f.problems, observation{kind: "overload", subject: "cpu", severity: "warning", escalate: overloadEscalate, detail: fmt.Sprintf("CPU use is %.0f%% of a %.1f-core cgroup limit for %d checks; writes may be starved.", percent, cores, m.cpuHigh)})
 	} else {
 		f.keep["cpu"] = true
 	}

@@ -389,6 +389,28 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 			t.Fatal("report resolve", w.Code, w.Body.String())
 		}
 	}
+
+	// The server's own wake of a hosted chat opens and clears the same kind.
+	// An operator that cannot be woken is critical at once: its notice went to
+	// the inbox nobody is reading.
+	for worker, want := range map[string]string{f.observer: "warning", f.operator: "critical"} {
+		if err := instancehealth.ObserveWake(t.Context(), f.store, f.home, worker, "callback refused"); err != nil {
+			t.Fatal(err)
+		}
+		open := "wake_failed:" + f.home + "/" + worker + "/open"
+		if got := issues(t, f.store)[open].Severity; got != want {
+			t.Fatal("wake failure severity", got, want, issues(t, f.store))
+		}
+		if err := instancehealth.ObserveWake(t.Context(), f.store, f.home, worker, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, still := issues(t, f.store)[open]; still {
+			t.Fatal("a later wake did not clear the failure")
+		}
+	}
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/workers/"+f.operator+"/health-issues/wake_stuck", reporter, "", map[string]string{"state": "open"}); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"severity":"critical"`) {
+		t.Fatal("helper report for an operator", w.Code, w.Body.String())
+	}
 }
 
 // TestControllerFaultReachesOperatorsFromAnyProject: an agent in another

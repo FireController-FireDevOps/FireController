@@ -65,6 +65,13 @@ func publishStoppedOperationNotice(ctx context.Context, tx *sql.Tx, operation Op
 		return nil
 	}
 	if automatic {
+		// Automatic scheduling retries a fault stop by itself. Instance health
+		// sends the one alert, to operations and this PR's owner, once the
+		// retries run out or do not come (FaultStopSQL, FaultRetryOverdueSQL).
+		var alertsLater bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.id=? AND `+faultStateSQL("o")+` AND NOT (`+hostedUnreadUndecidedFor("o")+`))`, operation.ProjectID, operation.ID).Scan(&alertsLater); err != nil || alertsLater {
+			return err
+		}
 		routine, err := routineAutomaticStop(ctx, tx, operation.ProjectID, operation.ID, operation.Channel, state, reason)
 		if err != nil {
 			return err
@@ -85,7 +92,8 @@ func publishStoppedOperationNotice(ctx context.Context, tx *sql.Tx, operation Op
 		}
 		return reviews.PublishFollowerNotice(ctx, tx, scope, operation.PullNumber, key, body, attention)
 	}
-	if operation.WorkerID == "" {
+	// staleExplicitRequests already tells the requester to ask again.
+	if operation.WorkerID == "" || state == "held" && reason == "target_changed" {
 		return nil
 	}
 	preference, err := reviews.ReadFollowing(ctx, tx, operation.ProjectID, operation.WorkerID, operation.PullNumber)
