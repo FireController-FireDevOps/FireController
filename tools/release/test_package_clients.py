@@ -330,6 +330,39 @@ class BundleTargetTests(unittest.TestCase):
                     'fixture: go1.27.5\n\tbuild\t-ldflags="-s -w"\n'
                     f"\tbuild\tGOOS={target[0]}\n\tbuild\tGOARCH={target[1]}\n"), target)
 
+    def test_invalid_vcs_settings_never_reach_archive_or_output_creation(self):
+        revision = "a" * 40
+        target = "\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64\n"
+        valid_revision = f"\tbuild\tvcs.revision={revision}\n"
+        valid_modified = "\tbuild\tvcs.modified=false\n"
+        wrong_revision = "\tbuild\tvcs.revision=" + "b" * 40 + "\n"
+        dirty = "\tbuild\tvcs.modified=true\n"
+        spoof_revision = f"\tbuild\t-ldflags=-X=main.v=vcs.revision={revision}\n"
+        spoof_modified = "\tbuild\t-gcflags=-trimpath=vcs.modified=false\n"
+        for settings in (
+            spoof_revision + valid_modified,
+            valid_revision + spoof_modified,
+            spoof_revision + spoof_modified,
+            wrong_revision + valid_modified + spoof_revision,
+            valid_revision + dirty + spoof_modified,
+            valid_revision + valid_revision + valid_modified,
+            valid_revision + wrong_revision + valid_modified,
+            valid_revision + valid_modified + valid_modified,
+            valid_revision + valid_modified + dirty,
+            f"\tpath\tvcs.revision={revision}\n" + valid_modified,
+            "\tbuild\tvcs.revision\n" + spoof_revision + valid_modified,
+        ):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as temp:
+                destination = Path(temp) / "out"
+                binaries = Path(temp) / "bin"
+                binaries.mkdir()
+                (binaries / "fc").write_bytes(b"synthetic binary")
+                with patch.object(clients.subprocess, "check_output", side_effect=[revision, target + settings]) as run:
+                    with self.assertRaisesRegex(ValueError, "clean build of the selected revision"):
+                        clients.package(binaries, "linux-amd64", destination, revision)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse(destination.exists())
+
     def test_inaccurate_target_never_reaches_archive_or_output_creation(self):
         revision = "a" * 40
         for settings in (
