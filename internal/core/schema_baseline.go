@@ -26,6 +26,23 @@ const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
  CHECK((kind='branch_red' AND pull_number=0) OR (kind='queued_merge' AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
+// A page question links an inbox question to the PR or job page it was asked
+// on. It goes with its message.
+const (
+	pageQuestionsTableSQL = `CREATE TABLE page_questions (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ page TEXT NOT NULL CHECK(page IN ('pull','job')),
+ page_id TEXT NOT NULL CHECK(length(CAST(page_id AS BLOB)) BETWEEN 1 AND 256),
+ question TEXT NOT NULL CHECK(length(CAST(question AS BLOB)) BETWEEN 1 AND 8192),
+ PRIMARY KEY(project_id,message_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE
+)`
+	pageQuestionsPageIndexSQL         = `CREATE INDEX page_questions_page ON page_questions(project_id,page,page_id)`
+	pageQuestionsConversationIndexSQL = `CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id)`
+)
+
 const InboxContactActiveBranchIndexSQL = `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
 
 const (
@@ -491,6 +508,9 @@ var baselineSchema = []string{
 )`,
 	InboxContactNoticeTableSQL,
 	InboxContactActiveBranchIndexSQL,
+	pageQuestionsTableSQL,
+	pageQuestionsPageIndexSQL,
+	pageQuestionsConversationIndexSQL,
 	`CREATE TABLE inbox_attention (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
@@ -1293,7 +1313,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             9,
+	"inbox":                             10,
 	"inbox_attention":                   4,
 	"instance_health":                   9,
 	"job_progress_retention":            1,
@@ -1421,6 +1441,9 @@ var InboxMessageKindStep = []string{
 	`DROP INDEX inbox_sender_unacknowledged_page`,
 	InboxSenderUnacknowledgedIndexSQL,
 }
+
+// InboxPageQuestionsStep upgrades inbox v9 to v10. Remove it after it is live.
+var InboxPageQuestionsStep = []string{pageQuestionsTableSQL, pageQuestionsPageIndexSQL, pageQuestionsConversationIndexSQL}
 
 // InstanceHealthJobBlockerStep upgrades the live instance_health 5 to 6
 // (3a8fdd6f9): the issue table gains the job_blocked kind and excluded_worker,

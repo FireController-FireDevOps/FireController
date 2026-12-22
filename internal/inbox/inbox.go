@@ -25,6 +25,8 @@ const (
 func Register(mux apiroutes.Registrar, store *core.Store) {
 	h := &handler{store: store}
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/messages", h.send)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/page-questions", h.readPageQuestions)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/page-questions", h.askPageQuestion)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/roles", h.listRolesHTTP)
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/roles/{role}", h.setRoleHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/roles/{role}/history", h.roleHistoryHTTP)
@@ -107,8 +109,11 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		request.RecipientWorkerID = worker
-		if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, request.RecipientWorkerID); err != nil {
-			return nil, err
+		toPage := request.ReplyToMessageID != "" && worker == pageMailbox(scope.ProjectID)
+		if !toPage {
+			if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, request.RecipientWorkerID); err != nil {
+				return nil, err
+			}
 		}
 		id := core.NewID("msg")
 		conversationID := core.NewID("conv")
@@ -120,6 +125,17 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 			}
 			if origin == "controller" {
 				return nil, core.Fail("controller_message_one_way", "Controller notifications cannot receive replies; use normal project coordination for follow-up.", 409)
+			}
+			if toPage {
+				asked, err := isPageQuestionConversation(ctx, tx, scope.ProjectID, conversationID)
+				if err != nil {
+					return nil, err
+				}
+				if !asked {
+					return nil, core.CheckActiveWorker(ctx, tx, scope.ProjectID, worker)
+				}
+				// The page shows the reply. It has no inbox to answer from.
+				kind, questionState = reportKind, ""
 			}
 		} else {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)", scope.ProjectID, conversationID, id); err != nil {
@@ -133,7 +149,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,kind,question_state) VALUES(?,?,?,?,?,?,?,?,?,?)", scope.ProjectID, id, conversationID, scope.WorkerID, request.RecipientWorkerID, reply, request.Body, time.Now().UTC().Format(time.RFC3339Nano), kind, questionState); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)", scope.ProjectID, id, request.RecipientWorkerID); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged) VALUES(?,?,?,?,?)", scope.ProjectID, id, request.RecipientWorkerID, toPage, toPage); err != nil {
 			return nil, err
 		}
 		if err := core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversationID, "sender_worker_id": scope.WorkerID, "recipient_worker_id": request.RecipientWorkerID}); err != nil {
@@ -141,6 +157,11 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		}
 		if through != 0 {
 			if err := answerQuestions(ctx, tx, scope, conversationID, request.RecipientWorkerID, through); err != nil {
+				return nil, err
+			}
+		}
+		if toPage {
+			if err := pageQuestionChanged(ctx, tx, scope, conversationID); err != nil {
 				return nil, err
 			}
 		}
@@ -630,6 +651,13 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 			if delivery.questionState == questionOpen {
 				if err := delivery.resolveQuestion(ctx, tx, scope, id, closed, reason); err != nil {
 					return nil, err
+				}
+				if asked, err := isPageQuestionConversation(ctx, tx, scope.ProjectID, delivery.conversation); err != nil {
+					return nil, err
+				} else if asked {
+					if err := pageQuestionChanged(ctx, tx, scope, delivery.conversation); err != nil {
+						return nil, err
+					}
 				}
 				result.Outcome = "closed"
 			}

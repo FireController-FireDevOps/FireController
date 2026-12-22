@@ -474,6 +474,34 @@ export interface ConversationPage {
   has_more: boolean;
 }
 
+export interface PageReply {
+  id: string;
+  worker_id: string;
+  worker_name: string;
+  body: string;
+  created_at: string;
+}
+
+export interface PageQuestion {
+  id: string;
+  question: string;
+  state: 'open'|'answered'|'closed';
+  close_reason?: string;
+  created_at: string;
+  replies: PageReply[];
+}
+
+export interface PageConversation {
+  conversation_id: string;
+  questions: PageQuestion[];
+}
+
+export interface PageQuestions {
+  project_id: string;
+  items: PageConversation[];
+  truncated: boolean;
+}
+
 export interface MessageEvent {
   sequence: number;
   project_id: string;
@@ -1326,6 +1354,10 @@ export const apiShapes = {
   NotePage: { items: '[]@NoteSummary', cursor: '?s', has_more: 'b' },
   NoteRevision: { id: 's', project_id: 's', worker_id: 's', job_id: 's', phase: 's', kind: 's', body: 's', status: 's', status_reason: 's', revision: 'i', created_at: 's', updated_at: 's', actor_id: 's', actor_worker_id: 's', recorded_at: 's' },
   NoteSummary: { id: 's', project_id: 's', revision: 'i', worker_id: 's', job_id: 's', phase: 's', kind: 's', status: 's', created_at: 's', updated_at: 's', body_preview: 's', body_truncated: 'b' },
+  PageConversation: { conversation_id: 's', questions: '[]@PageQuestion' },
+  PageQuestion: { id: 's', question: 's', state: 's', close_reason: '?s', created_at: 's', replies: '[]@PageReply' },
+  PageQuestions: { project_id: 's', items: '[]@PageConversation', truncated: 'b' },
+  PageReply: { id: 's', worker_id: 's', worker_name: 's', body: 's', created_at: 's' },
   Presentation: { project_id: 's', revision: 'i', name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s', updated_at: 's' },
   PresentationModelConfig: { name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s' },
   PresentationRevision: { revision: 'i', actor_id: 's', created_at: 's', state: '@Presentation' },
@@ -1457,6 +1489,10 @@ export interface ApiShapeTypes {
   NotePage: NotePage;
   NoteRevision: NoteRevision;
   NoteSummary: NoteSummary;
+  PageConversation: PageConversation;
+  PageQuestion: PageQuestion;
+  PageQuestions: PageQuestions;
+  PageReply: PageReply;
   Presentation: Presentation;
   PresentationModelConfig: PresentationModelConfig;
   PresentationRevision: PresentationRevision;

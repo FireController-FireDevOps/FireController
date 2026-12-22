@@ -69,7 +69,10 @@ function renderJob(brief: string) {
     items: [],
     has_more: false,
   });
-  const session = { controller: new AbortController(), api: {} } as Session;
+  const session = {
+    controller: new AbortController(),
+    api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
+  } as Session;
   const router = createMemoryRouter([{ path: '/projects/project_one/jobs/:jobId', element: <JobDetail /> }], {
     initialEntries: [home + '/jobs/' + job.id],
   });

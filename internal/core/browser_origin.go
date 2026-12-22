@@ -56,7 +56,7 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
-	if r.URL.Path == base+"messages" {
+	if r.URL.Path == base+"messages" || r.URL.Path == base+"page-questions" {
 		return true
 	}
 	if r.URL.Path == base+"reviews/queue-priority" {

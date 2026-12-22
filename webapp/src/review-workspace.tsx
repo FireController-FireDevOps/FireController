@@ -11,6 +11,7 @@ import { HostedUnreadReview } from './review-hosted-unread';
 import { ReviewAttemptBadge, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { useReviewPillCapacity } from './review-pill-capacity';
 import { useReloadWindow, validQueueWindow, type QueueWindow } from './reload-window';
+import { AskAboutThis } from './page-questions';
 import {
   githubMergeableNow,
   reviewsOpenMergeHold,
@@ -1817,6 +1818,7 @@ export function ReviewPullView() {
                 rail
               />
             </ul>
+            {snapshot === undefined && <AskAboutThis key={`ask-${number}`} page="pull" pageId={String(number)} />}
             <ReviewRoundHistory
               key={number}
               number={number}

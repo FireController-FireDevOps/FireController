@@ -1,0 +1,57 @@
+.page-question-ask {
+  margin: 14px 0;
+}
+.page-question-ask .browser-action-form {
+  margin-bottom: 0;
+}
+/* iOS zooms the page into a focused field with smaller text. */
+.page-question-ask textarea {
+  font-size: 16px;
+  font-weight: 400;
+}
+.page-questions {
+  margin-bottom: 18px;
+}
+.page-questions .section-heading h3 {
+  margin: 0;
+}
+.page-questions > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.page-questions > ul > li {
+  padding: 15px 18px;
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.page-questions .page-question-ask {
+  margin: 12px 0 0;
+}
+.page-question + .page-question {
+  margin-top: 16px;
+}
+.page-question-text {
+  margin: 0;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.page-question-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  font-size: 0.8rem;
+  color: var(--fc-surface_muted, #666874);
+}
+.page-question-reply {
+  margin: 12px 0 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--fc-surface_border, #cfccc7);
+  overflow-wrap: anywhere;
+}
+.page-question-reply .page-question-detail {
+  margin: 0 0 6px;
+}

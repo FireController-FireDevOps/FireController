@@ -93,6 +93,10 @@ var roots = []root{
 	{TS: "InboxSnapshot", Pkg: "internal/inbox", Go: "inboxSnapshot"},
 	{TS: "Message", Pkg: "internal/inbox", Go: "message", Fields: map[string]string{"origin_kind": "?" + messageOrigin}},
 	{TS: "ConversationPage", Pkg: "internal/inbox", Go: "conversationPage"},
+	{TS: "PageReply", Pkg: "internal/inbox", Go: "pageReply"},
+	{TS: "PageQuestion", Pkg: "internal/inbox", Go: "pageQuestion", Fields: map[string]string{"state": "'open'|'answered'|'closed'"}},
+	{TS: "PageConversation", Pkg: "internal/inbox", Go: "pageConversation"},
+	{TS: "PageQuestions", Pkg: "internal/inbox", Go: "pageQuestions"},
 	{TS: "MessageEvent", Pkg: "internal/core", Go: "Event", Fields: map[string]string{
 		"type":    "'message.sent'|'message.seen'|'message.acknowledged'",
 		"payload": "{origin_kind?: " + messageOrigin + "; conversation_id: string; recipient_worker_id: string; sender_worker_id?: string}",

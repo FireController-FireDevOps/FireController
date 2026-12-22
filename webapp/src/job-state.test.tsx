@@ -185,6 +185,7 @@ describe('unified default job context', () => {
         project,
         controller: new AbortController(),
         api: {
+          browserCapabilities: { allow_writes: false, can_edit_presentation: false },
           notes: read,
           job: read,
           checkpointLatest: read,

@@ -18,6 +18,7 @@ export const projectEventTypes = [
   'worker.primary_job_changed',
   'note.created',
   'note.updated',
+  'page_question.changed',
   'review.observed',
   'reviews.configured',
   'review.queue_priority_changed',

@@ -181,6 +181,10 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job summaries](job-summaries.md#what-changed) owns `GET /changes`: the notes agents wrote about changes people will notice, newest first, with ordinary project read access.
 
+## Page questions
+
+[Page questions](page-questions.md) owns `GET /page-questions` (project read) and `POST /page-questions` (project write): questions asked from a PR or job page, and their replies.
+
 ## Project search
 
 [Project search](search.md) owns `GET /search`: words in the project's jobs, notes and review findings, with ordinary project read access and no provider work.

@@ -54,6 +54,8 @@ What changed lists, day by day, what is different for the project's people, in t
 
 Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 
+A PR page and a job page have **Ask about this**. The question goes to the project's contact, and the replies show on the same page. See [page questions](page-questions.md).
+
 Jobs retains the selected status and optional worker filter in its URL. Opening a job and choosing **Back to jobs**, using browser Back/Forward, or reloading preserves those filters. Direct job links without filters return to the default open-jobs view for all workers; inbox actor selection does not filter that list.
 
 Job detail uses one atomic [current job read](job-state.md#default-reads) for the full brief, current progress, remaining checklist/counts and compact pending attached notes. It reuses that initial note page; further pages preserve exact-job scope. An optional audience-facing summary is read separately and does not replace the private brief or publish itself. There is no latest-checkpoint read or separate narrative-update workflow. Progress history loads only after opening it and remains cursor-paged; closing it stops that active view. Evidence references remain escaped plain text rather than executable or automatically opened links.

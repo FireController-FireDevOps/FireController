@@ -90,7 +90,8 @@ import type {
   ReviewRoutedFindingDetail,
   ReviewRouteEntry,
 } from './review-routed-findings';
-import type { JobChanges, SearchItem, SearchResults } from './types';
+import type { JobChanges, PageQuestions, SearchItem, SearchResults } from './types';
+import type { QuestionPage } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
 
@@ -146,6 +147,7 @@ const serverErrorCodes = new Set([
   'worker_required',
   'worker_retirement_blocked',
   'worker_retired',
+  'no_role_holder',
   'review_conflict',
   'pull_scheduling_paused',
 ]);
@@ -1690,6 +1692,58 @@ export class Api {
         value.outcome === 'sent',
       signal,
     );
+  }
+  async askPageQuestion(
+    input: QuestionPage & { question: string; conversationId: string },
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
+    if (
+      !id(input.pageId) ||
+      !boundedContentText(input.question, 8 << 10) ||
+      input.question.trim() === '' ||
+      (input.conversationId !== '' && !id(input.conversationId)) ||
+      !mutationKey(key)
+    )
+      throw new ApiError('invalid_request', 'Use a selected page, bounded question and original action key.');
+    return this.browserMutation(
+      this.projectRoute('page-questions'),
+      'POST',
+      '',
+      key,
+      {
+        page: input.page,
+        page_id: input.pageId,
+        question: input.question,
+        ...(input.conversationId ? { conversation_id: input.conversationId } : {}),
+      },
+      201,
+      (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
+        record(value) &&
+        keys(value, ['id', 'conversation_id', 'outcome']) &&
+        id(value.id) &&
+        id(value.conversation_id) &&
+        value.outcome === 'sent',
+      signal,
+    );
+  }
+  async pageQuestions(page: QuestionPage['page'], pageId: string, signal?: AbortSignal): Promise<PageQuestions> {
+    if (!id(pageId)) throw new ApiError('invalid_request', 'The selected page is invalid.');
+    const value = await this.finiteGet(
+      withQuery(this.projectRoute('page-questions'), new URLSearchParams({ page, page_id: pageId })),
+      signal,
+    );
+    if (
+      !conforms(value, 'PageQuestions') ||
+      value.project_id !== this.projectId ||
+      !value.items.every(
+        (item) =>
+          id(item.conversation_id) &&
+          item.questions.every((question) => ['open', 'answered', 'closed'].includes(question.state)),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid page questions.');
+    return value;
   }
   async markMessageSeen(
     worker: string,

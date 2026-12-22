@@ -36,6 +36,7 @@ import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamP
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
+import { AskAboutThis } from './page-questions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
 import { Delivery, DeliveryHero } from './delivery';
@@ -2024,6 +2025,7 @@ export function JobDetail() {
                 · Revision {job.revision}
               </p>
             </div>
+            <AskAboutThis key={`ask-${jobId}`} page="job" pageId={jobId} />
             <ContextualNotes key={`notes-${jobId}`} jobId={jobId} initialPage={job.notes} />
             <JobSummaryPanel jobId={jobId} jobRevision={job.revision} />
             <section className="panel brief">
