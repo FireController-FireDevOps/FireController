@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/0e200c24890e6f42d5d57ecd8f506fcb7f3559e7/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/f0d54c01bec0d976426d4853ed73348a1f0b072b/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -36,8 +36,9 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Browser coordination views](browser-coordination.md): explicit note/history and worker pause/focus views over the existing read contracts.
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
 - [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.
+- [Review replay](review-replay.md): real recorded CodeRabbit exchanges run through every new build, in CI and before each deploy.
 - [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
-- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/0e200c24890e6f42d5d57ecd8f506fcb7f3559e7/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
+- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/f0d54c01bec0d976426d4853ed73348a1f0b072b/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
 - [Offsite backups](offsite-backups.md): optional rclone transfer, independent retention, private connection setup and verified recovery.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
