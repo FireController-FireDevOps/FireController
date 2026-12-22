@@ -171,6 +171,46 @@ class LocalImageStore(unittest.TestCase):
         docker.assert_not_called()
 
 
+class GoSDKDiscovery(unittest.TestCase):
+    def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for name, layout in (
+                ("go1.9", "bin/go"),
+                ("go1.27.5", "go/bin/go"),
+                ("go1.27.10", "bin/go"),
+                ("go1.28beta12", "bin/go"),
+                ("go1.28rc2", "bin/go"),
+                ("go1.28rc10", "bin/go"),
+                ("go1.28.0", "bin/go"),
+                ("go-custom", "bin/go"),
+            ):
+                candidate = home / "sdk" / name / layout
+                candidate.parent.mkdir(parents=True)
+                candidate.touch()
+            (home / "sdk" / "go1.99").mkdir()
+            with patch.object(deploy.Path, "home", return_value=home), patch.object(deploy.shutil, "which") as which:
+                which.return_value = "/synthetic/path/go"
+                self.assertEqual(deploy.find_go({"go": "/synthetic/override/go"}), "/synthetic/override/go")
+                which.assert_not_called()
+                self.assertEqual(deploy.find_go(), "/synthetic/path/go")
+                which.return_value = None
+                for expected in (
+                    "go1.28.0/bin/go",
+                    "go1.28rc10/bin/go",
+                    "go1.28rc2/bin/go",
+                    "go1.28beta12/bin/go",
+                    "go1.27.10/bin/go",
+                    "go1.27.5/go/bin/go",
+                    "go1.9/bin/go",
+                    "go-custom/bin/go",
+                ):
+                    candidate = home / "sdk" / expected
+                    self.assertEqual(deploy.find_go(), str(candidate))
+                    candidate.unlink()
+                self.assertIsNone(deploy.find_go())
+
+
 class DropIns(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
