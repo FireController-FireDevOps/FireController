@@ -14,21 +14,22 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B01 Hosted reply wait backs off, then re-asks once
 
-- **Rule:** when a CodeRabbit allowance query gets no reply in time, the lane holds `hosted_allowance_reply_pending` and rechecks without reposting on a 2, 5, 10, 20, 30 minute backoff (the last step repeats, and no check passes the wait's end). The first wait lasts 10 minutes; a silent query is then re-asked once and the re-ask waits 30 minutes. Holds older than 2 hours are not picked up. A reply attributed to the waiting query files one replacement request; a stated cooldown defers it. The first unanswered deadline files the single re-ask replacement (`no_reply_reasked`); a second unanswered deadline records `no_reply` without another replacement and reminds the PR's owner (B02). The chain is capped at 3.
+- **Rule:** when a CodeRabbit allowance query gets no reply in time, the lane holds `hosted_allowance_reply_pending` and rechecks without reposting on a 2, 5, 10, 20, 30 minute backoff (the last step repeats, and no check passes the wait's end). The first wait lasts 10 minutes; a silent query is then re-asked once and the re-ask waits 30 minutes. Holds older than 2 hours are not picked up. A reply attributed to the waiting query files one replacement request; a stated cooldown defers it. The first unanswered deadline files the single re-ask replacement (`no_reply_reasked`); a second unanswered deadline records `no_reply` without another replacement. The chain is capped at 3. This checkout does not send a stopped-request notice; inspect the [retained operation](review-operations.md#discovery-and-compact-status) for the current outcome. Owner reminders were part of the historical donor design (B02).
 - **Why:** CodeRabbit answers late under load. Without the wait a lane stalls forever; without the backoff and cap it reposts queries in a loop.
 - **Origin:** 11b39a9f (3 Dec 2026), wrongly removed in c291fe4c, restored in e97163c2 (11 Dec 2026).
 - **Pinned by:** `internal/reviewexec/hosted_reply_wait_schedule_test.go`: `TestHostedReplyWaitScheduleIsBensDesign` (steps, 2 hour window, chain cap, 10 and 30 minute waits by value); `internal/reviewruntime/hosted_reply_wait_test.go`: `TestHostedReplyWaitRechecksWithoutRepostAndFilesOneReplacement`, `TestHostedReplyWaitEndsOnHeadChangeDeadlineAndAbandon`, `TestHostedReplyWaitHonoursStatedCooldown`, `TestHostedReplyWaitIgnoresReplyAfterNewerCommand`.
 
 ### B02 Blocked work reminds its owner: at once, 1 hour, then every 4 hours
 
-- **Rule:** a review lane blocked on a PR (an owned condition) sends its owner a notice when it opens, a reminder an hour later, then one every four hours. It never escalates to the operator and never turns critical. It clears silently.
+- **Historical donor rule:** a review lane blocked on a PR (an owned condition) sends its owner a notice when it opens, a reminder an hour later, then one every four hours. It never escalates to the operator and never turns critical. It clears silently.
+- **Current checkout:** no `review_blocked` owner reminders or stopped-request notices are sent. Inspect [retained review operations](review-operations.md#discovery-and-compact-status) and notify the responsible person explicitly if action is needed.
 - **Why:** the owner is the one who can unblock it; operator escalation of agent work waits was noise.
 - **Origin:** 9c903ab6 (9 Dec 2026); 24 hour escalation removed in a375cfd0 (11 Dec 2026).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestBlockedReviewRemindsOnlyTheOwner`.
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits and stalled reviews. Overdue job or launch conditions were historical donor behavior, not inputs to this checkout's `stuck_review_operation` projection. See [quiet-work status](job-state.md#quiet-work) and [instance health](instance-health.md). Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
 - **Why:** a banner full of normal waits hides the faults that need Ben.
 - **Origin:** a375cfd0 (11 Dec 2026); project scoping, Ben 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
@@ -176,7 +177,8 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B24 Review dispatch holds stop new provider work
 
-- **Rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
+- **Historical donor rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
+- **Current checkout.** There is no dispatch-hold control; see the availability boundary in [operator settings](settings.md). Feature-specific controls are not substitutes for these holds.
 - **Origin.** Ben approved the live settings slice on 12 Dec 2026.
 - **Pinned by.** `TestDispatchHoldBlocksSelectionReservationAndAdmission`, `TestObserveHostedAllowanceStopsPreparingBeforeNewQuery`, `TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled`, and the dispatch-hold cases in `TestHostedDriverFinalGuardsPreventReviewPOST` and `TestCLIDriverFinalGuardsPreventProcessStart`.
 
@@ -314,7 +316,8 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### Delivery and Review queue have separate tabs
 
-- **Rule.** [Delivery](browser-experience.md#default-delivery-homepage) shows worker and job lanes. Review queue opens the standalone queue. Both use the shared project shell, merge-head hero and notices. Existing queue fragments on Delivery redirect to the matching queue position.
+- **Historical donor rule.** [Delivery](browser-experience.md#default-delivery-homepage) shows worker and job lanes. Review queue opens the standalone queue. Both use the shared project shell, merge-head hero and notices. Existing queue fragments on Delivery redirect to the matching queue position.
+- **Current checkout.** The project root opens Jobs; Reviews and Project Map are separate navigation entries. There is no Delivery tab or merge-head hero. See the [current browser implementation status](browser-experience.md#implementation-status).
 - **Origin.** Ben, 14 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
 
