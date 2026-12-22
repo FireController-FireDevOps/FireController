@@ -15,7 +15,7 @@ On Linux, copy mode checks that the selected scope, destination directories, and
 Copy mode is not supported on Windows or macOS until destination ACL enforcement is verified. On those platforms, use managed mode with `--managed-current` and an existing verified release generation. Managed links still require the lifetime custody above. Apply one verified bundle at a time. If apply is interrupted, do not use guidance from that scope until the intended bundle can be fully verified and applied without another writer. Copy mode does not remove retired companion files or unrelated host-local resources.
 
 
-Managed installation updates each eligible skill link separately. If apply stops partway through, keep the verified predecessor generation available, verify that the active path still selects the intended revision, and rerun the same install before retiring the predecessor. If verification fails, stop rather than forcing the remaining link.
+Managed installation updates each eligible skill link separately. Concurrent edits by processes running as the installation operator are unsupported; keep the active generation and destination paths stable during apply. If apply stops partway through, keep the verified predecessor generation available, verify that the active path still selects the intended revision, and rerun the same install before retiring the predecessor. If verification fails, stop rather than forcing the remaining link.
 
 For offline plugin preparation from exact source, see [Prepare an offline skills plugin](plugin.md).
 
