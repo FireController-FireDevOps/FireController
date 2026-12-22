@@ -1,3 +1,2 @@
 # Python test files CI deliberately does not run: `path reason`, one per line.
 # tools/ci/test-coverage.py fails when a test file is neither run nor listed.
-tools/restore-proof/test_restore_proof.py Needs fcntl.F_OFD_SETLKW (Python 3.14+), which the CI runner's Python lacks; run it on the host.

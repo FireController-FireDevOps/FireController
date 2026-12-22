@@ -74,6 +74,7 @@ ci-selection-check:
 	python3 -m unittest discover -s tools/diagnostics -p 'test_*.py'
 	python3 -m unittest discover -s tools/release -p 'test_*.py'
 	python3 -m unittest discover -s tools/heartbeat -p 'test_*.py'
+	umask 022 && python3 -B -m unittest discover -s tools/restore-proof -p 'test_*.py'
 	python3 tools/ci/test-coverage.py
 
 # One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
