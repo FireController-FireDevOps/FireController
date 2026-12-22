@@ -97,14 +97,19 @@ func TestAutomaticSourceRetryBudgetSurvivesEngineRestart(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	// Its retries used up, the failed walk is followed by one new one.
 	ageSourceRetry(t, f, original.ID)
+	schedulingGenerate(t, f, true)
+	if got := schedulingLatest(t, f); got.ID == original.ID || got.Revision != 1 {
+		t.Fatal("used-up retries were reopened", got)
+	}
 	for range 3 {
 		schedulingGenerate(t, f, false)
 		if err := f.e.RecoverReviewRuns(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if reader.calls.Load() != 6 || attemptCount(t, f.store, `SELECT count(*) FROM review_selections`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
+	if reader.calls.Load() != 6 || attemptCount(t, f.store, `SELECT count(*) FROM review_selections`) != 2 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
 		t.Fatal("retry budget reset")
 	}
 }
