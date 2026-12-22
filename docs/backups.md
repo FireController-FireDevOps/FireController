@@ -179,10 +179,6 @@ prunes the previous destination. The stored JSON shape and reason vocabulary
 are unchanged; rolling back restores the older scheduler's behavior, not the
 new pre-creation maintenance policy.
 
-## Redundant operator copies
-
-Deployment archives and temporary rehearsal inputs are not managed backup bundles. The [opt-in artifact retention workflow](../tools/deploy/artifact-retention.md) can qualify exact redundant local copies under a shared producer/consumer lease while preserving verified current and rollback releases. It does not collect canonical data, unique snapshots, captures, repositories, persistent service references or managed/offsite stores. Source availability does not enable cleanup: the installation owner must qualify actual enrollment, lease coverage and protected-release custody before enabling its separate timer. Keep that installation work distinct from backup performance or retention-policy changes.
-
 ## Coordinated storage phases
 
 An optional `--backup-phase-lease /private/coordination/phase.lock` names an existing private regular file shared with the offsite batch `phase_lease`. Provision it outside the data directory, backup destination, and offsite mutable workspaces, with access for both operating-system users. Container and host paths may differ but must identify the same inode. Never remove, replace, rotate or unlink this file while either service can run. Matching daemon and helper versions and a shared filesystem with working advisory locks are deployment prerequisites. The daemon lease is runtime configuration, not persisted backup authority; inactive restore does not inherit it and the bundle format is unchanged. Standalone/manual backup and individual offsite push commands do not participate; drain them before enabling coordination. A manual backup of a live instance can also fail if capture cleanup removes a file while the backup is collecting it. Coordinate the manual backup with capture cleanup if a recovery point is required, and verify that the command completed and the bundle passes inspection before relying on it.

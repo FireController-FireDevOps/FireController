@@ -60,23 +60,6 @@ def rollout_custody_fds():
     return fds
 
 
-def artifact_lease_options(custody_fds=()):
-    """Preserve an optional local managed-runner lease; never infer remote custody."""
-    raw = os.environ.get("FC_ARTIFACT_LEASE_FD")
-    if raw is None:
-        return {"pass_fds": custody_fds} if custody_fds else {}
-    if os.name != "posix" or not re.fullmatch(r"[0-9]{1,10}", raw):
-        raise ValueError("invalid inherited artifact lease")
-    fd = int(raw)
-    if fd < 3:
-        raise ValueError("invalid inherited artifact lease")
-    try:
-        os.fstat(fd)
-    except (OSError, OverflowError):
-        raise ValueError("unavailable inherited artifact lease") from None
-    return {"pass_fds": tuple(dict.fromkeys((*custody_fds, fd)))}
-
-
 def wait_for_drain(read_status, timeout, sleep=time.sleep, clock=time.monotonic):
     deadline = clock() + timeout
     while True:
@@ -395,7 +378,6 @@ def require_compatible_prestop(containers):
 
 
 def main():
-    artifact_lease_options()  # Refuse invalid enrollment before any rollout action.
     custody_fds = rollout_custody_fds()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--image", required=True, help="Registry image with immutable sha256 digest")
@@ -466,7 +448,7 @@ def main():
     k = args.kubectl + (["--context", args.context] if args.context else []) + ["-n", args.namespace]
 
     def command(arguments, timeout=30):
-        result = subprocess.run(k + arguments, capture_output=True, text=True, timeout=timeout, **artifact_lease_options())
+        result = subprocess.run(k + arguments, capture_output=True, text=True, timeout=timeout)
         if result.returncode:
             raise RuntimeError("Kubernetes operation failed; inspect deployment status before retrying")
         return result.stdout
@@ -550,7 +532,7 @@ def main():
             check["command"][-1] += ("; if /fcd catalog-check --review-catalog " + shlex.quote(str(catalog)) + " >/dev/null; then echo "
                                      + CATALOG_MARK + "1; else echo " + CATALOG_MARK + "0; fi")
         try:
-            created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30, **artifact_lease_options())
+            created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30)
             if created.returncode:
                 raise RuntimeError("image preflight could not start; live admission is unchanged")
             command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
@@ -631,7 +613,7 @@ def main():
         for pod in pods:
             try:
                 followers.append(subprocess.Popen(k + ["logs", "-f", "pod/" + pod["metadata"]["name"], "-c", args.container, "--since=1s"],
-                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **artifact_lease_options()))
+                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True))
             except (OSError, KeyError):
                 pass
         if args.switch_review_catalog is not None:
@@ -641,7 +623,7 @@ def main():
         replacing = True  # A replace with a lost outcome must not resume old admission.
         # An in-flight replace must retain custody if this driver exits unexpectedly.
         result = subprocess.run(k + ["replace", "-f", "-"], input=json.dumps(deployment), text=True,
-                                capture_output=True, timeout=30, **artifact_lease_options(custody_fds))
+                                capture_output=True, timeout=30, pass_fds=custody_fds)
         if result.returncode:
             raise RuntimeError("replacement refused; inspect this deployment before cancelling drain or retrying")
         command(["rollout", "status", "deployment/" + args.deployment, "--timeout=120s"], timeout=130)

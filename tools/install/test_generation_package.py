@@ -47,7 +47,7 @@ class GenerationPackageTests(unittest.TestCase):
             path.write_bytes(elf(62, path.name.encode('ascii')))
             path.chmod(0o555)
         self.sources = {module: f'import os\n# {module}\n'.encode('ascii')
-                        for module in deploy_helper_package.module_inventory(SOURCE)}
+                        for module in deploy_helper_package.MODULES}
         sources = self.sources
         with patch.object(deploy_helper_package, 'source_at', return_value=sources):
             self.helpers = deploy_helper_package.assemble(self.root, SOURCE)

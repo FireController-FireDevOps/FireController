@@ -5781,26 +5781,6 @@
     "TestGeneratedBrowserTypesCurrent": 0.53
    }
   },
-  "tools/deploy/fixtures": {
-   "seconds": 0.0,
-   "tests": {}
-  },
-  "tools/rehearsal": {
-   "seconds": 7.79,
-   "tests": {
-    "TestChangedProofRefused": 0.0,
-    "TestExpectedHostLeaseIdentity": 0.0,
-    "TestLargePayloadSnapshot": 0.0,
-    "TestLeaseSameInodeExclusiveAndReleased": 0.0,
-    "TestManySmallRowsSnapshot": 0.0,
-    "TestMissingSourceRefused": 0.0,
-    "TestMultisetDigestOrderMultiplicityColumnsAndCancellation": 0.03,
-    "TestPopulatedRehearsal": 6.28,
-    "TestProofRejectsUnknownDriverType": 0.0,
-    "TestSnapshotPreservesStorageClasses": 0.43,
-    "TestUnsafeLeaseRefused": 0.0
-   }
-  },
   "tools/wake": {
    "seconds": 1.12,
    "tests": {

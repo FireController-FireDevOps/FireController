@@ -382,7 +382,7 @@ class RecoveryWindowTests(unittest.TestCase):
 class RolloutSequenceTests(unittest.TestCase):
     def exercise(self, forced=False, preflight_failure=False, replace_failure=False, memory=None,
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
-                 retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
+                 retention_mode=None, lease_environment=None, replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
                  running_identity=True, catalog=None, staged=False, catalog_loads=True):
@@ -441,7 +441,7 @@ class RolloutSequenceTests(unittest.TestCase):
 
         def follow(command, **kwargs):
             self.assertEqual(command[command.index("-n") + 2:][:2], ["logs", "-f"])
-            self.assertEqual(kwargs.get("pass_fds", ()), artifact_fds)
+            self.assertEqual(kwargs.get("pass_fds", ()), ())
             return follower
 
         real_wait_for_recovery = deployment.wait_for_recovery
@@ -454,7 +454,7 @@ class RolloutSequenceTests(unittest.TestCase):
         def run(command, **kwargs):
             nonlocal current
             args = command[command.index("-n") + 2:]
-            expected_fds = replacement_fds if args[0] == "replace" else artifact_fds
+            expected_fds = replacement_fds if args[0] == "replace" else ()
             self.assertEqual(kwargs.get("pass_fds", ()), expected_fds)
             actions.append(args)
             if args[:2] == ["get", "deployment"]:
@@ -714,18 +714,10 @@ class RolloutSequenceTests(unittest.TestCase):
         self.assertNotIn(("DELETE", "deployment-drain"), http)
 
     @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
-    def test_only_replace_inherits_rollout_custody_and_merges_artifact_lease(self):
+    def test_only_replace_inherits_rollout_custody(self):
         with contextlib.ExitStack() as stack:
-            fds = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(4))
-            custody, separate = fds[:3], fds[3]
-            for artifact, replacement in ((None, custody), (separate, custody + (separate,)),
-                                          (custody[1], custody)):
-                with self.subTest(artifact=artifact):
-                    environment = {"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}
-                    if artifact is not None:
-                        environment["FC_ARTIFACT_LEASE_FD"] = str(artifact)
-                    self.exercise(lease_environment=environment, replacement_fds=replacement,
-                                  artifact_fds=() if artifact is None else (artifact,))
+            custody = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(3))
+            self.exercise(lease_environment={"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}, replacement_fds=custody)
 
     @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
     def test_invalid_rollout_custody_refuses_before_credentials_or_external_actions(self):
@@ -748,53 +740,6 @@ class RolloutSequenceTests(unittest.TestCase):
                     read.assert_not_called()
                     run.assert_not_called()
                     opener.assert_not_called()
-
-
-class ArtifactLeaseTests(unittest.TestCase):
-    def test_absent_environment_preserves_legacy_options(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(deployment.artifact_lease_options(), {})
-
-    def test_invalid_or_closed_descriptor_refuses(self):
-        import os
-        from unittest.mock import patch
-        for value in ("", "0", "2", "-1", "abc", "3.0", "999999999999999"):
-            with self.subTest(value=value), patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":value}), self.assertRaises(ValueError):
-                deployment.artifact_lease_options()
-        with tempfile.TemporaryFile() as file:
-            closed = file.fileno()
-        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(closed)}), self.assertRaises(ValueError):
-            deployment.artifact_lease_options()
-
-    @unittest.skipUnless(__import__("os").name == "posix", "inherited POSIX lease")
-    def test_real_child_inherits_descriptor(self):
-        import os
-        import sys
-        from unittest.mock import patch
-        with tempfile.TemporaryFile() as file, patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(file.fileno())}):
-            options = deployment.artifact_lease_options()
-            self.assertEqual(options, {"pass_fds":(file.fileno(),)})
-            child = subprocess.run([sys.executable, "-c", "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD']))"], **options)
-            self.assertEqual(child.returncode,0)
-
-    def test_all_direct_subprocess_sites_preserve_lease(self):
-        import ast
-        tree=ast.parse(Path(deployment.__file__).read_text())
-        calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),4)
-        for call in calls:
-            self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
-
-    def test_invalid_lease_refuses_before_any_external_action(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":"invalid"}), patch.object(deployment.subprocess,"run") as run, patch.object(deployment.subprocess,"check_output") as output:
-            with self.assertRaises(ValueError):
-                deployment.main()
-            run.assert_not_called()
-            output.assert_not_called()
 
 
 if __name__ == "__main__":

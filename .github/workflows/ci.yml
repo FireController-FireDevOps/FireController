@@ -149,13 +149,6 @@ jobs:
             webapp/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
-      # The deploy-helper package tests read the retained source revisions,
-      # which a depth-1 checkout does not hold.
-      - name: Fetch retained deploy-helper source revisions
-        run: |
-          revisions="$(cd tools/install && python3 -B -c 'import deploy_helper_package as p; print(*p.RETAINED_INVENTORIES)')"
-          # shellcheck disable=SC2086
-          timeout 120s git fetch --no-tags --depth=1 origin $revisions
       - name: Vet all Go packages
         run: make vet
       - run: make workflow-check ci-selection-check fmt-check docs-check browser-check browser-snapshot browser-build

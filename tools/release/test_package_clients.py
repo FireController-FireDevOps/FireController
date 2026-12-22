@@ -894,41 +894,13 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.assertEqual((usage / "SKILL.md").read_text(), "Local modification.\n")
 
 
-class ArtifactLeaseTests(unittest.TestCase):
-    def test_absent_environment_preserves_legacy_options(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(clients.artifact_lease_options(), {})
-
-    def test_invalid_or_closed_descriptor_refuses(self):
-        import os
-        from unittest.mock import patch
-        for value in ("", "0", "2", "-1", "abc", "3.0", "999999999999999"):
-            with self.subTest(value=value), patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":value}), self.assertRaises(ValueError):
-                clients.artifact_lease_options()
-        with tempfile.TemporaryFile() as file:
-            closed = file.fileno()
-        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(closed)}), self.assertRaises(ValueError):
-            clients.artifact_lease_options()
-
-    @unittest.skipUnless(__import__("os").name == "posix", "inherited POSIX lease")
-    def test_real_child_inherits_descriptor(self):
-        import os
-        import sys
-        from unittest.mock import patch
-        with tempfile.TemporaryFile() as file, patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(file.fileno())}):
-            options = clients.artifact_lease_options()
-            self.assertEqual(options, {"pass_fds":(file.fileno(),)})
-            child = subprocess.run([sys.executable, "-c", "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD']))"], **options)
-            self.assertEqual(child.returncode,0)
-
+class GitEnvironmentTests(unittest.TestCase):
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):
         keys = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE",
                 "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE")
         environment = dict.fromkeys(keys, "synthetic")
-        environment.update(FC_ARTIFACT_LEASE_FD="7", PATH="/inert/bin", GIT_CONFIG_COUNT="1",
+        environment.update(PATH="/inert/bin", GIT_CONFIG_COUNT="1",
                            GIT_CONFIG_KEY_0="core.test", GIT_CONFIG_VALUE_0="inert")
         with patch.dict(os.environ, environment, clear=True):
             regular = clients.git_repository_env()
@@ -936,7 +908,6 @@ class ArtifactLeaseTests(unittest.TestCase):
             self.assertEqual(dict(os.environ), environment)
         for result in (regular, temporary):
             self.assertTrue(result.keys().isdisjoint(keys))
-            self.assertEqual(result["FC_ARTIFACT_LEASE_FD"], "7")
             self.assertEqual(result["PATH"], "/inert/bin")
         self.assertEqual(regular["GIT_CONFIG_COUNT"], "1")
         self.assertNotIn("GIT_CONFIG_COUNT", temporary)
@@ -944,23 +915,6 @@ class ArtifactLeaseTests(unittest.TestCase):
         self.assertNotIn("GIT_CONFIG_VALUE_0", temporary)
         self.assertEqual(temporary["GIT_CONFIG_GLOBAL"], os.devnull)
         self.assertEqual(temporary["GIT_CONFIG_NOSYSTEM"], "1")
-
-    def test_all_direct_subprocess_sites_preserve_lease(self):
-        import ast
-        tree=ast.parse(Path(clients.__file__).read_text())
-        calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),7)
-        for call in calls:
-            self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
-
-    def test_invalid_lease_refuses_before_any_external_action(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":"invalid"}), patch.object(clients.subprocess,"run") as run, patch.object(clients.subprocess,"check_output") as output:
-            with self.assertRaises(ValueError):
-                clients.package("unused", "linux-amd64", "unused", "a" * 40)
-            run.assert_not_called()
-            output.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
