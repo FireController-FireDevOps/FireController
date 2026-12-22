@@ -368,8 +368,8 @@ REPLAY_BUDGET_SECONDS = 180
 # The replay shares the host with the live controller, which runs in its own
 # cgroup: nice does not protect it there (21 Dec 2026: a trial at normal weight
 # made it refuse 47 requests). A scope with the lowest weights and a hard cap of
-# one core does (22 Dec 2026: request times unchanged at half a core).
-REPLAY_SCOPE = ["systemd-run", "--quiet", "--scope", "-p", "CPUWeight=1", "-p", "CPUQuota=100%", "-p", "IOWeight=1",
+# half a core does (22 Dec 2026: request times unchanged).
+REPLAY_SCOPE = ["systemd-run", "--quiet", "--scope", "-p", "CPUWeight=1", "-p", "CPUQuota=50%", "-p", "IOWeight=1",
                 "-p", "MemoryMax=1G", "--"]
 
 
