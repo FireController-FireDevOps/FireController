@@ -56,6 +56,8 @@ Settings with both scopes accept instance and project overrides. The project val
 
 ## Settings kept in their own record
 
+The following describes the historical donor registry, not this checkout's feature-specific write paths.
+
 Settings with a `store` in their descriptor keep their value in that feature's revisioned record rather than in the settings table: `execution` (review execution configuration), `scheduling`, `policy`, `branches` and `health`. They are read and written through the same routes, tools and page as every other setting. All keys of one store share its revision, so read the setting first and send the `project` (or `instance`) revision it reports. They have no inherited instance value, and `history` refuses them with `setting_history_unavailable`; the feature's own history and events keep the audit. Writes run in the setting's transaction, so a refused write changes nothing. Review execution must be set up with `review_execution_configure` (capability, queue) before its settings can be written, and `required_channels` must be set before the other policy settings.
 
 Settings marked `write: project_write` need project write; other project settings need a project manager. Per-PR rounds, per-PR scheduling pauses, queue order and priority, worker pauses and wake locations, follow and mute, project roles, the review capability binding and the presentation's suggested PR size are records about one PR, worker or role, or a published document, so they keep their own tools. [Which settings can an operator change?](design/operations/settings.md) lists each one with its reason.
@@ -63,6 +65,8 @@ Settings marked `write: project_write` need project write; other project setting
 The existing [routine wake interval (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/worker-wake.md#routine-wake-interval) uses a project-only worker key handled by the same store and explicit key routes.
 
 ## Access and tools
+
+**Historical donor design (not available in this checkout).** The generic routes, browser page and settings commands below are retained as design reference only. Operators must use the feature-specific controls listed under Availability above; those controls do not provide a generic registry or dispatch holds.
 
 Project read permission allows discovery, effective values and history. A project manager can set or reset a project override; settings marked `project_write` need only project write. Instance mutations require the instance administrator's bearer credential. Browser sessions retain project scope. The browser Settings page groups the settings and shows a project value control with Save and Reset wherever the sign-in has the setting's project write authority (`project_write` or a project manager); no worker needs to be selected for those generic Settings writes. Automatic Hosted and Automatic CLI use the separate [scheduling controls](review-scheduling.md): browser Hosted enablement requires explicit selection of an authorizing worker in the queue, and CLI enablement uses CLI, MCP or the scheduling API with a retained authorizing worker. Elsewhere it says why the value cannot be changed there. Instance-only settings show their value and are changed by an instance administrator with `fc settings set`. Project readers see hold notices on Delivery and Reviews.
 
@@ -75,9 +79,11 @@ Project read permission allows discovery, effective values and history. A projec
 
 A write returns `{key,scope,revision,outcome}` with `updated` or `unchanged`. Revision zero means the scope has no history. Reset restores inheritance and retains the resulting scope revision. A stale write returns `409 setting_revision_conflict` with `current_revision`. Retry uncertain writes with the original request, project, worker and key.
 
-CLI commands are `fc settings list`, `get KEY`, `set KEY VALUE`, `reset KEY` and `history KEY`. For writes and history, pass `--project` to select the bound project scope. Writes require `--expect-revision N --key IDEMPOTENCY_KEY`. MCP provides `setting_list`, `setting_read`, `setting_set`, `setting_reset` and `setting_history`. MCP history and writes take an explicit scope; `setting_read`, `setting_set` and `setting_reset` accept `target_project`.
+In the donor design, CLI commands are `fc settings list`, `get KEY`, `set KEY VALUE`, `reset KEY` and `history KEY`. For writes and history, pass `--project` to select the bound project scope. Writes require `--expect-revision N --key IDEMPOTENCY_KEY`. MCP provides `setting_list`, `setting_read`, `setting_set`, `setting_reset` and `setting_history`. MCP history and writes take an explicit scope; `setting_read`, `setting_set` and `setting_reset` accept `target_project`.
 
 ## Storage and restore
+
+The following describes historical donor storage and restore validation, not qualification of this checkout.
 
 Settings use the revisioned operator-variable table and a reserved internal namespace with a finite shared key set and a worker-bound routine key family. This keeps the existing 32 opaque variables per scope independent. Opaque variable reads, including `doctor`, omit settings. Writes to the public `settings.` namespace use the typed API. If a legacy opaque key matches a registered key, the typed read and write return `setting_key_collision` for the affected scope. Review controls fail closed until that collision is resolved.
 

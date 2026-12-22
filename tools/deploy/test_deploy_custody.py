@@ -7,11 +7,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
 import deploy_host
-from artifact_test_fixtures import temporary_root
 
 
 SOURCE = "b" * 40
@@ -123,7 +123,9 @@ class DeployCustody(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
-        self.root = temporary_root(self)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve(strict=True)
         self.stage = self.root / (SOURCE + ".Ab12Cd34")
         self.stage.mkdir(mode=0o700)
         for name in ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py"):
