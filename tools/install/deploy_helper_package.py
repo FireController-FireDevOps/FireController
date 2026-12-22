@@ -13,32 +13,9 @@ import subprocess
 import sys
 import tarfile
 
-ORIGINAL_MODULES = frozenset('''
-    artifact_operation artifact_retention artifact_schedule bounded_rehearsal
-    coordinator_split_adapter failed_equivalent failed_equivalent_repair
-    image_layers kubernetes prepare_rehearsal prepare_successor
-    prepared_image_content prepared_release rehearsal_operation
-    render_split_coordinator supervised_equivalent supervised_failure
-'''.split())
-DEPLOY_MODULES = ORIGINAL_MODULES | {'browser_asset_binding', 'deploy', 'deploy_host'}
-MODULES = DEPLOY_MODULES | {
-    'helper_generation', 'owned_group', 'rehearsal_launch_contract',
-    'rehearsal_storage', 'rehearsal_storage_contract',
-}
-# Tracked source intentionally not shipped: the checkout-only inspector and
-# the disposable qualification runner, fixtures and their support modules.
-SOURCE_ONLY_MODULES = frozenset('''
-    artifact_inspect artifact_test_fixtures qualify_scoped_launches
-    qualify_supervised_report_witness rehearsal_storage_test_fixture
-    scoped_sqlite_foreground scoped_sqlite_linux scoped_sqlite_observer
-    scoped_sqlite_proc scoped_sqlite_strace scoped_sqlite_trace
-    sqlite_capacity_fixture verify_backend_sqlite_trace
-'''.split())
-RETAINED_INVENTORIES = {
-    '81b2906e45c6f9cc9ff51bc35cee1ff31b88eed0': ORIGINAL_MODULES,
-    '0fbc6d9afab241761145cd1e272f14d529f2d891': DEPLOY_MODULES,
-    '31c9ff51c77f82ea05231a35958f1cf616f0decb': DEPLOY_MODULES,
-}
+MODULES = frozenset((
+    'browser_asset_binding', 'deploy', 'deploy_host', 'helper_generation', 'kubernetes',
+))
 LIMIT = 4 << 20
 
 
@@ -46,13 +23,8 @@ class Invalid(ValueError):
     pass
 
 
-def module_inventory(revision):
-    return RETAINED_INVENTORIES.get(revision, MODULES)
-
-
-def inspect_sources(sources, revision=None):
-    modules = module_inventory(revision)
-    if set(sources) != modules:
+def inspect_sources(sources):
+    if set(sources) != MODULES:
         raise Invalid('exact deployment module inventory required')
     imports = {}
     for name, raw in sorted(sources.items()):
@@ -73,7 +45,7 @@ def inspect_sources(sources, revision=None):
             else:
                 continue
             for imported in names:
-                if imported in modules:
+                if imported in MODULES:
                     local.add(imported)
                 elif imported not in sys.stdlib_module_names:
                     raise Invalid('unqualified external Python dependency')
@@ -108,14 +80,11 @@ def source_at(repository, revision):
     tracked = git('ls-tree', '-r', '--name-only', revision, '--', 'tools/deploy').decode().splitlines()
     actual = {path.removeprefix('tools/deploy/').removesuffix('.py')
               for path in tracked if path.endswith('.py')
-              and not path.removeprefix('tools/deploy/').startswith('test_')
-              and path != 'tools/deploy/split_test_fixture.py'}
-    modules = module_inventory(revision)
-    source_only = SOURCE_ONLY_MODULES if revision not in RETAINED_INVENTORIES else frozenset()
-    if not modules <= actual or actual - modules - source_only:
+              and not path.removeprefix('tools/deploy/').startswith('test_')}
+    if actual != MODULES:
         raise Invalid('deployment source inventory changed; explicit review required')
     sources = {}
-    for name in sorted(modules):
+    for name in sorted(MODULES):
         path = 'tools/deploy/' + name + '.py'
         entry = git('ls-tree', revision, '--', path).decode().strip().split()
         if len(entry) != 4 or entry[0] not in ('100644', '100755') or entry[1] != 'blob' or entry[3] != path:
@@ -132,7 +101,7 @@ def source_at(repository, revision):
 
 def assemble(repository, revision):
     sources = source_at(repository, revision)
-    imports = inspect_sources(sources, revision)
+    imports = inspect_sources(sources)
     manifest = {
         'schema': 1, 'source': revision,
         'scope': 'declared-deployment-helper-static-imports',

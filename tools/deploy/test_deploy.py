@@ -729,6 +729,7 @@ print(json.dumps(generation.rollback_previous(selector, releases, phase_lock,
             process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
             cleanup.callback(reap, process)
+            cleanup.callback(release.write_text, "finish")
             self._wait_for_file(started, process)
             worker = subprocess.Popen(
                 [sys.executable, "-c", rollback_probe, str(self.selector), str(self.releases),
@@ -1352,6 +1353,15 @@ class DeployQueue(unittest.TestCase):
         record = {"version": 1, "current": {"source": NEW}, "pending": None}
         with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
             self.assertEqual(deploy.read_live_source(a), NEW)
+        a.memory_limit = "2Gi"
+        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+            self.assertIsNone(deploy.read_live_source(a))
+        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+            deploy.require_forward_ci_fallback(a, NEW)
+        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps({**record, "pending": {}})]):
+            with self.assertRaisesRegex(SystemExit, "exact live release could not be verified"):
+                deploy.require_forward_ci_fallback(a, NEW)
+        a.memory_limit = "1536Mi"
         for changed_record in ({**record, "pending": {}}, {**record, "current": {"source": OLD}}):
             with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(changed_record)]):
                 self.assertIsNone(deploy.read_live_source(a))

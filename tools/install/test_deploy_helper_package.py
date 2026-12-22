@@ -34,11 +34,11 @@ class DeploymentPackageTests(unittest.TestCase):
 
     def test_deterministic_complete_archive_and_false_authority(self):
         data = self.sources()
-        data['kubernetes'] = b'import artifact_operation\n'
+        data['kubernetes'] = b'import helper_generation\n'
         with patch.object(p, 'source_at', return_value=data):
             raw, manifest = p.assemble('/unused', 'a' * 40)
             self.assertEqual(raw, p.assemble('/unused', 'a' * 40)[0])
-        self.assertEqual(manifest['local_imports']['kubernetes'], ['artifact_operation'])
+        self.assertEqual(manifest['local_imports']['kubernetes'], ['helper_generation'])
         self.assertFalse(manifest['installation_ready'])
         self.assertFalse(manifest['closure_verified'])
         with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
@@ -49,19 +49,6 @@ class DeploymentPackageTests(unittest.TestCase):
                 if member.name != 'manifest.json':
                     self.assertEqual(hashlib.sha256(body).hexdigest(), manifest['sha256'][member.name])
                 else: self.assertEqual(json.loads(body), manifest)
-
-    def test_retained_sources_are_packaged_from_git(self):
-        repo = Path(__file__).resolve().parents[2]
-        for revision, count in (
-            ('81b2906e45c6f9cc9ff51bc35cee1ff31b88eed0', 17),
-            ('0fbc6d9afab241761145cd1e272f14d529f2d891', 20),
-            ('31c9ff51c77f82ea05231a35958f1cf616f0decb', 20),
-        ):
-            with self.subTest(revision=revision):
-                raw, manifest = p.assemble(repo, revision)
-                self.assertEqual(len(manifest['sha256']), count)
-                self.assertGreater(len(raw), 100000)
-                self.assertEqual(manifest['source'], revision)
 
     def test_nonimmutable_revision_refused(self):
         for revision in ('HEAD', '81b2906e', '-' + 'a' * 39):
