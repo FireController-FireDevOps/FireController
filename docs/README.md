@@ -39,6 +39,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Review replay](review-replay.md): real recorded CodeRabbit exchanges run through every new build, in CI and before each deploy.
 - [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
 - [Offsite backups](offsite-backups.md): optional rclone transfer, independent retention, private connection setup and verified recovery.
+- [Alerts and who gets them](alerts.md): every alert and notice, its lane, who receives it and why, and the rules for routing a new one.
 - [Restoring an old backup](restore-old-backup.md): find and build the release that wrote it, restore, then move it forward.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.

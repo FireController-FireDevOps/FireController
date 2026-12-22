@@ -1,0 +1,101 @@
+# Alerts and who gets them
+
+**In short:** every alert and notice FireController sends, who receives it and why. Start with the rules when adding a new one. The table lists what the code does today; planned changes are listed separately below it.
+
+This page owns the routing overview. The full behavior stays with [instance health](instance-health.md) (faults, reminders and phone pushes), [PR inbox notifications](review-notifications.md) (PR notices), [job state](job-state.md) (job waits) and [project roles](project-roles.md) (who holds a role). `TestAlertRegister` fails when the code sends an alert this table does not list, or the table lists one the code no longer sends.
+
+## Lanes
+
+| Lane | Who receives it | What belongs here |
+| --- | --- | --- |
+| Operations | The instance's operator workers, in the operations home project. People with access also see it in the health banner and Health tab on every project page. | FireController or its host is at fault, or needs access it lacks |
+| PR owner | One worker: the `review-queue-owner` role; without one, the worker who last did explicit review work on the PR; without either, the project's `contact` | Someone has to act on one PR |
+| Requester | The worker who asked for that review | A review they asked for did not run |
+| Integrator | The `integrator` role; without one, the PR owner | A PR head conflicts with the shared integration branch |
+| Contact | The project's `contact` role | A shared branch, or project housekeeping |
+| Job | The job's creator, launcher or assignee, as the row says; the `contact` stands in for a missing creator or launcher | One job needs help or can continue |
+| Project page | Nobody is messaged; anyone who can read the project sees the [stuck work](instance-health.md#stuck-work) line | Work nobody owns, or that its owner has ignored |
+| Outside monitor | Whoever the external monitor is set to alert | FireController is down and cannot report it itself |
+
+## Rules for a new alert
+
+Rules marked **Decided** are in the [behavior register](behaviour-register.md) or the owning document. Rules marked **Proposed** are not yet agreed.
+
+1. **Decided. Send it to whoever can fix it.** The same test decides which pages show it.
+2. **Decided. If FireController itself is at fault, tell operations,** even when the fault shows up on a PR. A PR owner cannot fix the controller.
+3. **Decided. If someone has to act on a PR, tell that PR's one owner.** Do not tell every follower.
+4. **Proposed. When both are true, tell both,** and say in each message what that reader should do. The code already does this for a review that keeps failing and for integration branch conflicts, but it is not a general rule yet.
+5. **Decided. A broken shared branch goes to the project's contact.** Operations hears only when the project has no contact.
+6. **Decided. A job waiting on a person goes to the job's creator,** or the contact when the creator cannot be told, and never to the worker who recorded the wait.
+7. **Decided. Waiting work never becomes an operations alert because of its age.** Its owner is reminded, then it appears as stuck work on the project page.
+8. **Decided. Normal waits are silent.** A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
+9. **Decided. Only critical operations alerts go to the phone.**
+10. **Proposed. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out.
+11. **Proposed. An alert must not disappear because its role is empty.** Tell the next lane up: contact, then operations.
+
+## Delivery and repeats
+
+Every inbox message can wake its recipient's chat when that worker has [wake-ups](worker-wake.md) set up. The exception is the contact feed in quiet mode. A message left unacknowledged wakes the recipient again after one hour, then every four hours, whatever kind it is. The table uses these names for what the alert itself does:
+
+- **Once:** one message for that event. Nothing new is sent, only the ordinary inbox reminder above.
+- **Owner reminders:** a message when it opens, another after one hour, then every four hours until it clears. It is never critical and never goes to the phone.
+- **Operator reminders:** a message when it opens, then one a day, at most three. While it is critical it is also pushed to the phone, once a day, with one push when it clears.
+
+The one-hour and four-hour intervals are project settings. A cleared alert leaves the inbox without a further message.
+
+## The alerts
+
+Kinds with underscores are [instance health](instance-health.md#detectors) kinds. Kinds with hyphens are inbox message key prefixes.
+
+| Kind | Sent when | Lane | Repeats | Clears when | Why it goes there |
+| --- | --- | --- | --- | --- | --- |
+| `backup_local`, `backup_offsite` | A backup failed or is overdue, or its status has been unknown for an hour | Operations | Operator reminders; critical after 24 hours | The backup is healthy | Only an operator can fix the host or storage |
+| `restore_proof` | No weekly restore test result, none passed for 8 days, or the last one failed | Operations | Operator reminders; critical at once if it failed | A recent test passes | As above |
+| `disk_low` | The data volume is under 25% free | Operations | Operator reminders; critical under 15% | It is back above 25% | As above |
+| `memory_high` | Memory is over 85% of its limit for 3 checks | Operations | Operator reminders; never critical | 2 checks at or below it | As above |
+| `overload` | CPU at 80% of its limit, or 10 or more requests refused, for 2 checks | Operations | Operator reminders; never critical | 2 checks below it | As above |
+| `unclean_restart` | The previous run ended without a clean shutdown | Operations | Operator reminders; critical at 3 in an hour | 24 hours without another | As above |
+| `deploy_wait` | A deploy has waited 45 minutes for its turn | Operations | Operator reminders; never critical | The wait ends | As above |
+| `wake_failed`, `wake_stuck` | The wake helper could not wake a worker's chat, or a queued wake was not taken | Operations | Operator reminders; critical after 24 hours | A later wake works | The helper and its logins live on the host |
+| `controller_fault` | An agent in any project reports that FireController misbehaved or lacks access | Operations | Operator reminders; critical after 24 hours | The reporter or an operator resolves it | Agents need not know who runs the instance |
+| `restack_push_denied` | GitHub refuses the push permission that auto-restack needs (a `controller_fault`) | Operations | As `controller_fault` | An operator resolves it | Only an operator can change the credential |
+| `hosted_chat_limit_unparsed`, `hosted_allowance_reply_unsupported` | CodeRabbit's reply about limits has wording FireController cannot read (a `controller_fault`) | Operations | As `controller_fault` | An operator resolves it | The reader needs a code fix |
+| `stuck_review_operation` | A review has made no progress for 2 hours, or 1 hour for a posted Hosted review with no confirmed running check | Operations, and the project page | Operator reminders; never critical | It moves or ends | The review engine is stuck, not the PR |
+| `stuck_review_operation` | A finished Hosted review could not be imported for 5 minutes, or at once if its request has already ended | Operations, and the project page. The PR owner has `review-capture-attention` | Operator reminders; critical after 3 hours | It is recovered or released | The reader needs a code fix |
+| `stuck_review_operation` | A review stopped on a fault and automatic retries ran out or did not run | Operations and PR owner, and the project page | Operator reminders to operations, never critical; owner reminders to the PR owner | A newer review runs, or the stop is 3 days old | Operations fixes the cause; the owner has to ask for the review again |
+| `branch_ci_failed` | A [watched branch](instance-health.md#watched-branch-ci) is red | Contact; operations if there is none | Owner reminders; for operations, operator reminders, critical after 1 hour | The branch is green or no longer watched | A red shared branch is the project's work |
+| `contact:branch-red` | The same red branch, or a different set of failures, when the [contact feed](project-roles.md#contact-feed) is on | Contact. Skipped for an operator in the operations home project | Once per set of failures. It replaces the opening `branch_ci_failed` message | The branch is green or no longer watched | As above |
+| `contact:queued-merge` | A queued PR merged into a watched branch and the contact feed is on | Contact, unless already told about this merge | Once | Acknowledged | News about a shared branch |
+| `review_blocked` | A PR's parent moved and it needs a restack, or auto-restack hit a conflict | PR owner | Owner reminders | The PR can be reviewed, owes no review, or has a new head | Only the owner can push the branch |
+| `review_blocked` | CodeRabbit never answered a limits question and the waits ran out | PR owner | Owner reminders | A newer request, a new head, the PR closes, or 7 days | The owner checks CodeRabbit and asks again |
+| `review_blocked` | A PR head conflicts with the integration branch or keeps failing to merge into it | Integrator and PR owner | Owner reminders | It merges, or the head changes | The integrator resolves it; the owner keeps pushing to the branch |
+| `review_blocked` | A requested review was dropped because the PR got a new head first | Requester | Once; it clears before the first reminder | 50 minutes, or a newer request | Only the requester knows if it is still wanted |
+| `review_blocked` | For an hour a PR has had undecided findings, missing fixes, unhandled incoming findings or failed required CI | PR owner; project page if there is nobody | Owner reminders | Every item is done | The owner has to do the work |
+| `pr-ci` | Required CI passed or failed on a PR head | PR owner, but not the contact as a stand-in | Once per head and result | Acknowledged | The owner takes the next step |
+| `pr-mergeable` | GitHub first reports a head with passed CI as mergeable | PR owner, but not the contact as a stand-in | Once per head | Acknowledged | As above |
+| `pr-terminal` | A PR merged or closed | PR owner, but not the contact as a stand-in. A merge also goes to the PR's own review worker and those of PRs stacked directly on it | Once | A newer state, or the PR reopens | PRs stacked on it need a new base |
+| `review-ready` | A review finished with results | PR owner | Once | Acknowledged, the PR merges with every finding handled, or it closes unmerged | The owner decides the findings |
+| `review-partial-findings` | A CLI review ended early but returned findings or a usable partial result | PR owner | Once | As above | As above |
+| `review-capture-attention` | A Hosted review finished but its findings could not be read in full | PR owner | Once | It is recovered or settled, or the PR closes | The owner needs to know results are missing |
+| `review-stopped` | A review stopped without a result and the reason is not a quiet one | PR owner for automatic reviews, requester for requested ones | Once per stopped request | It is recovered or settled, or the PR closes. A newer routine stop replaces an older one | They may need to ask again |
+| `review-rounds` | Someone closed or reopened a PR's review lane, or cut its limit to what is already used | PR owner, unless they made the change | Once per change | A newer change replaces it | It changes the owner's next step |
+| `review-route` | A finding was routed to a PR, or accepted there without a fix | PR owner of the receiving PR | Once per step | Acknowledged | The receiving PR has to fix it |
+| `job_blocked` | Someone recorded that an active job waits on a person or an open question | Job: creator, never the worker who recorded it | Owner reminders | The wait is cleared, or the job is parked or done | The creator can usually answer |
+| `job_quiet` | An active job has had no progress for 2 hours | Job: creator; also the project page | Owner reminders | Progress, a recorded wait, or the job is no longer active | The creator can check on it or reassign it |
+| `worker_startup_missing` | A newly launched worker did not report in on time | Job: launcher, then creator; also the project page | Owner reminders | It reports in, or the job is parked or done | The launcher can start it again |
+| `job-unblocked` | A job's last wait cleared | Job: assignee | Once | Acknowledged | The assignee can continue |
+| `roles-vacated` | A retired worker held project roles | Contact. Nobody if the contact itself retired | Once | Acknowledged | The contact assigns the roles |
+| `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Contact | Once | Acknowledged | The contact tidies up the chat |
+
+The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop.
+
+These also reach an inbox or wake a worker, but they are messages rather than alerts: messages between workers, [page questions](page-questions.md) to the contact, and jobs becoming ready for their assignee.
+
+## Coming changes
+
+These are being built and are not in the table above.
+
+- A Hosted review that lists more findings than FireController could read alerts operations.
+- A failed scheduled workflow on a watched branch alerts the contact, with daily reminders, at most three.
+- The contact feed's quiet mode silences merge notices only. Today it also silences the opening red-branch notice, so the first wake is the reminder an hour later.
+- CI wake-ups come once per head when CI settles, and tell apart a failure caused only by editing the PR's title or description.

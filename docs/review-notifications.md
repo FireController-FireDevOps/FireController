@@ -1,5 +1,7 @@
 # PR Inbox Notifications
 
+[Alerts and who gets them](alerts.md) lists these notices beside every other alert, with the rules for routing a new one.
+
 ## Following and delivery
 
 Normal explicit PR enrollment, review requests, finding decisions, finalization and fix recording automatically follow that PR for the actual bound acting worker. Automatic Hosted scheduling does not follow every PR for its project authorizer. Imports, passive observation, reads and maintenance do not infer participants or create follows. Existing recorded manual-request workers seed initial preferences once; principal identities never substitute for missing worker identity.
