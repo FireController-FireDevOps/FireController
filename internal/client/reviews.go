@@ -105,6 +105,13 @@ type ReviewPullStackWait struct {
 	Reason     string `json:"reason"`
 }
 
+// ReviewLevelledOff says the last few Hosted and CLI rounds found no major and
+// a low average score. It is advice only and never changes a review.
+type ReviewLevelledOff struct {
+	Rounds       int     `json:"rounds"`
+	AverageScore float64 `json:"average_score"`
+}
+
 type ReviewPullSummary struct {
 	// Priority is the mark a person or agent put on this open PR. PriorityPromoted
 	// means its stack has such a mark and moves ahead in Auto queue order.
@@ -113,6 +120,7 @@ type ReviewPullSummary struct {
 	MergeStatus      *ReviewMergeStatus           `json:"merge_status,omitempty"`
 	ParentBaseMoved  bool                         `json:"parent_base_moved,omitempty"`
 	StackWaits       []ReviewPullStackWait        `json:"stack_waits,omitempty"`
+	LevelledOff      *ReviewLevelledOff           `json:"levelled_off,omitempty"`
 	ClosedAt         string                       `json:"closed_at,omitempty"`
 	ParentPullNumber int64                        `json:"parent_pull_number,omitempty"`
 	ReviewSize       *reviewsize.Assessment       `json:"review_size,omitempty"`

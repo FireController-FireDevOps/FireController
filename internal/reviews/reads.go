@@ -32,7 +32,7 @@ const QueuePullRelation = "review_queue_pulls"
 
 const queuePullRelation = QueuePullRelation
 
-func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFunc {
+func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
@@ -229,7 +229,7 @@ func queue(store *core.Store, health ...ObservationHealthReader) http.HandlerFun
 	}
 }
 
-func pull(store *core.Store) http.HandlerFunc {
+func pull(store *core.Store, lines ChangedLinesReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
@@ -255,6 +255,8 @@ func pull(store *core.Store) http.HandlerFunc {
 			return
 		}
 		response := PullResponse{ProjectID: scope.ProjectID}
+		var levelledOff *LevelledOff
+		var levelledOffHeads []string
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			meta, found, err := selectSnapshot(ctx, tx, scope.ProjectID, query.Get("snapshot"))
 			if err != nil {
@@ -303,6 +305,10 @@ func pull(store *core.Store) http.HandlerFunc {
 					}
 					response.Pull.StackWaits = stackWaitsFor(waits, number, response.Pull.HeadSHA)
 				}
+				levelledOff, levelledOffHeads, err = readLevelledOff(ctx, tx, scope.ProjectID, meta.SnapshotID, number)
+				if err != nil {
+					return err
+				}
 			}
 			if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, &response.Pull); err != nil {
 				return err
@@ -327,6 +333,7 @@ func pull(store *core.Store) http.HandlerFunc {
 		}
 		if query.Get("include_merge_status") == "true" {
 			response.Pull.MergeStatus, response.Pull.ClosedAt = mergeStatus(response.Pull), response.Pull.closedAt
+			response.Pull.LevelledOff = confirmLevelledOff(r.Context(), scope.ProjectID, levelledOff, levelledOffHeads, lines)
 		}
 		core.WriteJSON(w, http.StatusOK, response)
 	}

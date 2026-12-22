@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ReviewScoreGraphs, roundScores } from './review-score-graphs';
+import { ReviewLevelledOffLine, ReviewScoreGraphs, roundScores } from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
 
 const severity = (major: number, minor: number, trivial: number, complete = true): ReviewAcceptedSeverity => ({
@@ -202,5 +202,15 @@ describe('review score graphs', () => {
     expect(html).toContain('Hosted CodeRabbit');
     expect(html).toContain('CLI CodeRabbit');
     expect(html).toContain('Latest round 1: 5');
+  });
+
+  it('says a PR has levelled off, with the reason beside it', () => {
+    const text = (average: number) =>
+      renderToStaticMarkup(<ReviewLevelledOffLine value={{ rounds: 3, average_score: average }} />).replace(
+        /<[^>]*>/gu,
+        '',
+      );
+    expect(text(2 / 3)).toBe('Levelled off No major in the last 3 rounds, average score 0.7');
+    expect(text(0)).toContain('average score 0');
   });
 });

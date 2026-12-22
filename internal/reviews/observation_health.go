@@ -40,11 +40,11 @@ type CITiming struct {
 }
 type ObservationHealthReader func(context.Context, string, []PullSummary) (ObserverHealth, map[int64]PullObservationHealth, error)
 
-func attachObservationHealth(ctx context.Context, project string, response *QueueResponse, readers []ObservationHealthReader) error {
-	if len(readers) == 0 || readers[0] == nil {
+func attachObservationHealth(ctx context.Context, project string, response *QueueResponse, reader ObservationHealthReader) error {
+	if reader == nil {
 		return nil
 	}
-	observer, pulls, err := readers[0](ctx, project, response.Items)
+	observer, pulls, err := reader(ctx, project, response.Items)
 	if err != nil {
 		// Health is supplementary to the authorized snapshot. Only known local
 		// availability failures may degrade; never hide cancellation or refusals.

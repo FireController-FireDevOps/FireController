@@ -404,6 +404,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
 - **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
 
+### "Levelled off" is advice only
+
+- **Rule.** A PR's page says "Levelled off", with the reason beside it, when its last 3 Hosted and CLI rounds together found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
+- **Origin.** The user, 23 Dec 2026.
+- **Pinned by.** `internal/reviews/levelled_off_test.go`: `TestLevelledOffRule`.
+
 ### Findings are listed by severity, then decision
 
 - **Rule.** An expanded review on a PR's page, and the single review page, list findings Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
