@@ -272,6 +272,10 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
         try:
             dst = sqlite3.connect(str(target))
             try:
+                # Pin one read snapshot. Otherwise every live write can restart
+                # the stepped backup before it finishes.
+                src.execute("BEGIN")
+                src.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
                 deadline = time.monotonic() + SNAPSHOT_COPY_TIMEOUT_SECONDS
 
                 def check_copy_deadline(_status, _remaining, _total):

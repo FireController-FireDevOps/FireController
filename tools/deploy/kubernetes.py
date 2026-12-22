@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import time
@@ -287,6 +288,30 @@ def instance_health_args(current, mode):
     return result
 
 
+def managed_option_preflight(desired_args):
+    """Parse requested managed options on the target without passing real configuration."""
+    probes = {
+        "--backup-max-bytes": "1",
+        "--health-push-url-file": "/preflight",
+        "--restore-proof-health-file": "/preflight",
+        "--merge-gate-config": "/preflight",
+    }
+    requested = set()
+    # Conservatively scan every token. Without the target image's full flag
+    # grammar, even "--" could be a value consumed by a preceding string flag.
+    # A flag-shaped value or a real terminator may therefore cause safe refusal.
+    for arg in desired_args:
+        name = arg.split("=", 1)[0]
+        if name.startswith("-") and not name.startswith("--"):
+            name = "-" + name
+        if name in probes:
+            requested.add(name)
+    # Go flag.Parse handles --help before opening files or starting the daemon,
+    # but returns a parse error for an unknown option preceding --help.
+    options = [flag + "=" + value for flag, value in probes.items() if flag in requested]
+    return shlex.join(["/fcd", *options, "--help"]) + " >/dev/null 2>&1"
+
+
 def require_no_pending_reviews(api):
     """Drain counts local dispatches only; separately reject retained remote work."""
     base = "/api/v1/projects?limit=32&include_archived=true"
@@ -551,7 +576,7 @@ def main():
         finally:
             command(["delete", "pod", name, "--ignore-not-found", "--timeout=30s"], timeout=35)
 
-    preflight = "git --version >/dev/null; /fcd --help >/dev/null 2>&1"
+    preflight = "git --version >/dev/null; " + managed_option_preflight(desired_args)
     if replacements is not None:
         preflight += "; /coderabbit --version >/dev/null 2>&1"
     started = time.monotonic()

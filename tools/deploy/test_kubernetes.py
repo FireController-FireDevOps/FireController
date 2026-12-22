@@ -170,6 +170,54 @@ class InstanceHealthArgumentTests(unittest.TestCase):
             deployment.instance_health_args(["--health-push-url-file"], "enable")
 
 
+class ManagedOptionPreflightTests(unittest.TestCase):
+    def test_detects_retained_or_enabled_flags_without_passing_real_values(self):
+        args = ["--data-dir", "/data", "-backup-max-bytes=5368709120",
+                "--health-push-url-file", "/private/push.url",
+                "-restore-proof-health-file=/private/result.json",
+                "--merge-gate-config", "/private/gate.json",
+                "--merge-gate-config=/private/other"]
+        self.assertEqual(
+            deployment.managed_option_preflight(args),
+            "/fcd --backup-max-bytes=1 --health-push-url-file=/preflight "
+            "--restore-proof-health-file=/preflight --merge-gate-config=/preflight "
+            "--help >/dev/null 2>&1",
+        )
+
+    def test_unrequested_and_disabled_flags_are_not_probed(self):
+        plain = "/fcd --help >/dev/null 2>&1"
+        self.assertEqual(deployment.managed_option_preflight([]), plain)
+        current = ["--health-push-url-file", "/private/push.url",
+                   "--restore-proof-health-file=/private/result.json",
+                   "--merge-gate-config=/private/gate.json"]
+        disabled = deployment.merge_gate_args(deployment.instance_health_args(current, "disable"), "disable")
+        self.assertEqual(deployment.managed_option_preflight(disabled), plain)
+
+    def test_standalone_double_dash_does_not_hide_retained_managed_options(self):
+        expected = "/fcd --merge-gate-config=/preflight --help >/dev/null 2>&1"
+        # "--" can be a string flag's value; the later flag may still be parsed.
+        self.assertEqual(
+            deployment.managed_option_preflight(
+                ["--data-dir", "--", "--merge-gate-config=/private/gate.json"]),
+            expected,
+        )
+        # Deliberate conservative false positive after a genuine terminator.
+        self.assertEqual(
+            deployment.managed_option_preflight(["--", "--merge-gate-config=/private/gate.json"]),
+            expected,
+        )
+        self.assertEqual(
+            deployment.managed_option_preflight(["--data-dir", "--merge-gate-config"]),
+            expected,
+        )
+
+    def test_supported_health_push_only_is_not_coupled_by_preflight(self):
+        self.assertEqual(
+            deployment.managed_option_preflight(["--health-push-url-file", "/private/push.url"]),
+            "/fcd --health-push-url-file=/preflight --help >/dev/null 2>&1",
+        )
+
+
 class MergeGateArgumentTests(unittest.TestCase):
     def test_enable_replaces_existing_spellings_and_disable_removes(self):
         unrelated = ["--data-dir", "/data", "--review-catalog", "/operator/catalog.json"]
@@ -466,7 +514,7 @@ class RolloutSequenceTests(unittest.TestCase):
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
-                 running_identity=True):
+                 running_identity=True, missing_option=None):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -484,6 +532,7 @@ class RolloutSequenceTests(unittest.TestCase):
             current = copy.deepcopy(original)
         actions, http = [], []
         checks = {}
+        unsupported = set()
         running_digest = "registry.example.invalid/fixture/controller@sha256:" + "b" * 64
         beside = strategy == deployment.HANDOVER_STRATEGY and target_lock and running_lock and running_identity
         state = {"draining": False, "active_dispatches": 1 if forced else 0}
@@ -537,6 +586,8 @@ class RolloutSequenceTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, json.dumps(current))
             if args[:2] == ["get", "pods"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"metadata": {"name": "old-pod"}, "spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running", "containerStatuses": [{"name": "controller", "state": {"running": {}}, "imageID": "docker-pullable://" + running_digest}] if running_identity else []}}]}))
+            if args[0] == "wait" and args[2].removeprefix("pod/") in unsupported:
+                return subprocess.CompletedProcess(command, 1, "")
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
@@ -549,6 +600,9 @@ class RolloutSequenceTests(unittest.TestCase):
                 self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_digest))
                 self.assertIn("/fcd " + deployment.DAEMON_LOCK_CAPABILITY, pod["spec"]["containers"][0]["command"][-1])
                 checks[pod["metadata"]["name"]] = pod["spec"]["containers"][0]["image"]
+                if missing_option is not None and pod["spec"]["containers"][0]["image"] == image:
+                    if missing_option + "=" in pod["spec"]["containers"][0]["command"][-1]:
+                        unsupported.add(pod["metadata"]["name"])
                 return subprocess.CompletedProcess(command, int(preflight_failure), "")
             if args[0] == "replace":
                 self.assertIn(("POST", "deployment-drain"), http)
@@ -608,7 +662,7 @@ class RolloutSequenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError): deployment.main()
                 elif recovery_failure:
                     with self.assertRaisesRegex(RuntimeError, "fixture API recovery failed"): deployment.main()
-                elif preflight_failure or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
+                elif preflight_failure or missing_option or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
                 else:
                     deployment.main()
@@ -735,6 +789,23 @@ class RolloutSequenceTests(unittest.TestCase):
 
     def test_failed_image_check_never_drains_and_removes_its_owned_pod(self):
         actions, http = self.exercise(preflight_failure=True)
+        self.assertNotIn(("POST", "deployment-drain"), http)
+        self.assertTrue(any(action[0] == "delete" for action in actions))
+        self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_missing_retained_managed_option_refuses_before_drain(self):
+        for option in ("--backup-max-bytes", "--health-push-url-file",
+                       "--restore-proof-health-file", "--merge-gate-config"):
+            with self.subTest(option=option):
+                value = "1" if option == "--backup-max-bytes" else "/private/value"
+                actions, http = self.exercise(controller_args=[option, value], missing_option=option)
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertTrue(any(action[0] == "delete" for action in actions))
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+        actions, http = self.exercise(
+            controller_args=["--data-dir", "--", "--merge-gate-config=/private/gate.json"],
+            missing_option="--merge-gate-config",
+        )
         self.assertNotIn(("POST", "deployment-drain"), http)
         self.assertTrue(any(action[0] == "delete" for action in actions))
         self.assertFalse(any(action[0] == "replace" for action in actions))

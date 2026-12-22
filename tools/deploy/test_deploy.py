@@ -24,6 +24,24 @@ NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
 HEALTH_SOURCE = "9530c8a8660be56a5dbcae0952c4b053b430e352"
 
 
+class LocalImageStore(unittest.TestCase):
+    def test_classic_store_is_refused_before_anything_is_created(self):
+        digest = "sha256:" + "a" * 64
+
+        def run_command(args, **kwargs):
+            if "archive" in args:
+                Path(args[args.index("--output") + 1]).touch()
+            if "--metadata-file" in args:
+                Path(args[args.index("--metadata-file") + 1]).write_text(
+                    json.dumps({"containerimage.digest": digest, "containerimage.config.digest": digest}))
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, "run", side_effect=run_command), \
+                patch.object(deploy, "out") as docker, contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "containerd image store"):
+            deploy.build(SimpleNamespace(managed_coderabbit_cli=False, settings_values={}), NEW, Path(directory))
+        docker.assert_not_called()
+
+
 def temporary_git_environment():
     """Retarget synthetic Git work only, never the caller's repository or config."""
     env = os.environ.copy()
@@ -879,6 +897,33 @@ class Snapshots(unittest.TestCase):
                         self.assertTrue((target.parent / ".snapshot-complete").is_file())
                 source.close.assert_called_once()
                 destination.close.assert_called_once()
+
+    def test_snapshot_finishes_while_another_connection_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "live.sqlite"
+            with contextlib.closing(sqlite3.connect(source)) as live:
+                live.execute("PRAGMA journal_mode=WAL")
+                live.execute("CREATE TABLE t(v)")
+                live.executemany("INSERT INTO t VALUES(?)", ((b"x" * 4000,) for _ in range(1000)))
+                live.commit()
+                clock, writes = [0.0], []
+
+                def tick():
+                    # One committed write between any two steps of the copy.
+                    clock[0] += 1
+                    writes.append(1)
+                    live.execute("UPDATE t SET v=? WHERE rowid=1", (b"y" * 4000,))
+                    live.commit()
+                    return clock[0]
+
+                with patch.object(h.time, "monotonic", side_effect=tick):
+                    copy = h.snapshot(source, Path(d) / "snapshots", "20261118T010000Z-bbbbbbbb")
+            self.assertGreater(len(writes), 3)
+            self.assertTrue((copy.parent / ".snapshot-complete").is_file())
+            with contextlib.closing(sqlite3.connect(copy)) as db:
+                self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                self.assertEqual(db.execute("SELECT count(*) FROM t").fetchone(), (1000,))
+                self.assertEqual(db.execute("SELECT v FROM t WHERE rowid=1").fetchone(), (b"x" * 4000,))
 
     def test_snapshot_pruning_keeps_new_completion_after_clock_steps_back(self):
         with tempfile.TemporaryDirectory() as d:
