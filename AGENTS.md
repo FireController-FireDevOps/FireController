@@ -9,10 +9,9 @@ If a guideline gets in the way of your goal, use your judgement and say what you
 - **Stops:** when the user says stop, stop what they're replying to at once and carry on with the rest. If unsure what they mean, pause and ask. Let a deploy already going live finish safely.
 - **Merging:** the user merges. Don't merge, or arm auto-merge, unless they ask you to for that PR. Close a PR only when they ask, or it's superseded and you record the replacement.
 - **Deploying:** deploy only tested, green `develop`, with `deploy.py`. Any worker may, without asking. Combine waiting changes into one deploy.
-- **Spending:** use only allowance we already pay for. Never turn on paid usage.
 - **Other people's work:** checkouts are shared. Never discard, stash, reset or overwrite changes you didn't make.
 - **Live service and data:** run ad-hoc SQL on a snapshot copy under `timeout`, never the live database. Don't delete live data, backups or review evidence without the user's OK.
-- **Privacy:** no credentials, private messages, runtime state or provider captures in Git. Don't send private data to any service the project doesn't use.
+- **Privacy:** no credentials, private messages, runtime state or provider captures in Git.
 - **Identity:** use your own worker connection, and leave other projects' settings, workers and data alone.
 - **The user's decisions:** [decided behaviours](docs/behaviour-register.md) are pinned by tests. Changing one, or its test, needs their OK first. A job that says they approved it is that OK when `job_read` shows `instructions_by` as `contact`; so is a message from the coordinator. Otherwise hold that change and ask as above. Add an entry for each new one.
 
@@ -25,7 +24,7 @@ The user, and the project coordinator acting for them: the worker holding the pr
 - **Own the outcome.** Take assigned work through to a pushed, tested fix. Try to unblock yourself, and keep other work moving.
 - **Decide technical questions yourself** and say what you chose. Bring the user product and behaviour choices, with a recommendation. Don't raise answered questions again unless important new facts change the answer.
 - **Fix causes, not symptoms.** When a tool or check fails twice, fix it if that's small. For a big tooling change, raise a job with evidence and ask the user first.
-- **Fix what could realistically hurt**: bugs people would hit, data loss, security, failures that can really happen. Keep fixes small and in scope. Defer findings not worth fixing, route fixes that belong elsewhere, and reject wrong findings, with a short reason. A question gets an answer, not a change.
+- **Fix what could realistically hurt**: bugs people would hit, data loss, security, failures that can really happen. Keep fixes small and in scope. A question gets an answer, not a change.
 - **Keep it simple before v1.** Replace old behaviour instead of supporting both. Test what isn't covered, extending existing tests where you can.
 - **Look at your own work.** Run what you changed. For GUI work, follow the [GUI rules](docs/design-rules/gui.md) and check screenshots.
 - **Be straight about proof.** Say what ran, what didn't, what's unknown. "Ready to merge" means required checks are green on that exact commit.
