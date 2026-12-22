@@ -1715,13 +1715,13 @@ func TestMalformedFrontFrameIsProjectLocalButFailedQueryIsNot(t *testing.T) {
 	f := selectionFixtureWithQueue(t, []int64{2, 4})
 	ctx := t.Context()
 	admissionSQL(t, f, `INSERT INTO review_front_frames(project_id,channel,repository_id,configuration_revision,checked_at,source_observed_at,complete,source_reason,prefix_json) VALUES(?, 'hosted', 1, 1, '2026-01-01T00:00:00Z', '', 0, 'source_unavailable', 'not-json')`, attemptProject)
-	_, _, err := readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
+	_, _, err := readSourceFrame(ctx, f.store.DB(), attemptProject, "hosted")
 	attemptCode(t, err, "storage_unavailable")
 	if !automaticProjectRefused(err) {
 		t.Fatalf("malformed retained data would stop the project scan: %v", err)
 	}
 	admissionSQL(t, f, `ALTER TABLE review_front_frames RENAME TO review_front_frame_fixture_failure`)
-	_, _, err = readFrontFrame(ctx, f.store.DB(), attemptProject, "hosted")
+	_, _, err = readSourceFrame(ctx, f.store.DB(), attemptProject, "hosted")
 	if err == nil || automaticProjectRefused(err) {
 		t.Fatalf("shared SQL failure masked as a project-local refusal: %v", err)
 	}

@@ -26,7 +26,7 @@ var normalStopReasons = []string{
 	"pull_draft", "private_unqualified", "cancelled", "ci_required_checks_failed", "ci_required_check_missing", "ci_merge_pending",
 	"restore_reconciled", "synthetic_stop", "synthetic_isolation_hold", "fixture_stop",
 	// Deliberate stops: a lane closed on purpose (owners close lanes on
-	// non-front slices), rounds used up or full, and the other outcomes the
+	// slices behind the lane's next PR), rounds used up or full, and the other outcomes the
 	// stopped-request notices also treat as quiet (stopped_notifications.go).
 	"review_round_closed", "review_round_complete", "review_round_capacity", "review_round_changed",
 	cliDraftWait, "cli_partial_settled", "target_merged", "target_closed", "target_superseded",
@@ -43,7 +43,7 @@ func FaultStopSQL(o string) string {
  JOIN review_execution_transitions t ON t.attempt_id=old.id AND t.revision=2 WHERE old.operation_id=` + o + `.id AND old.id<>` + o + `.attempt_id
  AND ` + unusedRetrySQL(o, "t.reason") + `)<` + strconv.Itoa(len(unusedPreparationRetrySchedule))
 	// An automatic request the chat cooldown stopped before posting anything
-	// retries by itself when it is the lane's front again; until then it
+	// retries by itself when it is the lane's next PR again; until then it
 	// waits on the queue like any later PR, however long earlier PRs or a
 	// review allowance cooldown take (#3461 waited behind #3424 on 12 Dec
 	// 2026). Any other chat or allowance cooldown hold has no timer: a fault.

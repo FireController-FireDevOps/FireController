@@ -122,19 +122,19 @@ func TestRunSelectionKnownMergedPrefixAndInterleavedPausedDonorsUseNoCalls(t *te
 			reader.calls.Store(0)
 			selectionNext(t, f, reader)
 			got := selectionRead(t, f, receipt.ID)
-			frame, found, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, channel)
+			frame, found, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, channel)
 			if err != nil || !found || got.State != "selected" || frame.complete || len(frame.prefix) != 86 || reader.calls.Load() != int64(pulls.Load())+1 {
 				t.Fatal(got, frame.complete, len(frame.prefix), reader.calls.Load(), err)
 			}
 			assertReads()
-			if err := ValidateFrontSnapshot(t.Context(), f.store.DB()); err != nil {
+			if err := ValidateStoredNextReviews(t.Context(), f.store.DB()); err != nil {
 				t.Fatal(err)
 			}
 			current, err := f.e.configurationRevision(t.Context(), r.ProjectID, r.ConfigurationRevision)
 			if err != nil || !slices.Equal(current.Queue, queue) {
 				t.Fatal("history removed from queue", current, err)
 			}
-			front := frontChannel(t, frontRead(t, f), channel)
+			front := nextReviewChannel(t, nextReviewRead(t, f), channel)
 			if front.State != "ready" || front.PullNumber != 86 {
 				t.Fatal("skipped history hid actual front", front)
 			}
@@ -228,7 +228,7 @@ func TestRunSelectionPausedActualParentsStillAcquired(t *testing.T) {
 				receipt, _ := selectionEnqueue(t, f, "paused-parent", channel, nil)
 				selectionNext(t, f, reader)
 				got := selectionRead(t, f, receipt.ID)
-				frame, found, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, channel)
+				frame, found, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, channel)
 				if err != nil || !found || !frame.complete || len(frame.prefix) != 2 {
 					t.Fatal(got, frame, err)
 				}
@@ -254,7 +254,7 @@ func TestRunSelectionPausedActualParentsStillAcquired(t *testing.T) {
 					}
 					if plan.Pull.Number == 2 {
 						err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-							own, err := f.e.evaluateFrontPlan(ctx, tx, Run{ProjectID: attemptProject, Channel: channel}, 801, &plan, Policy{})
+							own, err := f.e.evaluatePlan(ctx, tx, Run{ProjectID: attemptProject, Channel: channel}, 801, &plan, Policy{})
 							if err == nil && (own.state != "held" || own.reason != "pull_scheduling_paused") {
 								t.Fatal("ancestor's own pause no longer holds", own)
 							}
@@ -294,7 +294,7 @@ func TestRunSelectionMalformedOptionalFrameDoesNotBlockFreshSelection(t *testing
 	for _, channel := range []string{"cli", "hosted"} {
 		t.Run(channel, func(t *testing.T) {
 			f := selectionHistoryFixture(t, []int64{1, 2}, 1)
-			frontSelect(t, f, "seed-frame", channel, &refreshTestReader{})
+			nextReviewSelect(t, f, "seed-frame", channel, &refreshTestReader{})
 			admissionSQL(t, f, `UPDATE review_front_frames SET prefix_json='invalid' WHERE project_id=?`, attemptProject)
 			receipt, _ := selectionEnqueue(t, f, "refresh-invalid-frame", "cli", nil)
 			reader := &refreshTestReader{pull: func(ctx context.Context, repo string, n int64) (reviewprovider.Pull, error) {
@@ -318,12 +318,12 @@ func TestRunSelectionPausedFrontOmitsUnverifiedComparison(t *testing.T) {
 	receipt, _ := selectionEnqueue(t, f, "all-paused", "cli", nil)
 	reader := &refreshTestReader{}
 	selectionNext(t, f, reader)
-	got := frontChannel(t, frontRead(t, f), "cli")
+	got := nextReviewChannel(t, nextReviewRead(t, f), "cli")
 	if selectionRead(t, f, receipt.ID).State != "held" || got.State != "held" || got.Reason != "pull_scheduling_paused" || got.PullNumber != 0 || got.HeadSHA != "" || got.BaseSHA != "" || got.SourceObservedAt != "" || reader.calls.Load() != 1 {
 		t.Fatal(got, reader.calls.Load())
 	}
 	schedulingPause(t, f, 1, 1, false)
-	got = frontChannel(t, frontRead(t, f), "cli")
+	got = nextReviewChannel(t, nextReviewRead(t, f), "cli")
 	if got.State == "ready" || got.SourceObservedAt != "" {
 		t.Fatal("unpause reused unacquired source", got)
 	}
@@ -337,8 +337,8 @@ func TestRunSelectionSourceProgressDoesNotCountPausedMarkers(t *testing.T) {
 		return reviewprovider.Pull{}, errRunSourceBudget
 	}}
 	selectionNext(t, f, reader)
-	got := frontChannel(t, frontRead(t, f), "cli")
-	if got.State != "unknown" || got.SourceProgress == nil || *got.SourceProgress != (FrontSourceProgress{VerifiedPullCount: 1, QueuePullCount: 3, NextUnverifiedPullNumber: 2}) {
+	got := nextReviewChannel(t, nextReviewRead(t, f), "cli")
+	if got.State != "unknown" || got.SourceProgress == nil || *got.SourceProgress != (NextReviewSourceProgress{VerifiedPullCount: 1, QueuePullCount: 3, NextUnverifiedPullNumber: 2}) {
 		t.Fatal(got)
 	}
 }
@@ -363,7 +363,7 @@ func TestRunSelectionPausedFrameCannotEraseMergedObservation(t *testing.T) {
 	// after the terminal observation. It has no lifecycle facts to supersede it.
 	err = f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		r.Channel = "hosted"
-		return writeFrontFrame(ctx, tx, r, 801, c, runChoice{prefix: []SourcePlan{{Repository: reviewprovider.Repository{ID: 801}, Pull: reviewprovider.Pull{RepositoryID: 801, Number: 1}, SourceReason: "pull_scheduling_paused", schedulingPaused: true}}})
+		return writeSourceFrame(ctx, tx, r, 801, c, runChoice{prefix: []SourcePlan{{Repository: reviewprovider.Repository{ID: 801}, Pull: reviewprovider.Pull{RepositoryID: 801, Number: 1}, SourceReason: "pull_scheduling_paused", schedulingPaused: true}}})
 	})
 	if err != nil {
 		t.Fatal(err)

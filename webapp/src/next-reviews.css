@@ -1,9 +1,8 @@
 .review-pull-heading {
   flex-wrap: wrap;
 }
-.review-pull-facts > .badge.review-position-front,
 .review-pull-facts > .badge.review-position-closed,
-.review-pull-facts > .badge.review-position-queued {
+.review-pull-facts > .badge.review-position-running {
   max-width: 100%;
   white-space: normal;
   line-height: 1.35;

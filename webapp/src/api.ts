@@ -79,7 +79,7 @@ import {
 } from './presentation';
 import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
 import { sameRetainedRun } from './review-history-identity';
-import type { ReviewFronts } from './review-fronts';
+import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
@@ -3235,16 +3235,10 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned invalid current round limits.');
     return value;
   }
-  async reviewFronts(signal?: AbortSignal): Promise<ReviewFronts> {
-    const value = await this.finiteGet(
-      this.projectRoute('reviews/fronts'),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+  async nextReviews(signal?: AbortSignal): Promise<NextReviews> {
+    const value = await this.finiteGet(this.projectRoute('reviews/next'), signal, undefined, maxBytes, assessmentJSON);
     if (
-      !conforms(value, 'ReviewFronts') ||
+      !conforms(value, 'NextReviews') ||
       value.project_id !== this.projectId ||
       !value.channels.every(
         (channel) =>
@@ -3255,8 +3249,8 @@ export class Api {
           (channel.review_size === undefined || validReviewSize(channel.review_size, Number(channel.pull_number))),
       )
     )
-      throw new ApiError('invalid_response', 'The service returned invalid current review fronts.');
-    return value as ReviewFronts;
+      throw new ApiError('invalid_response', 'The service returned invalid current review nextReviews.');
+    return value as NextReviews;
   }
   async changes(signal?: AbortSignal): Promise<JobChanges> {
     const value = await this.finiteGet(this.projectRoute('changes'), signal);

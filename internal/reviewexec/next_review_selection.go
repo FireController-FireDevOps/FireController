@@ -5,13 +5,13 @@ import (
 	"database/sql"
 )
 
-// frontSelection says whether automatic planning will actually pick a ready
-// front. Source eligibility alone is not selection: automatic scheduling can be
+// nextReviewSelection says whether automatic planning will actually pick a ready
+// PR. Source eligibility alone is not selection: automatic scheduling can be
 // off for the lane, or an earlier automatic selection can already have consumed
-// this exact PR state. Both leave the front ready but idle until a person
+// this exact PR state. Both leave the PR ready but idle until a person
 // requests a review or a digested fact changes. An empty result means another
 // signal, such as a pending operation, already explains the lane.
-func frontSelection(ctx context.Context, tx *sql.Tx, project, channel string, pull int64) (string, error) {
+func nextReviewSelection(ctx context.Context, tx *sql.Tx, project, channel string, pull int64) (string, error) {
 	var hasScheduling, hasSelections bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_scheduling'),EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_automatic_selections')`).Scan(&hasScheduling, &hasSelections); err != nil {
 		return "", err

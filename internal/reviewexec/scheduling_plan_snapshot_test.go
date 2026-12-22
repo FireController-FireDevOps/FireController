@@ -34,11 +34,11 @@ func TestAutomaticPlanErrorReasonsAreLocalAndSanitized(t *testing.T) {
 	}
 }
 func TestAutomaticPlanFrameMemoPreservesDependenciesAndBoundaries(t *testing.T) {
-	f := frontFixture(t)
+	f := nextReviewFixture(t)
 	for _, lane := range []string{"hosted", "cli"} {
-		frontSelect(t, f, "memo-frame-"+lane, lane, &refreshTestReader{})
+		nextReviewSelect(t, f, "memo-frame-"+lane, lane, &refreshTestReader{})
 		err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			frame, found, err := readFrontFrame(ctx, tx, attemptProject, lane)
+			frame, found, err := readSourceFrame(ctx, tx, attemptProject, lane)
 			if err != nil || !found {
 				t.Fatalf("missing frame %v %v", found, err)
 			}
@@ -82,7 +82,7 @@ func TestAutomaticPlanFrameMemoPreservesDependenciesAndBoundaries(t *testing.T) 
 }
 
 func TestAutomaticDependencyIndexUsesOnlyRetainedParentIdentity(t *testing.T) {
-	frame := frontFrame{prefix: []frontPull{
+	frame := sourceFrame{prefix: []framePull{
 		{Number: 1, HeadSHA: "head-one"},
 		{Number: 2, HeadSHA: "head-two", ParentPullNumber: 1, ParentSHA: "head-one"},
 		{Number: 3, ParentPullNumber: 2, ParentSHA: "head-two"},

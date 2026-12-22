@@ -8,7 +8,7 @@ import { githubThreadContext, type ReviewSourceReadiness } from './review-source
 import { ReviewGitHubThreads } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { Project, ReviewPullSummary } from './types';
-import type { ReviewFronts } from './review-fronts';
+import type { NextReviews } from './next-reviews';
 
 const project: Project = { id: 'project_one', name: 'Project', github_repository_id: 17, repository: 'owner/project' };
 const snapshot = `review_snapshot_${'a'.repeat(32)}`;
@@ -30,7 +30,7 @@ const pull: ReviewPullSummary = {
   recent_runs: [],
   latest_attempts: [],
 };
-const fronts: ReviewFronts = {
+const nextReviews: NextReviews = {
   project_id: project.id,
   repository_id: 17,
   configured: true,
@@ -194,7 +194,7 @@ describe('retained all-provider GitHub thread context', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
   it('includes outdated threads and the original observed comparison without provider arithmetic', () => {
-    const value = githubThreadContext(fixture(), project, pull, snapshot, fronts)!;
+    const value = githubThreadContext(fixture(), project, pull, snapshot, nextReviews)!;
     expect(value.count).toBe(3);
     expect(value.url).toBe('https://github.com/owner/project/pull/3381');
     expect(value.title).toContain(`as of ${stamp}`);
@@ -203,10 +203,10 @@ describe('retained all-provider GitHub thread context', () => {
     expect(value.title).toContain('not a live GitHub refresh');
     const outdated = fixture();
     outdated.review_state.unresolved_current = 0;
-    expect(githubThreadContext(outdated, project, pull, snapshot, fronts)?.count).toBe(1);
+    expect(githubThreadContext(outdated, project, pull, snapshot, nextReviews)?.count).toBe(1);
   });
   it('stays silent for none, zero, unproven or nonapplicable selected/history comparisons', () => {
-    expect(githubThreadContext(undefined, project, pull, snapshot, fronts)).toBeUndefined();
+    expect(githubThreadContext(undefined, project, pull, snapshot, nextReviews)).toBeUndefined();
     for (const change of [
       (s: ReviewSourceReadiness) => {
         s.review_state.unresolved_current = 0;
@@ -245,15 +245,17 @@ describe('retained all-provider GitHub thread context', () => {
     ]) {
       const value = fixture();
       change(value);
-      expect(githubThreadContext(value, project, pull, snapshot, fronts)).toBeUndefined();
+      expect(githubThreadContext(value, project, pull, snapshot, nextReviews)).toBeUndefined();
     }
-    expect(githubThreadContext(fixture(), project, pull, `review_snapshot_${'d'.repeat(32)}`, fronts)).toBeUndefined();
+    expect(
+      githubThreadContext(fixture(), project, pull, `review_snapshot_${'d'.repeat(32)}`, nextReviews),
+    ).toBeUndefined();
     expect(githubThreadContext(fixture(), project, pull, snapshot, undefined)).toBeUndefined();
     expect(
-      githubThreadContext(fixture(), project, pull, snapshot, { ...fronts, project_id: 'project_other' }),
+      githubThreadContext(fixture(), project, pull, snapshot, { ...nextReviews, project_id: 'project_other' }),
     ).toBeUndefined();
     expect(
-      githubThreadContext(fixture(), { ...project, repository: 'https://evil.example' }, pull, snapshot, fronts),
+      githubThreadContext(fixture(), { ...project, repository: 'https://evil.example' }, pull, snapshot, nextReviews),
     ).toBeUndefined();
   });
   it('renders only positive applicable counts and keeps unavailable reads quiet without polling', async () => {
@@ -277,7 +279,7 @@ describe('retained all-provider GitHub thread context', () => {
                 ready: true,
               }}
             >
-              <ReviewGitHubThreads pull={pull} snapshot={selected} fronts={fronts} />
+              <ReviewGitHubThreads pull={pull} snapshot={selected} nextReviews={nextReviews} />
             </WorkspaceContext.Provider>
           </QueryClientProvider>
         </MemoryRouter>,
@@ -336,7 +338,7 @@ describe('retained all-provider GitHub thread context', () => {
       pull.head_sha,
       pull.base_sha,
       pull.base_ref,
-      fronts.configuration_revision,
+      nextReviews.configuration_revision,
     ];
     const session = { api: client, project, controller: new AbortController() } as Session;
     const render = () =>
@@ -355,7 +357,7 @@ describe('retained all-provider GitHub thread context', () => {
                 ready: true,
               }}
             >
-              <ReviewGitHubThreads pull={pull} snapshot={snapshot} fronts={fronts} />
+              <ReviewGitHubThreads pull={pull} snapshot={snapshot} nextReviews={nextReviews} />
             </WorkspaceContext.Provider>
           </QueryClientProvider>
         </MemoryRouter>,

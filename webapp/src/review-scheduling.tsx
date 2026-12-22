@@ -23,7 +23,7 @@ import './review-scheduling.css';
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
 export const reviewQueuePriorityKey = (key: readonly string[]) => [...key, 'review-queue-priority'];
 
-// Invalidate the existing review family: both queue pages and current fronts
+// Invalidate the existing review family: both queue pages and current next reviews
 // must converge to the server's new order, without sorting rows locally.
 export async function refreshReviewQueuePriority(client: ReturnType<typeof useQueryClient>, key: readonly string[]) {
   await Promise.all([

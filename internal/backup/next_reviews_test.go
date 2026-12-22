@@ -7,7 +7,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
-func TestFrontInventoryRejectsResealedCorruption(t *testing.T) {
+func TestNextReviewInventoryRejectsResealedCorruption(t *testing.T) {
 	held, _ := selectionInventoryFixture(t, "held")
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, held))
 	for _, query := range []string{
@@ -23,7 +23,7 @@ func TestFrontInventoryRejectsResealedCorruption(t *testing.T) {
 	t.Run("nullable-project-key", func(t *testing.T) {
 		f := newRestoreFixture(t)
 		bundle := restoreBundle(t, f)
-		ddl := strings.Replace(reviewexec.FrontSchemaSQL()[0], "project_id TEXT NOT NULL REFERENCES", "project_id TEXT REFERENCES", 1)
+		ddl := strings.Replace(reviewexec.NextReviewSchemaSQL()[0], "project_id TEXT NOT NULL REFERENCES", "project_id TEXT REFERENCES", 1)
 		mutateBundleSQL(t, bundle.Path, `DROP TABLE review_front_frames;`+ddl)
 		assertCurrentSummaryInventoryRefused(t, bundle, false)
 	})

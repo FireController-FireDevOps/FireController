@@ -138,7 +138,7 @@ func TestRunSelectionSourceFailureRetainsOnlyAcquiredPrefix(t *testing.T) {
 	}}
 	selectionNext(t, f, reader)
 	got := selectionRead(t, f, receipt.ID)
-	frame, ok, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, "cli")
+	frame, ok, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, "cli")
 	if err != nil || !ok || got.State != "held" || got.Reason != "source_unauthorized" || got.OperationID != "" || frame.complete || len(frame.prefix) != 1 || frame.prefix[0].Number != 1 || !frame.prefix[0].Merged || frame.prefix[0].HeadSHA != strings.Repeat("a", 40) || reader.calls.Load() != 4 || active.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
 		t.Fatal(got, frame, reader.calls.Load(), active.Load(), err)
 	}

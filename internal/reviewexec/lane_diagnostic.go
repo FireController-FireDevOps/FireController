@@ -47,7 +47,7 @@ type LaneCandidateDiagnostic struct {
 	BlockingReason     string `json:"blocking_reason"`
 	// Selection is present only when the caller opted in with
 	// include_selection=true, so clients that decode strictly keep the
-	// original shape. It mirrors the browser front: automatic, retained or
+	// original shape. It mirrors the browser read: automatic, retained or
 	// manual for a locally ready candidate, omitted otherwise or when a pending
 	// operation already explains the lane.
 	Selection string `json:"selection,omitempty"`
@@ -100,7 +100,7 @@ func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		if err != nil {
 			return err
 		}
-		frame, found, err := readFrontFrame(ctx, tx, scope.ProjectID, channel)
+		frame, found, err := readSourceFrame(ctx, tx, scope.ProjectID, channel)
 		if err != nil {
 			return err
 		}
@@ -140,8 +140,8 @@ func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		requireClear := func(ctx context.Context, number int64) error {
 			return requireNoSourceObligations(openObligations(ctx, number))
 		}
-		evaluate := func(plan *SourcePlan) (evaluatedFront, error) {
-			return e.evaluateFrontPlanWithObligations(ctx, tx, r, repository, plan, policy.Policy, requireClear)
+		evaluate := func(plan *SourcePlan) (evaluatedReview, error) {
+			return e.evaluatePlanWithObligations(ctx, tx, r, repository, plan, policy.Policy, requireClear)
 		}
 		for _, number := range c.Queue {
 			item := LaneCandidateDiagnostic{PullNumber: number, LocalState: "unknown", LocalReason: "source_not_observed"}
@@ -152,7 +152,7 @@ func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 					return err
 				}
 				item.LocalState, item.LocalReason = state.state, state.reason
-				if globalFrontHold(state.reason) && out.LaneReason == "" {
+				if globalSourceHold(state.reason) && out.LaneReason == "" {
 					out.LaneReason = state.reason
 				}
 				if item.LocalState == "ready" {
@@ -169,7 +169,7 @@ func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 				if out.Candidates[i].LocalState != "locally_ready" {
 					continue
 				}
-				if out.Candidates[i].Selection, err = frontSelection(ctx, tx, scope.ProjectID, channel, out.Candidates[i].PullNumber); err != nil {
+				if out.Candidates[i].Selection, err = nextReviewSelection(ctx, tx, scope.ProjectID, channel, out.Candidates[i].PullNumber); err != nil {
 					return err
 				}
 			}

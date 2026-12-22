@@ -148,7 +148,7 @@ func TestAutomaticGeneratorsIsolateRetainedParentCycle(t *testing.T) {
 			f.configure(t, otherAttemptProject, "test-capability", 0, false)
 			admissionSQL(t, f, `UPDATE review_execution_config SET body_json=json_set(body_json,'$.mode','stacked') WHERE project_id=?`, attemptProject)
 			now, sha := stamp(), strings.Repeat("a", 40)
-			prefix := []frontPull{{Number: 2, State: "open", HeadSHA: sha, BaseSHA: sha, BaseRef: "four", ParentPullNumber: 4, ParentSHA: sha, ObservedAt: now}, {Number: 4, State: "open", HeadSHA: sha, BaseSHA: sha, BaseRef: "two", ParentPullNumber: 2, ParentSHA: sha, ObservedAt: now}}
+			prefix := []framePull{{Number: 2, State: "open", HeadSHA: sha, BaseSHA: sha, BaseRef: "four", ParentPullNumber: 4, ParentSHA: sha, ObservedAt: now}, {Number: 4, State: "open", HeadSHA: sha, BaseSHA: sha, BaseRef: "two", ParentPullNumber: 2, ParentSHA: sha, ObservedAt: now}}
 			raw, err := json.Marshal(prefix)
 			if err != nil {
 				t.Fatal(err)
@@ -236,7 +236,7 @@ func TestAutomaticCoordinatorIsolatesProjectState(t *testing.T) {
 				case "front", "oversized-front":
 					body := "not-json"
 					if fault == "oversized-front" {
-						body = strings.Repeat(" ", maxFrontPrefixBytes+1)
+						body = strings.Repeat(" ", maxSourcePrefixBytes+1)
 					}
 					admissionSQL(t, f, `INSERT INTO review_front_frames VALUES(?,?,801,1,?,'',0,'',?)`, attemptProject, channel, stamp(), body)
 				case "oversized-basis":

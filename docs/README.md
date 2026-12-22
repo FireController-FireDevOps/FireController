@@ -20,7 +20,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 
 - [Legacy adoption](legacy-adoption.md): optional source-specific tooling, selected retention and guarded native historical coordination imports, with explicit implementation gaps.
 - [Unfinished adoption obligations](adoption-obligations.md): native source-bound finding, route and unsettled-result holds, explicit resolution and minimum-only policy; source-owner export and installed cutover proof remain separate.
-- [Stored review fronts](review-fronts.md): bounded verified source frames, current local channel assessment and honest browser front/queued/closed labels.
+- [Next reviews](next-reviews.md): bounded verified source frames, current local channel assessment and the lane positions the browser shows.
 - [Automatic GitHub observation](github-observation.md): service-owned PR/CI updates and pickup of Hosted reviews started directly on GitHub, independent of review requests.
 - [PR inbox notifications](review-notifications.md): durable review-ready and PR merge/close messages, automatic worker following and persistent opt-out.
 - [Per-PR review rounds](review-round-controls.md): retained round limits, taper, channel closure and independent queue scheduling for adoption.

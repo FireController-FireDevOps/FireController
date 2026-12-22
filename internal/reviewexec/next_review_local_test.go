@@ -9,8 +9,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func TestFrontsLocalPositionsIgnoreHiddenMergedHistory(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsLocalPositionsIgnoreHiddenMergedHistory(t *testing.T) {
+	f := nextReviewFixture(t)
 	one := int64(1)
 	_, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "local-three", Configuration{ExpectedRevision: &one, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2, 4, 6, 9, 10}, Channels: []string{"cli", "hosted"}})
 	if err != nil {
@@ -26,12 +26,12 @@ func TestFrontsLocalPositionsIgnoreHiddenMergedHistory(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, attemptProject).Scan(&workspaceRevision); err != nil {
 		t.Fatal(err)
 	}
-	request := reviews.ObservationRequest{ExpectedRevision: &workspaceRevision, RepositoryID: 801, Source: "local-history-window", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{frontMergedPull(), old, projectionPull(4), projectionPull(6), recent, latest})}
+	request := reviews.ObservationRequest{ExpectedRevision: &workspaceRevision, RepositoryID: 801, Source: "local-history-window", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{mergedNextPull(), old, projectionPull(4), projectionPull(6), recent, latest})}
 	response := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, "local-history-window", encoded(request))
 	if response.Code != http.StatusCreated {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	frontClose(t, f, 4, "cli", "local-close-four-cli")
+	nextReviewClose(t, f, 4, "cli", "local-close-four-cli")
 	window := f.request(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/queue?view=recent", f.reader, "", "")
 	var queue reviews.QueueResponse
 	if window.Code != http.StatusOK || json.Unmarshal(window.Body.Bytes(), &queue) != nil {
@@ -43,9 +43,9 @@ func TestFrontsLocalPositionsIgnoreHiddenMergedHistory(t *testing.T) {
 		}
 	}
 	before := selectionCounts(t, f)
-	value := frontRead(t, f)
+	value := nextReviewRead(t, f)
 	for channel, number := range map[string]int64{"hosted": 4, "cli": 6} {
-		got := frontChannel(t, value, channel)
+		got := nextReviewChannel(t, value, channel)
 		if got.QueuedPriority == nil || got.QueuedPriority.PullNumber != number {
 			t.Fatal("lost independent channel priority", got)
 		}
@@ -58,12 +58,12 @@ func TestFrontsLocalPositionsIgnoreHiddenMergedHistory(t *testing.T) {
 	}
 }
 
-func TestFrontsLocalPositionsStopAtMissingOrUnknownPredecessor(t *testing.T) {
+func TestNextReviewsLocalPositionsStopAtMissingOrUnknownPredecessor(t *testing.T) {
 	for _, state := range []string{"missing", "unknown"} {
 		t.Run(state, func(t *testing.T) {
-			f := frontFixture(t)
+			f := nextReviewFixture(t)
 			if state == "missing" {
-				f = frontSelectiveFixture(t)
+				f = nextReviewSelectiveFixture(t)
 			}
 			switch state {
 			case "missing":
@@ -71,13 +71,13 @@ func TestFrontsLocalPositionsStopAtMissingOrUnknownPredecessor(t *testing.T) {
 			case "unknown":
 				p := projectionPull(2)
 				p.State = "unknown"
-				r := reviews.ObservationRequest{ExpectedRevision: workspaceRevision(t, f.store.DB(), attemptProject), RepositoryID: 801, Source: "unknown-local-prefix", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{frontMergedPull(), p, projectionPull(4)})}
+				r := reviews.ObservationRequest{ExpectedRevision: workspaceRevision(t, f.store.DB(), attemptProject), RepositoryID: 801, Source: "unknown-local-prefix", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{mergedNextPull(), p, projectionPull(4)})}
 				w := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, "unknown-local-prefix", encoded(r))
 				if w.Code != http.StatusCreated {
 					t.Fatal(w.Code, w.Body.String())
 				}
 			}
-			got := frontChannel(t, frontRead(t, f), "cli")
+			got := nextReviewChannel(t, nextReviewRead(t, f), "cli")
 			if got.State != "unknown" || got.PullNumber != 0 || got.QueuedPriority != nil {
 				t.Fatal("unknown or absent predecessor invented a later local position", got)
 			}

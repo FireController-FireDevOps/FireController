@@ -11,7 +11,7 @@ import (
 )
 
 // A waiting operation keeps its original plan. Changes strictly after its
-// target cannot affect its parent/front selection. A pause-only revision defers
+// target cannot affect its parent or next-review selection. A pause-only revision defers
 // dispatch without withdrawing intent; other changes through the target still
 // require a deliberate new request.
 // Every intervening revision is checked so a meaningful change cannot be hidden

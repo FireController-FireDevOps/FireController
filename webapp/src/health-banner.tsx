@@ -279,7 +279,11 @@ function StuckWorkLine({
             </li>
           ) : (
             <li key={`${work.project_id}/${work.kind ?? 'pr'}/${work.job_id ?? work.pull_number}`}>
-              {work.detail}{' '}
+              {session && work.job_id ? (
+                <a href={`${projectHome(session.project)}/jobs/${encodeURIComponent(work.job_id)}`}>{work.detail}</a>
+              ) : (
+                work.detail
+              )}{' '}
               <span className="health-banner-meta">
                 {work.job_id ? 'Flagged' : 'Blocked since'} <RelativeTime value={work.since} />
                 {work.unowned

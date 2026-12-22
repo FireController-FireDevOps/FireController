@@ -39,7 +39,7 @@ func TestOfflineQueueCostBudgetComparison(t *testing.T) {
 					}
 					f := selectionFixtureWithQueue(t, queue)
 					for n := int64(1); n < 17; n++ {
-						frontClose(t, f, n, channel, fmt.Sprintf("close-%d", n))
+						nextReviewClose(t, f, n, channel, fmt.Sprintf("close-%d", n))
 					}
 					revision := int64(1)
 					_, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "adaptive-stack-config", Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: queue, Channels: []string{"cli", "hosted"}})

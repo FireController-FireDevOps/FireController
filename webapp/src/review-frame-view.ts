@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { ReviewQueue } from './types';
-import type { ReviewFronts } from './review-fronts';
+import type { NextReviews } from './next-reviews';
 import { reviewQueueFrame } from './review-frame';
 import { useRetainedRead } from './retained-read';
 
@@ -14,10 +14,10 @@ type FrameRead<T> = {
 export function useReviewQueueFrame(
   scope: string,
   queue: FrameRead<ReviewQueue>,
-  fronts: FrameRead<ReviewFronts>,
+  nextReviews: FrameRead<NextReviews>,
   enabled = true,
 ) {
-  const candidate = useMemo(() => reviewQueueFrame(queue.data, fronts.data), [queue.data, fronts.data]);
+  const candidate = useMemo(() => reviewQueueFrame(queue.data, nextReviews.data), [queue.data, nextReviews.data]);
   const frame = useRetainedRead(scope, candidate, enabled && !!queue.data);
   const repair = useRef({ scope: '', snapshot: '', attempts: 0 });
   useEffect(() => {
@@ -28,11 +28,11 @@ export function useReviewQueueFrame(
     if (
       !enabled ||
       queue.error ||
-      fronts.error ||
+      nextReviews.error ||
       !queue.data?.configured ||
-      !fronts.data?.configured ||
+      !nextReviews.data?.configured ||
       queue.isFetching ||
-      fronts.isFetching
+      nextReviews.isFetching
     )
       return;
     if (repair.current.scope !== scope || repair.current.snapshot !== queue.data.snapshot_id)
@@ -42,7 +42,7 @@ export function useReviewQueueFrame(
     // for another user action/event; deduplicate the hero and list's shared reads.
     const timer = setTimeout(() => {
       repair.current.attempts++;
-      void Promise.allSettled([queue.refetch({ cancelRefetch: false }), fronts.refetch({ cancelRefetch: false })]);
+      void Promise.allSettled([queue.refetch({ cancelRefetch: false }), nextReviews.refetch({ cancelRefetch: false })]);
     }, 100);
     return () => clearTimeout(timer);
   }, [
@@ -50,16 +50,16 @@ export function useReviewQueueFrame(
     enabled,
     candidate,
     queue.data,
-    fronts.data,
+    nextReviews.data,
     queue.isFetching,
-    fronts.isFetching,
+    nextReviews.isFetching,
     queue.error,
-    fronts.error,
+    nextReviews.error,
     queue.refetch,
-    fronts.refetch,
+    nextReviews.refetch,
   ]);
   // Before any coherent frame has been observed, ordinary source/closure
   // information may render. The row's existing snapshot/source guards still
   // reject mismatched position claims; this fallback is never retained.
-  return frame ?? (queue.data ? { queue: queue.data, fronts: fronts.data } : undefined);
+  return frame ?? (queue.data ? { queue: queue.data, nextReviews: nextReviews.data } : undefined);
 }

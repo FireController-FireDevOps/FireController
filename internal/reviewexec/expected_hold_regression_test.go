@@ -17,7 +17,7 @@ func TestExpectedFrontRetainsPredecessorSourceHold(t *testing.T) {
 			child.ParentPullNumber, child.ParentSHA, child.Pull.BaseSHA = 2, parent.Pull.HeadSHA, parent.Pull.HeadSHA
 			r := Run{ProjectID: attemptProject, Channel: channel, ExpectedPullNumber: 4}
 			err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				got, err := f.e.evaluateFront(ctx, tx, r, 801, []SourcePlan{parent, child}, true)
+				got, err := f.e.evaluateNextReview(ctx, tx, r, 801, []SourcePlan{parent, child}, true)
 				if err == nil && (got.reason != "predecessor_unfinished" || !got.holdsPull(4) || got.blockingPull != 2 || got.blockingReason != "pull_draft") {
 					t.Fatalf("expected child's own predecessor source hold, got %+v", got)
 				}
@@ -39,15 +39,15 @@ func TestExpectedHoldOwnershipRejectsOtherTarget(t *testing.T) {
 	p := laneDiagnosticPlan(4)
 	for _, test := range []struct {
 		name   string
-		front  evaluatedFront
+		front  evaluatedReview
 		number int64
 		want   bool
 	}{
-		{"same", evaluatedFront{state: "held", reason: "predecessor_unfinished", plan: &p}, 4, true},
-		{"other", evaluatedFront{state: "held", reason: "predecessor_unfinished", plan: &p}, 2, false},
-		{"ready", evaluatedFront{state: "ready", plan: &p}, 4, false},
-		{"missing", evaluatedFront{state: "held", reason: "predecessor_unfinished"}, 4, false},
-		{"unasserted", evaluatedFront{state: "held", plan: &p}, 0, false},
+		{"same", evaluatedReview{state: "held", reason: "predecessor_unfinished", plan: &p}, 4, true},
+		{"other", evaluatedReview{state: "held", reason: "predecessor_unfinished", plan: &p}, 2, false},
+		{"ready", evaluatedReview{state: "ready", plan: &p}, 4, false},
+		{"missing", evaluatedReview{state: "held", reason: "predecessor_unfinished"}, 4, false},
+		{"unasserted", evaluatedReview{state: "held", plan: &p}, 0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := test.front.holdsPull(test.number); got != test.want {

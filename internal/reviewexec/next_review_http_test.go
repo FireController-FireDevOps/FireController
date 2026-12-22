@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-func TestFrontsHTTPReadScopeSelectorsAndNoDispatch(t *testing.T) {
+func TestNextReviewsHTTPReadScopeSelectorsAndNoDispatch(t *testing.T) {
 	f := newHTTPFixture(t)
-	path := "/api/v1/projects/" + attemptProject + "/reviews/fronts"
+	path := "/api/v1/projects/" + attemptProject + "/reviews/next"
 	before := selectionCounts(t, &attemptFixture{httpFixture: f})
 	for _, token := range []string{f.reader, f.writer, f.admin} {
 		response := f.request(http.MethodGet, path, token, "", "")
-		var value FrontSnapshot
+		var value NextReviews
 		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &value) != nil || value.ProjectID != attemptProject || value.Configured || value.RepositoryID != 801 || value.ConfigurationRevision != 0 || value.Queue == nil || value.Channels == nil || len(value.Queue) != 0 || len(value.Channels) != 0 {
 			t.Fatalf("invalid unconfigured front read: %d %s", response.Code, response.Body.String())
 		}

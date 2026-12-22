@@ -16,21 +16,21 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func frontFixture(t *testing.T) *attemptFixture {
+func nextReviewFixture(t *testing.T) *attemptFixture {
 	t.Helper()
 	f := attemptProjectionFixture(t, true)
 	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, attemptProject)
 	return f
 }
-func frontRead(t *testing.T, f *attemptFixture) FrontSnapshot {
+func nextReviewRead(t *testing.T, f *attemptFixture) NextReviews {
 	t.Helper()
-	value, err := f.e.ReadFronts(t.Context(), selectionScope(t, f, attemptProject, f.writer, "read"))
+	value, err := f.e.ReadNextReviews(t.Context(), selectionScope(t, f, attemptProject, f.writer, "read"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return value
 }
-func frontChannel(t *testing.T, value FrontSnapshot, channel string) FrontChannel {
+func nextReviewChannel(t *testing.T, value NextReviews, channel string) NextReviewChannel {
 	t.Helper()
 	for _, c := range value.Channels {
 		if c.Channel == channel {
@@ -38,9 +38,9 @@ func frontChannel(t *testing.T, value FrontSnapshot, channel string) FrontChanne
 		}
 	}
 	t.Fatal("missing channel", channel)
-	return FrontChannel{}
+	return NextReviewChannel{}
 }
-func frontSelect(t *testing.T, f *attemptFixture, key, channel string, reader TargetReader) {
+func nextReviewSelect(t *testing.T, f *attemptFixture, key, channel string, reader TargetReader) {
 	t.Helper()
 	expected := int64(99)
 	r, _ := selectionEnqueue(t, f, key, channel, &expected)
@@ -49,15 +49,15 @@ func frontSelect(t *testing.T, f *attemptFixture, key, channel string, reader Ta
 		t.Fatal("assertion should not dispatch", got)
 	}
 }
-func frontClose(t *testing.T, f *attemptFixture, n int64, channel, key string) {
+func nextReviewClose(t *testing.T, f *attemptFixture, n int64, channel, key string) {
 	t.Helper()
 	zero := int64(0)
 	if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), key, n, channel, RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
 		t.Fatal(err)
 	}
 }
-func TestFrontsQueuedPrioritySkipsDraftsAndAdvancesAfterBothChannelsClose(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsQueuedPrioritySkipsDraftsAndAdvancesAfterBothChannelsClose(t *testing.T) {
+	f := nextReviewFixture(t)
 	pull := projectionPull(2)
 	pull.IsDraft = new(bool)
 	*pull.IsDraft = true
@@ -67,7 +67,7 @@ func TestFrontsQueuedPrioritySkipsDraftsAndAdvancesAfterBothChannelsClose(t *tes
 	}
 	update := func(key string) {
 		t.Helper()
-		request := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "draft-display", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{frontMergedPull(), pull, projectionPull(4)})}
+		request := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "draft-display", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{mergedNextPull(), pull, projectionPull(4)})}
 		w := f.request("POST", "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, key, encoded(request))
 		if w.Code != 201 {
 			t.Fatal(w.Code, w.Body.String())
@@ -76,9 +76,9 @@ func TestFrontsQueuedPrioritySkipsDraftsAndAdvancesAfterBothChannelsClose(t *tes
 	}
 	assertPriorities := func(cli, hosted int64) {
 		t.Helper()
-		current := frontRead(t, f)
+		current := nextReviewRead(t, f)
 		for channel, want := range map[string]int64{"cli": cli, "hosted": hosted} {
-			if got := frontChannel(t, current, channel).QueuedPriority; got == nil || got.PullNumber != want {
+			if got := nextReviewChannel(t, current, channel).QueuedPriority; got == nil || got.PullNumber != want {
 				t.Fatalf("%s priority = %+v, want PR %d", channel, got, want)
 			}
 		}
@@ -88,26 +88,26 @@ func TestFrontsQueuedPrioritySkipsDraftsAndAdvancesAfterBothChannelsClose(t *tes
 	*pull.IsDraft = false
 	update("front-first-ready")
 	assertPriorities(2, 2)
-	frontClose(t, f, 2, "cli", "front-first-cli-closed")
+	nextReviewClose(t, f, 2, "cli", "front-first-cli-closed")
 	assertPriorities(4, 2)
-	frontClose(t, f, 2, "hosted", "front-first-hosted-closed")
+	nextReviewClose(t, f, 2, "hosted", "front-first-hosted-closed")
 	assertPriorities(4, 4)
 }
 
-func TestFrontsSelectionPrefixCurrentPolicyAndIndependentChannels(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsSelectionPrefixCurrentPolicyAndIndependentChannels(t *testing.T) {
+	f := nextReviewFixture(t)
 	reader := &refreshTestReader{}
-	frontClose(t, f, 2, "cli", "front-close-cli-two")
-	frontSelect(t, f, "front-cli", "cli", reader)
-	frontSelect(t, f, "front-hosted", "hosted", reader)
+	nextReviewClose(t, f, 2, "cli", "front-close-cli-two")
+	nextReviewSelect(t, f, "front-cli", "cli", reader)
+	nextReviewSelect(t, f, "front-hosted", "hosted", reader)
 	// CLI reads both PRs. Hosted stops at PR2. Each selection reads the
 	// repository once, and local reads add no provider calls.
 	if reader.calls.Load() != 5 {
 		t.Fatal("extra provider reads", reader.calls.Load())
 	}
 	before := selectionCounts(t, f)
-	value := frontRead(t, f)
-	cli, hosted := frontChannel(t, value, "cli"), frontChannel(t, value, "hosted")
+	value := nextReviewRead(t, f)
+	cli, hosted := nextReviewChannel(t, value, "cli"), nextReviewChannel(t, value, "hosted")
 	if !value.Configured || value.SnapshotID == "" || value.RepositoryID != 801 || value.ConfigurationRevision != 1 || value.PolicyRevision != 1 || len(value.Queue) != 2 || cli.State != "ready" || cli.PullNumber != 4 || hosted.State != "ready" || hosted.PullNumber != 2 || cli.CheckedAt == "" || cli.SourceObservedAt == "" || cli.HeadSHA != strings.Repeat("a", 40) || cli.BaseSHA != strings.Repeat("b", 40) || cli.BaseRef != "main" {
 		t.Fatal(value)
 	}
@@ -115,15 +115,15 @@ func TestFrontsSelectionPrefixCurrentPolicyAndIndependentChannels(t *testing.T) 
 		t.Fatal("read changed authority/provider counts")
 	}
 	// Local closure immediately changes the cached assessment, not its source frame.
-	frontClose(t, f, 4, "cli", "front-close-cli-four")
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "complete" {
+	nextReviewClose(t, f, 4, "cli", "front-close-cli-four")
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "complete" {
 		t.Fatal(got)
 	}
-	frontClose(t, f, 2, "hosted", "front-close-hosted-two")
-	if got := frontChannel(t, frontRead(t, f), "hosted"); got.State != "held" || got.Reason != "local_queue_position" || got.PullNumber != 4 || got.SourceObservedAt != "" {
+	nextReviewClose(t, f, 2, "hosted", "front-close-hosted-two")
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "hosted"); got.State != "held" || got.Reason != "local_queue_position" || got.PullNumber != 4 || got.SourceObservedAt != "" {
 		t.Fatal("incomplete provider suffix lost honest local queue position", got)
 	}
-	if err := ValidateFrontSnapshot(t.Context(), f.store.DB()); err != nil {
+	if err := ValidateStoredNextReviews(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("old source frame invalidated by current controls", err)
 	}
 	var count int
@@ -131,12 +131,12 @@ func TestFrontsSelectionPrefixCurrentPolicyAndIndependentChannels(t *testing.T) 
 		t.Fatal(count, err)
 	}
 }
-func TestFrontsSourceFailureReplacesSuccessAndRetainsNoRichProviderData(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsSourceFailureReplacesSuccessAndRetainsNoRichProviderData(t *testing.T) {
+	f := nextReviewFixture(t)
 	reader := &refreshTestReader{pull: func(_ context.Context, _ string, n int64) (reviewprovider.Pull, error) {
 		return reviewprovider.Pull{Number: n, RepositoryID: 801, State: "open", Title: "PRIVATE_TITLE_SENTINEL", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}, nil
 	}}
-	frontSelect(t, f, "front-good", "cli", reader)
+	nextReviewSelect(t, f, "front-good", "cli", reader)
 	var old string
 	if err := f.store.DB().QueryRow(`SELECT prefix_json FROM review_front_frames WHERE project_id=? AND channel='cli'`, attemptProject).Scan(&old); err != nil || strings.Contains(old, "PRIVATE_TITLE_SENTINEL") || strings.Contains(old, "ChangedFiles") {
 		t.Fatal("rich source leaked", err)
@@ -149,7 +149,7 @@ func TestFrontsSourceFailureReplacesSuccessAndRetainsNoRichProviderData(t *testi
 	if selectionRead(t, f, r.ID).Reason != "source_unavailable" {
 		t.Fatal("unexpected failure")
 	}
-	got := frontChannel(t, frontRead(t, f), "cli")
+	got := nextReviewChannel(t, nextReviewRead(t, f), "cli")
 	if got.State != "unknown" || got.Reason != "source_unavailable" || got.PullNumber != 0 || got.CheckedAt == "" || got.SourceObservedAt != "" {
 		t.Fatal("stale successful front survived", got)
 	}
@@ -162,11 +162,11 @@ func TestFrontsSourceFailureReplacesSuccessAndRetainsNoRichProviderData(t *testi
 		t.Fatal(count, err)
 	}
 }
-func TestFrontsBindingPauseRecoveryAndMetadataFences(t *testing.T) {
+func TestNextReviewsBindingPauseRecoveryAndMetadataFences(t *testing.T) {
 	for _, which := range []string{"head", "base", "lifecycle", "retired", "configuration", "repository", "pause", "recovery"} {
 		t.Run(which, func(t *testing.T) {
-			f := frontFixture(t)
-			frontSelect(t, f, "front-before-change", "cli", &refreshTestReader{})
+			f := nextReviewFixture(t)
+			nextReviewSelect(t, f, "front-before-change", "cli", &refreshTestReader{})
 			switch which {
 			case "head", "base", "lifecycle":
 				p := projectionPull(2)
@@ -183,7 +183,7 @@ func TestFrontsBindingPauseRecoveryAndMetadataFences(t *testing.T) {
 				if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
 					t.Fatal(err)
 				}
-				request := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "changed-display", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{frontMergedPull(), p, projectionPull(4)})}
+				request := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "changed-display", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{mergedNextPull(), p, projectionPull(4)})}
 				w := f.request("POST", "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, "front-visible-change", encoded(request))
 				if w.Code != 201 {
 					t.Fatal(w.Code, w.Body.String())
@@ -197,7 +197,7 @@ func TestFrontsBindingPauseRecoveryAndMetadataFences(t *testing.T) {
 			case "recovery":
 				admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`)
 			}
-			got := frontChannel(t, frontRead(t, f), "cli")
+			got := nextReviewChannel(t, nextReviewRead(t, f), "cli")
 			local := which != "repository" && which != "recovery"
 			if got.State == "ready" || local && (got.Reason != "local_queue_position" || got.PullNumber == 0 || got.SourceObservedAt != "") || !local && got.PullNumber != 0 {
 				t.Fatal("changed binding reported ready", which, got)
@@ -207,20 +207,20 @@ func TestFrontsBindingPauseRecoveryAndMetadataFences(t *testing.T) {
 					t.Fatal(got)
 				}
 			}
-			if err := ValidateFrontSnapshot(t.Context(), f.store.DB()); err != nil {
+			if err := ValidateStoredNextReviews(t.Context(), f.store.DB()); err != nil {
 				t.Fatal("historical frame rejected after current change", err)
 			}
 		})
 	}
 }
-func TestFrontsReadIsolationAndMissingSource(t *testing.T) {
-	f := frontFixture(t)
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "held" || got.Reason != "local_queue_position" || got.PullNumber != 2 || got.SourceObservedAt != "" {
+func TestNextReviewsReadIsolationAndMissingSource(t *testing.T) {
+	f := nextReviewFixture(t)
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "held" || got.Reason != "local_queue_position" || got.PullNumber != 2 || got.SourceObservedAt != "" {
 		t.Fatal(got)
 	}
-	frontSelect(t, f, "front-own", "cli", &refreshTestReader{})
+	nextReviewSelect(t, f, "front-own", "cli", &refreshTestReader{})
 	scope := f.scope(t, otherAttemptProject, f.other, false)
-	got, err := f.e.ReadFronts(t.Context(), scope)
+	got, err := f.e.ReadNextReviews(t.Context(), scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,14 +228,14 @@ func TestFrontsReadIsolationAndMissingSource(t *testing.T) {
 		t.Fatal("cross-project source", got)
 	}
 	scope.ProjectID = attemptProject
-	if _, err = f.e.ReadFronts(t.Context(), scope); err == nil {
+	if _, err = f.e.ReadNextReviews(t.Context(), scope); err == nil {
 		t.Fatal("foreign credential accepted")
 	}
 }
 
 // Backup inspection rejects every malformed frame. Runtime reads reject only
-// frames they cannot decode; writeFrontFrame already validated stored values.
-func TestFrontsMalformedAndHistoricalPrefixValidation(t *testing.T) {
+// frames they cannot decode; writeSourceFrame already validated stored values.
+func TestNextReviewsMalformedAndHistoricalPrefixValidation(t *testing.T) {
 	for _, test := range []struct {
 		query     string
 		undecoded bool
@@ -251,8 +251,8 @@ func TestFrontsMalformedAndHistoricalPrefixValidation(t *testing.T) {
 		{`UPDATE review_front_frames SET prefix_json=prefix_json||replace(hex(zeroblob(131073)),'0',' ')`, true},
 	} {
 		t.Run(test.query[:min(55, len(test.query))], func(t *testing.T) {
-			f := frontFixture(t)
-			frontSelect(t, f, "front-valid", "cli", &refreshTestReader{})
+			f := nextReviewFixture(t)
+			nextReviewSelect(t, f, "front-valid", "cli", &refreshTestReader{})
 			// Use the same writer as selection diagnostics so a timed-out
 			// diagnostic transaction can finish rolling back before this write.
 			if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -261,35 +261,35 @@ func TestFrontsMalformedAndHistoricalPrefixValidation(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := ValidateFrontSnapshot(t.Context(), f.store.DB()); err == nil {
+			if err := ValidateStoredNextReviews(t.Context(), f.store.DB()); err == nil {
 				t.Fatal("corrupt source cache accepted")
 			}
 			if !test.undecoded {
 				return
 			}
-			if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "unknown" || got.Reason != "source_frame_invalid" {
+			if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "unknown" || got.Reason != "source_frame_invalid" {
 				t.Fatal(got)
 			}
 		})
 	}
 }
-func TestFrontsEvaluatorRetainsBlockingPRAndAdmissionSemantics(t *testing.T) {
+func TestNextReviewsEvaluatorRetainsBlockingPRAndAdmissionSemantics(t *testing.T) {
 	f := selectionFixture(t)
 	plan := SourcePlan{Repository: reviewprovider.Repository{ID: 801}, Pull: reviewprovider.Pull{RepositoryID: 801, Number: 2, State: "closed", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main"}, ParentSHA: strings.Repeat("b", 40), ObservedAt: stamp()}
 	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		r := Run{ProjectID: attemptProject, Channel: "cli"}
-		value, err := f.e.evaluateFront(ctx, tx, r, 801, []SourcePlan{plan}, false)
+		value, err := f.e.evaluateNextReview(ctx, tx, r, 801, []SourcePlan{plan}, false)
 		if err != nil {
 			return err
 		}
-		if value.state != "held" || value.reason != "front_unavailable" || value.plan == nil || value.plan.Pull.Number != 2 {
+		if value.state != "held" || value.reason != "pull_not_open" || value.plan == nil || value.plan.Pull.Number != 2 {
 			t.Fatal(value)
 		}
-		n, reason, err := f.e.runFront(ctx, tx, r, 801, []SourcePlan{plan})
+		n, reason, err := f.e.runNextReview(ctx, tx, r, 801, []SourcePlan{plan})
 		if err != nil {
 			return err
 		}
-		if n != 0 || reason != "front_unavailable" {
+		if n != 0 || reason != "pull_not_open" {
 			t.Fatal(n, reason)
 		}
 		return nil
@@ -298,15 +298,15 @@ func TestFrontsEvaluatorRetainsBlockingPRAndAdmissionSemantics(t *testing.T) {
 	}
 }
 
-func frontMergedPull() reviews.PullInput { p := projectionPull(1); p.State = "merged"; return p }
+func mergedNextPull() reviews.PullInput { p := projectionPull(1); p.State = "merged"; return p }
 
-func TestFrontsEvaluatorIncomingRouteAndPendingEvidenceNamesBlocker(t *testing.T) {
+func TestNextReviewsEvaluatorIncomingRouteAndPendingEvidenceNamesBlocker(t *testing.T) {
 	f, sourceID := runRouteSetup(t)
 	setIncomingRouteReviewHold(t, f, true)
 	routeCreate(t, f, sourceID, "front-incoming-route", routeRequest(0, 0, 4))
 	plans := []SourcePlan{{Repository: reviewprovider.Repository{ID: 801}, Pull: reviewprovider.Pull{RepositoryID: 801, Number: 4, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main"}, ParentSHA: strings.Repeat("b", 40), ObservedAt: stamp()}}
 	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		value, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, plans, false)
+		value, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, plans, false)
 		if err != nil {
 			return err
 		}
@@ -333,7 +333,7 @@ func TestFrontsEvaluatorIncomingRouteAndPendingEvidenceNamesBlocker(t *testing.T
 	}
 	plans[0].Pull.Number = 2
 	if err = g.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		value, err := g.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, plans, false)
+		value, err := g.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, plans, false)
 		if err != nil {
 			return err
 		}
@@ -345,8 +345,8 @@ func TestFrontsEvaluatorIncomingRouteAndPendingEvidenceNamesBlocker(t *testing.T
 		t.Fatal(err)
 	}
 }
-func TestFrontsFrameAndSelectionCommitAtomically(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsFrameAndSelectionCommitAtomically(t *testing.T) {
+	f := nextReviewFixture(t)
 	expected := int64(99)
 	r, _ := selectionEnqueue(t, f, "front-atomic-failure", "cli", &expected)
 	admissionSQL(t, f, `CREATE TRIGGER reject_front_final BEFORE UPDATE OF state ON review_selections WHEN NEW.state='held' BEGIN SELECT RAISE(ABORT,'synthetic front final failure'); END`)
@@ -362,10 +362,10 @@ func TestFrontsFrameAndSelectionCommitAtomically(t *testing.T) {
 		t.Fatal("partial final selection persisted", got)
 	}
 }
-func TestFrontsRestartAndPrimaryKeyRead(t *testing.T) {
-	f := frontFixture(t)
-	frontSelect(t, f, "front-before-restart", "cli", &refreshTestReader{})
-	before := frontRead(t, f)
+func TestNextReviewsRestartAndPrimaryKeyRead(t *testing.T) {
+	f := nextReviewFixture(t)
+	nextReviewSelect(t, f, "front-before-restart", "cli", &refreshTestReader{})
+	before := nextReviewRead(t, f)
 	rows, err := f.store.DB().Query(`EXPLAIN QUERY PLAN SELECT prefix_json FROM review_front_frames WHERE project_id=? AND channel=?`, attemptProject, "cli")
 	if err != nil {
 		t.Fatal(err)
@@ -411,7 +411,7 @@ func TestFrontsRestartAndPrimaryKeyRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after := frontRead(t, f)
+	after := nextReviewRead(t, f)
 	for i := range before.Channels {
 		if before.Channels[i].Reason == "local_queue_position" && after.Channels[i].Reason == "local_queue_position" {
 			if !roundTime(after.Channels[i].CheckedAt) {
@@ -425,7 +425,7 @@ func TestFrontsRestartAndPrimaryKeyRead(t *testing.T) {
 	}
 }
 
-func frontSelectiveFixture(t *testing.T) *attemptFixture {
+func nextReviewSelectiveFixture(t *testing.T) *attemptFixture {
 	t.Helper()
 	f := attemptProjectionFixture(t, false)
 	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, attemptProject)
@@ -436,7 +436,7 @@ func frontSelectiveFixture(t *testing.T) *attemptFixture {
 	}
 	return f
 }
-func frontMergedPredecessorReader() *refreshTestReader {
+func mergedNextPredecessorReader() *refreshTestReader {
 	return &refreshTestReader{pull: func(_ context.Context, _ string, n int64) (reviewprovider.Pull, error) {
 		p := reviewprovider.Pull{Number: n, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}
 		if n == 2 {
@@ -446,14 +446,14 @@ func frontMergedPredecessorReader() *refreshTestReader {
 		return p, nil
 	}}
 }
-func TestFrontsOmittedMergedHistoryDoesNotRequireImport(t *testing.T) {
-	f := frontSelectiveFixture(t)
-	reader := frontMergedPredecessorReader()
-	frontSelect(t, f, "front-omitted-predecessor", "cli", reader)
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "ready" || got.PullNumber != 4 {
+func TestNextReviewsOmittedMergedHistoryDoesNotRequireImport(t *testing.T) {
+	f := nextReviewSelectiveFixture(t)
+	reader := mergedNextPredecessorReader()
+	nextReviewSelect(t, f, "front-omitted-predecessor", "cli", reader)
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "ready" || got.PullNumber != 4 {
 		t.Fatal("omitted old merged PR blocked selected visible front", got)
 	}
-	frame, found, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, "cli")
+	frame, found, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, "cli")
 	if err != nil || !found || len(frame.prefix) != 2 || frame.prefix[0].VisibleAtAcquisition || !frame.prefix[1].VisibleAtAcquisition || reader.calls.Load() != 3 {
 		t.Fatal("acquisition visibility not local/exact", frame, err, reader.calls.Load())
 	}
@@ -462,35 +462,35 @@ func TestFrontsOmittedMergedHistoryDoesNotRequireImport(t *testing.T) {
 		t.Fatal("read imported unwanted history", n, err)
 	}
 	removeFromQueue(t, f, attemptProject, 4, "superseded")
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "unknown" || got.Reason != "configuration_changed" {
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "unknown" || got.Reason != "configuration_changed" {
 		t.Fatal("visible target retirement overridden", got)
 	}
-	if err = ValidateFrontSnapshot(t.Context(), f.store.DB()); err != nil {
+	if err = ValidateStoredNextReviews(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("source fact invalidated by later retirement", err)
 	}
 }
-func TestFrontsHiddenBlockerAndUnprojectedTargetAreDistinct(t *testing.T) {
-	f := frontSelectiveFixture(t)
+func TestNextReviewsHiddenBlockerAndUnprojectedTargetAreDistinct(t *testing.T) {
+	f := nextReviewSelectiveFixture(t)
 	reader := &refreshTestReader{pull: func(_ context.Context, _ string, n int64) (reviewprovider.Pull, error) {
 		return reviewprovider.Pull{Number: n, RepositoryID: 801, State: "closed", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}, nil
 	}}
 	r, _ := selectionEnqueue(t, f, "hidden-blocking-predecessor", "cli", nil)
 	selectionNext(t, f, reader)
-	if selectionRead(t, f, r.ID).Reason != "front_unavailable" {
+	if selectionRead(t, f, r.ID).Reason != "pull_not_open" {
 		t.Fatal("expected closed-front hold")
 	}
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "held" || got.PullNumber != 2 || got.Reason != "front_unavailable" {
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "held" || got.PullNumber != 2 || got.Reason != "pull_not_open" {
 		t.Fatal("hidden source blocker disappeared", got)
 	}
 	g := selectionFixture(t)
-	frontSelect(t, g, "no-projection-target", "cli", &refreshTestReader{})
-	if got := frontChannel(t, frontRead(t, g), "cli"); got.State != "unknown" || got.PullNumber != 0 || got.Reason != "workspace_unavailable" {
+	nextReviewSelect(t, g, "no-projection-target", "cli", &refreshTestReader{})
+	if got := nextReviewChannel(t, nextReviewRead(t, g), "cli"); got.State != "unknown" || got.PullNumber != 0 || got.Reason != "workspace_unavailable" {
 		t.Fatal("unprojected target claimed ready", got)
 	}
 }
 
-func TestFrontsCorruptSourceObligationIsHeldAndWorkerContinues(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsCorruptSourceObligationIsHeldAndWorkerContinues(t *testing.T) {
+	f := nextReviewFixture(t)
 	retainObligationSource(t, f, attemptProject, "front-source-importer", "front-source", strings.Repeat("c", 64), 0)
 	// Keep the genuine immutable source and original bytes. This schema-valid
 	// revision cannot describe an open row without a resolution; reads must refuse it.
@@ -542,7 +542,7 @@ func TestFrontsCorruptSourceObligationIsHeldAndWorkerContinues(t *testing.T) {
 	if got.State != "held" || got.Reason != "source_obligations_unavailable" || got.OperationID != "" {
 		t.Fatal("corrupt obligation was not safely held", got)
 	}
-	if front := frontChannel(t, frontRead(t, f), "cli"); front.State != "held" || front.Reason != "source_obligations_unavailable" || front.PullNumber != 2 {
+	if front := nextReviewChannel(t, nextReviewRead(t, f), "cli"); front.State != "held" || front.Reason != "source_obligations_unavailable" || front.PullNumber != 2 {
 		t.Fatal("front lost the retained blocker", front)
 	}
 	// A different selected PR can progress through the same running workers;
@@ -571,18 +571,18 @@ func TestFrontsCorruptSourceObligationIsHeldAndWorkerContinues(t *testing.T) {
 	}
 }
 
-func TestFrontsCLIQuotaWaitHoldsTheFront(t *testing.T) {
-	f := frontFixture(t)
-	frontClose(t, f, 2, "cli", "front-quota-close-cli-two")
-	frontSelect(t, f, "front-quota-cli", "cli", &refreshTestReader{})
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "ready" || got.PullNumber != 4 {
+func TestNextReviewsCLIQuotaWaitHoldsTheFront(t *testing.T) {
+	f := nextReviewFixture(t)
+	nextReviewClose(t, f, 2, "cli", "front-quota-close-cli-two")
+	nextReviewSelect(t, f, "front-quota-cli", "cli", &refreshTestReader{})
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "ready" || got.PullNumber != 4 {
 		t.Fatal(got)
 	}
 	// Another project's request on the same CLI account exhausts the quota.
 	f.configure(t, otherAttemptProject, "test-capability", 0, false)
 	a := f.start(t, otherAttemptProject, f.enqueue(t, otherAttemptProject, "front-quota-other", "cli", 2, 1))
 	// While that review runs it uses the account's slot; it is not this project's PR.
-	if got := frontChannel(t, frontRead(t, f), "cli"); got.State != "held" || got.Reason != "cli_lane_busy" || got.AccountWait != "busy" || got.PullNumber != 4 || got.BusyPullNumber != 0 {
+	if got := nextReviewChannel(t, nextReviewRead(t, f), "cli"); got.State != "held" || got.Reason != "cli_lane_busy" || got.AccountWait != "busy" || got.PullNumber != 4 || got.BusyPullNumber != 0 {
 		t.Fatal("busy CLI account read as up next", got)
 	}
 	in := CLIAllowanceObservation{Anchor: attemptAnchor(otherAttemptProject, 2), ObservedAt: stamp(), Remaining: 0, Limit: 3, FullCapacityInMS: 86400000, RollingWindowMS: 86400000, ChangedFiles: 2}
@@ -592,11 +592,11 @@ func TestFrontsCLIQuotaWaitHoldsTheFront(t *testing.T) {
 	if _, err := f.e.ScheduleCLICooldown(t.Context(), otherAttemptProject, a.ID, a.Revision); err != nil {
 		t.Fatal(err)
 	}
-	got := frontChannel(t, frontRead(t, f), "cli")
+	got := nextReviewChannel(t, nextReviewRead(t, f), "cli")
 	if got.State != "held" || got.Reason != "cli_quota_wait" || got.AccountWait != "quota" || got.AccountRetryAt == "" || got.PullNumber != 4 || got.Selection != "" {
 		t.Fatal("quota wait read as up next", got)
 	}
-	if hosted := frontChannel(t, frontRead(t, f), "hosted"); hosted.Reason == "cli_quota_wait" || hosted.AccountWait != "" {
+	if hosted := nextReviewChannel(t, nextReviewRead(t, f), "hosted"); hosted.Reason == "cli_quota_wait" || hosted.AccountWait != "" {
 		t.Fatal("CLI quota held the Hosted front", hosted)
 	}
 }

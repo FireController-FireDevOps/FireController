@@ -91,17 +91,17 @@ import {
   type ReviewSourceRetry,
 } from './review-progress';
 import {
-  currentReviewFronts,
+  currentNextReviews,
   formatReviewReason,
   parentBaseMovedDescription,
   stackWaitDescription,
-  reviewQueueBadges,
+  reviewQueueBadge,
   reviewChannelPosition,
   type ReviewChannelPosition,
-  type ReviewFronts,
+  type NextReviews,
   type ReviewQueueBadge,
-} from './review-fronts';
-import { useReviewFronts } from './review-fronts-view';
+} from './next-reviews';
+import { useNextReviews } from './next-reviews-view';
 import { useReviewQueueFrame } from './review-frame-view';
 import type {
   Project,
@@ -766,7 +766,16 @@ function ReviewBaseTarget({ pull }: { pull: ReviewPullSummary }) {
   );
 }
 
-export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; status?: ReviewQueueBadge }) {
+export function ReviewPullFacts({
+  pull,
+  status,
+  reviewClosed = status && status.kind === 'closed',
+}: {
+  pull: ReviewPullSummary;
+  status?: ReviewQueueBadge;
+  /** False for a PR known to be in the review queue; undefined while that is not known. */
+  reviewClosed?: boolean;
+}) {
   const missing = missingPullFacts(pull);
   const ci = reviewCIDisplay(pull);
   const ciScope = pull.parent_base_moved ? 'previous base' : pull.observation?.ci_gate_ref;
@@ -890,7 +899,7 @@ export function ReviewPullFacts({ pull, status }: { pull: ReviewPullSummary; sta
           )}
         </span>
       )}
-      <ReviewMergeStatus pull={pull} reviewClosed={status ? status.kind === 'closed' : undefined} />
+      <ReviewMergeStatus pull={pull} reviewClosed={reviewClosed} />
       <ReviewObservationBadge value={pull.observation} />
       {missing.length > 0 && (
         <details className="review-missing-facts">
@@ -969,7 +978,8 @@ export function ReviewQueueRow({
   snapshot,
   order,
   progress,
-  fronts,
+  progressFailed,
+  nextReviews,
   channels,
   footer,
   anchor = true,
@@ -983,7 +993,8 @@ export function ReviewQueueRow({
   snapshot: string;
   order?: { distance?: number; index: number };
   progress?: ReviewProgressItem;
-  fronts?: ReviewFronts;
+  progressFailed?: boolean;
+  nextReviews?: NextReviews;
   channels?: ('hosted' | 'cli')[];
   footer?: ReactNode;
   anchor?: boolean;
@@ -992,7 +1003,7 @@ export function ReviewQueueRow({
   groupTitle?: string;
   scheduling?: boolean;
   /** Live views: the status badge waits for this PR's round progress, so a
-   * closed PR never shows an order-only "Review queue" while closure loads. */
+   * closed PR never looks open while closure loads. */
   awaitProgress?: boolean;
 }) {
   const { session, home } = useWorkspace();
@@ -1001,19 +1012,17 @@ export function ReviewQueueRow({
   const position =
     order &&
     (order.distance === undefined ? String(order.index + 1).padStart(2, '0') : formatQueueDistance(order.distance));
-  const front = order?.distance === 1;
-  const [badge] = awaitProgress && !progress ? [] : reviewQueueBadges(pull, snapshot, fronts, progress, channels);
+  const badge = awaitProgress && !progress ? undefined : reviewQueueBadge(pull, progress, channels);
+  const queued =
+    (!awaitProgress || !!progress) &&
+    !!nextReviews?.configured &&
+    nextReviews.snapshot_id === snapshot &&
+    nextReviews.queue.includes(pull.number);
+  const reviewClosed = badge ? badge.kind === 'closed' : queued ? false : undefined;
   // The incoming badge replaces the closed badge only when all selected lanes are closed.
   const incomingClosedRail = badge?.kind === 'incoming' ? 'review-rail-incoming-closed ' : '';
-  const channelPosition = (channel: 'hosted' | 'cli') => {
-    const position = reviewChannelPosition(pull, snapshot, channel, fronts, progress);
-    // A recorded request can still say Queued through the lane's own progress.
-    // Suppress only the redundant position inferred from the overall order;
-    // naming the PR this lane waits on is not redundant.
-    return badge?.kind === 'queued' && !pull.is_draft && position?.text === 'Queued' && !position.waitingOn
-      ? undefined
-      : position;
-  };
+  const channelPosition = (channel: 'hosted' | 'cli') =>
+    reviewChannelPosition(pull, snapshot, channel, nextReviews, progress);
   const pauseReason = useReviewPullPause(pull.number);
   const incoming =
     anchor && pull.state === 'open' && progress?.pull_number === pull.number
@@ -1063,14 +1072,14 @@ export function ReviewQueueRow({
           order &&
           (order.distance === undefined
             ? `Stored order ${position} on this page`
-            : `Queue distance ${position}${front ? ': first open PR' : ''}`)
+            : `Queue distance ${position}${order.distance === 1 ? ': first open PR' : ''}`)
         }
         number={pull.number}
         title={pull.title}
         url={external}
-        className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${front ? 'review-row-front ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
+        className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
         priority={pull.priority === true}
-        facts={<ReviewPullFacts pull={pull} status={badge} />}
+        facts={<ReviewPullFacts pull={pull} status={badge} reviewClosed={reviewClosed} />}
         footer={
           <div className="review-row-footer-controls">
             {incoming !== undefined && incoming > 0 && (
@@ -1099,6 +1108,7 @@ export function ReviewQueueRow({
           expected={pull.run_count}
           channelTotals={pull.run_counts}
           progress={progress}
+          progressFailed={progressFailed}
           positions={{ hosted: channelPosition('hosted'), cli: channelPosition('cli') }}
           hiddenChannels={hiddenChannels}
         />
@@ -1144,13 +1154,7 @@ function ReviewProgressReadback({ progress }: { progress: ReturnType<typeof useR
       </div>
     );
   }
-  const evaluatedAt = progress.currentEvaluatedAt;
-  return evaluatedAt ? (
-    <p className="item-meta">
-      Queue stages evaluated <time dateTime={evaluatedAt}>{time(evaluatedAt)}</time>. This is a PR/channel readback,
-      separate from the retained review snapshot.
-    </p>
-  ) : null;
+  return null;
 }
 
 export function ReviewQueueView({ history = false }: { history?: boolean }) {
@@ -1236,21 +1240,24 @@ function ReviewQueueWindow({
       jumpToHead && paging.number === 1,
     ),
   );
-  const fronts = useReviewFronts(!history && !!query.data?.configured);
-  // A pinned cursor cannot converge to current fronts. Render its latest health
+  const nextReviews = useNextReviews(!history && !!query.data?.configured);
+  // A pinned cursor cannot converge to current nextReviews. Render its latest health
   // overlays without retaining a coherent frame or scheduling futile repairs.
   const frame = useReviewQueueFrame(
     JSON.stringify([...key, 'review-queue', view, paging.cursor]),
     query,
-    fronts,
+    nextReviews,
     !history && !paging.cursor,
   );
   const page = history ? query.data : frame?.queue;
   const progress = useReviewProgress(history ? [] : (page?.items ?? []));
   const progressByPull = useMemo(() => firstReviewProgressByPull(progress.data?.items), [progress.data?.items]);
-  const currentFronts = !history && page ? currentReviewFronts(page.snapshot_id, page.items, frame?.fronts) : undefined;
+  const currentNext =
+    !history && page ? currentNextReviews(page.snapshot_id, page.items, frame?.nextReviews) : undefined;
   const channels =
-    !history && frame?.fronts?.configured ? frame.fronts.channels.map((channel) => channel.channel) : undefined;
+    !history && frame?.nextReviews?.configured
+      ? frame.nextReviews.channels.map((channel) => channel.channel)
+      : undefined;
   const displayItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
   const storedDistances = page ? reviewQueueDistances(displayItems, paging.number === 1, page.head_position) : [];
   const distances = history ? storedDistances : recentMergedDisplayDistances(displayItems, storedDistances);
@@ -1261,7 +1268,9 @@ function ReviewQueueWindow({
     jumpToHead && (query.isFetching || query.error || page?.snapshot_id !== query.data?.snapshot_id) ? undefined : page;
   const jumpUnavailable =
     !query.isFetching &&
-    Boolean(query.error || (!fronts.isFetching && fronts.error && page?.snapshot_id !== query.data?.snapshot_id));
+    Boolean(
+      query.error || (!nextReviews.isFetching && nextReviews.error && page?.snapshot_id !== query.data?.snapshot_id),
+    );
   useReviewQueueJump(jumpPage, hash, location.key, restoringPosition, !history, jumpUnavailable, canFollow);
   // A head jump follows continuations until the page holding the head loads.
   // Any manual page change ends the search, so Previous never bounces back.
@@ -1337,16 +1346,22 @@ function ReviewQueueWindow({
           )}
           {history ? (
             view === 'finished' ? (
-              <Link className="review-details-link" to={`${home}/reviews/history`}>
+              <Link className="review-details-link review-queue-history-link" to={`${home}/reviews/history`}>
                 Merged PRs only
               </Link>
             ) : (
-              <Link className="review-details-link" to={`${home}/reviews/history?view=finished`}>
+              <Link
+                className="review-details-link review-queue-history-link"
+                to={`${home}/reviews/history?view=finished`}
+              >
                 Finished PR history
               </Link>
             )
           ) : (
-            <Link className="review-details-link" to={`${home}/reviews${view === 'active' ? '' : '?view=active'}`}>
+            <Link
+              className="review-details-link review-queue-history-link"
+              to={`${home}/reviews${view === 'active' ? '' : '?view=active'}`}
+            >
               {view === 'active' ? 'Recent queue' : 'Active PRs only'}
             </Link>
           )}
@@ -1370,7 +1385,7 @@ function ReviewQueueWindow({
               (page.configured ? (
                 <>
                   <ReviewNotice history={history} />
-                  {!history && fronts.error && <p className="notice">Review position could not be loaded.</p>}
+                  {!history && nextReviews.error && <p className="notice">Review position could not be loaded.</p>}
                   {!history && <ReviewProgressReadback progress={progress} />}
                   <section
                     id="review-queue-list"
@@ -1397,8 +1412,9 @@ function ReviewQueueWindow({
                               pull={pull}
                               snapshot={page.snapshot_id}
                               order={{ distance: distances[index], index }}
-                              progress={history || progress.error ? undefined : progressByPull.get(pull.number)}
-                              fronts={currentFronts}
+                              progress={history ? undefined : progressByPull.get(pull.number)}
+                              progressFailed={!!progress.error}
+                              nextReviews={currentNext}
                               channels={channels}
                               awaitProgress={!history}
                             />
@@ -1765,15 +1781,17 @@ export function ReviewPullView() {
   });
   const value = query.data;
   useReviewScheduling(value?.pull.state === 'open');
-  const fronts = useReviewFronts(!!value);
+  const nextReviews = useNextReviews(!!value);
   const currentPull = snapshot === undefined && value?.pull.state === 'open' ? value.pull : undefined;
   const progress = useReviewProgress(currentPull ? [currentPull] : []);
-  const currentProgress = progress.error ? undefined : progress.data?.items.find((item) => item.pull_number === number);
+  const currentProgress = progress.data?.items.find((item) => item.pull_number === number);
   const sourceRetries = currentProgress?.channels.flatMap((channel) =>
     channel.source_retry && !channel.wait?.paused ? [channel.source_retry] : [],
   );
-  const currentFronts = value ? currentReviewFronts(value.snapshot_id, [value.pull], fronts.data) : undefined;
-  const channels = fronts.data?.configured ? fronts.data.channels.map((channel) => channel.channel) : undefined;
+  const currentNext = value ? currentNextReviews(value.snapshot_id, [value.pull], nextReviews.data) : undefined;
+  const channels = nextReviews.data?.configured
+    ? nextReviews.data.channels.map((channel) => channel.channel)
+    : undefined;
   const queueLink = (
     <Link className="review-details-link" to={`${home}/reviews${reviewQueueHeadHash}`}>
       Review queue ↗
@@ -1810,7 +1828,8 @@ export function ReviewPullView() {
                 pull={value.pull}
                 snapshot={value.snapshot_id}
                 progress={currentProgress}
-                fronts={currentFronts}
+                progressFailed={!!progress.error}
+                nextReviews={currentNext}
                 channels={channels}
                 awaitProgress
                 footer={queueLink}
@@ -1826,7 +1845,9 @@ export function ReviewPullView() {
               head={value.pull.head_sha}
               expected={value.pull.run_count}
               channelTotals={value.pull.run_counts}
-              context={<ReviewGitHubThreads pull={value.pull} snapshot={value.snapshot_id} fronts={fronts.data} />}
+              context={
+                <ReviewGitHubThreads pull={value.pull} snapshot={value.snapshot_id} nextReviews={nextReviews.data} />
+              }
             />
             <footer className="review-detail-technical">
               <details className="review-comparison-details">
@@ -2198,7 +2219,7 @@ const laneWording: Record<string, string> = {
   'Status unknown': 'Check attempt',
   Held: 'Check attempt',
   'Source unverified': 'Checking PR',
-  'Status unavailable': 'Status unknown',
+  'Status unavailable': 'Update failed',
   Pending: 'Status unknown',
   'Attempt cancelled': 'Cancelled',
 };
@@ -2302,6 +2323,7 @@ function ReviewLane({
   highlights,
   historical = false,
   progress,
+  progressFailed,
   hostedLaneHold,
   total,
   positionHint,
@@ -2339,6 +2361,8 @@ function ReviewLane({
   historical?: boolean;
   compact?: boolean;
   progress?: ReviewRoundProgress;
+  /** The current progress read failed, so missing progress is not just loading. */
+  progressFailed?: boolean;
   total: number;
   positionHint?: ReviewChannelPosition;
   parentBaseMoved?: boolean;
@@ -2390,7 +2414,9 @@ function ReviewLane({
     attempt?.state === 'failed'
       ? { ...attempt, reason: 'cli_partial_settled' }
       : attempt;
-  const status = reviewAttemptStatus(statusAttempt, progress, positionHint, historical, head);
+  const attemptStatus = reviewAttemptStatus(statusAttempt, progress, positionHint, historical, head);
+  // While the current progress is still loading, the lane claims nothing yet.
+  const status = attemptStatus?.text === 'Status unavailable' && !progressFailed ? undefined : attemptStatus;
   useMinuteRefresh(!!queuedSince || !!status?.refreshOnMinute);
   const running = returned ? undefined : status?.activity?.evidence;
   const waitingForResult = status?.text === 'Waiting for result';
@@ -2976,6 +3002,7 @@ export function ReviewRunsView({
   compact = false,
   historical = false,
   progress,
+  progressFailed,
   channelTotals,
   positions = {},
   readingPrefix,
@@ -3003,6 +3030,7 @@ export function ReviewRunsView({
   detail?: boolean;
   compact?: boolean;
   progress?: ReviewProgressItem;
+  progressFailed?: boolean;
   channelTotals: ReviewRunCounts;
   positions?: Partial<Record<ReviewChannel, ReviewChannelPosition>>;
 }) {
@@ -3028,6 +3056,7 @@ export function ReviewRunsView({
       stackWait={stackWaits?.find((wait) => wait.channel === channel)}
       total={channelTotals[channel]}
       progress={progress?.channels.find((item) => item.channel === channel)}
+      progressFailed={progressFailed}
       incomingRoutes={progress?.incoming_routes_pending}
       hostedLaneHold={progress?.hostedLaneHold}
       positionHint={positions[channel]}
@@ -3360,19 +3389,19 @@ export function ReviewHistoryGroups({
 export function ReviewGitHubThreads({
   pull,
   snapshot,
-  fronts,
+  nextReviews,
 }: {
   pull: ReviewPullSummary;
   snapshot: string;
-  fronts?: ReviewFronts;
+  nextReviews?: NextReviews;
 }) {
   const { session, key, fail } = useWorkspace();
   const enabled =
-    !!fronts?.configured &&
-    fronts.project_id === session.project.id &&
-    fronts.snapshot_id === snapshot &&
-    fronts.queue.includes(pull.number) &&
-    fronts.repository_id === session.project.github_repository_id;
+    !!nextReviews?.configured &&
+    nextReviews.project_id === session.project.id &&
+    nextReviews.snapshot_id === snapshot &&
+    nextReviews.queue.includes(pull.number) &&
+    nextReviews.repository_id === session.project.github_repository_id;
   const query = useQuery({
     queryKey: [
       ...key,
@@ -3384,7 +3413,7 @@ export function ReviewGitHubThreads({
       pull.head_sha,
       pull.base_sha,
       pull.base_ref,
-      fronts?.configuration_revision,
+      nextReviews?.configuration_revision,
     ],
     queryFn: ({ signal }) => session.api.reviewSourceReadiness(pull.number, signalFor(session, signal)),
     enabled,
@@ -3395,7 +3424,9 @@ export function ReviewGitHubThreads({
   useEffect(() => {
     if (terminal(query.error)) fail(query.error);
   }, [query.error, fail]);
-  const context = query.error ? undefined : githubThreadContext(query.data, session.project, pull, snapshot, fronts);
+  const context = query.error
+    ? undefined
+    : githubThreadContext(query.data, session.project, pull, snapshot, nextReviews);
   return context ? (
     <>
       {' '}

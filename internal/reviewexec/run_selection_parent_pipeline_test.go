@@ -175,8 +175,8 @@ func TestRunSelectionParentPipelineHintGuards(t *testing.T) {
 
 func TestRunSelectionParentPipelineReopenedRoundsRecheck(t *testing.T) {
 	f := selectionFixtureWithQueue(t, []int64{1, 2, 3})
-	frontClose(t, f, 1, "hosted", "close-root")
-	frontClose(t, f, 2, "hosted", "close-child")
+	nextReviewClose(t, f, 1, "hosted", "close-root")
+	nextReviewClose(t, f, 2, "hosted", "close-child")
 	revision := int64(1)
 	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "pipeline-config", Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: []int64{1, 2, 3}, Channels: []string{"hosted", "cli"}}); err != nil {
 		t.Fatal(err)

@@ -1,5 +1,5 @@
 import type { Project, ReviewPullSummary } from './types';
-import type { ReviewFronts } from './review-fronts';
+import type { NextReviews } from './next-reviews';
 import { githubRepositoryURL } from './github-links';
 
 // Only the retained comparison and bounded thread facts are consumed here.
@@ -44,25 +44,25 @@ export function githubThreadContext(
   project: Project,
   pull: ReviewPullSummary,
   snapshot: string,
-  fronts: ReviewFronts | undefined,
+  nextReviews: NextReviews | undefined,
 ): { count: number; url: string; title: string } | undefined {
   const repository = githubRepositoryURL(project.repository);
   if (
     !value ||
     value.state === 'unconfigured' ||
     !repository ||
-    !fronts?.configured ||
-    fronts.project_id !== project.id ||
-    fronts.snapshot_id !== snapshot ||
-    fronts.repository_id !== project.github_repository_id ||
-    !fronts.queue.includes(pull.number) ||
+    !nextReviews?.configured ||
+    nextReviews.project_id !== project.id ||
+    nextReviews.snapshot_id !== snapshot ||
+    nextReviews.repository_id !== project.github_repository_id ||
+    !nextReviews.queue.includes(pull.number) ||
     value.project_id !== project.id ||
-    value.configuration_revision !== fronts.configuration_revision ||
+    value.configuration_revision !== nextReviews.configuration_revision ||
     value.reasons.some((reason) => reason === 'source_configuration_changed' || reason === 'source_comparison_changed')
   )
     return undefined;
   const { target, review_state: threads } = value;
-  // Current fronts identify the selected workspace snapshot, not the unrelated
+  // Current nextReviews identify the selected workspace snapshot, not the unrelated
   // source-refresh ID. An old pinned history view cannot inherit today's facts.
   if (
     threads.state !== 'complete' ||

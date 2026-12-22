@@ -10,7 +10,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
 )
 
-// ReviewRunRequest authorizes one channel-front selection, never a queue drain.
+// ReviewRunRequest authorizes one next-PR selection, never a queue drain.
 type ReviewRunRequest struct {
 	Channel                       string `json:"channel"`
 	ExpectedPullNumber            *int64 `json:"expected_pull_number,omitempty"`

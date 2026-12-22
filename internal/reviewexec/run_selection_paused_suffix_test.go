@@ -48,8 +48,8 @@ func TestRunSelectionStopsBeforePausedHistoricalTail(t *testing.T) {
 			}
 			t.Logf("84-entry queue: %d raw reads, 56 verified entries, 28 paused donors not fetched", calls.Load())
 			selectionNext(t, f, reader)
-			frame, ok, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, channel)
-			if err != nil || !ok || frame.complete || frame.sourceReason != "" || len(frame.prefix) != 56 || !validFrontFrame(frame, c, channel) {
+			frame, ok, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, channel)
+			if err != nil || !ok || frame.complete || frame.sourceReason != "" || len(frame.prefix) != 56 || !validSourceFrame(frame, c, channel) {
 				t.Fatal("early stop fabricated full source coverage", frame, err)
 			}
 			held := selectionRead(t, f, receipt.ID)
@@ -121,7 +121,7 @@ func TestRunSelectionPausedParentStillRequiresVerifiedPrefix(t *testing.T) {
 	receipt, _ := selectionEnqueue(t, f, "paused-parent", "cli", nil)
 	selectionNext(t, f, reader)
 	got := selectionRead(t, f, receipt.ID)
-	frame, ok, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, "cli")
+	frame, ok, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, "cli")
 	if err != nil || !ok || !frame.complete || len(frame.prefix) != 2 || frame.prefix[0].ParentPullNumber != 4 || got.State != "selected" || got.Reason != "" || got.OperationID == "" {
 		t.Fatal("paused parent source was skipped or blocked child review", got, frame, err)
 	}
@@ -175,7 +175,7 @@ func TestRunSelectionPausedSuffixPreservesExpectedMismatch(t *testing.T) {
 	if got.State != "held" || got.Reason != "expected_pr_mismatch" || got.OperationID != "" {
 		t.Fatal(got)
 	}
-	frame, ok, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, "cli")
+	frame, ok, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, "cli")
 	if err != nil || !ok || len(frame.prefix) != 1 || frame.complete {
 		t.Fatal(frame, err)
 	}
@@ -185,7 +185,7 @@ func TestRunSelectionPausedSuffixCompletionRejectsConcurrentUnpause(t *testing.T
 	for _, channel := range []string{"cli", "hosted"} {
 		t.Run(channel, func(t *testing.T) {
 			f := schedulingFixtureWithQueue(t, []int64{2, 4})
-			frontClose(t, f, 2, channel, "close-current-head")
+			nextReviewClose(t, f, 2, channel, "close-current-head")
 			schedulingPause(t, f, 4, 0, true)
 			receipt, _ := selectionEnqueue(t, f, "unpause-before-completion", channel, nil)
 			reader, entered, release := selectionContentionReader()
@@ -211,7 +211,7 @@ func TestRunSelectionPausedSuffixCompletionRejectsConcurrentUnpause(t *testing.T
 			if got.Reason != "selection_changed" || got.OperationID != "" || got.Revision != 3 || reader.calls.Load() != 2 {
 				t.Fatal("completion reused stale paused-suffix proof or repeated source", got, reader.calls.Load())
 			}
-			if _, found, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, channel); err != nil || found {
+			if _, found, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, channel); err != nil || found {
 				t.Fatal("stale paused suffix published a front frame", found, err)
 			}
 			for _, table := range []string{"review_operations", "review_execution_attempts", "review_front_frames"} {

@@ -35,7 +35,7 @@ func TestQueuePriorityHTTPAndFrontUseSameTopology(t *testing.T) {
 	}
 	check := func(want []int64, direct []int64) reviews.QueueResponse {
 		t.Helper()
-		if got := frontRead(t, f); !slices.Equal(got.Queue, want) {
+		if got := nextReviewRead(t, f); !slices.Equal(got.Queue, want) {
 			t.Fatalf("scheduler order %v, want %v", got.Queue, want)
 		}
 		response := readQueue("")

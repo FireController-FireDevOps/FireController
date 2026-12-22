@@ -19,7 +19,7 @@ func TestAutomaticSelectionUsesBrowserTopologyForBothChannels(t *testing.T) {
 			admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, attemptProject)
 			admissionSQL(t, f, `UPDATE grants SET can_manage=1 WHERE credential_id='exec-writer-cred'`)
 			pulls := publishQueueTopology(t, f)
-			if got := frontRead(t, f); !slices.Equal(got.Queue, []int64{6, 2, 4}) || frontChannel(t, got, channel).QueuedPriority.PullNumber != 6 {
+			if got := nextReviewRead(t, f); !slices.Equal(got.Queue, []int64{6, 2, 4}) || nextReviewChannel(t, got, channel).QueuedPriority.PullNumber != 6 {
 				t.Fatal(got)
 			}
 			enabled := true
@@ -46,7 +46,7 @@ func TestAutomaticSelectionUsesBrowserTopologyForBothChannels(t *testing.T) {
 			if op.PullNumber != 6 {
 				t.Fatal(op)
 			}
-			if got := frontRead(t, f); !slices.Equal(got.Queue, []int64{6, 2, 4}) {
+			if got := nextReviewRead(t, f); !slices.Equal(got.Queue, []int64{6, 2, 4}) {
 				t.Fatal(got)
 			}
 			if stored := storedConfigurationQueue(t, f.store.DB(), attemptProject); !slices.Equal(stored, []int64{2, 4, 6}) {

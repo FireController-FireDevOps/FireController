@@ -67,7 +67,7 @@ func unusedRetrySQL(o, reason string) string {
 // A proven unused preparation held on a transient reason is reconsidered under
 // the original selection on unusedPreparationRetrySchedule; a supervisor stop
 // before dispatch is reconsidered once.
-// The retained front nominates work. The driver must still read fresh source
+// The retained next PR nominates work. The driver must still read fresh source
 // and allowance and pass normal admission and dispatch guards.
 func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx, project string, c Configuration, channel string) (*Operation, error) {
 	ctx = e.withSchedulingNow(ctx)
@@ -122,7 +122,7 @@ func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx
 		return nil, err
 	}
 
-	frame, found, err := readFrontFrame(ctx, tx, project, channel)
+	frame, found, err := readSourceFrame(ctx, tx, project, channel)
 	if err != nil || !found || frame.configuration != *c.ExpectedRevision+1 {
 		return nil, err
 	}
@@ -199,7 +199,7 @@ func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx
 		if err != nil {
 			return nil, err
 		}
-		front, _, err := e.runFront(ctx, tx, run, frame.repository, plans)
+		front, _, err := e.runNextReview(ctx, tx, run, frame.repository, plans)
 		if err != nil {
 			return nil, err
 		}
@@ -224,7 +224,7 @@ func (e *Engine) automaticUnusedPreparationRetry(ctx context.Context, tx *sql.Tx
 	return nil, nil
 }
 
-func legacyCLISourceRecovered(ctx context.Context, tx *sql.Tx, o Operation, f frontFrame, plan SourcePlan, heldAt time.Time) (bool, error) {
+func legacyCLISourceRecovered(ctx context.Context, tx *sql.Tx, o Operation, f sourceFrame, plan SourcePlan, heldAt time.Time) (bool, error) {
 	const lookback = 64
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM review_source_refreshes WHERE project_id=? AND repository_id=?
 		AND pull_number=? AND head_sha=? AND configuration_revision=? AND capability_fingerprint=?

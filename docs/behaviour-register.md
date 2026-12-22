@@ -134,7 +134,7 @@ Add an entry when Ben decides how something should behave. Make register changes
 - **Rule:** automatic Hosted and CLI selection holds a PR above the project file ceiling as **Too many files** before creating a review attempt. A comparison at or below the ceiling is eligible again under the ordinary checks. The explicit per-request file-limit override is the only bypass. [Review execution](review-execution.md) owns the contract.
 - **Why:** operators should see the size hold before automatic review work is spent.
 - **Origin:** Ben, 12 Dec 2026.
-- **Pinned by:** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/review-fronts.test.ts` checks the label while a later PR is up next.
+- **Pinned by:** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/next-reviews.test.ts` checks the label while a later PR is up next.
 
 ### B19 A person-facing job blocker alerts the job creator
 

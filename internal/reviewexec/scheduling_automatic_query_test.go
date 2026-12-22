@@ -16,7 +16,7 @@ import (
 )
 
 func TestSchedulingAutomaticWorkspaceBasisUsesTargetFirstCurrentReferences(t *testing.T) {
-	f := frontFixture(t)
+	f := nextReviewFixture(t)
 	for _, query := range []string{automaticCurrentRunsBasisQuery, automaticCurrentFindingsBasisQuery} {
 		rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, attemptProject, 2)
 		if err != nil {
@@ -55,7 +55,7 @@ const logicalAdjudicationBasisQuery = `SELECT a.evidence_id,a.revision FROM revi
 // Digest v2 frames rows by fact label. Rewording a read that returns the same
 // rows must keep the digest; a changed label or digest version must not.
 func TestSchedulingAutomaticDigestIgnoresQueryWording(t *testing.T) {
-	f := frontFixture(t)
+	f := nextReviewFixture(t)
 	digest := func(version string, edit func([]automaticBasisFact)) string {
 		t.Helper()
 		var sum string
@@ -124,7 +124,7 @@ func TestSchedulingAutomaticDigestIgnoresQueryWording(t *testing.T) {
 }
 
 func TestSchedulingAutomaticHistoryChurnPreservesFactsAndDedupe(t *testing.T) {
-	f := frontFixture(t)
+	f := nextReviewFixture(t)
 	one := int64(1)
 	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "one-target", Configuration{ExpectedRevision: &one, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}}); err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestSchedulingAutomaticHistoryChurnPreservesFactsAndDedupe(t *testing.T) {
 		if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
 			t.Fatal(err)
 		}
-		request := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "unrelated-history", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{frontMergedPull(), target, unrelated})}
+		request := reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "unrelated-history", ObservedAt: stamp(), Queue: enrolledObservation(t, f.store.DB(), attemptProject, []reviews.PullInput{mergedNextPull(), target, unrelated})}
 		response := f.request("POST", "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, key, encoded(request))
 		if response.Code != 201 {
 			t.Fatal("history observation", response.Code, response.Body.String())

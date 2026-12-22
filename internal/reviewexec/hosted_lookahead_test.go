@@ -30,11 +30,11 @@ func TestHostedLookaheadKeepsAncestorFindingsAndOwnGuard(t *testing.T) {
 			childPlan.ParentPullNumber, childPlan.ParentSHA = 2, parent.Pull.HeadSHA
 			before := adjudicationState(t, f, prior)
 			if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				own, err := f.e.evaluateFrontPlan(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, &parent, Policy{})
+				own, err := f.e.evaluatePlan(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, &parent, Policy{})
 				if err != nil || own.state != "held" || own.reason != "review_evidence_pending" {
 					t.Fatalf("own unresolved evidence no longer holds: %+v %v", own, err)
 				}
-				got, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, []SourcePlan{parent, childPlan}, true)
+				got, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, []SourcePlan{parent, childPlan}, true)
 				if err != nil || got.state != "ready" || got.plan == nil || got.plan.Pull.Number != 4 {
 					t.Fatalf("Hosted successor did not advance past ancestor findings: %+v %v", got, err)
 				}
@@ -92,12 +92,12 @@ func TestHostedLookaheadSelectionContinuesThroughHeldPrefix(t *testing.T) {
 	if err != nil || op.PullNumber != 4 || op.HeadSHA != child.HeadSHA || op.AllowOutOfOrder {
 		t.Fatal("selection lost ordinary child intent", op, err)
 	}
-	frame, found, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, "hosted")
+	frame, found, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, "hosted")
 	if err != nil || !found || !frame.complete || len(frame.prefix) != 2 {
 		t.Fatal("missing verified prefix", frame, err)
 	}
 	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		front, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, frame.plans(), true)
+		front, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, frame.plans(), true)
 		if err != nil || front.state != "ready" || front.plan == nil || front.plan.Pull.Number != 4 {
 			t.Fatal("compact stored frame lost look-ahead", front, err)
 		}

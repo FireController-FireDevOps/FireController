@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { formatReviewReason } from './review-fronts';
+import { formatReviewReason } from './next-reviews';
 
 it.each([
   ['cli_failed', 'CLI failed'],

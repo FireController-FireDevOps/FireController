@@ -60,7 +60,7 @@ describe('allowlisted public reviews through shared normal presentation', () => 
     expect(destinations.length).toBeGreaterThan(1);
     expect(new Set(destinations)).toEqual(new Set(['https://github.com/example/project/pull/7']));
     expect(html).not.toMatch(
-      /CI:|Mergeability:|Current .*round limits|Review front|review-row-front|Review details|Review history|\/reviews\/|snapshot_id|project_id|review_evidence_|public_round_/u,
+      /CI:|Mergeability:|Current .*round limits|Review details|Review history|\/reviews\/|snapshot_id|project_id|review_evidence_|public_round_/u,
     );
   });
   it('caps each channel at six in canonical producer order without sorting wall clocks or mutating inputs', () => {

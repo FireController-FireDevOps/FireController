@@ -271,13 +271,13 @@ export async function refreshProjectMetadata(
       add('reviews', 'current', 'round-progress');
     } else if (type === 'review.scheduling_updated' || type === 'review.pull_scheduling_updated') {
       add('review-scheduling');
-      add('reviews', 'current', 'fronts');
+      add('reviews', 'current', 'next');
     } else if (type === 'review.queue_priority_changed') {
       add('review-queue-priority');
       add('reviews', 'current');
     } else if (type === 'review.requested' || type === 'review.operation_updated') {
       add('reviews', 'current', 'round-progress');
-      add('reviews', 'current', 'fronts');
+      add('reviews', 'current', 'next');
       add('reviews', 'policy-assessment');
     } else if (type.startsWith('review.') || type.startsWith('reviews.')) {
       add('reviews', 'current');

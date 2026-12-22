@@ -10,12 +10,12 @@ import (
 // Local positions explain remaining queue work, never source readiness. Read
 // the complete configured prefix once so a browser history window cannot turn
 // a known merged predecessor into an unknown gap.
-type localFrontPull struct {
+type localQueuePull struct {
 	state, head, base, ref string
 	draft                  bool
 }
 
-func localFrontFallback(value FrontChannel) bool {
+func localPositionFallback(value NextReviewChannel) bool {
 	if value.State == "held" && value.Reason == "reviews_paused" {
 		return true
 	}
@@ -29,7 +29,7 @@ func localFrontFallback(value FrontChannel) bool {
 	return false
 }
 
-func readLocalFrontPulls(ctx context.Context, tx *sql.Tx, project, snapshot string, queue []int64) (map[int64]localFrontPull, error) {
+func readLocalQueuePulls(ctx context.Context, tx *sql.Tx, project, snapshot string, queue []int64) (map[int64]localQueuePull, error) {
 	relation := reviews.QueuePullRelation
 	rows, err := tx.QueryContext(ctx, `SELECT p.number,p.state,p.head_sha,p.base_sha,p.base_ref,json_type(p.metadata_json,'$.is_draft') IS 'true' FROM `+relation+` p
  WHERE p.project_id=? AND p.snapshot_id=? AND p.number IN (SELECT value FROM json_each(?))
@@ -39,10 +39,10 @@ func readLocalFrontPulls(ctx context.Context, tx *sql.Tx, project, snapshot stri
 		return nil, err
 	}
 	defer rows.Close()
-	pulls := make(map[int64]localFrontPull, len(queue))
+	pulls := make(map[int64]localQueuePull, len(queue))
 	for rows.Next() {
 		var number int64
-		var p localFrontPull
+		var p localQueuePull
 		if err := rows.Scan(&number, &p.state, &p.head, &p.base, &p.ref, &p.draft); err != nil {
 			return nil, err
 		}
@@ -51,7 +51,7 @@ func readLocalFrontPulls(ctx context.Context, tx *sql.Tx, project, snapshot stri
 	return pulls, rows.Err()
 }
 
-func localChannelFront(ctx context.Context, tx *sql.Tx, project string, queue []int64, channel string, pulls map[int64]localFrontPull) (FrontChannel, bool, error) {
+func localChannelPosition(ctx context.Context, tx *sql.Tx, project string, queue []int64, channel string, pulls map[int64]localQueuePull) (NextReviewChannel, bool, error) {
 	for _, number := range queue {
 		p, found := pulls[number]
 		if !found || p.state == "unknown" {
@@ -65,12 +65,12 @@ func localChannelFront(ctx context.Context, tx *sql.Tx, project string, queue []
 		}
 		rounds, err := readRoundControl(ctx, tx, project, number, channel)
 		if err != nil {
-			return FrontChannel{}, false, err
+			return NextReviewChannel{}, false, err
 		}
 		if rounds.Configured && (rounds.Closed || roundDone(rounds)) {
 			continue
 		}
-		return FrontChannel{Channel: channel, State: "held", Reason: "local_queue_position", PullNumber: number, HeadSHA: p.head, BaseSHA: p.base, BaseRef: p.ref, CheckedAt: stamp()}, true, nil
+		return NextReviewChannel{Channel: channel, State: "held", Reason: "local_queue_position", PullNumber: number, HeadSHA: p.head, BaseSHA: p.base, BaseRef: p.ref, CheckedAt: stamp()}, true, nil
 	}
-	return FrontChannel{}, false, nil
+	return NextReviewChannel{}, false, nil
 }

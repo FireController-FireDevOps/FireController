@@ -274,13 +274,13 @@ func (e *Engine) runBinding(ctx context.Context, tx *sql.Tx, r Run) (Configurati
 		}
 		if automatic && r.Channel == "cli" {
 			// Automatic CLI scheduling shares capacity by account, not by
-			// project. Front evaluation skips pending work on the same pull,
+			// project. Next-review evaluation skips pending work on the same pull,
 			// the child enqueue repeats that check, and execution rechecks
 			// account capacity and allowance before starting.
 			return c, repository, "", nil
 		}
 		if automatic {
-			// Existing queued requests retain their turn; automatic front
+			// Existing queued requests retain their turn; automatic next-PR
 			// evaluation considers only the prefix before the earliest one.
 			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.channel=? AND o.state IN ('preparing','posting','active','uncertain') AND NOT `+hostedLaneFreeRunSQL("o")+`)`, r.ProjectID, r.Channel, staleBefore).Scan(&busy); err != nil {
 				return c, 0, "", err

@@ -14,7 +14,7 @@ import {
   hasUnclassifiedClosedPending,
   reviewFixesPending,
   type ReviewChannelPosition,
-} from './review-fronts';
+} from './next-reviews';
 
 export interface ReviewAttemptStatus {
   text: string;
@@ -455,8 +455,8 @@ export function reviewAttemptStatus(
       text: 'Status unavailable',
       description:
         attempt.channel === 'hosted'
-          ? 'Last check found a Hosted cooldown. Current status could not be loaded.'
-          : 'Last check found the CLI quota exhausted. Current status could not be loaded.',
+          ? 'Last check found a Hosted cooldown. Current status could not be loaded; this page keeps trying.'
+          : 'Last check found the CLI quota exhausted. Current status could not be loaded; this page keeps trying.',
     };
   }
   if (stopped && !settled && !priorSourceWait) {

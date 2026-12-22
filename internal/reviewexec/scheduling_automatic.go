@@ -433,8 +433,8 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 	}
 	// Head identities are explicitly retained-source facts in this planning phase.
 	// This does not perform source IO or claim admission freshness.
-	frame, found, readErr := readFrontFrame(ctx, tx, project, channel)
-	var byNumber map[int64]frontPull
+	frame, found, readErr := readSourceFrame(ctx, tx, project, channel)
+	var byNumber map[int64]framePull
 	// This context never escapes this plan or its transaction. Writer admission
 	// constructs and validates a new frame when it repeats the plan.
 	if readErr == nil {
@@ -909,7 +909,7 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		}
 	}
 	// Ordinary eligible work keeps priority. A receipt that meets a transient
-	// earlier front retains its same selection for a delayed guarded recheck.
+	// earlier PR retains its same selection for a delayed guarded recheck.
 	continuationPlan := func() (*automaticProjectPlan, error) {
 		if channel != "hosted" {
 			return nil, nil

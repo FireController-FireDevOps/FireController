@@ -137,8 +137,8 @@ func TestEmptySchedulingQueueRequiresExplicitArrayAndKeepsFrontFacts(t *testing.
 	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "explicit-empty", config); err != nil {
 		t.Fatal(err)
 	}
-	frame := frontFrame{repository: 801, configuration: 1, checkedAt: stamp(), prefix: []frontPull{}, complete: true}
-	if !validFrontFrame(frame, config, "cli") {
+	frame := sourceFrame{repository: 801, configuration: 1, checkedAt: stamp(), prefix: []framePull{}, complete: true}
+	if !validSourceFrame(frame, config, "cli") {
 		t.Fatal("empty configured queue produced unavailable front")
 	}
 }

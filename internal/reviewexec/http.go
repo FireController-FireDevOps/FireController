@@ -34,7 +34,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("renew"))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("begin"))
 	adoptionholds.New(e.store).Register(mux)
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/fronts", e.readFrontsHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/next", e.readNextReviewsHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/selections", e.enqueueRunHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/selections/{selection_id}", e.readRunHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/rounds/adoption/preview", e.previewRoundAdoptionHTTP)

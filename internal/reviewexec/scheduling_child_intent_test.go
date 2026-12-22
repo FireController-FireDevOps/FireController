@@ -18,7 +18,7 @@ func TestParentReviewRoundKeepsUnchangedChildIntent(t *testing.T) {
 			admissionSQL(t, f, `UPDATE review_execution_config SET body_json=json_set(body_json,'$.mode','stacked') WHERE project_id=?`, attemptProject)
 			now, parentHead, childHead := stamp(), strings.Repeat("a", 40), strings.Repeat("c", 40)
 			frame := func(head string) {
-				prefix := []frontPull{
+				prefix := []framePull{
 					{Number: 2, State: "open", HeadSHA: head, BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ParentSHA: strings.Repeat("b", 40), ObservedAt: now},
 					{Number: 4, State: "open", HeadSHA: childHead, BaseSHA: head, BaseRef: "two", ParentPullNumber: 2, ParentSHA: head, ObservedAt: now},
 				}

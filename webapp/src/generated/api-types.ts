@@ -987,7 +987,7 @@ export interface WorkerPresence {
   items: WorkerContact[];
 }
 
-export interface ReviewFronts {
+export interface NextReviews {
   project_id: string;
   configured: boolean;
   repository_id: number;
@@ -995,10 +995,10 @@ export interface ReviewFronts {
   policy_revision: number;
   snapshot_id?: string;
   queue: number[];
-  channels: ReviewFrontChannel[];
+  channels: NextReviewChannel[];
 }
 
-export interface ReviewFrontSourceProgress {
+export interface NextReviewSourceProgress {
   verified_pull_count: number;
   queue_pull_count: number;
   next_unverified_pull_number?: number;
@@ -1011,10 +1011,10 @@ export interface ReviewQueuePriority {
   base_ref: string;
 }
 
-export interface ReviewFrontChannel {
+export interface NextReviewChannel {
   file_limit_holds?: ReviewQueuePriority[];
   queued_priority?: ReviewQueuePriority;
-  source_progress?: ReviewFrontSourceProgress;
+  source_progress?: NextReviewSourceProgress;
   review_size?: ReviewSize;
   channel: string;
   state: string;
@@ -1349,6 +1349,9 @@ export const apiShapes = {
   Message: { kind: 's', question_state: '?s', close_reason: '?s', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
+  NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
+  NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
+  NextReviews: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@NextReviewChannel' },
   Note: { id: 's', project_id: 's', worker_id: 's', job_id: 's', phase: 's', kind: 's', body: 's', status: 's', status_reason: 's', revision: 'i', created_at: 's', updated_at: 's' },
   NoteHistorySummary: { id: 's', project_id: 's', revision: 'i', worker_id: 's', job_id: 's', phase: 's', kind: 's', status: 's', created_at: 's', updated_at: 's', body_preview: 's', body_truncated: 'b', actor_id: 's', actor_worker_id: 's', recorded_at: 's' },
   NotePage: { items: '[]@NoteSummary', cursor: '?s', has_more: 'b' },
@@ -1396,9 +1399,6 @@ export const apiShapes = {
   ReviewCancelledWait: { baseline_attempt_id: 's', head_sha: 's', cancelled_at: 's' },
   ReviewFinding: { operational_proof: '?@ReviewOperationalProof', route: '?@ReviewFindingRoute', source_finding_id: 's', title: 's', detail: 's', severity: 's', disposition: 's', decision_reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', resolved_at: 's', display_severity: '?s' },
   ReviewFindingRoute: { id: 's', target_pull_number: 'i', revision: 'i', state: 's', disposition: 's', reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', fixed_at: 's' },
-  ReviewFrontChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@ReviewFrontSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
-  ReviewFrontSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
-  ReviewFronts: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@ReviewFrontChannel' },
   ReviewGroup: { title: 's', pull_numbers: '[]i' },
   ReviewMergeStatus: { state: 's', reason: 's', auto_merge: '?@ReviewAutoMerge', unavailable_action: '?s' },
   ReviewObserverHealth: { state: 's', started_at: '?s' },
@@ -1484,6 +1484,9 @@ export interface ApiShapeTypes {
   Message: Message;
   MessageEvent: MessageEvent;
   MessageEventPage: MessageEventPage;
+  NextReviewChannel: NextReviewChannel;
+  NextReviewSourceProgress: NextReviewSourceProgress;
+  NextReviews: NextReviews;
   Note: Note;
   NoteHistorySummary: NoteHistorySummary;
   NotePage: NotePage;
@@ -1531,9 +1534,6 @@ export interface ApiShapeTypes {
   ReviewCancelledWait: ReviewCancelledWait;
   ReviewFinding: ReviewFinding;
   ReviewFindingRoute: ReviewFindingRoute;
-  ReviewFrontChannel: ReviewFrontChannel;
-  ReviewFrontSourceProgress: ReviewFrontSourceProgress;
-  ReviewFronts: ReviewFronts;
   ReviewGroup: ReviewGroup;
   ReviewMergeStatus: ReviewMergeStatus;
   ReviewObserverHealth: ReviewObserverHealth;

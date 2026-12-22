@@ -29,7 +29,7 @@ const (
 	validationIntentRebindings    validationPhase = "intent_rebindings"
 	validationDecisionHistory     validationPhase = "decision_history"
 	validationQueueMembership     validationPhase = "queue_membership"
-	validationFronts              validationPhase = "fronts"
+	validationNextReviews         validationPhase = "fronts"
 	validationSelection           validationPhase = "selection"
 	validationScheduling          validationPhase = "scheduling"
 	validationReviewOrder         validationPhase = "review_order"

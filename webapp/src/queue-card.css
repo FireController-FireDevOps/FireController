@@ -329,10 +329,7 @@
   color: #fff;
   font-weight: 750;
 }
-.review-pull-facts > .badge.review-position-front:first-child {
-  background: var(--fc-hero_background, #d62828);
-}
-.review-pull-facts > .badge.review-position-queued:first-child {
+.review-pull-facts > .badge.review-position-running:first-child {
   background: var(--fc-accent_background, #a51f27);
 }
 .review-pull-facts > .badge.review-position-incoming:first-child {

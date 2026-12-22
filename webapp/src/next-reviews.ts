@@ -12,7 +12,7 @@ export interface ReviewQueuePriority {
   base_sha: string;
   base_ref: string;
 }
-export interface ReviewFrontChannel {
+export interface NextReviewChannel {
   file_limit_holds?: ReviewQueuePriority[];
   queued_priority?: ReviewQueuePriority;
   source_progress?: { verified_pull_count: number; queue_pull_count: number; next_unverified_pull_number?: number };
@@ -31,7 +31,7 @@ export interface ReviewFrontChannel {
   account_retry_at?: string;
   busy_pull_number?: number;
 }
-export interface ReviewFronts {
+export interface NextReviews {
   project_id: string;
   configured: boolean;
   repository_id: number;
@@ -39,13 +39,12 @@ export interface ReviewFronts {
   policy_revision: number;
   snapshot_id?: string;
   queue: number[];
-  channels: ReviewFrontChannel[];
+  channels: NextReviewChannel[];
 }
 export interface ReviewQueueBadge {
-  kind: 'front' | 'closed' | 'queued' | 'incoming' | 'unknown';
+  kind: 'closed' | 'running' | 'incoming' | 'unknown';
   text: string;
   description: string;
-  channels?: ('hosted' | 'cli')[];
 }
 // A closed lane stops new rounds; an aggregate without a stage does not
 // establish that its already-pending work has finished.
@@ -80,7 +79,7 @@ const fileLimitHold: ReviewChannelPosition = {
   description:
     'This PR exceeds the project’s Maximum review size. Reduce the file count or explicitly request a review with the file-limit override.',
 };
-const frontHolds = new Map<string, ReviewChannelPosition>([
+const laneHolds = new Map<string, ReviewChannelPosition>([
   [
     'source_obligations_pending',
     { text: 'Carried work', description: 'Work from an earlier review holds new reviews. See Review history.' },
@@ -136,20 +135,20 @@ function noReviewToQueue(rounds?: ReviewRoundProgress): boolean {
   return !!rounds && !roundProgressHasMore(rounds) && !((rounds.pending_execution ?? 0) > 0);
 }
 
-function cliAccountPosition(front: ReviewFrontChannel, now: number): ReviewChannelPosition {
-  if (front.account_wait === 'busy')
-    return front.busy_pull_number
+function cliAccountPosition(next: NextReviewChannel, now: number): ReviewChannelPosition {
+  if (next.account_wait === 'busy')
+    return next.busy_pull_number
       ? {
           text: 'Queued',
-          waitingOn: front.busy_pull_number,
-          description: `The CodeRabbit CLI account is busy with #${front.busy_pull_number}'s review. This PR's CLI review can start when it finishes.`,
+          waitingOn: next.busy_pull_number,
+          description: `The CodeRabbit CLI account is busy with #${next.busy_pull_number}'s review. This PR's CLI review can start when it finishes.`,
         }
       : {
           text: 'Waiting',
           description:
             'Another project’s CLI review is using the shared CodeRabbit CLI account. This PR’s CLI review can start when it finishes.',
         };
-  const minutes = front.account_retry_at ? Math.ceil((Date.parse(front.account_retry_at) - now) / 60000) : NaN;
+  const minutes = next.account_retry_at ? Math.ceil((Date.parse(next.account_retry_at) - now) / 60000) : NaN;
   return {
     text:
       minutes > 0
@@ -185,27 +184,27 @@ export function reviewChannelPosition(
   pull: ReviewPullSummary,
   snapshot: string,
   channel: 'hosted' | 'cli',
-  fronts?: ReviewFronts,
+  nextReviews?: NextReviews,
   progress?: ReviewProgressItem,
   now = Date.now(),
 ): ReviewChannelPosition | undefined {
   if (
     pull.state !== 'open' ||
-    !fronts?.configured ||
-    fronts.snapshot_id !== snapshot ||
-    !fronts.queue.includes(pull.number)
+    !nextReviews?.configured ||
+    nextReviews.snapshot_id !== snapshot ||
+    !nextReviews.queue.includes(pull.number)
   )
     return undefined;
-  // An unread Hosted review holds this PR's lane whatever the channel front
+  // An unread Hosted review holds this PR's lane whatever the channel's next PR
   // is doing, so the lane always says why it waits.
   const lane =
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
   if (lane?.unread_reviews) {
-    const hold = frontHolds.get('hosted_capture_needs_attention');
+    const hold = laneHolds.get('hosted_capture_needs_attention');
     if (hold) return hold;
   }
-  const front = fronts.channels.find((item) => item.channel === channel);
-  if (!front) return undefined;
+  const next = nextReviews.channels.find((item) => item.channel === channel);
+  if (!next) return undefined;
   // A lane with no rounds left waits on nobody; its findings show on its cards.
   if (noReviewToQueue(lane)) {
     // An older response may supply the pending total without proving its stage.
@@ -219,36 +218,36 @@ export function reviewChannelPosition(
       !lane.source_retry &&
       !lane.fixes_pending &&
       !lane.retained_adjudication_pending &&
-      !front.account_wait &&
-      !front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)) &&
-      front.selection !== 'manual' &&
-      front.selection !== 'retained' &&
-      (front.state === 'ready' || (front.state === 'held' && front.reason === 'local_queue_position')) &&
-      (front.pull_number !== pull.number ||
-        (front.head_sha === pull.head_sha && front.base_sha === pull.base_sha && front.base_ref === pull.base_ref))
+      !next.account_wait &&
+      !next.file_limit_holds?.some((hold) => matchesPriority(pull, hold)) &&
+      next.selection !== 'manual' &&
+      next.selection !== 'retained' &&
+      (next.state === 'ready' || (next.state === 'held' && next.reason === 'local_queue_position')) &&
+      (next.pull_number !== pull.number ||
+        (next.head_sha === pull.head_sha && next.base_sha === pull.base_sha && next.base_ref === pull.base_ref))
     ) {
       return {
         text: 'Queue order only',
-        description: `Position ${fronts.queue.indexOf(pull.number) + 1} in stored review order. That does not establish whether a review is queued to run.`,
+        description: `Position ${nextReviews.queue.indexOf(pull.number) + 1} in stored review order. That does not establish whether a review is queued to run.`,
       };
     }
     return undefined;
   }
-  if (front.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
-    return front.checked_at ? { ...fileLimitHold, checkedAt: front.checked_at } : fileLimitHold;
+  if (next.file_limit_holds?.some((hold) => matchesPriority(pull, hold)))
+    return next.checked_at ? { ...fileLimitHold, checkedAt: next.checked_at } : fileLimitHold;
   if (
-    front.queued_priority &&
-    matchesPriority(pull, front.queued_priority) &&
-    (front.state === 'unknown' ||
-      (front.state === 'held' &&
-        ['reviews_paused', 'local_queue_position', 'restore_recovery_held'].includes(front.reason ?? '')))
+    next.queued_priority &&
+    matchesPriority(pull, next.queued_priority) &&
+    (next.state === 'unknown' ||
+      (next.state === 'held' &&
+        ['reviews_paused', 'local_queue_position', 'restore_recovery_held'].includes(next.reason ?? '')))
   ) {
-    if (front.state === 'held' && front.reason === 'reviews_paused')
+    if (next.state === 'held' && next.reason === 'reviews_paused')
       return { text: 'Paused', description: 'First in line. New reviews wait until scheduling resumes.' };
-    if (front.state === 'held' && front.reason === 'restore_recovery_held')
+    if (next.state === 'held' && next.reason === 'restore_recovery_held')
       return { text: 'Held', description: 'Restored review work still needs operator reconciliation.' };
-    if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
-    if (front.state === 'unknown')
+    if (channel === 'cli' && next.account_wait) return cliAccountPosition(next, now);
+    if (next.state === 'unknown')
       return {
         text: 'Source unverified',
         description: 'First in line. Check the current head and base in Review history.',
@@ -257,55 +256,55 @@ export function reviewChannelPosition(
   }
   // The shared CLI account's quota wait or full slots stop every CLI start, so
   // every CLI lane still owing reviews names it, as Hosted lanes name theirs.
-  if (channel === 'cli' && front.account_wait) return cliAccountPosition(front, now);
-  if (front.pull_number !== pull.number) {
-    const priority = front.queued_priority;
-    const ahead = priority ? fronts.queue.indexOf(priority.pull_number) : -1;
-    const here = fronts.queue.indexOf(pull.number);
+  if (channel === 'cli' && next.account_wait) return cliAccountPosition(next, now);
+  if (next.pull_number !== pull.number) {
+    const priority = next.queued_priority;
+    const ahead = priority ? nextReviews.queue.indexOf(priority.pull_number) : -1;
+    const here = nextReviews.queue.indexOf(pull.number);
     // Stored order establishes only queue position, never source admission.
     if (!(ahead >= 0 && here > ahead)) return undefined;
     // A local queue position can identify the earlier PR without proving
     // eligibility. Other holds are not positional: selection can skip them.
-    const lead = front.pull_number ? fronts.queue.indexOf(front.pull_number) : -1;
-    if (front.pull_number && lead >= 0 && lead < here) {
-      if (front.selection === 'manual' || front.selection === 'retained') return undefined;
-      if (front.state === 'held' && front.reason === 'local_queue_position')
+    const lead = next.pull_number ? nextReviews.queue.indexOf(next.pull_number) : -1;
+    if (next.pull_number && lead >= 0 && lead < here) {
+      if (next.selection === 'manual' || next.selection === 'retained') return undefined;
+      if (next.state === 'held' && next.reason === 'local_queue_position')
         return {
           text: 'Queued',
-          waitingOn: front.pull_number,
-          description: `#${front.pull_number} is earlier in queue order. FireController has not finished checking its source on GitHub, so the next review is not confirmed.`,
+          waitingOn: next.pull_number,
+          description: `#${next.pull_number} is earlier in queue order. FireController has not finished checking its source on GitHub, so the next review is not confirmed.`,
         };
-      if (front.state !== 'ready') return undefined;
+      if (next.state !== 'ready') return undefined;
       const name = channel === 'cli' ? 'CLI' : 'Hosted';
       return {
         text: 'Queued',
-        waitingOn: front.pull_number,
-        description: `${name} reviews take the first PR in queue order that is ready for one, starting from the top. #${front.pull_number} is ready and takes the next ${name} review before this PR.`,
+        waitingOn: next.pull_number,
+        description: `${name} reviews take the first PR in queue order that is ready for one, starting from the top. #${next.pull_number} is ready and takes the next ${name} review before this PR.`,
       };
     }
     return { text: 'Queued', description: 'An earlier PR goes first in queue order.' };
   }
-  if (front.head_sha !== pull.head_sha || front.base_sha !== pull.base_sha || front.base_ref !== pull.base_ref)
+  if (next.head_sha !== pull.head_sha || next.base_sha !== pull.base_sha || next.base_ref !== pull.base_ref)
     return undefined;
-  if (front.state === 'held' && !['reviews_paused', 'local_queue_position'].includes(front.reason ?? '')) {
-    const label = frontHolds.get(front.reason ?? '') ?? {
-      text: front.reason ? formatReviewReason(front.reason) : 'Held',
+  if (next.state === 'held' && !['reviews_paused', 'local_queue_position'].includes(next.reason ?? '')) {
+    const label = laneHolds.get(next.reason ?? '') ?? {
+      text: next.reason ? formatReviewReason(next.reason) : 'Held',
       description: 'The latest source check held this lane. See Review history for details.',
     };
-    return front.checked_at ? { ...label, checkedAt: front.checked_at } : label;
+    return next.checked_at ? { ...label, checkedAt: next.checked_at } : label;
   }
-  // Source eligibility is not selection. Only a front automatic planning will
+  // Source eligibility is not selection. Only a PR automatic planning will
   // actually pick is Up next; the shared-slot wait is shown by the lane itself.
-  if (front.state === 'ready') {
-    const checked = front.checked_at ? { checkedAt: front.checked_at } : {};
-    if (front.selection === 'retained')
+  if (next.state === 'ready') {
+    const checked = next.checked_at ? { checkedAt: next.checked_at } : {};
+    if (next.selection === 'retained')
       return {
         text: 'Not scheduled',
         description:
           'Automatic scheduling already selected this PR state. The attempt may have stopped before a review started. Automatic scheduling reconsiders when the comparison or review state changes.',
         ...checked,
       };
-    if (front.selection === 'manual')
+    if (next.selection === 'manual')
       return {
         text: 'Ready to request',
         description: 'Checks pass. Automatic reviews are off for this lane, so request a review to start it.',
@@ -313,11 +312,11 @@ export function reviewChannelPosition(
       };
     return { text: 'Up next', ...checked };
   }
-  if (front.state === 'held' && ['reviews_paused', 'local_queue_position'].includes(front.reason ?? ''))
+  if (next.state === 'held' && ['reviews_paused', 'local_queue_position'].includes(next.reason ?? ''))
     return {
       text: 'Queue position',
       description:
-        front.reason === 'reviews_paused'
+        next.reason === 'reviews_paused'
           ? 'First in line. New reviews wait until scheduling resumes.'
           : firstInLineUnchecked,
     };
@@ -336,15 +335,15 @@ function matchesPriority(pull: ReviewPullSummary, priority: ReviewQueuePriority)
 
 // A contradictory loaded blocker invalidates that whole channel's explanation,
 // including later Queued labels. An unloaded predecessor can still be a hold.
-export function currentReviewFronts(
+export function currentNextReviews(
   snapshot: string,
   pulls: ReviewPullSummary[],
-  fronts?: ReviewFronts,
-): ReviewFronts | undefined {
-  if (!fronts || fronts.snapshot_id !== snapshot) return undefined;
+  nextReviews?: NextReviews,
+): NextReviews | undefined {
+  if (!nextReviews || nextReviews.snapshot_id !== snapshot) return undefined;
   return {
-    ...fronts,
-    channels: fronts.channels.map((channel) => {
+    ...nextReviews,
+    channels: nextReviews.channels.map((channel) => {
       const queued = pulls.find((item) => item.number === channel.queued_priority?.pull_number);
       if (queued && channel.queued_priority && !matchesPriority(queued, channel.queued_priority))
         channel = { ...channel, queued_priority: undefined };
@@ -372,109 +371,57 @@ export function currentReviewFronts(
   };
 }
 
-// Current source/control explanations never apply to another loaded snapshot.
-// Merge-head distance, old attempts and completed history do not select fronts.
-export function reviewQueueBadges(
+// The PR's own status in the queue. An ordinary open PR has none: its lanes say
+// what each review is waiting for.
+export function reviewQueueBadge(
   pull: ReviewPullSummary,
-  snapshot: string,
-  fronts?: ReviewFronts,
   progress?: ReviewProgressItem,
   channels?: ('hosted' | 'cli')[],
-): ReviewQueueBadge[] {
-  if (pull.state !== 'open') return [];
-  const names = (channels: string[]) =>
-    channels.map((channel) => (channel === 'hosted' ? 'Hosted' : 'CLI')).join(' + ');
+): ReviewQueueBadge | undefined {
+  if (pull.state !== 'open') return undefined;
   const control = (channel: string) =>
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
-  const closed = (channel: string) => !!roundProgressStop(control(channel));
-  // Without a readable channel set (the fronts read can fail, e.g. while the
-  // service restarts), the PR's own lanes still decide closure; an
-  // unconfigured one still never counts as closed.
+  // Without a readable channel set (that read can fail, e.g. while the service
+  // restarts), the PR's own lanes still decide closure; an unconfigured one
+  // still never counts as closed.
   const selected =
-    channels ??
-    (fronts?.configured
-      ? fronts.channels.map((channel) => channel.channel)
-      : progress?.pull_number === pull.number
-        ? progress.channels.map((item) => item.channel)
-        : []);
+    channels ?? (progress?.pull_number === pull.number ? progress.channels.map((item) => item.channel) : []);
   // Closure is retained PR/channel control state, independent of the source
   // snapshot that happens to be loading. Missing controls never mean closed.
   // Closed lanes only stop new rounds: while findings still need a decision
-  // or an accepted fix, the PR stays in the review queue rather than closed.
-  if (selected.length > 0 && selected.every(closed)) {
-    const lanes = selected.map(control);
-    const incoming = progress?.incoming_routes_pending ?? 0;
-    if (incoming > 0)
-      return [
-        {
-          kind: 'incoming',
-          text: `${incoming} incoming ${incoming === 1 ? 'finding' : 'findings'}`,
-          description:
-            'Review rounds are used up, but findings routed here from other PRs still need a decision, and a fix if accepted.',
-        },
-      ];
-    // Closing a lane stops new rounds, not a review already running on it.
-    if (lanes.some((lane) => (lane?.pending_execution ?? 0) > 0))
-      return [
-        {
-          kind: 'queued',
-          text: 'Review running',
-          description: 'Review rounds are closed, but a review already started is still running.',
-        },
-      ];
-    if (
-      lanes.some(
-        (lane) => (lane?.pending_adjudication ?? 0) > 0 || lane?.retained_adjudication_pending || lane?.fixes_pending,
-      )
+  // or an accepted fix, the PR is still open work rather than closed.
+  if (selected.length === 0 || !selected.every((channel) => !!roundProgressStop(control(channel)))) return undefined;
+  const lanes = selected.map(control);
+  const incoming = progress?.incoming_routes_pending ?? 0;
+  if (incoming > 0)
+    return {
+      kind: 'incoming',
+      text: `${incoming} incoming ${incoming === 1 ? 'finding' : 'findings'}`,
+      description:
+        'Review rounds are used up, but findings routed here from other PRs still need a decision, and a fix if accepted.',
+    };
+  // Closing a lane stops new rounds, not a review already running on it.
+  if (lanes.some((lane) => (lane?.pending_execution ?? 0) > 0))
+    return {
+      kind: 'running',
+      text: 'Review running',
+      description: 'Review rounds are closed, but a review already started is still running.',
+    };
+  if (
+    lanes.some(
+      (lane) => (lane?.pending_adjudication ?? 0) > 0 || lane?.retained_adjudication_pending || lane?.fixes_pending,
     )
-      return [
-        {
-          kind: 'queued',
-          text: 'Review queue',
-          description: 'Review rounds are used up, but findings still need a decision or an accepted fix.',
-        },
-      ];
-    if (lanes.some(hasUnclassifiedClosedPending))
-      return [
-        {
-          kind: 'unknown',
-          text: 'Review status unknown',
-          description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
-        },
-      ];
-    return [
-      {
-        kind: 'closed',
-        text: 'Review closed',
-        description: 'Current configured channels allow no further rounds; this is not a merge-readiness verdict.',
-      },
-    ];
-  }
-  if (!fronts?.configured || fronts.snapshot_id !== snapshot || !fronts.queue.includes(pull.number)) return [];
-  const positions = new Map(fronts.queue.map((number, index) => [number, index]));
-  const priorities = fronts.channels.flatMap((channel) => {
-    const priority = channel.queued_priority;
-    if (!priority) return [];
-    const index = positions.get(priority.pull_number);
-    return index === undefined ? [] : [{ channel: channel.channel, priority, index }];
-  });
-  const first = Math.min(...priorities.map((item) => item.index));
-  const position = positions.get(pull.number)!;
-  if (position === first) {
-    const channels = priorities
-      .filter((item) => item.index === first && matchesPriority(pull, item.priority) && !closed(item.channel))
-      .map((item) => item.channel);
-    if (channels.length)
-      return [
-        {
-          kind: 'front',
-          text: 'Review front',
-          channels,
-          description: `First PR with ${names(channels)} review rounds remaining. Each channel shows its own readiness and execution status.`,
-        },
-      ];
-  }
-  if (position <= first) return [];
-
-  return [{ kind: 'queued', text: 'Review queue', description: 'Behind the first PR with review rounds remaining.' }];
+  )
+    return undefined;
+  if (lanes.some(hasUnclassifiedClosedPending))
+    return {
+      kind: 'unknown',
+      text: 'Review status unknown',
+      description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
+    };
+  return {
+    kind: 'closed',
+    text: 'Review closed',
+    description: 'Current configured channels allow no further rounds; this is not a merge-readiness verdict.',
+  };
 }

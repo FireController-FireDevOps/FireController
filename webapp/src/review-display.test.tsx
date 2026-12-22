@@ -31,7 +31,7 @@ describe('shared review presentation shells', () => {
     expect(html).toContain('target="_blank" rel="noopener noreferrer"');
     expect(html.indexOf('Supplied facts')).toBeLessThan(html.indexOf('Supplied lanes'));
     expect(html.indexOf('Supplied lanes')).toBeLessThan(html.indexOf('>History</a>'));
-    expect(html).not.toMatch(/review-row-front|CI:|Mergeability:|snapshot_id/u);
+    expect(html).not.toMatch(/CI:|Mergeability:|snapshot_id/u);
   });
   it('can omit the rail without inventing an order or changing the shared body', () => {
     const html = renderToStaticMarkup(

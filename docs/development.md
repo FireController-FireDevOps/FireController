@@ -227,7 +227,7 @@ The [round-control guide](review-round-controls.md#bound-commands-and-api) owns 
 
 ## Start the next review
 
-The bound command selects one channel’s earliest unfinished target through the service. An expected PR is optional and asserts the selection. Each call authorizes at most one review, using an explicit key; ordinary inspection reads stay provider-free. The [round-control contract](review-round-controls.md#one-explicit-channel-front-run) owns selection, waiting, replay and recovery.
+The bound command selects one channel’s earliest unfinished target through the service. An expected PR is optional and asserts the selection. Each call authorizes at most one review, using an explicit key; ordinary inspection reads stay provider-free. The [round-control contract](review-round-controls.md#one-explicit-next-review-run) owns selection, waiting, replay and recovery.
 
 ```sh
 fc reviews start --channel cli --key next-cli-review

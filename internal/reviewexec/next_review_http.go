@@ -7,7 +7,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func (e *Engine) readFrontsHTTP(w http.ResponseWriter, r *http.Request) {
+func (e *Engine) readNextReviewsHTTP(w http.ResponseWriter, r *http.Request) {
 	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
@@ -17,7 +17,7 @@ func (e *Engine) readFrontsHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	value, err := e.ReadFronts(r.Context(), scope)
+	value, err := e.ReadNextReviews(r.Context(), scope)
 	if err != nil {
 		core.WriteError(w, err)
 		return

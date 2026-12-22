@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
-import { currentReviewFronts, reviewQueueBadges, reviewChannelPosition, type ReviewFronts } from './review-fronts';
+import { currentNextReviews, reviewQueueBadge, reviewChannelPosition, type NextReviews } from './next-reviews';
 import type { ReviewPullSummary } from './types';
 import type { ReviewProgressItem, ReviewRoundProgress } from './review-progress';
 
@@ -8,7 +8,7 @@ const snapshot = 'review_snapshot_a';
 const sha = 'a'.repeat(40),
   base = 'b'.repeat(40),
   time = '2026-10-19T13:00:00Z';
-const front = (channel: 'cli' | 'hosted', number: number) => ({
+const next = (channel: 'cli' | 'hosted', number: number) => ({
   channel,
   state: 'ready' as const,
   pull_number: number,
@@ -19,7 +19,7 @@ const front = (channel: 'cli' | 'hosted', number: number) => ({
   checked_at: time,
 });
 const priority = (number: number) => ({ pull_number: number, head_sha: sha, base_sha: base, base_ref: 'main' });
-const value = (): ReviewFronts => ({
+const value = (): NextReviews => ({
   project_id: 'project_one',
   configured: true,
   repository_id: 123,
@@ -28,8 +28,8 @@ const value = (): ReviewFronts => ({
   snapshot_id: snapshot,
   queue: [1, 2, 3, 4],
   channels: [
-    { ...front('hosted', 2), queued_priority: priority(2) },
-    { ...front('cli', 3), queued_priority: priority(3) },
+    { ...next('hosted', 2), queued_priority: priority(2) },
+    { ...next('cli', 3), queued_priority: priority(3) },
   ],
 });
 const pull = (number: number): ReviewPullSummary => ({
@@ -67,13 +67,13 @@ afterEach(() => vi.unstubAllGlobals());
 describe('current review position badges', () => {
   it.each(['cli', 'hosted'] as const)('shows the %s file cap hold while a later PR is up next', (channel) => {
     const v = value();
-    v.channels = [{ ...front(channel, 3), queued_priority: priority(2), file_limit_holds: [priority(2)] }];
+    v.channels = [{ ...next(channel, 3), queued_priority: priority(2), file_limit_holds: [priority(2)] }];
     expect(reviewChannelPosition(pull(2), snapshot, channel, v)?.text).toBe('Too many files');
     expect(reviewChannelPosition(pull(3), snapshot, channel, v)?.text).toBe('Up next');
     const pushed = { ...pull(2), head_sha: 'c'.repeat(40) };
     expect(reviewChannelPosition(pushed, snapshot, channel, v)?.text).not.toBe('Too many files');
     const movedFront = { ...pull(3), head_sha: 'd'.repeat(40) };
-    const current = currentReviewFronts(snapshot, [pull(2), movedFront], v);
+    const current = currentNextReviews(snapshot, [pull(2), movedFront], v);
     expect(current?.channels[0]?.state).toBe('unknown');
     expect(reviewChannelPosition(pull(2), snapshot, channel, current)?.text).toBe('Too many files');
     expect(reviewChannelPosition(pushed, snapshot, channel, current)?.text).not.toBe('Too many files');
@@ -92,44 +92,41 @@ describe('current review position badges', () => {
         pending_adjudication: 1,
       })),
     };
-    expect(reviewQueueBadges(pull(4), snapshot, v, progress)[0]).toMatchObject({
-      kind: 'queued',
-      text: 'Review queue',
-    });
+    expect(reviewQueueBadge(pull(4), progress)).toBeUndefined();
     for (const absent of [
       undefined,
       { ...progress, incoming_routes_pending: 0 },
       { ...progress, incoming_routes_pending: undefined },
       { ...progress, pull_number: 3 },
     ]) {
-      expect(reviewQueueBadges(pull(4), snapshot, v, absent)[0]?.text).toBe('Review queue');
+      expect(reviewQueueBadge(pull(4), absent)).toBeUndefined();
     }
-    expect(reviewQueueBadges(pull(4), 'stale', v, progress)).toEqual([]);
-    expect(reviewQueueBadges({ ...pull(4), state: 'merged' }, snapshot, v, progress)).toEqual([]);
+    expect(reviewQueueBadge(pull(4), progress)).toBeUndefined();
+    expect(reviewQueueBadge({ ...pull(4), state: 'merged' }, progress)).toBeUndefined();
     expect(
-      reviewQueueBadges(pull(4), snapshot, v, {
+      reviewQueueBadge(pull(4), {
         ...progress,
         channels: [control('hosted', true), control('cli', true)],
-      })[0]?.text,
+      })?.text,
     ).toBe('1 incoming finding');
     expect(
-      reviewQueueBadges(pull(4), snapshot, v, {
+      reviewQueueBadge(pull(4), {
         ...progress,
         channels: [{ ...control('cli'), pending: 1, pending_execution: 1, pending_adjudication: 0 }],
-      })[0]?.text,
-    ).toBe('Review queue');
+      }),
+    ).toBeUndefined();
     const active = {
       ...pull(4),
       latest_attempts: [{ channel: 'cli', state: 'active' } as ReviewPullSummary['latest_attempts'][number]],
     };
-    expect(reviewQueueBadges(active, snapshot, v, progress)[0]?.text).toBe('Review queue');
-    const stale = currentReviewFronts(
+    expect(reviewQueueBadge(active, progress)).toBeUndefined();
+    const stale = currentNextReviews(
       snapshot,
       [{ ...pull(2), head_sha: 'c'.repeat(40) }, { ...pull(3), head_sha: 'c'.repeat(40) }, pull(4)],
       v,
     );
-    expect(reviewQueueBadges(pull(4), snapshot, stale, progress)).toEqual([]);
-    expect(reviewQueueBadges(pull(2), snapshot, v, { ...progress, pull_number: 2 })[0]?.text).toBe('Review front');
+    expect(reviewQueueBadge(pull(4), progress)).toBeUndefined();
+    expect(reviewQueueBadge(pull(2), { ...progress, pull_number: 2 })).toBeUndefined();
     const ready = value();
     expect(reviewChannelPosition(pull(3), snapshot, 'cli', ready, { ...progress, pull_number: 3 })?.text).toBe(
       'Up next',
@@ -142,14 +139,14 @@ describe('current review position badges', () => {
   it('waits on an earlier PR only when it is ready to take the slot first', () => {
     const v = value();
     v.channels = [
-      { ...front('cli', 2), queued_priority: priority(2), state: 'held', reason: 'review_evidence_pending' },
+      { ...next('cli', 2), queued_priority: priority(2), state: 'held', reason: 'review_evidence_pending' },
     ];
     // A held front means no later PR is ready either: the lane shows its own state.
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toBeUndefined();
-    v.channels = [{ ...front('cli', 2), queued_priority: priority(2), state: 'held', reason: 'local_queue_position' }];
+    v.channels = [{ ...next('cli', 2), queued_priority: priority(2), state: 'held', reason: 'local_queue_position' }];
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 2 });
     v.channels = [
-      { ...front('cli', 2), queued_priority: priority(2), state: 'held', reason: 'review_evidence_pending' },
+      { ...next('cli', 2), queued_priority: priority(2), state: 'held', reason: 'review_evidence_pending' },
     ];
     // A closed lane owes no reviews, so it waits on nobody.
     const closedCLI = { pull_number: 4, channels: [{ ...control('cli', true), fixes_pending: true }] };
@@ -162,7 +159,7 @@ describe('current review position badges', () => {
   });
   it.each(['manual', 'retained'] as const)('does not name a %s front as the next automatic review', (selection) => {
     const v = value();
-    v.channels = [{ ...front('cli', 3), queued_priority: priority(2), selection }];
+    v.channels = [{ ...next('cli', 3), queued_priority: priority(2), selection }];
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toBeUndefined();
     v.channels[0].selection = 'automatic';
     expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 3 });
@@ -171,34 +168,30 @@ describe('current review position badges', () => {
     for (const stop of [{ closed: true }, { tapered: true }, { used: 5 }]) {
       const lane = { ...control(channel), ...stop, pending: 1 };
       const progress = { pull_number: 4, channels: [lane] };
-      const fronts = value();
-      fronts.channels = [{ ...front(channel, 2) }];
-      expect(reviewChannelPosition(pull(4), snapshot, channel, fronts, progress)).toBeUndefined();
-      expect(reviewQueueBadges(pull(4), snapshot, fronts, progress, [channel])).toMatchObject([
-        { kind: 'unknown', text: 'Review status unknown' },
-      ]);
+      const nextReviews = value();
+      nextReviews.channels = [{ ...next(channel, 2) }];
+      expect(reviewChannelPosition(pull(4), snapshot, channel, nextReviews, progress)).toBeUndefined();
+      expect(reviewQueueBadge(pull(4), progress, [channel])).toMatchObject({
+        kind: 'unknown',
+        text: 'Review status unknown',
+      });
     }
   });
   it.each(['hosted', 'cli'] as const)('keeps %s row closure unknown for unclassified pending work', (channel) => {
     const closed = { ...control(channel, true), pending: 1 };
     const badges = (patch: Partial<ReviewRoundProgress> = {}, incoming_routes_pending?: number) =>
-      reviewQueueBadges(
-        pull(4),
-        snapshot,
-        value(),
-        { pull_number: 4, channels: [{ ...closed, ...patch }], incoming_routes_pending },
-        [channel],
-      );
-    expect(badges()).toMatchObject([{ kind: 'unknown', text: 'Review status unknown' }]);
-    expect(badges({ pending: 0 })).toMatchObject([{ kind: 'closed', text: 'Review closed' }]);
-    expect(badges({ pending_execution: 1, pending_adjudication: 0 })).toMatchObject([
-      { kind: 'queued', text: 'Review running' },
-    ]);
-    expect(badges({ pending_execution: 0, pending_adjudication: 1 })).toMatchObject([
-      { kind: 'queued', text: 'Review queue' },
-    ]);
-    expect(badges({ fixes_pending: true })).toMatchObject([{ kind: 'queued', text: 'Review queue' }]);
-    expect(badges({}, 1)).toMatchObject([{ kind: 'incoming' }]);
+      reviewQueueBadge(pull(4), { pull_number: 4, channels: [{ ...closed, ...patch }], incoming_routes_pending }, [
+        channel,
+      ]);
+    expect(badges()).toMatchObject({ kind: 'unknown', text: 'Review status unknown' });
+    expect(badges({ pending: 0 })).toMatchObject({ kind: 'closed', text: 'Review closed' });
+    expect(badges({ pending_execution: 1, pending_adjudication: 0 })).toMatchObject({
+      kind: 'running',
+      text: 'Review running',
+    });
+    expect(badges({ pending_execution: 0, pending_adjudication: 1 })).toBeUndefined();
+    expect(badges({ fixes_pending: true })).toBeUndefined();
+    expect(badges({}, 1)).toMatchObject({ kind: 'incoming' });
   });
   it('gives no queue place when pending work already takes the last round', () => {
     // #144 Hosted (12 Dec 2026): 4 of 5 used, the 5th awaiting adjudication,
@@ -243,7 +236,7 @@ describe('current review position badges', () => {
         'cli',
         {
           ...v,
-          channels: [{ ...front('cli', 2), account_wait: 'quota' }],
+          channels: [{ ...next('cli', 2), account_wait: 'quota' }],
         },
         { ...progress, channels: [{ ...missingSplit, channel: 'cli' }] },
       ),
@@ -251,48 +244,48 @@ describe('current review position badges', () => {
   });
   it('shows an unlisted reason from an exact current source check', () => {
     const v = value();
-    v.channels = [{ ...front('cli', 3), state: 'held', reason: 'future_scheduler_stop' }];
+    v.channels = [{ ...next('cli', 3), state: 'held', reason: 'future_scheduler_stop' }];
     expect(reviewChannelPosition(pull(3), snapshot, 'cli', v)).toMatchObject({
       text: 'Future scheduler stop',
       checkedAt: time,
     });
     expect(reviewChannelPosition(pull(3), 'stale', 'cli', v)).toBeUndefined();
   });
-  it('keeps Up next for fronts automatic planning will select', () => {
+  it('keeps Up next for nextReviews automatic planning will select', () => {
     const v = value();
-    v.channels = [{ ...front('cli', 3), selection: 'automatic' }];
+    v.channels = [{ ...next('cli', 3), selection: 'automatic' }];
     expect(reviewChannelPosition(pull(3), snapshot, 'cli', v)?.text).toBe('Up next');
-    v.channels = [{ ...front('cli', 3), selection: 'retained' }];
+    v.channels = [{ ...next('cli', 3), selection: 'retained' }];
     expect(reviewChannelPosition(pull(3), snapshot, 'cli', v)).toMatchObject({
       text: 'Not scheduled',
       checkedAt: time,
       description: expect.stringContaining('may have stopped before a review started'),
     });
-    v.channels = [{ ...front('cli', 3), selection: 'manual' }];
+    v.channels = [{ ...next('cli', 3), selection: 'manual' }];
     expect(reviewChannelPosition(pull(3), snapshot, 'cli', v)?.text).toBe('Ready to request');
   });
   it('distinguishes a verified front, local queue position and carried admission hold', () => {
     const v = value();
-    v.channels = [front('hosted', 2)];
+    v.channels = [next('hosted', 2)];
     expect(reviewChannelPosition(pull(2), snapshot, 'hosted', v)?.text).toBe('Up next');
-    v.channels = [{ ...front('hosted', 2), state: 'held', reason: 'source_obligations_pending' }];
+    v.channels = [{ ...next('hosted', 2), state: 'held', reason: 'source_obligations_pending' }];
     expect(reviewChannelPosition(pull(2), snapshot, 'hosted', v)).toMatchObject({
       text: 'Carried work',
       description: expect.stringContaining('holds new reviews'),
     });
-    expect(reviewQueueBadges(pull(2), snapshot, v)).toEqual([]);
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
     const stopped = {
       ...v,
       channels: [
         {
-          ...front('hosted', 2),
+          ...next('hosted', 2),
           state: 'held' as const,
           reason: 'local_queue_position',
           source_observed_at: undefined,
         },
       ],
     };
-    const local = currentReviewFronts(snapshot, [pull(2)], stopped);
+    const local = currentNextReviews(snapshot, [pull(2)], stopped);
     expect(reviewChannelPosition(pull(2), snapshot, 'hosted', local)).toMatchObject({
       text: 'Queue position',
       description: expect.stringContaining('current branch and parent PR on GitHub'),
@@ -311,7 +304,7 @@ describe('current review position badges', () => {
     'distinguishes finalized fixes from results pending for %s without inferring from the recent preview',
     (channel) => {
       const v = value();
-      v.channels = [{ ...front(channel, 2), state: 'held', reason: 'review_fixes_pending' }];
+      v.channels = [{ ...next(channel, 2), state: 'held', reason: 'review_fixes_pending' }];
       expect(reviewChannelPosition(pull(2), snapshot, channel, v)).toMatchObject({
         text: 'Fixes pending',
         description: 'See the accepted findings in Review history.',
@@ -325,85 +318,77 @@ describe('current review position badges', () => {
       expect(reviewChannelPosition(pull(2), snapshot, channel, v)?.text).toBe('Manual results pending');
     },
   );
-  it('marks the earliest remaining PR even when the eligible fronts are later', () => {
+  it('marks the earliest remaining PR even when the eligible nextReviews are later', () => {
     const v = value();
     v.channels = [
-      { ...front('hosted', 3), queued_priority: priority(2) },
-      { ...front('cli', 4), queued_priority: priority(3) },
+      { ...next('hosted', 3), queued_priority: priority(2) },
+      { ...next('cli', 4), queued_priority: priority(3) },
     ];
-    expect(reviewQueueBadges(pull(1), snapshot, v)).toEqual([]);
-    expect(reviewQueueBadges(pull(2), snapshot, v)[0]).toMatchObject({ text: 'Review front', channels: ['hosted'] });
-    expect(reviewQueueBadges(pull(3), snapshot, v)[0]?.text).toBe('Review queue');
+    expect(reviewQueueBadge(pull(1))).toBeUndefined();
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
+    expect(reviewQueueBadge(pull(3))).toBeUndefined();
     expect(reviewChannelPosition(pull(3), snapshot, 'hosted', v)?.text).toBe('Up next');
     v.channels[0].queued_priority = priority(4);
-    expect(reviewQueueBadges(pull(2), snapshot, v)).toEqual([]);
-    expect(reviewQueueBadges(pull(3), snapshot, v)[0]).toMatchObject({ text: 'Review front', channels: ['cli'] });
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
+    expect(reviewQueueBadge(pull(3))).toBeUndefined();
   });
   it('rejects a contradictory loaded priority and never promotes the eligible target as a fallback', () => {
     const v = value();
-    v.channels = [{ ...front('hosted', 3), queued_priority: priority(2) }];
-    const current = currentReviewFronts(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }, pull(3), pull(4)], v);
-    expect(reviewQueueBadges(pull(3), snapshot, current)).toEqual([]);
-    expect(reviewQueueBadges(pull(4), snapshot, current)).toEqual([]);
-    expect(currentReviewFronts('review_snapshot_old', [pull(2)], v)).toBeUndefined();
-    expect(reviewQueueBadges(pull(4), snapshot, currentReviewFronts(snapshot, [pull(4)], v))[0]?.text).toBe(
-      'Review queue',
-    );
+    v.channels = [{ ...next('hosted', 3), queued_priority: priority(2) }];
+    const current = currentNextReviews(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }, pull(3), pull(4)], v);
+    expect(reviewQueueBadge(pull(3))).toBeUndefined();
+    expect(reviewQueueBadge(pull(4))).toBeUndefined();
+    expect(currentNextReviews('review_snapshot_old', [pull(2)], v)).toBeUndefined();
+    expect(reviewQueueBadge(pull(4))).toBeUndefined();
   });
   it('uses current controls for closure without converting missing controls into completion', () => {
     const progress: ReviewProgressItem = { pull_number: 2, channels: [control('hosted', true), control('cli', true)] };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), progress)[0]?.text).toBe('Review closed');
+    expect(reviewQueueBadge(pull(2), progress)?.text).toBe('Review closed');
     // Open incoming routes keep a closed PR from looking finished.
-    expect(reviewQueueBadges(pull(2), snapshot, value(), { ...progress, incoming_routes_pending: 3 })[0]).toMatchObject(
-      { kind: 'incoming', text: '3 incoming findings' },
-    );
+    expect(reviewQueueBadge(pull(2), { ...progress, incoming_routes_pending: 3 })).toMatchObject({
+      kind: 'incoming',
+      text: '3 incoming findings',
+    });
     // Closed lanes stop rounds; unsettled findings keep the PR in the review queue.
     const fixes = {
       ...progress,
       channels: [control('hosted', true), { ...control('cli', true), fixes_pending: true }],
     };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), fixes)[0]).toMatchObject({
-      kind: 'queued',
-      text: 'Review queue',
-    });
+    expect(reviewQueueBadge(pull(2), fixes)).toBeUndefined();
     const undecided = {
       ...progress,
       channels: [{ ...control('hosted', true), pending_adjudication: 1 }, control('cli', true)],
     };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), undecided)[0]?.text).toBe('Review queue');
+    expect(reviewQueueBadge(pull(2), undecided)).toBeUndefined();
     // A review already running on a closed lane keeps the PR out of Review closed.
     const running = {
       ...progress,
       channels: [{ ...control('hosted', true), pending: 1, pending_execution: 1 }, control('cli', true)],
     };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), running)[0]).toMatchObject({
-      kind: 'queued',
+    expect(reviewQueueBadge(pull(2), running)).toMatchObject({
+      kind: 'running',
       text: 'Review running',
     });
     progress.channels[1] = { ...control('cli'), configured: false, revision: 0, epoch: 0, maximum: 0, taper: 0 };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), progress)).toEqual([]);
+    expect(reviewQueueBadge(pull(2), progress)).toBeUndefined();
   });
   it('keeps confirmed closure independent of a replacement source snapshot', () => {
     const progress: ReviewProgressItem = { pull_number: 2, channels: [control('hosted', true), control('cli', true)] };
-    const stale = currentReviewFronts('review_snapshot_new', [pull(2)], value());
+    const stale = currentNextReviews('review_snapshot_new', [pull(2)], value());
     expect(stale).toBeUndefined();
-    expect(reviewQueueBadges(pull(2), 'review_snapshot_new', stale, progress, ['hosted', 'cli'])[0]?.text).toBe(
-      'Review closed',
-    );
-    expect(reviewQueueBadges(pull(2), 'review_snapshot_new', stale, undefined, ['hosted', 'cli'])).toEqual([]);
+    expect(reviewQueueBadge(pull(2), progress, ['hosted', 'cli'])?.text).toBe('Review closed');
+    expect(reviewQueueBadge(pull(2), undefined, ['hosted', 'cli'])).toBeUndefined();
     progress.channels[0] = control('hosted');
-    expect(reviewQueueBadges(pull(2), 'review_snapshot_new', stale, progress, ['hosted', 'cli'])).toEqual([]);
+    expect(reviewQueueBadge(pull(2), progress, ['hosted', 'cli'])).toBeUndefined();
     const fresh = { ...value(), snapshot_id: 'review_snapshot_new' };
-    expect(reviewQueueBadges(pull(2), 'review_snapshot_new', fresh, progress, ['hosted', 'cli'])[0]?.text).toBe(
-      'Review front',
-    );
+    expect(reviewQueueBadge(pull(2), progress, ['hosted', 'cli'])).toBeUndefined();
   });
   it('keeps closure from the PR lanes when the channel set could not be read', () => {
     const progress: ReviewProgressItem = { pull_number: 2, channels: [control('hosted', true), control('cli', true)] };
-    expect(reviewQueueBadges(pull(2), snapshot, undefined, progress)[0]?.text).toBe('Review closed');
-    expect(reviewQueueBadges(pull(2), snapshot, undefined, { ...progress, pull_number: 3 })).toEqual([]);
+    expect(reviewQueueBadge(pull(2), progress)?.text).toBe('Review closed');
+    expect(reviewQueueBadge(pull(2), { ...progress, pull_number: 3 })).toBeUndefined();
     progress.channels[1] = { ...control('cli'), configured: false, revision: 0, epoch: 0, maximum: 0, taper: 0 };
-    expect(reviewQueueBadges(pull(2), snapshot, undefined, progress)).toEqual([]);
+    expect(reviewQueueBadge(pull(2), progress)).toBeUndefined();
   });
   it('does not close an unbounded grant at its required zero placeholder', () => {
     const progress: ReviewProgressItem = {
@@ -413,25 +398,25 @@ describe('current review position badges', () => {
         control('cli', true),
       ],
     };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), progress)[0]?.text).toBe('Review front');
+    expect(reviewQueueBadge(pull(2), progress)).toBeUndefined();
     progress.channels[0] = { ...progress.channels[0], tapered: true, minimum: 0 };
-    expect(reviewQueueBadges(pull(2), snapshot, value(), progress)[0]?.text).toBe('Review closed');
+    expect(reviewQueueBadge(pull(2), progress)?.text).toBe('Review closed');
   });
-  it('keeps service-derived local fronts when older merged rows are not loaded', () => {
+  it('keeps service-derived local nextReviews when older merged rows are not loaded', () => {
     const v = value();
     v.channels = [
-      { ...front('hosted', 3), state: 'held', reason: 'local_queue_position', queued_priority: priority(3) },
-      { ...front('cli', 2), state: 'held', reason: 'local_queue_position', queued_priority: priority(2) },
+      { ...next('hosted', 3), state: 'held', reason: 'local_queue_position', queued_priority: priority(3) },
+      { ...next('cli', 2), state: 'held', reason: 'local_queue_position', queued_priority: priority(2) },
     ];
     const pulls = [pull(2), pull(3), pull(4)];
     const progress: ReviewProgressItem[] = pulls.map((p) => ({
       pull_number: p.number,
       channels: [control('hosted', p.number === 2), control('cli')],
     }));
-    const current = currentReviewFronts(snapshot, pulls, v);
-    expect(reviewQueueBadges(pull(2), snapshot, current, progress[0])[0]?.text).toBe('Review front');
-    expect(reviewQueueBadges(pull(3), snapshot, current, progress[1])[0]?.text).toBe('Review queue');
-    expect(reviewQueueBadges(pull(4), snapshot, current, progress[2])[0]?.text).toBe('Review queue');
+    const current = currentNextReviews(snapshot, pulls, v);
+    expect(reviewQueueBadge(pull(2), progress[0])).toBeUndefined();
+    expect(reviewQueueBadge(pull(3), progress[1])).toBeUndefined();
+    expect(reviewQueueBadge(pull(4), progress[2])).toBeUndefined();
     expect(reviewChannelPosition(pull(2), snapshot, 'cli', current)?.text).toBe('Queue position');
     const unavailable = {
       ...v,
@@ -441,21 +426,19 @@ describe('current review position badges', () => {
         reason: 'source_frame_unavailable',
       })),
     };
-    expect(
-      reviewQueueBadges(pull(3), snapshot, currentReviewFronts(snapshot, pulls, unavailable), progress[1]),
-    ).toEqual([]);
+    expect(reviewQueueBadge(pull(3), progress[1])).toBeUndefined();
   });
   it('rejects another snapshot, changed source identity, retired lifecycle and unknown positions', () => {
-    expect(reviewQueueBadges(pull(2), 'review_snapshot_old', value())).toEqual([]);
-    expect(reviewQueueBadges({ ...pull(2), head_sha: 'c'.repeat(40) }, snapshot, value())).toEqual([]);
-    expect(reviewQueueBadges({ ...pull(2), state: 'merged' }, snapshot, value())).toEqual([]);
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
+    expect(reviewQueueBadge({ ...pull(2), head_sha: 'c'.repeat(40) })).toBeUndefined();
+    expect(reviewQueueBadge({ ...pull(2), state: 'merged' })).toBeUndefined();
     const unknown = value();
     unknown.channels = unknown.channels.map((c) => ({
       channel: c.channel,
       state: 'unknown',
       reason: 'source_frame_unavailable',
     }));
-    expect(reviewQueueBadges(pull(4), snapshot, unknown)).toEqual([]);
+    expect(reviewQueueBadge(pull(4))).toBeUndefined();
   });
 });
 
@@ -491,10 +474,10 @@ describe('bounded front response admission', () => {
       async () => new Response(JSON.stringify(value()), { headers: { 'content-type': 'application/json' } }),
     );
     vi.stubGlobal('fetch', read);
-    expect(await api.reviewFronts()).toEqual(value());
+    expect(await api.nextReviews()).toEqual(value());
     expect(read).toHaveBeenCalledTimes(1);
     const [url, init] = read.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://service.example/api/v1/projects/project_one/reviews/fronts');
+    expect(url).toBe('https://service.example/api/v1/projects/project_one/reviews/next');
     expect(init.method ?? 'GET').toBe('GET');
     expect(new Headers(init.headers).has('authorization')).toBe(false);
     expect(new Headers(init.headers).has('x-fc-worker')).toBe(false);
@@ -503,30 +486,30 @@ describe('bounded front response admission', () => {
   it('accepts the display-specific fixes hold without adding response fields', async () => {
     const api = await connected(),
       v = value();
-    v.channels = [{ ...front('hosted', 2), state: 'held', reason: 'review_fixes_pending' }];
+    v.channels = [{ ...next('hosted', 2), state: 'held', reason: 'review_fixes_pending' }];
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } })),
     );
-    expect(await api.reviewFronts()).toEqual(v);
+    expect(await api.nextReviews()).toEqual(v);
     api.close();
   });
   it('admits a locally checked position without inventing provider observation time', async () => {
     const api = await connected();
     const local = value();
     local.channels = [
-      { ...front('cli', 3), state: 'held', reason: 'local_queue_position', source_observed_at: undefined },
+      { ...next('cli', 3), state: 'held', reason: 'local_queue_position', source_observed_at: undefined },
     ];
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(JSON.stringify(local), { headers: { 'content-type': 'application/json' } })),
     );
-    expect(await api.reviewFronts()).toEqual(local);
+    expect(await api.nextReviews()).toEqual(local);
     api.close();
   });
   it.each([
     (v: Record<string, unknown>) => ({ ...v, project_id: 'another_project' }),
-    (v: Record<string, unknown>) => ({ ...v, channels: [{ ...front('cli', 3), state: ['ready'] }] }),
+    (v: Record<string, unknown>) => ({ ...v, channels: [{ ...next('cli', 3), state: ['ready'] }] }),
   ])('refuses malformed or foreign front claims', async (change) => {
     const api = await connected();
     vi.stubGlobal(
@@ -538,13 +521,13 @@ describe('bounded front response admission', () => {
           }),
       ),
     );
-    await expect(api.reviewFronts()).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(api.nextReviews()).rejects.toMatchObject({ code: 'invalid_response' });
     api.close();
   });
 });
 
 describe('independent queued priority during source failure', () => {
-  const waiting = (): ReviewFronts => ({
+  const waiting = (): NextReviews => ({
     ...value(),
     channels: [
       {
@@ -559,21 +542,21 @@ describe('independent queued priority during source failure', () => {
   });
   it('keeps priority visible without making a ready claim, including later queued work', () => {
     const v = waiting();
-    expect(reviewQueueBadges(pull(2), snapshot, v)[0]).toMatchObject({ text: 'Review front', channels: ['hosted'] });
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
     expect(reviewChannelPosition(pull(2), snapshot, 'hosted', v)).toMatchObject({
       text: 'Source unverified',
       description: expect.stringContaining('Check the current head and base'),
     });
-    expect(reviewQueueBadges(pull(3), snapshot, v)[0]?.text).toBe('Review queue');
+    expect(reviewQueueBadge(pull(3))).toBeUndefined();
     expect(v.channels[0].state).toBe('unknown');
     expect(v.channels[0].pull_number).toBeUndefined();
-    expect(
-      reviewQueueBadges(pull(2), snapshot, v, { pull_number: 2, channels: [control('hosted', true)] })[0]?.text,
-    ).toBe('Review closed');
-    expect(reviewQueueBadges(pull(2), 'old', v)).toEqual([]);
-    const changed = currentReviewFronts(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }], v);
-    expect(reviewQueueBadges(pull(2), snapshot, changed)).toEqual([]);
-    expect(reviewQueueBadges(pull(3), snapshot, changed)).toEqual([]);
+    expect(reviewQueueBadge(pull(2), { pull_number: 2, channels: [control('hosted', true)] })?.text).toBe(
+      'Review closed',
+    );
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
+    const changed = currentNextReviews(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }], v);
+    expect(reviewQueueBadge(pull(2))).toBeUndefined();
+    expect(reviewQueueBadge(pull(3))).toBeUndefined();
   });
   it('validates priority shape and accepts source diagnostics', async () => {
     const api = await connected();
@@ -582,9 +565,9 @@ describe('independent queued priority during source failure', () => {
       'fetch',
       vi.fn(async () => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } })),
     );
-    expect(await api.reviewFronts()).toEqual(v);
+    expect(await api.nextReviews()).toEqual(v);
     v.channels[0].queued_priority!.pull_number = 1.5;
-    await expect(api.reviewFronts()).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(api.nextReviews()).rejects.toMatchObject({ code: 'invalid_response' });
     api.close();
   });
 });
@@ -593,7 +576,7 @@ it.each(['hosted', 'cli'] as const)(
   'shows stored queue position within idle later %s lanes without claiming admission',
   (channel) => {
     const v = value();
-    v.channels = [{ ...front(channel, 2), queued_priority: priority(2) }];
+    v.channels = [{ ...next(channel, 2), queued_priority: priority(2) }];
     expect(reviewChannelPosition(pull(4), snapshot, channel, v)).toMatchObject({
       text: 'Queued',
       waitingOn: 2,
@@ -610,7 +593,7 @@ it.each(['hosted', 'cli'] as const)(
     expect(unchecked?.description).not.toContain('is ready');
     v.channels[0].queued_priority = undefined;
     expect(reviewChannelPosition(pull(4), snapshot, channel, v)).toBeUndefined();
-    v.channels = [{ ...front(channel, 2), state: 'held', reason: 'predecessor_unfinished' }];
+    v.channels = [{ ...next(channel, 2), state: 'held', reason: 'predecessor_unfinished' }];
     expect(reviewChannelPosition(pull(2), snapshot, channel, v)?.text).toBe('Dependency hold');
   },
 );
@@ -629,19 +612,19 @@ describe('unread Hosted review hold', () => {
 
 it('names the CLI quota wait and a busy CLI account instead of Up next', () => {
   const v = value();
-  v.channels = [{ ...front('cli', 4), state: 'held', reason: 'cli_quota_wait', account_wait: 'quota' }];
+  v.channels = [{ ...next('cli', 4), state: 'held', reason: 'cli_quota_wait', account_wait: 'quota' }];
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)?.text).toBe('Quota wait');
   v.channels = [
-    { ...front('cli', 4), state: 'held', reason: 'cli_lane_busy', account_wait: 'busy', busy_pull_number: 2 },
+    { ...next('cli', 4), state: 'held', reason: 'cli_lane_busy', account_wait: 'busy', busy_pull_number: 2 },
   ];
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)).toMatchObject({ text: 'Queued', waitingOn: 2 });
-  v.channels = [{ ...front('cli', 4), state: 'held', reason: 'cli_lane_busy', account_wait: 'busy' }];
+  v.channels = [{ ...next('cli', 4), state: 'held', reason: 'cli_lane_busy', account_wait: 'busy' }];
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', v)?.text).toBe('Waiting');
   // The account state reaches every CLI lane owing reviews, not only the front.
   const now = Date.parse('2026-12-06T10:00:00Z');
   v.channels = [
     {
-      ...front('cli', 2),
+      ...next('cli', 2),
       state: 'held',
       reason: 'review_evidence_pending',
       account_wait: 'quota',
@@ -659,7 +642,7 @@ it.each([
   const now = Date.parse('2026-12-06T10:00:00Z');
   v.channels = [
     {
-      ...front('cli', 2),
+      ...next('cli', 2),
       ...candidate,
       queued_priority: priority(2),
       account_wait: 'quota',
@@ -681,19 +664,19 @@ it('preserves a shared CLI account wait when the selected PR changes source', ()
   const now = Date.parse('2026-12-06T10:00:00Z');
   v.channels = [
     {
-      ...front('cli', 3),
+      ...next('cli', 3),
       queued_priority: priority(2),
       account_wait: 'quota',
       account_retry_at: '2026-12-06T10:35:00Z',
     },
   ];
   const visible = [pull(2), { ...pull(3), head_sha: 'c'.repeat(40) }, pull(4)];
-  const current = currentReviewFronts(snapshot, visible, v);
+  const current = currentNextReviews(snapshot, visible, v);
   expect(current?.channels[0]).toMatchObject({ state: 'unknown', queued_priority: priority(2) });
   expect(current?.channels[0].pull_number).toBeUndefined();
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', current, undefined, now)?.text).toBe('Quota wait · in 35m');
   v.channels[0] = { ...v.channels[0], account_wait: 'busy', busy_pull_number: 2 };
-  expect(reviewChannelPosition(pull(4), snapshot, 'cli', currentReviewFronts(snapshot, visible, v))).toMatchObject({
+  expect(reviewChannelPosition(pull(4), snapshot, 'cli', currentNextReviews(snapshot, visible, v))).toMatchObject({
     text: 'Queued',
     waitingOn: 2,
   });

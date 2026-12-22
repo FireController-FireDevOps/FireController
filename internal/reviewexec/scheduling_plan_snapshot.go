@@ -13,24 +13,24 @@ import (
 type automaticFrameKey struct{}
 type automaticFrameSnapshot struct {
 	project, channel string
-	byNumber         map[int64]frontPull
+	byNumber         map[int64]framePull
 	found            bool
 	err              error
 }
 
-func indexAutomaticFrame(frame frontFrame) map[int64]frontPull {
-	byNumber := make(map[int64]frontPull, len(frame.prefix))
+func indexAutomaticFrame(frame sourceFrame) map[int64]framePull {
+	byNumber := make(map[int64]framePull, len(frame.prefix))
 	for _, p := range frame.prefix {
 		byNumber[p.Number] = p
 	}
 	return byNumber
 }
 
-func automaticDependencyIndex(ctx context.Context, tx *sql.Tx, project, channel string) (map[int64]frontPull, bool, error) {
+func automaticDependencyIndex(ctx context.Context, tx *sql.Tx, project, channel string) (map[int64]framePull, bool, error) {
 	if memo, ok := ctx.Value(automaticFrameKey{}).(automaticFrameSnapshot); ok && memo.project == project && memo.channel == channel {
 		return memo.byNumber, memo.found, memo.err
 	}
-	frame, found, err := readFrontFrame(ctx, tx, project, channel)
+	frame, found, err := readSourceFrame(ctx, tx, project, channel)
 	if err != nil || !found {
 		return nil, found, err
 	}

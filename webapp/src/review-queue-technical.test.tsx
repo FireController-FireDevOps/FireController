@@ -15,7 +15,7 @@ vi.mock('./review-obligations', () => ({
 
 function queueMarkup(configured = true, history = false) {
   const key = ['queue-technical'],
-    api = { reviewQueue: vi.fn(), reviewRuns: vi.fn(), reviewFronts: vi.fn() };
+    api = { reviewQueue: vi.fn(), reviewRuns: vi.fn(), nextReviews: vi.fn() };
   const session = {
     api,
     controller: new AbortController(),
@@ -48,7 +48,7 @@ function queueMarkup(configured = true, history = false) {
     );
     expect(api.reviewQueue).not.toHaveBeenCalled();
     expect(api.reviewRuns).not.toHaveBeenCalled();
-    expect(api.reviewFronts).not.toHaveBeenCalled();
+    expect(api.nextReviews).not.toHaveBeenCalled();
     return html;
   } finally {
     client.clear();
@@ -93,7 +93,7 @@ describe('queue-only technical details control', () => {
 function pullMarkup(path: string) {
   const key = ['pull-panels'];
   const session = {
-    api: { reviewPull: vi.fn(), reviewFronts: vi.fn() },
+    api: { reviewPull: vi.fn(), nextReviews: vi.fn() },
     controller: new AbortController(),
     project: { id: 'project', repository: 'example/project' },
   } as unknown as Session;

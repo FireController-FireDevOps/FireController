@@ -6,16 +6,7 @@
   background: var(--fc-accent_background, #a51f27);
   color: var(--fc-accent_text, #fff);
 }
-.review-queue > li.review-status-front {
-  background: color-mix(in srgb, var(--fc-hero_background, #d62828) 18%, var(--fc-accent_soft_background, #fff0eb));
-  box-shadow: none;
-}
-.review-status-front .review-queue-position,
-.review-pull-facts > .badge.review-position-front {
-  background: var(--fc-hero_background, #d62828);
-  color: var(--fc-hero_text, #fff);
-}
-.review-pull-facts .review-position-queued {
+.review-pull-facts .review-position-running {
   background: var(--fc-accent_soft_background, #fff0eb);
   color: var(--fc-accent_background, #a51f27);
   border: 1px solid color-mix(in srgb, currentColor 45%, var(--fc-accent_soft_background, #fff0eb));

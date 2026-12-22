@@ -28,6 +28,9 @@ export function reviewProgressQuery(session: Session, key: readonly string[], pu
     queryFn: ({ signal }: { signal: AbortSignal }) => session.api.reviewProgress(selected, signalFor(session, signal)),
     enabled: selected.length > 0,
     staleTime: Infinity,
+    // Live events refresh this read. After a failed one nothing else may, so
+    // keep trying; the last known status stays on screen meanwhile.
+    refetchInterval: (query: { state: { status: string } }) => (query.state.status === 'error' ? 30_000 : false),
   };
 }
 
@@ -107,7 +110,7 @@ export function useReviewProgress(pulls: readonly ReviewProgressPull[]) {
     if (!query.data || !data) return;
     retained.current = rememberReviewProgress(scope, pulls, data, retained.current);
   }, [scope, query.data, data]);
-  return { ...query, data, currentEvaluatedAt: options.enabled ? query.data?.evaluated_at : undefined };
+  return { ...query, data };
 }
 export type ReviewLaneTone = 'ok' | 'working' | 'waiting' | 'blocked' | 'muted';
 

@@ -1,13 +1,13 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { signalFor, useWorkspace } from './workspace';
-import './review-fronts.css';
+import './next-reviews.css';
 
-export function useReviewFronts(enabled: boolean) {
+export function useNextReviews(enabled: boolean) {
   const { session, key, fail } = useWorkspace();
   const query = useQuery({
-    queryKey: [...key, 'reviews', 'current', 'fronts'],
-    queryFn: ({ signal }) => session.api.reviewFronts(signalFor(session, signal)),
+    queryKey: [...key, 'reviews', 'current', 'next'],
+    queryFn: ({ signal }) => session.api.nextReviews(signalFor(session, signal)),
     enabled,
     staleTime: Infinity,
   });

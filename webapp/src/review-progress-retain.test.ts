@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { rememberReviewProgress, retainedReviewProgress } from './review-progress-view';
+import { rememberReviewProgress, retainedReviewProgress, reviewProgressQuery } from './review-progress-view';
 import type { ReviewProgress } from './review-progress';
+import type { Session } from './workspace';
 
 const pull = (number: number, head = 'a') => ({
   number,
@@ -9,6 +10,12 @@ const pull = (number: number, head = 'a') => ({
   base_ref: 'main',
 });
 const item = (number: number) => ({ pull_number: number, channels: [] });
+
+it('keeps retrying a failed progress read, and leaves a good one to live events', () => {
+  const { refetchInterval } = reviewProgressQuery({} as Session, ['key'], [pull(1)]);
+  expect(refetchInterval({ state: { status: 'error' } })).toBe(30_000);
+  expect(refetchInterval({ state: { status: 'success' } })).toBe(false);
+});
 
 describe('retainedReviewProgress', () => {
   const earlier = '2026-12-20T12:00:00Z';

@@ -6,10 +6,10 @@ import (
 	"strings"
 )
 
-// ValidateFrontSnapshot validates historical source facts, not current policy,
+// ValidateStoredNextReviews validates historical source facts, not current policy,
 // rounds, credentials or repository binding. Old valid frames remain backups.
-func ValidateFrontSnapshot(ctx context.Context, q EvidenceQuery) error {
-	if err := validateFrontPhysical(ctx, q); err != nil {
+func ValidateStoredNextReviews(ctx context.Context, q EvidenceQuery) error {
+	if err := validateNextReviewPhysical(ctx, q); err != nil {
 		return err
 	}
 	project, channel := "", ""
@@ -38,12 +38,12 @@ func ValidateFrontSnapshot(ctx context.Context, q EvidenceQuery) error {
 			if !identifier.MatchString(k.project) || !validChannel(k.channel) {
 				return runUnavailable()
 			}
-			if _, found, err := readFrontFrame(ctx, q, k.project, k.channel); err != nil {
+			if _, found, err := readSourceFrame(ctx, q, k.project, k.channel); err != nil {
 				return err
 			} else if !found {
 				return runUnavailable()
 			}
-			if err := validateRetainedFrontFrame(ctx, q, k.project, k.channel); err != nil {
+			if err := validateRetainedSourceFrame(ctx, q, k.project, k.channel); err != nil {
 				return err
 			}
 			project, channel = k.project, k.channel
@@ -53,7 +53,7 @@ func ValidateFrontSnapshot(ctx context.Context, q EvidenceQuery) error {
 		}
 	}
 }
-func validateFrontPhysical(ctx context.Context, q EvidenceQuery) error {
+func validateNextReviewPhysical(ctx context.Context, q EvidenceQuery) error {
 	rows, err := q.QueryContext(ctx, `SELECT name,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE tbl_name='review_front_frames' AND (type='table' OR sql IS NOT NULL) LIMIT 3`)
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func validateFrontPhysical(ctx context.Context, q EvidenceQuery) error {
 			break
 		}
 		count++
-		if name != "review_front_frames" || strings.TrimSpace(body) != strings.TrimSpace(FrontSchemaSQL()[0]) {
+		if name != "review_front_frames" || strings.TrimSpace(body) != strings.TrimSpace(NextReviewSchemaSQL()[0]) {
 			err = runUnavailable()
 			break
 		}
@@ -90,7 +90,7 @@ func validateFrontPhysical(ctx context.Context, q EvidenceQuery) error {
 			limit = 64
 		}
 		if col == "prefix_json" {
-			limit = maxFrontPrefixBytes
+			limit = maxSourcePrefixBytes
 		}
 		checks = append(checks, fmt.Sprintf("typeof(%s)!='text' OR length(CAST(%s AS BLOB))>%d", col, col, limit))
 	}

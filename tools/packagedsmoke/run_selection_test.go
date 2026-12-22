@@ -180,12 +180,12 @@ func TestPackagedRunSelectionSmoke(t *testing.T) {
 	frontTransport := &http.Transport{Proxy: nil}
 	t.Cleanup(frontTransport.CloseIdleConnections)
 	frontHTTP := &http.Client{Transport: frontTransport, Timeout: stepTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	frontReads := 0
-	readFront := func() reviewexec.FrontSnapshot {
+	nextReads := 0
+	readFront := func() reviewexec.NextReviews {
 		t.Helper()
 		readCtx, stop := context.WithTimeout(ctx, stepTimeout)
 		defer stop()
-		request, err := http.NewRequestWithContext(readCtx, http.MethodGet, gateway.URL+"/api/v1/projects/"+project+"/reviews/fronts", nil)
+		request, err := http.NewRequestWithContext(readCtx, http.MethodGet, gateway.URL+"/api/v1/projects/"+project+"/reviews/next", nil)
 		if err != nil {
 			t.Fatal("front-read request unavailable")
 		}
@@ -197,12 +197,12 @@ func TestPackagedRunSelectionSmoke(t *testing.T) {
 		}
 		body, err := io.ReadAll(io.LimitReader(response.Body, (64<<10)+1))
 		response.Body.Close()
-		frontReads++
+		nextReads++
 		if err != nil || response.StatusCode != http.StatusOK || len(body) > 64<<10 || bytes.Contains(body, privateWorkerToken) {
 			t.Fatal("invalid/private packaged front response")
 		}
 		safe(body)
-		var value reviewexec.FrontSnapshot
+		var value reviewexec.NextReviews
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&value) != nil || decoder.Decode(&struct{}{}) != io.EOF {
@@ -508,9 +508,9 @@ func TestPackagedRunSelectionSmoke(t *testing.T) {
 	targetMu.Lock()
 	target = next
 	targetMu.Unlock()
-	changedFronts := readFront()
-	local := changedFronts.Channels[0]
-	if changedFronts.ConfigurationRevision != 2 || configuredSnapshot == currentSnapshot || changedFronts.SnapshotID != configuredSnapshot || !reflect.DeepEqual(changedFronts.Queue, []int64{3, 2}) || local.State != "held" || local.Reason != "local_queue_position" || local.PullNumber != 3 || local.HeadSHA != strings.Repeat("a", 40) || local.BaseSHA != strings.Repeat("b", 40) || local.BaseRef != "main" {
+	changedNext := readFront()
+	local := changedNext.Channels[0]
+	if changedNext.ConfigurationRevision != 2 || configuredSnapshot == currentSnapshot || changedNext.SnapshotID != configuredSnapshot || !reflect.DeepEqual(changedNext.Queue, []int64{3, 2}) || local.State != "held" || local.Reason != "local_queue_position" || local.PullNumber != 3 || local.HeadSHA != strings.Repeat("a", 40) || local.BaseSHA != strings.Repeat("b", 40) || local.BaseRef != "main" {
 		t.Fatal("changed configuration lost its stored position or reused provider readiness")
 	}
 	if _, err := time.Parse(time.RFC3339Nano, local.CheckedAt); err != nil || local.SourceObservedAt != "" || !reflect.DeepEqual(provider.inventory(), expectedProvider) {
@@ -593,7 +593,7 @@ func TestPackagedRunSelectionSmoke(t *testing.T) {
 	if provider.observerRequests.Load() != 4 || !reflect.DeepEqual(provider.totalInventory(), expectedTotal) {
 		t.Fatalf("selection and held observer total inventory differs: %v", provider.totalInventory())
 	}
-	if frontReads != 2 || unexpected.Load() != 0 || provider.forbidden.Load() != 0 {
+	if nextReads != 2 || unexpected.Load() != 0 || provider.forbidden.Load() != 0 {
 		t.Fatal("fixture observed unexpected method/route/origin")
 	}
 	t.Logf("packaged one-call selection passed: total=%s enqueue=%s cli_calls=%d mcp_calls=%d application_http=%d local_front_reads=2 loopback_github_gets=%d selection_source_gets=%d lookahead_gets=%d held_observer_gets=4 git_stub_calls=1 cli_review_calls=0 native_operations=1 stopped_notices=1 notice_conversations=1 notice_recipients=1 notice_events=1 owned_processes=0", time.Since(started).Round(time.Millisecond), enqueueDuration.Round(time.Millisecond), calls, mcpCalls, appHTTP.Load(), 11+lookaheadGETs, 7+lookaheadGETs, lookaheadGETs)

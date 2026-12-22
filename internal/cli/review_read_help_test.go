@@ -91,7 +91,7 @@ func TestReviewReadHelpMatchesActualArgumentForms(t *testing.T) {
 
 func TestReviewReadHelpSeparatesQueuePolicyAndReadiness(t *testing.T) {
 	for operation, want := range map[string][]string{
-		"queue":         {"default 5", "retained page size", "merged", "channel-front", "--cursor"},
+		"queue":         {"default 5", "retained page size", "merged", "lane selection", "--cursor"},
 		"assess":        {"original captured comparison", "completed PR/channel review progress", "current project policy", "CI", "threads"},
 		"source-assess": {"latest retained source identity", "completed PR/channel review progress", "current local review policy", "source-refresh --help"},
 		"ci-assess":     {"required CI", "latest stored source comparison", "Review-channel policy", "selected base branch", "not_required", "optional workflows", "completed source refresh", "reviews ci-wait", "final merge branch", "without a separate source refresh"},

@@ -17,7 +17,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceContext, type Session } from '../src/workspace';
 import { ReviewQueueView, reviewQueueQuery } from '../src/review-workspace';
 import { reviewProgressQuery } from '../src/review-progress-view';
-import type { ReviewFronts } from '../src/review-fronts';
+import type { NextReviews } from '../src/next-reviews';
 import type { HostedLaneHold, ReviewProgressItem, ReviewRoundProgress } from '../src/review-progress';
 import type { ReviewPullSummary, ReviewQueue } from '../src/types';
 
@@ -65,7 +65,7 @@ const both = (extra: Partial<ReviewRoundProgress> = {}) => [lane('hosted', extra
 // The front sits at #1; every row below is behind it unless it is #1.
 const frontQueue = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const priority = (pull_number: number) => ({ pull_number, head_sha: head, base_sha: base, base_ref: 'develop' });
-const fronts = (frontPull = 1): ReviewFronts => ({
+const nextReviews = (framePull = 1): NextReviews => ({
   project_id: 'project',
   configured: true,
   repository_id: 1,
@@ -76,11 +76,11 @@ const fronts = (frontPull = 1): ReviewFronts => ({
   channels: (['hosted', 'cli'] as const).map((channel) => ({
     channel,
     state: 'ready' as const,
-    pull_number: frontPull,
+    pull_number: framePull,
     head_sha: head,
     base_sha: base,
     base_ref: 'develop',
-    queued_priority: priority(frontPull),
+    queued_priority: priority(framePull),
   })),
 });
 const hold: HostedLaneHold = {
@@ -106,15 +106,15 @@ type Row = {
   progress: ReviewProgressItem['channels'];
   hold?: HostedLaneHold;
   incoming?: number;
-  // The fronts read failed, as while the service restarts during a deploy.
-  noFronts?: boolean;
+  // The nextReviews read failed, as while the service restarts during a deploy.
+  noNextReviews?: boolean;
 };
 // Each row is one state that exists on develop; the comment cites where it is drawn.
 const rows: Row[] = [
   {
-    // review-fronts.ts:396 "Review front"; review-workspace.tsx:969 priority tab;
+    // review-workspace.tsx priority tab;
     // review-workspace.tsx:2363 "1st in <channel> queue · age".
-    name: 'Review front, priority, queued lanes',
+    name: 'Priority, queued lanes',
     pull: pull(1, { priority: true }),
     progress: both({ pending: 1, pending_execution: 1, queue: { ahead_count: 0 }, queued_since: queuedSince }),
   },
@@ -125,8 +125,8 @@ const rows: Row[] = [
     progress: both({ pending: 1, pending_execution: 1, queued_since: queuedSince, deployment_draining: true }),
   },
   {
-    // review-fronts.ts:404 "Review queue"; CI pending; merge waiting on hooks.
-    name: 'Review queue, CI pending, merge hooks',
+    // CI pending; merge waiting on hooks.
+    name: 'CI pending, merge hooks',
     pull: pull(2, {
       ci_state: 'pending',
       mergeability: 'unknown',
@@ -136,7 +136,7 @@ const rows: Row[] = [
     progress: both({ pending: 1, pending_execution: 1, queue: { ahead_count: 2 }, queued_since: queuedSince }),
   },
   {
-    // review-fronts.ts:373 "Review closed"; review-progress.ts:413 "Closed manually".
+    // next-reviews.ts:373 "Review closed"; review-progress.ts:413 "Closed manually".
     name: 'Review closed, closed manually, CI failed, conflicts',
     pull: pull(3, {
       ci_state: 'failure',
@@ -206,19 +206,19 @@ const rows: Row[] = [
     hold,
   },
   {
-    // review-fronts.ts:343 incoming findings keep a closed PR in view.
+    // next-reviews.ts:343 incoming findings keep a closed PR in view.
     name: 'Rounds used up with incoming findings',
     pull: pull(10),
     progress: both({ used: 5, maximum: 5 }),
     incoming: 2,
   },
   {
-    // review-fronts.ts:332 (a1d388dd2): closure still shows while the fronts read fails
+    // next-reviews.ts:332 (a1d388dd2): closure still shows while the nextReviews read fails
     // (FireMUD #3547 and #3436 lost "Review closed" on 12 Dec 2026).
-    name: 'Rounds used up while the fronts read fails',
+    name: 'Rounds used up while the nextReviews read fails',
     pull: pull(11),
     progress: both({ used: 5, maximum: 5 }),
-    noFronts: true,
+    noNextReviews: true,
   },
 ];
 
@@ -244,7 +244,7 @@ function render(row: Row): string {
     recorded_at: now,
   };
   client.setQueryData(reviewQueueQuery(session, key, 'recent').queryKey, queue);
-  if (!row.noFronts) client.setQueryData([...key, 'reviews', 'current', 'fronts'], fronts());
+  if (!row.noNextReviews) client.setQueryData([...key, 'reviews', 'current', 'next'], nextReviews());
   client.setQueryData(reviewProgressQuery(session, key, queue.items).queryKey, {
     project_id: 'project',
     evaluated_at: now,

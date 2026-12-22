@@ -26,7 +26,7 @@ func laneDiagnosticFrame(t *testing.T, f *attemptFixture, channel string, plans 
 		if err != nil {
 			return err
 		}
-		return writeFrontFrame(ctx, tx, Run{ProjectID: attemptProject, Channel: channel, ConfigurationRevision: rev}, 801, c, runChoice{prefix: plans})
+		return writeSourceFrame(ctx, tx, Run{ProjectID: attemptProject, Channel: channel, ConfigurationRevision: rev}, 801, c, runChoice{prefix: plans})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestLaneDiagnosticIndependentAndStackedReviewProgress(t *testing.T) {
 			}
 			// The exact shared selector agrees, rather than a duplicated approximation.
 			err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				got, reason, err := f.e.runFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{p2, p4})
+				got, reason, err := f.e.runNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{p2, p4})
 				if err != nil {
 					return err
 				}
@@ -220,12 +220,12 @@ func TestStackReviewSourceIdentityRemainsRequired(t *testing.T) {
 				parent.ParentPullNumber, parent.ParentSHA = 4, child.Pull.HeadSHA
 			}
 			calls := 0
-			out, err := evaluateCandidateLocalState(&child, byNumber, func(p *SourcePlan) (evaluatedFront, error) {
+			out, err := evaluateCandidateLocalState(&child, byNumber, func(p *SourcePlan) (evaluatedReview, error) {
 				calls++
 				if p.Pull.Number != 4 {
 					t.Fatal("ancestor review state was evaluated")
 				}
-				return evaluatedFront{state: "ready", plan: p}, nil
+				return evaluatedReview{state: "ready", plan: p}, nil
 			})
 			if err != nil || out.state != "held" || out.blockingReason != cause || calls != 1 {
 				t.Fatal("source identity was bypassed", out, calls, err)
@@ -256,7 +256,7 @@ func TestLaneDiagnosticRetainedPausedPlaceholderStrictClient(t *testing.T) {
 			}}
 			selectionNext(t, f, reader)
 			selected := selectionRead(t, f, receipt.ID)
-			frame, found, err := readFrontFrame(t.Context(), f.store.DB(), attemptProject, channel)
+			frame, found, err := readSourceFrame(t.Context(), f.store.DB(), attemptProject, channel)
 			if err != nil || !found || frame.complete || len(frame.prefix) != 3 || frame.prefix[1].HeadSHA != "" || frame.prefix[1].ObservedAt != "" || frame.prefix[1].SourceReason != "pull_scheduling_paused" || selected.State != "selected" || pausedCalls.Load() != 0 {
 				t.Fatal("selection did not retain the source-free paused placeholder", selected, frame, pausedCalls.Load(), err)
 			}

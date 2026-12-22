@@ -43,7 +43,7 @@ try {
       const url = new URL(request.url());
       if (url.origin !== config.origin) { external++; return; }
       if (url.pathname === prefix+'/reviews/queue') queueReads.push({view:url.searchParams.get('view'),limit:Number(url.searchParams.get('limit')),cursor:url.searchParams.get('cursor')});
-      if (url.pathname === prefix+'/reviews/fronts' || url.pathname === prefix+'/reviews/rounds/progress') controlReads.push(url.pathname);
+      if (url.pathname === prefix+'/reviews/next' || url.pathname === prefix+'/reviews/rounds/progress') controlReads.push(url.pathname);
       if (request.method() !== 'GET') {
         if (url.pathname === prefix+'/browser-session' && request.method() === 'POST') sessionPosts++;
         else if (!(url.pathname === prefix+'/browser-session' && request.method() === 'DELETE') &&
@@ -442,7 +442,7 @@ try {
   phase = 'queue-pagination';
   const queueRoute = '**/reviews/queue?*';
   const progressRoute = '**/reviews/rounds/progress?*';
-  const frontsRoute = config.origin+prefix+'/reviews/fronts';
+  const nextRoute = config.origin+prefix+'/reviews/next';
   let resolvePaginationSource;
   const paginationSource = new Promise(resolve => { resolvePaginationSource = resolve; });
   let updateQueueHead = false, updateQueueFinding = false;
@@ -482,7 +482,7 @@ try {
     if (second) delete data.cursor; else data.cursor = 'mobile-page-two';
     await route.fulfill({response,json:data});
   };
-  const showFronts = async route => {
+  const showNext = async route => {
     const source = await paginationSource;
     await route.fulfill({json:{project_id:config.project, configured:true, repository_id:991,
       configuration_revision:1, policy_revision:1, snapshot_id:source.snapshot, queue:source.queue,
@@ -501,7 +501,7 @@ try {
   await current.page.clock.install({time:new Date()});
   await current.page.route(queueRoute, paginateQueue);
   await current.page.route(progressRoute, showProgress);
-  await current.page.route(frontsRoute, showFronts);
+  await current.page.route(nextRoute, showNext);
   for (const [width, hash] of [[1440,'#review-queue-head'],[390,'#review-queue'],[320,'#review-queue']]) {
     await current.page.setViewportSize({width,height:900});
     await current.page.goto(`${config.origin}${current.home}${hash}`);
@@ -519,7 +519,7 @@ try {
         let target = list, edge = headerEdge;
         if (returning) {
           const rows = [...list.querySelectorAll('.review-queue-row')];
-          const headIndex = rows.findIndex(row => row.classList.contains('review-row-front'));
+          const headIndex = rows.findIndex(row => row.querySelector('.review-queue-position')?.textContent.trim() === '+01');
           if (headIndex < 0) return Infinity;
           const preceding = rows[headIndex - 1];
           if (innerWidth >= 651 && preceding?.classList.contains('review-row-merged')) {
@@ -557,7 +557,7 @@ try {
         need(queueReads.filter(read=>read.cursor === 'mobile-page-two').length === cursorReadsBefore+1);
         await expect(queue.locator('.review-queue-row')).toHaveCount(2);
         expect(await queue.locator('.review-queue-row').evaluateAll(rows=>rows.map(row=>row.id))).toEqual([`review-pr-${number}`,'review-pr-205']);
-        await expect(queue.locator('.review-position-front, .review-position-queued')).toHaveCount(0);
+        await expect(queue.locator('.review-position-running')).toHaveCount(0);
         await expect(moved.getByRole('region', {name:'Hosted CodeRabbit',exact:true}).getByText('1 review to adjudicate', {exact:true})).toBeVisible();
       }
     }
@@ -585,7 +585,7 @@ try {
   await retainedNode.dispose();
   await current.page.unroute(queueRoute,paginateQueue);
   await current.page.unroute(progressRoute,showProgress);
-  await current.page.unroute(frontsRoute,showFronts);
+  await current.page.unroute(nextRoute,showNext);
   need(errors === 0 && external === 0 && forbiddenWrites === 0 && sessionPosts === 2);
   // A full queue page with mixed channel coverage, short prefixes and a
   // channel whose recent summaries are all failed starts.

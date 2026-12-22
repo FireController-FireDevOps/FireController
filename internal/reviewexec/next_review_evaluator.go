@@ -9,9 +9,9 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// evaluatedFront is shared with admission. A diagnostic hold retains the actual
+// evaluatedReview is shared with admission. A diagnostic hold retains the actual
 // blocking predecessor, whereas the legacy adapter intentionally returns zero.
-type evaluatedFront struct {
+type evaluatedReview struct {
 	state, reason  string
 	plan           *SourcePlan
 	blockingPull   int64
@@ -19,26 +19,26 @@ type evaluatedFront struct {
 	fileLimitHolds []*SourcePlan
 }
 
-func (f evaluatedFront) holdsPull(number int64) bool {
+func (f evaluatedReview) holdsPull(number int64) bool {
 	return number != 0 && f.state == "held" && f.plan != nil && f.plan.Pull.Number == number
 }
 
-func (e *Engine) evaluateFrontPlanWithObligations(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, policy Policy, requireClear func(context.Context, int64) error) (evaluatedFront, error) {
+func (e *Engine) evaluatePlanWithObligations(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, policy Policy, requireClear func(context.Context, int64) error) (evaluatedReview, error) {
 	if plan.schedulingPaused {
 		control, err := readPullScheduling(ctx, q, r.ProjectID, plan.Pull.Number)
 		if err != nil {
-			return evaluatedFront{}, err
+			return evaluatedReview{}, err
 		}
 		if !control.Paused {
-			return evaluatedFront{state: "unknown", reason: "source_prefix_incomplete"}, nil
+			return evaluatedReview{state: "unknown", reason: "source_prefix_incomplete"}, nil
 		}
-		return evaluatedFront{state: "held", reason: "pull_scheduling_paused"}, nil
+		return evaluatedReview{state: "held", reason: "pull_scheduling_paused"}, nil
 	}
 	if plan.Repository.ID != repo || !sameTarget(plan.Pull, repo, plan.Pull.Number) {
-		return evaluatedFront{state: "unknown", reason: "source_unavailable"}, nil
+		return evaluatedReview{state: "unknown", reason: "source_unavailable"}, nil
 	}
 	if plan.SourceReason != "" {
-		return evaluatedFront{state: "held", reason: plan.SourceReason, plan: plan}, nil
+		return evaluatedReview{state: "held", reason: plan.SourceReason, plan: plan}, nil
 	}
 	if err := requireClear(ctx, plan.Pull.Number); err != nil {
 		var failure *core.Error
@@ -46,79 +46,79 @@ func (e *Engine) evaluateFrontPlanWithObligations(ctx context.Context, q *sql.Tx
 			switch failure.Code {
 			case "review_held":
 				if details, ok := failure.Details.(map[string]string); ok && details["reason"] == "repository_changed" {
-					return evaluatedFront{state: "held", reason: "repository_changed", plan: plan}, nil
+					return evaluatedReview{state: "held", reason: "repository_changed", plan: plan}, nil
 				}
-				return evaluatedFront{state: "held", reason: "source_obligations_pending", plan: plan}, nil
+				return evaluatedReview{state: "held", reason: "source_obligations_pending", plan: plan}, nil
 			case "storage_unavailable":
-				return evaluatedFront{state: "held", reason: "source_obligations_unavailable", plan: plan}, nil
+				return evaluatedReview{state: "held", reason: "source_obligations_unavailable", plan: plan}, nil
 			}
 		}
-		return evaluatedFront{}, err
+		return evaluatedReview{}, err
 	}
 	if plan.Pull.Merged {
-		return evaluatedFront{state: "complete", plan: plan}, nil
+		return evaluatedReview{state: "complete", plan: plan}, nil
 	}
 	pending, err := pendingIncomingRoutes(ctx, q, r.ProjectID, plan.Pull.Number)
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "storage_unavailable" {
-			return evaluatedFront{state: "held", reason: "routed_findings_unavailable", plan: plan}, nil
+			return evaluatedReview{state: "held", reason: "routed_findings_unavailable", plan: plan}, nil
 		}
-		return evaluatedFront{}, err
+		return evaluatedReview{}, err
 	}
 	if policy.BlockReviewsOnIncomingFindings && pending > 0 {
-		return evaluatedFront{state: "held", reason: "routed_findings_pending", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "routed_findings_pending", plan: plan}, nil
 	}
 	state, err := channelProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "storage_unavailable" {
-			return evaluatedFront{state: "held", reason: "review_evidence_unavailable", plan: plan}, nil
+			return evaluatedReview{state: "held", reason: "review_evidence_unavailable", plan: plan}, nil
 		}
-		return evaluatedFront{}, err
+		return evaluatedReview{}, err
 	}
 	if state.ExternalPending {
-		return evaluatedFront{state: "held", reason: "external_hosted_pending", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "external_hosted_pending", plan: plan}, nil
 	}
 	if state.CaptureAttention {
-		return evaluatedFront{state: "held", reason: hostedCaptureAttentionHold, plan: plan}, nil
+		return evaluatedReview{state: "held", reason: hostedCaptureAttentionHold, plan: plan}, nil
 	}
 	if state.Pending {
-		return evaluatedFront{state: "held", reason: "review_evidence_pending", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "review_evidence_pending", plan: plan}, nil
 	}
 	if state.RoundsConfigured && state.RoundsComplete || !state.RoundsConfigured && state.Covered {
-		return evaluatedFront{state: "complete", plan: plan}, nil
+		return evaluatedReview{state: "complete", plan: plan}, nil
 	}
 	scheduling, err := readPullScheduling(ctx, q, r.ProjectID, plan.Pull.Number)
 	if err != nil {
-		return evaluatedFront{}, err
+		return evaluatedReview{}, err
 	}
 	if scheduling.Paused {
-		return evaluatedFront{state: "held", reason: "pull_scheduling_paused", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "pull_scheduling_paused", plan: plan}, nil
 	}
 	if ceiling := policy.MaxReviewFiles; plan.Pull.State == "open" && ceiling > 0 && plan.Pull.ChangedFiles > ceiling {
-		return evaluatedFront{state: "held", reason: "project_file_limit", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "project_file_limit", plan: plan}, nil
 	}
 	suppressed, err := e.automaticPullSuppressed(ctx, q, r, plan)
 	if err != nil {
-		return evaluatedFront{}, err
+		return evaluatedReview{}, err
 	}
 	if suppressed {
-		return evaluatedFront{state: "held", reason: "automatic_intent_retained", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "automatic_intent_retained", plan: plan}, nil
 	}
 	if plan.Pull.State != "open" {
-		return evaluatedFront{state: "held", reason: "front_unavailable", plan: plan}, nil
+		return evaluatedReview{state: "held", reason: "pull_not_open", plan: plan}, nil
 	}
-	return evaluatedFront{state: "ready", plan: plan}, nil
+	return evaluatedReview{state: "ready", plan: plan}, nil
 }
 
 // evaluateCandidatePlan shares source-identity checks with lane diagnostics.
 // Ancestor review sufficiency is not permission to review a child's pinned diff.
-func (e *Engine) evaluateCandidatePlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, byNumber map[int64]*SourcePlan, policy Policy) (evaluatedFront, error) {
-	return evaluateCandidateLocalState(plan, byNumber, func(p *SourcePlan) (evaluatedFront, error) { return e.evaluateFrontPlan(ctx, q, r, repo, p, policy) })
+func (e *Engine) evaluateCandidatePlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, byNumber map[int64]*SourcePlan, policy Policy) (evaluatedReview, error) {
+	return evaluateCandidateLocalState(plan, byNumber, func(p *SourcePlan) (evaluatedReview, error) { return e.evaluatePlan(ctx, q, r, repo, p, policy) })
 }
 
-func evaluateCandidateLocalState(plan *SourcePlan, byNumber map[int64]*SourcePlan, evaluate func(*SourcePlan) (evaluatedFront, error)) (evaluatedFront, error) {
+func evaluateCandidateLocalState(plan *SourcePlan, byNumber map[int64]*SourcePlan, evaluate func(*SourcePlan) (evaluatedReview, error)) (evaluatedReview, error) {
 	result, err := evaluate(plan)
 	if err != nil || result.state != "ready" {
 		return result, err
@@ -145,7 +145,7 @@ func evaluateCandidateLocalState(plan *SourcePlan, byNumber map[int64]*SourcePla
 			reason = "parent_unavailable"
 		}
 		if reason != "" {
-			return evaluatedFront{state: "held", reason: "predecessor_unfinished", plan: plan, blockingPull: parentNumber, blockingReason: reason}, nil
+			return evaluatedReview{state: "held", reason: "predecessor_unfinished", plan: plan, blockingPull: parentNumber, blockingReason: reason}, nil
 		}
 		seen[parentNumber] = true
 		// The parent supplies source identity, not review completion or allowance.
@@ -155,10 +155,10 @@ func evaluateCandidateLocalState(plan *SourcePlan, byNumber map[int64]*SourcePla
 	return result, nil
 }
 
-func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64, prefix []SourcePlan, complete bool) (evaluatedFront, error) {
+func (e *Engine) evaluateNextReview(ctx context.Context, q *sql.Tx, r Run, repo int64, prefix []SourcePlan, complete bool) (evaluatedReview, error) {
 	policy, err := readPolicy(ctx, q, r.ProjectID)
 	if err != nil {
-		return evaluatedFront{}, err
+		return evaluatedReview{}, err
 	}
 	byNumber := map[int64]*SourcePlan{}
 	for i := range prefix {
@@ -171,24 +171,24 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 		pending, err := open(ctx, number)
 		return requireNoSourceObligations(pending, err)
 	}
-	var firstHeld *evaluatedFront
+	var firstHeld *evaluatedReview
 	var fileLimitHolds []*SourcePlan
 	for i := range prefix {
 		plan := &prefix[i]
-		result, err := evaluateCandidateLocalState(plan, byNumber, func(p *SourcePlan) (evaluatedFront, error) {
-			return e.evaluateFrontPlanWithObligations(ctx, q, r, repo, p, policy.Policy, requireClear)
+		result, err := evaluateCandidateLocalState(plan, byNumber, func(p *SourcePlan) (evaluatedReview, error) {
+			return e.evaluatePlanWithObligations(ctx, q, r, repo, p, policy.Policy, requireClear)
 		})
 		if err == nil {
 			traceDecision(ctx, plan.Pull.Number, plan.Pull.HeadSHA, result.state, result.reason, result.blockingPull)
 		}
 		if err != nil {
-			return evaluatedFront{}, err
+			return evaluatedReview{}, err
 		}
 		if result.reason == "project_file_limit" {
 			fileLimitHolds = append(fileLimitHolds, plan)
 		}
 		result.fileLimitHolds = fileLimitHolds
-		if result.state == "unknown" || globalFrontHold(result.reason) {
+		if result.state == "unknown" || globalSourceHold(result.reason) {
 			return result, nil
 		}
 		if result.state == "complete" {
@@ -212,12 +212,12 @@ func (e *Engine) evaluateFront(ctx context.Context, q *sql.Tx, r Run, repo int64
 		return *firstHeld, nil
 	}
 	if !complete {
-		return evaluatedFront{state: "unknown", reason: "source_prefix_incomplete"}, nil
+		return evaluatedReview{state: "unknown", reason: "source_prefix_incomplete"}, nil
 	}
-	return evaluatedFront{state: "complete", reason: "queue_complete"}, nil
+	return evaluatedReview{state: "complete", reason: "queue_complete"}, nil
 }
 
-func globalFrontHold(reason string) bool {
+func globalSourceHold(reason string) bool {
 	switch reason {
 	case "repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable":
 		return true
@@ -225,9 +225,9 @@ func globalFrontHold(reason string) bool {
 	return false
 }
 
-// runFront preserves existing admission semantics and its zero-on-hold result.
-func (e *Engine) runFront(ctx context.Context, q *sql.Tx, r Run, repo int64, prefix []SourcePlan) (int64, string, error) {
-	result, err := e.evaluateFront(ctx, q, r, repo, prefix, true)
+// runNextReview preserves existing admission semantics and its zero-on-hold result.
+func (e *Engine) runNextReview(ctx context.Context, q *sql.Tx, r Run, repo int64, prefix []SourcePlan) (int64, string, error) {
+	result, err := e.evaluateNextReview(ctx, q, r, repo, prefix, true)
 	if err != nil {
 		return 0, "", err
 	}
@@ -240,8 +240,8 @@ func (e *Engine) runFront(ctx context.Context, q *sql.Tx, r Run, repo int64, pre
 	return 0, result.reason, nil
 }
 
-func (e *Engine) evaluateFrontPlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, policy Policy) (evaluatedFront, error) {
-	return e.evaluateFrontPlanWithObligations(ctx, q, r, repo, plan, policy, func(ctx context.Context, number int64) error {
+func (e *Engine) evaluatePlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, policy Policy) (evaluatedReview, error) {
+	return e.evaluatePlanWithObligations(ctx, q, r, repo, plan, policy, func(ctx context.Context, number int64) error {
 		return requireSourceObligationsClear(ctx, q, r.ProjectID, number)
 	})
 }

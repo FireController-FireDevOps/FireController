@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func pendingFrontFrame(t *testing.T, f *attemptFixture, plan SourcePlan) {
+func pendingSourceFrame(t *testing.T, f *attemptFixture, plan SourcePlan) {
 	t.Helper()
 	tx, err := f.store.DB().BeginTx(t.Context(), nil)
 	if err != nil {
@@ -22,7 +22,7 @@ func pendingFrontFrame(t *testing.T, f *attemptFixture, plan SourcePlan) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = writeFrontFrame(t.Context(), tx, Run{ProjectID: attemptProject, Channel: "cli", ConfigurationRevision: revision}, plan.Repository.ID, c, runChoice{prefix: []SourcePlan{plan}}); err != nil {
+	if err = writeSourceFrame(t.Context(), tx, Run{ProjectID: attemptProject, Channel: "cli", ConfigurationRevision: revision}, plan.Repository.ID, c, runChoice{prefix: []SourcePlan{plan}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -30,28 +30,28 @@ func pendingFrontFrame(t *testing.T, f *attemptFixture, plan SourcePlan) {
 	}
 }
 
-func pendingFrontRead(t *testing.T, f *attemptFixture) FrontChannel {
+func pendingNextReviewRead(t *testing.T, f *attemptFixture) NextReviewChannel {
 	t.Helper()
-	v, err := f.e.ReadFronts(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader))
+	v, err := f.e.ReadNextReviews(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return frontChannel(t, v, "cli")
+	return nextReviewChannel(t, v, "cli")
 }
 
-func TestFrontPendingFixesStagesAndAdmissionUnchanged(t *testing.T) {
+func TestNextReviewPendingFixesStagesAndAdmissionUnchanged(t *testing.T) {
 	f, a, id, plan := coverageFixture(t, 1, false)
 	adjudicationComplete(t, f, a)
-	pendingFrontFrame(t, f, plan)
+	pendingSourceFrame(t, f, plan)
 	check := func(want string) {
 		t.Helper()
 		before := adjudicationState(t, f, a) + snapshotTable(t, f, "review_comparison_proofs")
-		got := pendingFrontRead(t, f)
+		got := pendingNextReviewRead(t, f)
 		if got.State != "held" || got.Reason != want || got.PullNumber != 2 {
 			t.Fatal(got)
 		}
 		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			result, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
+			result, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
 			if err == nil && (result.state != "held" || result.reason != "review_evidence_pending") {
 				t.Fatal("display specialization escaped into admission", result)
 			}
@@ -68,18 +68,18 @@ func TestFrontPendingFixesStagesAndAdmissionUnchanged(t *testing.T) {
 	assertAutoFinalizedAndPublished(t, f, id, 1, FindingCounts{Found: 1, Accepted: 1})
 	check("review_fixes_pending")
 	coverageFix(t, f, id, "front-fix", 1, 0, "")
-	if got := pendingFrontRead(t, f); got.Reason == "review_fixes_pending" || got.Reason == "review_evidence_pending" {
+	if got := pendingNextReviewRead(t, f); got.Reason == "review_fixes_pending" || got.Reason == "review_evidence_pending" {
 		t.Fatal("fixed evidence still pending", got)
 	}
 	coverageRead(t, f, a, plan, true)
 }
 
-func TestFrontPendingFixesIncompleteAndMissingCapture(t *testing.T) {
+func TestNextReviewPendingFixesIncompleteAndMissingCapture(t *testing.T) {
 	t.Run("incomplete", func(t *testing.T) {
 		f, a, _, plan := coverageFixture(t, 1, true)
 		adjudicationComplete(t, f, a)
-		pendingFrontFrame(t, f, plan)
-		if got := pendingFrontRead(t, f); got.Reason != "review_evidence_pending" {
+		pendingSourceFrame(t, f, plan)
+		if got := pendingNextReviewRead(t, f); got.Reason != "review_evidence_pending" {
 			t.Fatal(got)
 		}
 	})
@@ -87,7 +87,7 @@ func TestFrontPendingFixesIncompleteAndMissingCapture(t *testing.T) {
 		f, a, id, plan := coverageFixture(t, 1, false)
 		adjudicationDecide(t, f, id, "front-accept", 0, 0, "accepted")
 		coverageFinalize(t, f, a, id, 1)
-		pendingFrontFrame(t, f, plan)
+		pendingSourceFrame(t, f, plan)
 		b := f.start(t, attemptProject, f.enqueue(t, attemptProject, "front-missing", "cli", 2, 1))
 		anchor := attemptAnchor(attemptProject, 2)
 		anchor.ParentSHA = anchor.BaseSHA
@@ -97,17 +97,17 @@ func TestFrontPendingFixesIncompleteAndMissingCapture(t *testing.T) {
 			t.Fatal(err)
 		}
 		adjudicationComplete(t, f, b)
-		if got := pendingFrontRead(t, f); got.Reason != "review_evidence_pending" {
+		if got := pendingNextReviewRead(t, f); got.Reason != "review_evidence_pending" {
 			t.Fatal("missing capture concealed by finalized evidence", got)
 		}
 	})
 }
 
-func TestFrontPendingFixesScopeAndMixedEvidence(t *testing.T) {
+func TestNextReviewPendingFixesScopeAndMixedEvidence(t *testing.T) {
 	f, a, id, plan := coverageFixture(t, 1, false)
 	adjudicationDecide(t, f, id, "front-accept", 0, 0, "accepted")
 	coverageFinalize(t, f, a, id, 1)
-	pendingFrontFrame(t, f, plan)
+	pendingSourceFrame(t, f, plan)
 	for _, scope := range []struct {
 		project string
 		pull    int64
@@ -139,12 +139,12 @@ func TestFrontPendingFixesScopeAndMixedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	adjudicationComplete(t, f, b)
-	if got := pendingFrontRead(t, f); got.Reason != "review_evidence_pending" {
+	if got := pendingNextReviewRead(t, f); got.Reason != "review_evidence_pending" {
 		t.Fatal("mixed obligations mislabeled", got)
 	}
 }
 
-func TestFrontPendingFixesDirtyRemainsHeld(t *testing.T) {
+func TestNextReviewPendingFixesDirtyRemainsHeld(t *testing.T) {
 	for _, statement := range []string{
 		`UPDATE review_comparison_proofs SET state='dirty'`,
 		`UPDATE review_adjudication_state SET body_json='{}'`,
@@ -154,9 +154,9 @@ func TestFrontPendingFixesDirtyRemainsHeld(t *testing.T) {
 			f, a, id, plan := coverageFixture(t, 1, false)
 			adjudicationDecide(t, f, id, "front-accept", 0, 0, "accepted")
 			coverageFinalize(t, f, a, id, 1)
-			pendingFrontFrame(t, f, plan)
+			pendingSourceFrame(t, f, plan)
 			admissionSQL(t, f, statement)
-			got := pendingFrontRead(t, f)
+			got := pendingNextReviewRead(t, f)
 			if got.State != "held" || got.Reason == "review_fixes_pending" {
 				t.Fatal("dirty source relabeled as fixes", got)
 			}
@@ -164,11 +164,11 @@ func TestFrontPendingFixesDirtyRemainsHeld(t *testing.T) {
 	}
 }
 
-func TestFrontPendingFixesQueryIsScopedAndCompact(t *testing.T) {
+func TestNextReviewPendingFixesQueryIsScopedAndCompact(t *testing.T) {
 	f, a, id, _ := coverageFixture(t, 1, false)
 	adjudicationDecide(t, f, id, "front-accept", 0, 0, "accepted")
 	coverageFinalize(t, f, a, id, 1)
-	rows, err := f.store.DB().Query("EXPLAIN QUERY PLAN "+frontPendingFixesSQL, attemptProject, 2, "cli")
+	rows, err := f.store.DB().Query("EXPLAIN QUERY PLAN "+pendingFixesSQL, attemptProject, 2, "cli")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestFrontPendingFixesQueryIsScopedAndCompact(t *testing.T) {
 	}
 }
 
-func TestFrontPendingFixesRequiresBooleanFinalization(t *testing.T) {
+func TestNextReviewPendingFixesRequiresBooleanFinalization(t *testing.T) {
 	for _, body := range []string{`{}`, `{"finalized":null}`, `{"finalized":false}`, `{"finalized":1}`, `{"finalized":"true"}`, `{broken`} {
 		t.Run(body, func(t *testing.T) {
 			f, a, id, _ := coverageFixture(t, 1, false)

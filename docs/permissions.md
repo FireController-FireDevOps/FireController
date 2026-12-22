@@ -100,7 +100,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/adjudication` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/policy` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/execution/configuration` | client | read | |
-| `GET /api/v1/projects/{project_id}/reviews/fronts` | client | read | |
+| `GET /api/v1/projects/{project_id}/reviews/next` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/lanes/{channel}/decisions` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/lanes/{channel}/diagnostics` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/operations` | client | read | |

@@ -60,6 +60,29 @@ describe('health banner', () => {
     expect(html).toContain('1 stuck work item');
     expect(html).toContain('Ship it: No recent progress.');
     expect(html).not.toContain('instance health issue');
+    const linked = renderToStaticMarkup(
+      <HealthBannerView
+        session={{ project: { id: 'p', handle: 'p' } } as unknown as Session}
+        list={
+          {
+            visible: false,
+            operators_configured: false,
+            issues: [],
+            stuck_work: [
+              {
+                project_id: 'p',
+                job_id: 'job_a',
+                kind: 'job_quiet',
+                detail: 'Ship it: No recent progress.',
+                since: stamp,
+                reminders: 0,
+              },
+            ],
+          } as unknown as HealthIssueList
+        }
+      />,
+    );
+    expect(linked).toContain('<a href="/projects/p/jobs/job_a">Ship it: No recent progress.</a>');
     expect(
       renderToStaticMarkup(<HealthBannerView list={{ visible: false, operators_configured: false, issues: [] }} />),
     ).toBe('');

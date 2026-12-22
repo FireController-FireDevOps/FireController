@@ -502,7 +502,7 @@ func continuationRefusalReason(err error) string {
 	return ""
 }
 
-// A read-only selection blocked by another queue front keeps the same receipt
+// A read-only selection blocked by another PR ahead in the queue keeps the same receipt
 // and selection. This never refunds or replenishes a provider attempt budget.
 // Carried-obligation state is local only when its source reader marks it so.
 func continuationSourceObligationHeld(err error) bool {
@@ -523,7 +523,7 @@ func continuationSelectionWait(r Run) bool {
 
 // Recheck only the existing route hold. A clear result makes the same
 // operation-free selection eligible for normal validation; it does not grant
-// an operation, bypass front evaluation, or mint a receipt.
+// an operation, bypass next-review evaluation, or mint a receipt.
 func continuationRouteWaitClear(r Run, pending func() (int64, error)) (bool, error) {
 	if r.Reason != "routed_findings_pending" || !continuationSelectionWait(r) {
 		return false, nil

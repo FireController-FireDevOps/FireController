@@ -12,7 +12,7 @@ import (
 )
 
 // Merged GitHub PRs cannot reopen. Reuse repository-bound terminal facts, not
-// a cached ready front. Local obligations are still evaluated on every pass.
+// a cached ready PR. Local obligations are still evaluated on every pass.
 // Closed-unmerged and open PRs never acquire this exemption.
 func readRunHistory(ctx context.Context, tx *sql.Tx, project string, repo int64, queue []int64) (map[int64]SourcePlan, error) {
 	return readRunHistoryHints(ctx, tx, project, repo, queue, nil)
@@ -65,7 +65,7 @@ func readRunHistoryHints(ctx context.Context, tx *sql.Tx, project string, repo i
 	// frame. Never let that older frame override a current workspace correction.
 	latest := map[int64]time.Time{}
 	for _, channel := range []string{"cli", "hosted"} {
-		frame, found, err := readFrontFrame(ctx, tx, project, channel)
+		frame, found, err := readSourceFrame(ctx, tx, project, channel)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

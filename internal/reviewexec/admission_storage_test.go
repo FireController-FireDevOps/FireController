@@ -58,7 +58,7 @@ func (q admissionObligationFailure) QueryContext(ctx context.Context, query stri
 
 func TestAdmissionObligationTransientRetriesWithoutFalseHold(t *testing.T) {
 	for _, failure := range []error{admissionStorageCode(5), admissionStorageCode(6), core.Fail("overloaded", "Safe transient failure.", 503)} {
-		f := frontFixture(t)
+		f := nextReviewFixture(t)
 		retainObligationSource(t, f, attemptProject, "transient-importer", "transient-source", strings.Repeat("c", 64), 0)
 		// Resolve normally, then retry against the complete retained graph for
 		// that same PR rather than relying on an empty unrelated target list.
@@ -99,7 +99,7 @@ func TestAdmissionObligationTransientRetriesWithoutFalseHold(t *testing.T) {
 				if facts.Open != 0 {
 					t.Fatal("resolved target acquired a hold", facts)
 				}
-				front, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
+				front, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
 				if err != nil {
 					return err
 				}
@@ -129,8 +129,8 @@ func TestAdmissionObligationTransientRetriesWithoutFalseHold(t *testing.T) {
 	}
 }
 
-func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
+	f := nextReviewFixture(t)
 	var beforeVersion string
 	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_adoption_obligations'`).Scan(&beforeVersion); err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
 			return err
 		}
 		plan := SourcePlan{Repository: reviewprovider.Repository{ID: 801}, Pull: reviewprovider.Pull{RepositoryID: 801, Number: 2, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main"}, ParentSHA: strings.Repeat("b", 40)}
-		front, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
+		front, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
 		var failure *core.Error
 		if err == nil || front.state != "" || errors.As(err, &failure) {
 			t.Fatal("query failure became a successful/protective front", front, err)

@@ -551,7 +551,7 @@ it('shows closed native rounds instead of historical Held while preserving unfin
     started_at: '2026-10-30T11:58:00Z',
   };
   const closed: ReviewRoundProgress = { ...progress, closed: true, tapered: false, pending: 0 };
-  const render = (value: ReviewRoundProgress | undefined, latest = attempt) =>
+  const render = (value: ReviewRoundProgress | undefined, latest = attempt, failed = false) =>
     markup(
       false,
       [latest],
@@ -565,14 +565,20 @@ it('shows closed native rounds instead of historical Held while preserving unfin
         expected={0}
         channelTotals={{ hosted: 0, cli: 0, manual: 0, subagent: 0 }}
         progress={value && { pull_number: 7, channels: [value] }}
+        progressFailed={failed}
       />,
     );
   expect(render(closed)).not.toContain('>Closed<');
   expect(render(closed)).toMatch(/Closed manually|Rounds used up|Clean streak met/u);
   expect(render(closed)).not.toContain('>Held<');
   expect(render(closed)).toContain('Closed manually');
-  expect(render(undefined)).toContain('>Status unknown<');
-  expect(render(undefined)).not.toContain('>Check attempt<');
+  // #223 Hosted (22 Dec 2026) said "Status unknown" while it was really queued:
+  // only a failed read says so, and a read still loading claims nothing.
+  expect(render(undefined, attempt, true)).toContain('>Update failed<');
+  expect(render(undefined, attempt, true)).not.toContain('>Check attempt<');
+  expect(render(undefined)).not.toMatch(/Status unknown|Update failed|Check attempt/u);
+  // A failed refresh keeps the last known status.
+  expect(render({ ...closed, closed: true }, attempt, true)).toContain('Closed manually');
   expect(render({ ...closed, closed: false })).toContain('Last stop: Hosted allowance cooldown.');
   expect(render({ ...closed, pending: 1, pending_execution: 0, pending_adjudication: 1 })).toContain(
     '1 review to adjudicate',

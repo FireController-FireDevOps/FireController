@@ -233,13 +233,13 @@ describe('live private project views', () => {
     }
   });
 
-  it('validates operation resources and refreshes current progress, fronts and assessments without crossing project or history boundaries', async () => {
+  it('validates operation resources and refreshes current progress, nextReviews and assessments without crossing project or history boundaries', async () => {
     const f = fixture();
     const operation = `review_operation_${'a'.repeat(32)}`;
     const progress = f.add(['reviews', 'current', 'round-progress', [31, 32]]);
-    const fronts = f.add(['reviews', 'current', 'fronts']);
+    const nextReviews = f.add(['reviews', 'current', 'next']);
     const inactiveProgress = f.add(['reviews', 'current', 'round-progress', [18]], false);
-    const inactiveFronts = f.add(['reviews', 'current', 'fronts', 'closed'], false);
+    const inactiveFronts = f.add(['reviews', 'current', 'next', 'closed'], false);
     const queue = f.add(['reviews', 'current', 'queue', '']);
     const assessment = f.add(['reviews', 'policy-assessment', 'evidence_one']);
     const history = f.add(['reviews', 'snapshot_old', 'run', 'run_one']);
@@ -257,7 +257,7 @@ describe('live private project views', () => {
         expect(validMetadataPage(change, 25)).toBe(true);
         await refreshProjectMetadata(f.client, key, change, new AbortController().signal);
       }
-      for (const query of [progress, fronts, assessment]) expect(query.reads()).toBe(2);
+      for (const query of [progress, nextReviews, assessment]) expect(query.reads()).toBe(2);
       for (const query of [inactiveProgress, inactiveFronts]) {
         expect(query.reads()).toBe(0);
         expect(query.state()?.isInvalidated).toBe(true);
@@ -563,10 +563,10 @@ describe('live private project views', () => {
     }
   });
 
-  it('refreshes the shared scheduling read and current fronts on a PR pause or resume', async () => {
+  it('refreshes the shared scheduling read and current nextReviews on a PR pause or resume', async () => {
     const f = fixture();
     const scheduling = f.add(['review-scheduling']);
-    const fronts = f.add(['reviews', 'current', 'fronts']);
+    const nextReviews = f.add(['reviews', 'current', 'next']);
     const queue = f.add(['reviews', 'current', 'queue']);
     try {
       const change = page([{ event_type: 'review.pull_scheduling_updated', resource_id: '3458' }]);
@@ -576,7 +576,7 @@ describe('live private project views', () => {
       ).toBe(false);
       await refreshProjectMetadata(f.client, key, change, new AbortController().signal);
       expect(scheduling.reads()).toBe(1);
-      expect(fronts.reads()).toBe(1);
+      expect(nextReviews.reads()).toBe(1);
       expect(queue.reads()).toBe(0);
     } finally {
       f.close();

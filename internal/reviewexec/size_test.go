@@ -101,7 +101,7 @@ func TestSuggestedPRSizeViewsAndEnqueueNeverAlterReviewControls(t *testing.T) {
 			var active reviews.ActiveQueueResponse
 			projectionRead(t, f, "/queue/active?limit=100", &active)
 			assertSize(active.Items[0].ReviewSize, 2, 2)
-			fronts, err := f.e.ReadFronts(ctx, admin)
+			fronts, err := f.e.ReadNextReviews(ctx, admin)
 			if err != nil {
 				t.Fatal(err)
 			}

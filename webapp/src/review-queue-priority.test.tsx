@@ -235,15 +235,15 @@ describe('compact priority presentation', () => {
     }
   });
 
-  it('invalidates the shared guard, rendered queue and fronts without touching another project', async () => {
+  it('invalidates the shared guard, rendered queue and nextReviews without touching another project', async () => {
     const f = fixture();
     const queue = [...f.key, 'reviews', 'current', 'queue', 'recent', ''];
-    const fronts = [...f.key, 'reviews', 'current', 'fronts'];
-    const other = ['workspace', 'other', 'reviews', 'current', 'fronts'];
-    for (const key of [queue, fronts, other]) f.client.setQueryData(key, {});
+    const nextReviews = [...f.key, 'reviews', 'current', 'next'];
+    const other = ['workspace', 'other', 'reviews', 'current', 'next'];
+    for (const key of [queue, nextReviews, other]) f.client.setQueryData(key, {});
     try {
       await refreshReviewQueuePriority(f.client, f.key);
-      for (const key of [reviewQueuePriorityKey(f.key), queue, fronts])
+      for (const key of [reviewQueuePriorityKey(f.key), queue, nextReviews])
         expect(f.client.getQueryState(key)?.isInvalidated).toBe(true);
       expect(f.client.getQueryState(other)?.isInvalidated).toBe(false);
     } finally {

@@ -15,8 +15,8 @@ import { DeliveryJobCard, WorkerLaneDisplay } from './delivery-display';
 import { MergeHeadSkeleton } from './loading';
 import { useReviewProgress } from './review-progress-view';
 import type { ReviewProgressItem } from './review-progress';
-import { currentReviewFronts, type ReviewFronts } from './review-fronts';
-import { useReviewFronts } from './review-fronts-view';
+import { currentNextReviews, type NextReviews } from './next-reviews';
+import { useNextReviews } from './next-reviews-view';
 import { useReviewQueueFrame } from './review-frame-view';
 import { reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
 
@@ -253,19 +253,21 @@ export function MergeHeadContent({
   queue,
   home,
   progress,
-  fronts,
+  progressFailed,
+  nextReviews,
   channels,
 }: {
   queue: ReviewQueue;
   home: string;
   progress?: ReviewProgressItem;
-  fronts?: ReviewFronts;
+  progressFailed?: boolean;
+  nextReviews?: NextReviews;
   channels?: ('hosted' | 'cli')[];
 }) {
   const label = useProjectHeading('reviews');
   const head = selectMergeHead(queue);
   if (head.state === 'none' || (head.state === 'unknown' && head.reason === 'unconfigured')) return null;
-  const currentFronts = currentReviewFronts(queue.snapshot_id, queue.items, fronts);
+  const currentNext = currentNextReviews(queue.snapshot_id, queue.items, nextReviews);
   const jump = (
     <Link
       className="review-details-link"
@@ -284,9 +286,12 @@ export function MergeHeadContent({
             pull={head.pull}
             snapshot={queue.snapshot_id}
             progress={progress}
+            progressFailed={progressFailed}
             awaitProgress
-            fronts={currentFronts}
-            channels={channels ?? (fronts?.configured ? fronts.channels.map((channel) => channel.channel) : undefined)}
+            nextReviews={currentNext}
+            channels={
+              channels ?? (nextReviews?.configured ? nextReviews.channels.map((channel) => channel.channel) : undefined)
+            }
             footer={jump}
             anchor={false}
             // The standalone queue holds the scheduling controls.
@@ -310,8 +315,8 @@ export function MergeHeadContent({
 export function DeliveryHero({ children }: { children: ReactNode }) {
   const { session, key, home } = useWorkspace();
   const query = useQuery(deliveryReviewQuery(session, key));
-  const fronts = useReviewFronts(!!query.data?.configured);
-  const frame = useReviewQueueFrame(JSON.stringify([...key, 'delivery-head']), query, fronts);
+  const nextReviews = useNextReviews(!!query.data?.configured);
+  const frame = useReviewQueueFrame(JSON.stringify([...key, 'delivery-head']), query, nextReviews);
   const queue = frame?.queue;
   const progress = useReviewProgress(queue?.items ?? []);
   const head = queue && selectMergeHead(queue);
@@ -334,15 +339,18 @@ export function DeliveryHero({ children }: { children: ReactNode }) {
                 <MergeHeadContent
                   queue={queue}
                   home={home}
-                  fronts={frame?.fronts}
+                  nextReviews={frame?.nextReviews}
                   channels={
-                    frame?.fronts?.configured ? frame.fronts.channels.map((channel) => channel.channel) : undefined
+                    frame?.nextReviews?.configured
+                      ? frame.nextReviews.channels.map((channel) => channel.channel)
+                      : undefined
                   }
                   progress={
                     head?.state !== 'head'
                       ? undefined
                       : progress.data?.items.find((item) => item.pull_number === head.pull.number)
                   }
+                  progressFailed={!!progress.error}
                 />
               )}
             </ReadState>

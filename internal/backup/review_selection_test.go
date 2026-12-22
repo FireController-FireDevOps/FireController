@@ -131,7 +131,7 @@ func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 			f, selectionID := selectionInventoryFixture(t, state)
 			checkFront := state == "selected" || state == "held" || state == "empty"
 			if checkFront {
-				if err := reviewexec.ValidateFrontSnapshot(t.Context(), f.store.DB()); err != nil {
+				if err := reviewexec.ValidateStoredNextReviews(t.Context(), f.store.DB()); err != nil {
 					t.Fatal(err)
 				}
 				var frames int
@@ -161,7 +161,7 @@ func TestSelectionInventoryRealRunRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			if checkFront {
-				if err = reviewexec.ValidateFrontSnapshot(t.Context(), db); err != nil {
+				if err = reviewexec.ValidateStoredNextReviews(t.Context(), db); err != nil {
 					t.Fatal(err)
 				}
 			}

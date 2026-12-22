@@ -290,7 +290,7 @@ func TestSchedulingPausedFrontSkipsIndependentAndStackedReviews(t *testing.T) {
 			plans[i].Repository.ID = 801
 		}
 		plans[1].Pull.BaseSHA = head
-		front, reason, err := f.e.runFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, plans)
+		front, reason, err := f.e.runNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "hosted"}, 801, plans)
 		if err != nil {
 			return err
 		}
@@ -387,7 +387,7 @@ func TestSchedulingFinalActionPauseRaceAndAuthorizerRecheck(t *testing.T) {
 	}
 }
 func TestSchedulingProjectionRefreshDoesNotRegenerateAndValidatorPreservesRevocation(t *testing.T) {
-	f := frontFixture(t)
+	f := nextReviewFixture(t)
 	one := int64(1)
 	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "projected-one-pr", Configuration{ExpectedRevision: &one, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}}); err != nil {
 		t.Fatal(err)
@@ -412,7 +412,7 @@ func TestSchedulingProjectionRefreshDoesNotRegenerateAndValidatorPreservesRevoca
 		if err != nil {
 			return err
 		}
-		frame, found, err := readFrontFrame(ctx, tx, attemptProject, "hosted")
+		frame, found, err := readSourceFrame(ctx, tx, attemptProject, "hosted")
 		if err != nil {
 			return err
 		}

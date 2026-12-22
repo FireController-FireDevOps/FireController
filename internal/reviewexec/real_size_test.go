@@ -116,7 +116,7 @@ func TestRepeatedReviewReadsStaySmallAtRealSize(t *testing.T) {
 		{"webhook hint", 200, func() {
 			must(f.e.HintGitHub(t.Context(), githubhook.Hint{RepositoryID: 801, HeadSHA: strings.Repeat("a", 40), CI: true}))
 		}},
-		{"fronts page", 3000, func() { _, err := f.e.ReadFronts(t.Context(), scope); must(err) }},
+		{"fronts page", 3000, func() { _, err := f.e.ReadNextReviews(t.Context(), scope); must(err) }},
 		{"round progress page", 3000, func() {
 			_, err := f.e.readRoundProgress(t.Context(), scope, []int64{2}, roundProgressView{})
 			must(err)

@@ -740,8 +740,8 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	if err = validateQueueMembershipContent(ctx, tx); err != nil {
 		return classifySnapshotCheck(ctx)
 	}
-	diagnostics.next(validationFronts)
-	if err = reviewexec.ValidateFrontSnapshot(ctx, tx); err != nil {
+	diagnostics.next(validationNextReviews)
+	if err = reviewexec.ValidateStoredNextReviews(ctx, tx); err != nil {
 		if checkContext(ctx) != nil {
 			return unavailable()
 		}

@@ -11,23 +11,23 @@ import (
 
 // A ready front is not a promise of automatic selection. The read separates
 // lanes planning will pick from ones it already consumed or never runs.
-func TestFrontsReadySelectionDistinguishesAutomaticRetainedAndManual(t *testing.T) {
-	f := frontFixture(t)
+func TestNextReviewsReadySelectionDistinguishesAutomaticRetainedAndManual(t *testing.T) {
+	f := nextReviewFixture(t)
 	reader := &refreshTestReader{}
-	frontClose(t, f, 2, "cli", "front-selection-close-cli-two")
+	nextReviewClose(t, f, 2, "cli", "front-selection-close-cli-two")
 	expected := int64(99)
 	r, _ := selectionEnqueue(t, f, "front-selection-cli", "cli", &expected)
 	selectionNext(t, f, reader)
-	cli := frontChannel(t, frontRead(t, f), "cli")
+	cli := nextReviewChannel(t, nextReviewRead(t, f), "cli")
 	if cli.State != "ready" || cli.PullNumber != 4 || cli.Selection != "manual" {
 		t.Fatal("automatic-off lane should be ready to request", cli)
 	}
 	laneSelectionMatches(t, f, 4, "manual")
-	if hosted := frontChannel(t, frontRead(t, f), "hosted"); hosted.State == "ready" && hosted.Selection != "manual" {
+	if hosted := nextReviewChannel(t, nextReviewRead(t, f), "hosted"); hosted.State == "ready" && hosted.Selection != "manual" {
 		t.Fatal("hosted lane should follow its own automatic setting", hosted)
 	}
 	schedulingCLIEnable(t, f, 0, true)
-	if cli = frontChannel(t, frontRead(t, f), "cli"); cli.State != "ready" || cli.Selection != "automatic" {
+	if cli = nextReviewChannel(t, nextReviewRead(t, f), "cli"); cli.State != "ready" || cli.Selection != "automatic" {
 		t.Fatal("enabled automatic lane should be up next", cli)
 	}
 	laneSelectionMatches(t, f, 4, "automatic")
@@ -43,7 +43,7 @@ func TestFrontsReadySelectionDistinguishesAutomaticRetainedAndManual(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if cli = frontChannel(t, frontRead(t, f), "cli"); cli.State != "ready" || cli.Selection != "retained" {
+	if cli = nextReviewChannel(t, nextReviewRead(t, f), "cli"); cli.State != "ready" || cli.Selection != "retained" {
 		t.Fatal("consumed automatic intent should not read as up next", cli)
 	}
 	laneSelectionMatches(t, f, 4, "retained")

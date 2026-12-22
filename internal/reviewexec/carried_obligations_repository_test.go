@@ -13,7 +13,7 @@ import (
 )
 
 func TestCarriedObligationsRepositoryChangeHoldsAdmissionAndSelection(t *testing.T) {
-	f := frontFixture(t)
+	f := nextReviewFixture(t)
 	retainObligationSource(t, f, attemptProject, "repository-source-importer", "retained-source", strings.Repeat("c", 64), 0)
 	admissionSQL(t, f, `UPDATE projects SET github_repository_id=999 WHERE id=?`, attemptProject)
 	checkHold := func(err error) {
@@ -64,7 +64,7 @@ func TestCarriedObligationsRepositoryChangeHoldsAdmissionAndSelection(t *testing
 		if err != nil || !settled || got.State != "held" || got.Reason != "repository_changed" || got.OperationID != "" {
 			t.Fatal("selection did not settle as repository hold", got, settled, err)
 		}
-		if front := frontChannel(t, frontRead(t, f), "cli"); front.State != "held" || front.Reason != "repository_changed" || front.PullNumber != 2 {
+		if front := nextReviewChannel(t, nextReviewRead(t, f), "cli"); front.State != "held" || front.Reason != "repository_changed" || front.PullNumber != 2 {
 			t.Fatal("front lost repository-change diagnostic", front)
 		}
 	}

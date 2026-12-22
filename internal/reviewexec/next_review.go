@@ -12,49 +12,49 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
 )
 
-// FrontSnapshot is an as-of local explanation, never review/CI/merge authority.
-type FrontSnapshot struct {
-	ProjectID             string         `json:"project_id"`
-	Configured            bool           `json:"configured"`
-	RepositoryID          int64          `json:"repository_id"`
-	ConfigurationRevision int64          `json:"configuration_revision"`
-	PolicyRevision        int64          `json:"policy_revision"`
-	SnapshotID            string         `json:"snapshot_id,omitempty"`
-	Queue                 []int64        `json:"queue"`
-	Channels              []FrontChannel `json:"channels"`
+// NextReviews is an as-of local explanation, never review/CI/merge authority.
+type NextReviews struct {
+	ProjectID             string              `json:"project_id"`
+	Configured            bool                `json:"configured"`
+	RepositoryID          int64               `json:"repository_id"`
+	ConfigurationRevision int64               `json:"configuration_revision"`
+	PolicyRevision        int64               `json:"policy_revision"`
+	SnapshotID            string              `json:"snapshot_id,omitempty"`
+	Queue                 []int64             `json:"queue"`
+	Channels              []NextReviewChannel `json:"channels"`
 }
 
-// FrontSourceProgress describes retained verified coverage, not the failing
+// NextReviewSourceProgress describes retained verified coverage, not the failing
 // request: a bounded metadata window can have several reads in flight.
-type FrontSourceProgress struct {
+type NextReviewSourceProgress struct {
 	VerifiedPullCount        int   `json:"verified_pull_count"`
 	QueuePullCount           int   `json:"queue_pull_count"`
 	NextUnverifiedPullNumber int64 `json:"next_unverified_pull_number,omitempty"`
 }
 
-// FrontQueuePriority is locally ordered remaining work, not verified eligibility.
-type FrontQueuePriority struct {
+// QueuedPull is locally ordered remaining work, not verified eligibility.
+type QueuedPull struct {
 	PullNumber int64  `json:"pull_number"`
 	HeadSHA    string `json:"head_sha"`
 	BaseSHA    string `json:"base_sha"`
 	BaseRef    string `json:"base_ref"`
 }
 
-type FrontChannel struct {
-	FileLimitHolds   []FrontQueuePriority   `json:"file_limit_holds,omitempty"`
-	QueuedPriority   *FrontQueuePriority    `json:"queued_priority,omitempty"`
-	SourceProgress   *FrontSourceProgress   `json:"source_progress,omitempty"`
-	ReviewSize       *reviewsize.Assessment `json:"review_size,omitempty"`
-	Channel          string                 `json:"channel"`
-	State            string                 `json:"state"`
-	Reason           string                 `json:"reason,omitempty"`
-	PullNumber       int64                  `json:"pull_number,omitempty"`
-	HeadSHA          string                 `json:"head_sha,omitempty"`
-	BaseSHA          string                 `json:"base_sha,omitempty"`
-	BaseRef          string                 `json:"base_ref,omitempty"`
-	SourceObservedAt string                 `json:"source_observed_at,omitempty"`
-	CheckedAt        string                 `json:"checked_at,omitempty"`
-	// Selection is set only for a ready front: automatic (planning will pick
+type NextReviewChannel struct {
+	FileLimitHolds   []QueuedPull              `json:"file_limit_holds,omitempty"`
+	QueuedPriority   *QueuedPull               `json:"queued_priority,omitempty"`
+	SourceProgress   *NextReviewSourceProgress `json:"source_progress,omitempty"`
+	ReviewSize       *reviewsize.Assessment    `json:"review_size,omitempty"`
+	Channel          string                    `json:"channel"`
+	State            string                    `json:"state"`
+	Reason           string                    `json:"reason,omitempty"`
+	PullNumber       int64                     `json:"pull_number,omitempty"`
+	HeadSHA          string                    `json:"head_sha,omitempty"`
+	BaseSHA          string                    `json:"base_sha,omitempty"`
+	BaseRef          string                    `json:"base_ref,omitempty"`
+	SourceObservedAt string                    `json:"source_observed_at,omitempty"`
+	CheckedAt        string                    `json:"checked_at,omitempty"`
+	// Selection is set only for a ready PR: automatic (planning will pick
 	// it), retained (an earlier automatic selection already consumed this
 	// exact PR state), or manual (automatic scheduling is off for the lane).
 	Selection string `json:"selection,omitempty"`
@@ -67,14 +67,14 @@ type FrontChannel struct {
 	BusyPullNumber int64 `json:"busy_pull_number,omitempty"`
 }
 
-// ReadFronts reuses the admission evaluator against current local policy and
+// ReadNextReviews reuses the admission evaluator against current local policy and
 // obligations in one authorized transaction. It never refreshes provider facts.
-func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapshot, error) {
+func (e *Engine) ReadNextReviews(ctx context.Context, scope core.Scope) (NextReviews, error) {
 	ctx = e.withSchedulingNow(ctx)
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(scope.ProjectID) {
-		return FrontSnapshot{}, invalid()
+		return NextReviews{}, invalid()
 	}
-	out := FrontSnapshot{ProjectID: scope.ProjectID, Queue: []int64{}, Channels: []FrontChannel{}}
+	out := NextReviews{ProjectID: scope.ProjectID, Queue: []int64{}, Channels: []NextReviewChannel{}}
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&out.RepositoryID); err != nil {
 			return err
@@ -115,10 +115,10 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&recoveryHeld); err != nil {
 			return err
 		}
-		var localPulls map[int64]localFrontPull
+		var localPulls map[int64]localQueuePull
 		for _, channel := range c.Channels {
-			value := FrontChannel{Channel: channel, State: "unknown", Reason: "source_frame_unavailable"}
-			frame, found, err := readFrontFrame(ctx, tx, scope.ProjectID, channel)
+			value := NextReviewChannel{Channel: channel, State: "unknown", Reason: "source_frame_unavailable"}
+			frame, found, err := readSourceFrame(ctx, tx, scope.ProjectID, channel)
 			if err != nil {
 				var failure *core.Error
 				if errors.As(err, &failure) && failure.Code == "storage_unavailable" {
@@ -148,7 +148,7 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 				value.Reason = "repository_changed"
 			case frame.configuration != revision:
 				value.Reason = "configuration_changed"
-			case !frontMatchesQueueOrder(frame, configuredQueue, c.Queue):
+			case !frameMatchesQueueOrder(frame, configuredQueue, c.Queue):
 				value.Reason = "configuration_changed"
 			case frame.sourceReason != "":
 				value.Reason = frame.sourceReason
@@ -159,12 +159,12 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 					}
 					verified++
 				}
-				value.SourceProgress = &FrontSourceProgress{VerifiedPullCount: verified, QueuePullCount: len(c.Queue)}
+				value.SourceProgress = &NextReviewSourceProgress{VerifiedPullCount: verified, QueuePullCount: len(c.Queue)}
 				if verified < len(c.Queue) {
 					value.SourceProgress.NextUnverifiedPullNumber = c.Queue[verified]
 				}
 			default:
-				matches, visible, err := frontVisibleMatches(ctx, tx, scope.ProjectID, out.SnapshotID, frame.prefix)
+				matches, visible, err := frameVisibleMatches(ctx, tx, scope.ProjectID, out.SnapshotID, frame.prefix)
 				if err != nil {
 					return err
 				}
@@ -172,20 +172,20 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 					value.Reason = "visible_source_changed"
 					break
 				}
-				result, err := e.evaluateFront(ctx, tx, Run{ProjectID: scope.ProjectID, Channel: channel}, out.RepositoryID, frame.plans(), frame.complete)
+				result, err := e.evaluateNextReview(ctx, tx, Run{ProjectID: scope.ProjectID, Channel: channel}, out.RepositoryID, frame.plans(), frame.complete)
 				if err != nil {
 					return err
 				}
 				for _, plan := range result.fileLimitHolds {
 					p := plan.Pull
 					if visible[p.Number] {
-						value.FileLimitHolds = append(value.FileLimitHolds, FrontQueuePriority{
+						value.FileLimitHolds = append(value.FileLimitHolds, QueuedPull{
 							PullNumber: p.Number, HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef,
 						})
 					}
 				}
 				if result.state == "ready" && !visible[result.plan.Pull.Number] {
-					result = evaluatedFront{state: "unknown", reason: "workspace_unavailable"}
+					result = evaluatedReview{state: "unknown", reason: "workspace_unavailable"}
 				}
 				value.State = result.state
 				value.Reason = result.reason
@@ -198,14 +198,14 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 					value.SourceObservedAt = result.plan.ObservedAt
 				}
 			}
-			if localFrontFallback(value) && out.SnapshotID != "" {
+			if localPositionFallback(value) && out.SnapshotID != "" {
 				if localPulls == nil {
-					localPulls, err = readLocalFrontPulls(ctx, tx, scope.ProjectID, out.SnapshotID, c.Queue)
+					localPulls, err = readLocalQueuePulls(ctx, tx, scope.ProjectID, out.SnapshotID, c.Queue)
 					if err != nil {
 						return err
 					}
 				}
-				if local, found, err := localChannelFront(ctx, tx, scope.ProjectID, c.Queue, channel, localPulls); err != nil {
+				if local, found, err := localChannelPosition(ctx, tx, scope.ProjectID, c.Queue, channel, localPulls); err != nil {
 					return err
 				} else if found {
 					value = local
@@ -215,23 +215,23 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 			// holds. Local controls can establish order without authorizing a run.
 			if out.SnapshotID != "" {
 				if localPulls == nil {
-					localPulls, err = readLocalFrontPulls(ctx, tx, scope.ProjectID, out.SnapshotID, c.Queue)
+					localPulls, err = readLocalQueuePulls(ctx, tx, scope.ProjectID, out.SnapshotID, c.Queue)
 					if err != nil {
 						return err
 					}
 				}
-				local, found, err := localChannelFront(ctx, tx, scope.ProjectID, c.Queue, channel, localPulls)
+				local, found, err := localChannelPosition(ctx, tx, scope.ProjectID, c.Queue, channel, localPulls)
 				if err != nil {
 					return err
 				}
 				if found {
-					value.QueuedPriority = &FrontQueuePriority{PullNumber: local.PullNumber, HeadSHA: local.HeadSHA, BaseSHA: local.BaseSHA, BaseRef: local.BaseRef}
+					value.QueuedPriority = &QueuedPull{PullNumber: local.PullNumber, HeadSHA: local.HeadSHA, BaseSHA: local.BaseSHA, BaseRef: local.BaseRef}
 				}
 			}
 			// A CLI quota wait, or every account slot in use, stops every CLI
 			// start before source checks (scheduling_automatic.go). It applies to
 			// every CLI lane, so report it for the channel, and a ready or
-			// first-in-line front would otherwise read as up next.
+			// first-in-line PR would otherwise read as up next.
 			if capability, ok := e.capabilities[c.CapabilityID]; ok && channel == "cli" {
 				account, retryAt, err := e.availableCLIAccount(ctx, tx, capability, capability.cliPoolFingerprint != "", e.sampleExecutionTime(), scope.ProjectID)
 				if err != nil {
@@ -262,7 +262,7 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 				}
 			}
 			if value.State == "ready" && value.PullNumber > 0 {
-				if value.Selection, err = frontSelection(ctx, tx, scope.ProjectID, channel, value.PullNumber); err != nil {
+				if value.Selection, err = nextReviewSelection(ctx, tx, scope.ProjectID, channel, value.PullNumber); err != nil {
 					return err
 				}
 			}
@@ -274,12 +274,12 @@ func (e *Engine) ReadFronts(ctx context.Context, scope core.Scope) (FrontSnapsho
 		return nil
 	})
 	if err != nil {
-		return FrontSnapshot{}, err
+		return NextReviews{}, err
 	}
 	return out, nil
 }
 
-func frontMatchesQueueOrder(frame frontFrame, configured, current []int64) bool {
+func frameMatchesQueueOrder(frame sourceFrame, configured, current []int64) bool {
 	if len(frame.prefix) > 0 && frame.prefix[0].SelectionOrder != nil {
 		return slices.Equal(frame.prefix[0].SelectionOrder, current)
 	}
@@ -287,7 +287,7 @@ func frontMatchesQueueOrder(frame frontFrame, configured, current []int64) bool 
 }
 
 // Visibility is a local acquisition fact, not a demand to import old history.
-func frontVisibleMatches(ctx context.Context, tx *sql.Tx, project, snapshot string, prefix []frontPull) (bool, map[int64]bool, error) {
+func frameVisibleMatches(ctx context.Context, tx *sql.Tx, project, snapshot string, prefix []framePull) (bool, map[int64]bool, error) {
 	visible := make(map[int64]bool, len(prefix))
 	var hasProjection bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_current_pulls')`).Scan(&hasProjection); err != nil {
@@ -319,10 +319,10 @@ func frontVisibleMatches(ctx context.Context, tx *sql.Tx, project, snapshot stri
 		return false, nil, err
 	}
 	defer rows.Close()
-	facts := make(map[int64]localFrontPull, len(pulls))
+	facts := make(map[int64]localQueuePull, len(pulls))
 	for rows.Next() {
 		var number int64
-		var item localFrontPull
+		var item localQueuePull
 		if err := rows.Scan(&number, &item.state, &item.head, &item.base, &item.ref); err != nil {
 			return false, nil, err
 		}

@@ -160,7 +160,7 @@ func TestLegacyCLISourceRecoveryFindsCurrentBaseAmongCompletedRefreshes(t *testi
 		source := refresh.Observation
 		o := Operation{ProjectID: attemptProject, PullNumber: source.PullNumber, HeadSHA: source.HeadSHA,
 			CapabilityFingerprint: refresh.fingerprint, UpdatedAt: heldAt.Format(time.RFC3339Nano)}
-		frame := frontFrame{repository: refresh.repositoryID, configuration: refresh.ConfigurationRevision}
+		frame := sourceFrame{repository: refresh.repositoryID, configuration: refresh.ConfigurationRevision}
 		plan := SourcePlan{Pull: reviewprovider.Pull{BaseSHA: source.BaseSHA, BaseRef: source.BaseRef},
 			ParentPullNumber: source.ParentPullNumber, ParentSHA: source.ParentSHA}
 		if ok, err := legacyCLISourceRecovered(ctx, tx, o, frame, plan, heldAt); err != nil || !ok {

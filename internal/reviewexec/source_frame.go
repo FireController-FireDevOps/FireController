@@ -16,10 +16,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
-const maxFrontPrefixBytes = 128 * 1024
+const maxSourcePrefixBytes = 128 * 1024
 
-// frontPull retains the changed-file count needed by the evaluator and omits display metadata and provider bodies.
-type frontPull struct {
+// framePull retains the changed-file count needed by the evaluator and omits display metadata and provider bodies.
+type framePull struct {
 	Number               int64  `json:"number"`
 	VisibleAtAcquisition bool   `json:"visible_at_acquisition"`
 	State                string `json:"state"`
@@ -36,25 +36,25 @@ type frontPull struct {
 	// from configured order. Old frames keep their original exact-prefix proof.
 	SelectionOrder []int64 `json:"selection_order,omitempty"`
 }
-type frontFrame struct {
+type sourceFrame struct {
 	repository, configuration           int64
 	checkedAt, observedAt, sourceReason string
 	complete                            bool
-	prefix                              []frontPull
+	prefix                              []framePull
 }
 
-func (f frontFrame) plans() []SourcePlan {
+func (f sourceFrame) plans() []SourcePlan {
 	out := make([]SourcePlan, 0, len(f.prefix))
 	for _, p := range f.prefix {
 		out = append(out, SourcePlan{Repository: reviewprovider.Repository{ID: f.repository}, Pull: reviewprovider.Pull{RepositoryID: f.repository, Number: p.Number, State: p.State, Merged: p.Merged, HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef, ChangedFiles: p.ChangedFiles}, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason, schedulingPaused: p.SourceReason == "pull_scheduling_paused"})
 	}
 	return out
 }
-func validFrontFrame(f frontFrame, c Configuration, channel string) bool {
+func validSourceFrame(f sourceFrame, c Configuration, channel string) bool {
 	if f.repository < 1 || f.configuration < 1 || !roundTime(f.checkedAt) || validateConfigurationShape(c) != nil || c.Paused || !slices.Contains(c.Channels, channel) || *c.ExpectedRevision != f.configuration-1 || len(f.prefix) > len(c.Queue) || f.prefix == nil || (f.sourceReason != "" && (!identifier.MatchString(f.sourceReason) || len(f.sourceReason) > 128)) {
 		return false
 	}
-	hasPaused := slices.ContainsFunc(f.prefix, func(p frontPull) bool { return p.SourceReason == "pull_scheduling_paused" })
+	hasPaused := slices.ContainsFunc(f.prefix, func(p framePull) bool { return p.SourceReason == "pull_scheduling_paused" })
 	if f.complete != (len(f.prefix) == len(c.Queue) && f.sourceReason == "" && !hasPaused) || len(f.prefix) == 0 && f.sourceReason == "" && len(c.Queue) > 0 {
 		return false
 	}
@@ -77,7 +77,7 @@ func validFrontFrame(f frontFrame, c Configuration, channel string) bool {
 			delete(remaining, number)
 		}
 	}
-	byNumber := make(map[int64]frontPull, len(f.prefix))
+	byNumber := make(map[int64]framePull, len(f.prefix))
 	for _, p := range f.prefix {
 		byNumber[p.Number] = p
 	}
@@ -113,8 +113,8 @@ func validFrontFrame(f frontFrame, c Configuration, channel string) bool {
 	}
 	return f.observedAt == observed
 }
-func writeFrontFrame(ctx context.Context, tx *sql.Tx, r Run, repo int64, c Configuration, choice runChoice) error {
-	f := frontFrame{repository: repo, configuration: r.ConfigurationRevision, checkedAt: stamp(), sourceReason: choice.sourceReason, prefix: []frontPull{}}
+func writeSourceFrame(ctx context.Context, tx *sql.Tx, r Run, repo int64, c Configuration, choice runChoice) error {
+	f := sourceFrame{repository: repo, configuration: r.ConfigurationRevision, checkedAt: stamp(), sourceReason: choice.sourceReason, prefix: []framePull{}}
 	var hasProjection bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_current_pulls')`).Scan(&hasProjection); err != nil {
 		return err
@@ -149,7 +149,7 @@ func writeFrontFrame(ctx context.Context, tx *sql.Tx, r Run, repo int64, c Confi
 	}
 	for _, p := range choice.prefix {
 		visible := visibleNumbers[p.Pull.Number]
-		f.prefix = append(f.prefix, frontPull{Number: p.Pull.Number, VisibleAtAcquisition: visible, State: p.Pull.State, Merged: p.Pull.Merged, HeadSHA: p.Pull.HeadSHA, BaseSHA: p.Pull.BaseSHA, BaseRef: p.Pull.BaseRef, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason, ChangedFiles: p.Pull.ChangedFiles})
+		f.prefix = append(f.prefix, framePull{Number: p.Pull.Number, VisibleAtAcquisition: visible, State: p.Pull.State, Merged: p.Pull.Merged, HeadSHA: p.Pull.HeadSHA, BaseSHA: p.Pull.BaseSHA, BaseRef: p.Pull.BaseRef, ParentPullNumber: p.ParentPullNumber, ParentSHA: p.ParentSHA, ObservedAt: p.ObservedAt, SourceReason: p.SourceReason, ChangedFiles: p.Pull.ChangedFiles})
 		if p.ObservedAt == "" {
 			continue
 		}
@@ -173,12 +173,12 @@ func writeFrontFrame(ctx context.Context, tx *sql.Tx, r Run, repo int64, c Confi
 	}
 	// Malformed/overbudget source can replace only with explicit unavailable;
 	// never make an otherwise valid admission depend on retaining rich facts.
-	if len(body) > maxFrontPrefixBytes {
-		slog.WarnContext(ctx, "Review front display exceeded its retention budget", "project_id", r.ProjectID,
-			"selection_id", r.ID, "channel", r.Channel, "bytes", len(body), "limit", maxFrontPrefixBytes)
+	if len(body) > maxSourcePrefixBytes {
+		slog.WarnContext(ctx, "Next-review display exceeded its retention budget", "project_id", r.ProjectID,
+			"selection_id", r.ID, "channel", r.Channel, "bytes", len(body), "limit", maxSourcePrefixBytes)
 	}
-	if len(body) > maxFrontPrefixBytes || !validFrontFrame(f, c, r.Channel) {
-		f.prefix = []frontPull{}
+	if len(body) > maxSourcePrefixBytes || !validSourceFrame(f, c, r.Channel) {
+		f.prefix = []framePull{}
 		f.complete = false
 		f.observedAt = ""
 		f.sourceReason = "source_unavailable"
@@ -188,16 +188,16 @@ func writeFrontFrame(ctx context.Context, tx *sql.Tx, r Run, repo int64, c Confi
 	return err
 }
 
-// readFrontFrame decodes the stored frame. writeFrontFrame validated it against
+// readSourceFrame decodes the stored frame. writeSourceFrame validated it against
 // its configuration before storing it, so runtime reads do not repeat that;
-// backup inspection uses validateRetainedFrontFrame.
-func readFrontFrame(ctx context.Context, q EvidenceQuery, project, channel string) (frontFrame, bool, error) {
-	f, _, found, err := readFrontFrameRow(ctx, q, project, channel)
+// backup inspection uses validateRetainedSourceFrame.
+func readSourceFrame(ctx context.Context, q EvidenceQuery, project, channel string) (sourceFrame, bool, error) {
+	f, _, found, err := readSourceFrameRow(ctx, q, project, channel)
 	return f, found, err
 }
 
-func readFrontFrameRow(ctx context.Context, q EvidenceQuery, project, channel string) (frontFrame, string, bool, error) {
-	var f frontFrame
+func readSourceFrameRow(ctx context.Context, q EvidenceQuery, project, channel string) (sourceFrame, string, bool, error) {
+	var f sourceFrame
 	var repository, configuration, complete sql.NullInt64
 	var checked, observed, reason, body sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(repository_id)='integer' THEN repository_id END,CASE WHEN typeof(configuration_revision)='integer' THEN configuration_revision END,CASE WHEN typeof(checked_at)='text' AND length(CAST(checked_at AS BLOB))<=64 THEN checked_at END,CASE WHEN typeof(source_observed_at)='text' AND length(CAST(source_observed_at AS BLOB))<=64 THEN source_observed_at END,CASE WHEN typeof(complete)='integer' THEN complete END,CASE WHEN typeof(source_reason)='text' AND length(CAST(source_reason AS BLOB))<=128 THEN source_reason END,CASE WHEN typeof(prefix_json)='text' AND length(CAST(prefix_json AS BLOB))<=131072 THEN prefix_json END FROM review_front_frames WHERE project_id=? AND channel=?`, project, channel).Scan(&repository, &configuration, &checked, &observed, &complete, &reason, &body)
@@ -217,10 +217,10 @@ func readFrontFrameRow(ctx context.Context, q EvidenceQuery, project, channel st
 	return f, body.String, true, nil
 }
 
-// validateRetainedFrontFrame checks an inspected frame against its stored
-// configuration, as writeFrontFrame did before storing it.
-func validateRetainedFrontFrame(ctx context.Context, q EvidenceQuery, project, channel string) error {
-	f, body, found, err := readFrontFrameRow(ctx, q, project, channel)
+// validateRetainedSourceFrame checks an inspected frame against its stored
+// configuration, as writeSourceFrame did before storing it.
+func validateRetainedSourceFrame(ctx context.Context, q EvidenceQuery, project, channel string) error {
+	f, body, found, err := readSourceFrameRow(ctx, q, project, channel)
 	if err != nil || !found {
 		return err
 	}
@@ -243,7 +243,7 @@ func validateRetainedFrontFrame(ctx context.Context, q EvidenceQuery, project, c
 		}
 	}
 	var c Configuration
-	if !configBody.Valid || strictjson.Decode([]byte(configBody.String), &c) != nil || !validFrontFrame(f, c, channel) {
+	if !configBody.Valid || strictjson.Decode([]byte(configBody.String), &c) != nil || !validSourceFrame(f, c, channel) {
 		return runUnavailable()
 	}
 	return nil

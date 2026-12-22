@@ -123,7 +123,7 @@ func TestAutomaticReviewFileLimitHoldsBeforeAttempt(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
 		for _, nextFits := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/next_fits_%t", channel, nextFits), func(t *testing.T) {
-				f := frontFixture(t)
+				f := nextReviewFixture(t)
 				admin := f.scope(t, attemptProject, f.admin, true)
 				queue := []int64{2}
 				if nextFits {
@@ -164,7 +164,7 @@ func TestAutomaticReviewFileLimitHoldsBeforeAttempt(t *testing.T) {
 				if candidate := diagnostic.Candidates[0]; candidate.LocalState != "held" || candidate.LocalReason != "project_file_limit" || candidate.Selection != "" {
 					t.Fatal("oversized candidate did not hold up front", candidate)
 				}
-				front := frontChannel(t, frontRead(t, f), channel)
+				front := nextReviewChannel(t, nextReviewRead(t, f), channel)
 				if holds := front.FileLimitHolds; len(holds) != 1 || holds[0].PullNumber != 2 || holds[0].HeadSHA != pull.HeadSHA {
 					t.Fatal("browser is missing the exact held comparison", front)
 				}
@@ -194,7 +194,7 @@ func TestAutomaticReviewFileLimitHoldsBeforeAttempt(t *testing.T) {
 					generate(t, f, true)
 					selectionNext(t, f, reader)
 					run = schedulingLatest(t, f)
-					if front := frontChannel(t, frontRead(t, f), channel); front.State != "ready" || front.HeadSHA != pull.HeadSHA || len(front.FileLimitHolds) != 0 {
+					if front := nextReviewChannel(t, nextReviewRead(t, f), channel); front.State != "ready" || front.HeadSHA != pull.HeadSHA || len(front.FileLimitHolds) != 0 {
 						t.Fatal("smaller comparison did not release the hold", front)
 					}
 				}

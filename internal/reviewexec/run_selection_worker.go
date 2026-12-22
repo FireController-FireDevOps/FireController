@@ -705,7 +705,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 					bindingHeld = true
 					return nil
 				}
-				front, err := e.evaluateFront(ctx, tx, current, repo, choice.prefix, true)
+				front, err := e.evaluateNextReview(ctx, tx, current, repo, choice.prefix, true)
 				if err != nil {
 					return err
 				}
@@ -715,7 +715,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 					reason = front.reason
 					expectedHeld = front.holdsPull(current.ExpectedPullNumber)
 				}
-				if reason != "" && !expectedHeld && !globalFrontHold(reason) {
+				if reason != "" && !expectedHeld && !globalSourceHold(reason) {
 					pausedSuffix, err = pausedRunSuffix(ctx, tx, r.ProjectID, choice.prefix, queue[i+1:])
 					return err
 				}
@@ -739,7 +739,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 				}
 				return choice, nil
 			}
-			if bindingHeld || expectedHeld || globalFrontHold(reason) {
+			if bindingHeld || expectedHeld || globalSourceHold(reason) {
 				choice.expectedHeld = expectedHeld
 				return choice, nil
 			}
@@ -1160,17 +1160,17 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if err = publishSourcePlans(ctx, tx, core.Scope{ProjectID: current.ProjectID, PrincipalID: current.ActorID, WorkerID: current.WorkerID}, repo, metadataPins, choice.prefix); err != nil {
 				return err
 			}
-			if err = writeFrontFrame(ctx, tx, current, repo, c, choice); err != nil {
+			if err = writeSourceFrame(ctx, tx, current, repo, c, choice); err != nil {
 				return err
 			}
 			if choice.state == "held" {
-				if choice.sourceReason == "" && !globalFrontHold(choice.reason) && choice.reason != "expected_pr_mismatch" && choice.reason != "source_prefix_incomplete" && choice.reason != "local_read_unavailable" {
+				if choice.sourceReason == "" && !globalSourceHold(choice.reason) && choice.reason != "expected_pr_mismatch" && choice.reason != "source_prefix_incomplete" && choice.reason != "local_read_unavailable" {
 					// Local readiness may have changed after chooseRun's read,
 					// even for a later PR masked by the first held reason. Do not
 					// settle that newer eligible basis behind a
 					// stale hold. A fresh ordinary selection must reacquire source
 					// facts rather than dispatch directly from this recheck.
-					front, err := e.evaluateFront(ctx, tx, current, repo, choice.prefix, true)
+					front, err := e.evaluateNextReview(ctx, tx, current, repo, choice.prefix, true)
 					if err != nil {
 						return err
 					}
@@ -1180,7 +1180,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 				}
 				return updateRun(ctx, tx, current, "held", choice.reason, "")
 			}
-			front, reason, err := e.runFront(ctx, tx, current, repo, choice.prefix)
+			front, reason, err := e.runNextReview(ctx, tx, current, repo, choice.prefix)
 			if err != nil {
 				return err
 			}

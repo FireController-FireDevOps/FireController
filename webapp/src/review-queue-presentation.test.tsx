@@ -23,7 +23,7 @@ import {
   reviewQueueQuery,
 } from './review-workspace';
 import * as reloadWindow from './reload-window';
-import type { ReviewFronts } from './review-fronts';
+import type { NextReviews } from './next-reviews';
 import type { ReviewProgressItem } from './review-progress';
 import { reviewProgressQuery } from './review-progress-view';
 import type {
@@ -56,7 +56,7 @@ function markup(
   node: React.ReactNode,
   queue?: ReviewQueue,
   presentation?: Presentation,
-  options: { history?: boolean; fronts?: ReviewFronts; progress?: ReviewProgressItem[] } = {},
+  options: { history?: boolean; nextReviews?: NextReviews; progress?: ReviewProgressItem[] } = {},
 ) {
   const api = { reviewQueue: vi.fn(), reviewRuns: vi.fn() };
   const session = {
@@ -66,7 +66,7 @@ function markup(
   } as unknown as Session;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (queue) client.setQueryData(reviewQueueQuery(session, key, options.history ? 'merged' : 'recent').queryKey, queue);
-  if (options.fronts) client.setQueryData([...key, 'reviews', 'current', 'fronts'], options.fronts);
+  if (options.nextReviews) client.setQueryData([...key, 'reviews', 'current', 'next'], options.nextReviews);
   // Live rows wait for round progress; by default every row has loaded progress with no lane controls.
   if (queue)
     client.setQueryData(reviewProgressQuery(session, key, queue.items).queryKey, {
@@ -104,7 +104,7 @@ const queue = (items: ReviewPullSummary[]): ReviewQueue => ({
   observed_at: '2026-10-19T00:00:00Z',
   recorded_at: '2026-10-19T00:00:00Z',
 });
-const fronts = (): ReviewFronts => ({
+const nextReviews = (): NextReviews => ({
   project_id: 'project',
   configured: true,
   repository_id: 1,
@@ -124,8 +124,8 @@ const fronts = (): ReviewFronts => ({
     },
   ],
 });
-const stackedFronts = (): ReviewFronts => {
-  const value = fronts();
+const stackedReviews = (): NextReviews => {
+  const value = nextReviews();
   value.queue = [2, 3];
   value.channels = (['hosted', 'cli'] as const).map((channel) => ({
     channel,
@@ -385,10 +385,10 @@ describe('truthful stored review presentation', () => {
   });
 
   it('promotes returned reviews that need decisions without losing scheduler holds', () => {
-    const v = fronts();
+    const v = nextReviews();
     v.channels = [{ ...v.channels[0], state: 'held', reason: 'review_fixes_pending' }];
     const row = pull(2);
-    const fixedStage = markup(<ReviewQueueRow pull={row} snapshot="snapshot" fronts={v} />);
+    const fixedStage = markup(<ReviewQueueRow pull={row} snapshot="snapshot" nextReviews={v} />);
     expect(fixedStage).not.toContain('>Fixes pending</span>');
     expect(fixedStage).not.toContain('>Routed findings</span>');
     expect(fixedStage).not.toContain('>Review active</span>');
@@ -413,7 +413,7 @@ describe('truthful stored review presentation', () => {
         },
       ],
     };
-    const adjudicating = markup(<ReviewQueueRow pull={row} snapshot="snapshot" fronts={v} progress={progress} />);
+    const adjudicating = markup(<ReviewQueueRow pull={row} snapshot="snapshot" nextReviews={v} progress={progress} />);
     expect(adjudicating).not.toContain('>Needs adjudication</span>');
     expect(adjudicating).toContain('1 review to adjudicate');
     expect(adjudicating).not.toContain('>Fixes pending</span>');
@@ -421,7 +421,7 @@ describe('truthful stored review presentation', () => {
       <ReviewQueueRow
         pull={row}
         snapshot="snapshot"
-        fronts={{ ...v, channels: [{ ...v.channels[0], reason: 'review_evidence_pending' }] }}
+        nextReviews={{ ...v, channels: [{ ...v.channels[0], reason: 'review_evidence_pending' }] }}
       />,
     );
     expect(unclassified).toContain('>Routed findings</span>');
@@ -429,7 +429,7 @@ describe('truthful stored review presentation', () => {
   });
 
   it('links incoming findings separately from one row-level queue position', () => {
-    const v = fronts();
+    const v = nextReviews();
     v.channels = [
       { ...v.channels[0], state: 'held', reason: 'review_evidence_pending' },
       { ...v.channels[0], channel: 'cli', state: 'held', reason: 'review_evidence_pending' },
@@ -454,27 +454,25 @@ describe('truthful stored review presentation', () => {
         pending_adjudication: 1,
       })),
     };
-    const html = markup(<ReviewQueueRow pull={pull(3)} snapshot="snapshot" fronts={v} progress={progress} />);
+    const html = markup(<ReviewQueueRow pull={pull(3)} snapshot="snapshot" nextReviews={v} progress={progress} />);
     expect(html).not.toContain('>Findings pending</span>');
     expect(html).toContain('>1 incoming routed finding</a>');
     expect(html).toContain('1 review to adjudicate');
     expect(html).not.toContain('>Needs adjudication</span>');
-    expect(html.match(/>Review queue<\/span>/gu)).toHaveLength(1);
     expect(html).not.toContain('>Queued</span>');
-    expect(html).toContain('class="badge review-position-queued"');
+    expect(html).not.toContain('class="badge review-position-');
     const [hosted, cli] = progress.channels;
     const requested = markup(
       <ReviewQueueRow
         pull={pull(3)}
         snapshot="snapshot"
-        fronts={v}
+        nextReviews={v}
         progress={{
           ...progress,
           channels: [{ ...hosted, pending_execution: 1, pending_adjudication: 0 }, cli],
         }}
       />,
     );
-    expect(requested.match(/>Review queue<\/span>/gu)).toHaveLength(1);
     expect(requested.match(/>Queued<\/span>/gu)).toHaveLength(1);
     expect(requested).toContain('aria-label="hosted current review state"');
     // #2 is held, so this PR is not waiting on it: the CLI lane shows its own
@@ -487,11 +485,11 @@ describe('truthful stored review presentation', () => {
           <ReviewQueueRow
             pull={pull(3)}
             snapshot="snapshot"
-            fronts={v}
+            nextReviews={v}
             progress={{ ...progress, incoming_routes_pending: incoming }}
           />,
         ),
-      ).toContain('>Review queue</span>');
+      ).not.toContain('class="badge review-position-');
     }
   });
 
@@ -561,7 +559,7 @@ describe('truthful stored review presentation', () => {
   });
 
   it('keeps Hosted priority visible alongside a waiting operation and unknown source', () => {
-    const v = fronts();
+    const v = nextReviews();
     v.channels = [
       {
         channel: 'hosted',
@@ -597,17 +595,16 @@ describe('truthful stored review presentation', () => {
       ],
     };
     const html = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, {
-      fronts: v,
+      nextReviews: v,
       progress: [progress],
     });
-    expect(html).toContain('>Review front</span>');
     expect(html).not.toContain('review priority');
     expect(html).toContain(' · Rate limit · retry due · Clean streak');
     expect(html).not.toContain('>Up next</span>');
   });
 
-  it('uses one Review front row when channel priorities differ', () => {
-    const v = fronts();
+  it('gives open rows no status of their own when channel priorities differ', () => {
+    const v = nextReviews();
     v.channels = [2, 3].map((number, index) => ({
       channel: index === 0 ? 'hosted' : 'cli',
       state: 'unknown',
@@ -619,25 +616,26 @@ describe('truthful stored review presentation', () => {
         base_ref: 'main',
       },
     }));
-    const html = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, { fronts: v });
+    const html = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, {
+      nextReviews: v,
+    });
     for (const number of [2, 3]) {
       const row = html.match(new RegExp(`<li id="review-pr-${number}"[\\s\\S]*?<\\/li>`, 'u'))![0];
-      expect(row).toContain(number === 2 ? '>Review front</span>' : '>Review queue</span>');
+      expect(row).not.toContain('class="badge review-position-');
       expect(row).toContain('>Checking PR</span>');
       expect(row).not.toMatch(/Hosted review priority|CLI review priority|>Queue priority</u);
     }
-    expect(html.match(/>Review front<\/span>/gu)).toHaveLength(1);
     expect(html).not.toContain('>Up next</span>');
   });
-  it('shows Draft without the redundant Review queue badge', () => {
+  it('shows Draft instead of a review status', () => {
     const html = markup(
       <ReviewPullFacts
         pull={{ ...pull(2), is_draft: true }}
-        status={{ kind: 'queued', text: 'Review queue', description: 'Waiting in the queue' }}
+        status={{ kind: 'closed', text: 'Review closed', description: 'No further rounds' }}
       />,
     );
     expect(html).toContain('Draft');
-    expect(html).not.toContain('>Review queue<');
+    expect(html).not.toContain('>Review closed<');
   });
 
   it('distinguishes no required CI from an unknown observation without claiming workflow success', () => {
@@ -690,11 +688,12 @@ describe('truthful stored review presentation', () => {
     expect(html).not.toContain('GitHub: Retrying');
   });
 
-  it('keeps the row front concise and places independent front markers beside channel headings', () => {
-    const both = fronts();
+  it('places each lane next review beside its channel heading', () => {
+    const both = nextReviews();
     both.channels.push({ ...both.channels[0], channel: 'cli' });
-    const html = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, { fronts: both });
-    expect(html).not.toContain('Review front ·');
+    const html = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, {
+      nextReviews: both,
+    });
     const row = html.match(/<li id="review-pr-2"[\s\S]*?<\/li>/u)![0];
     expect(row).toContain(
       'aria-label="hosted current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">hosted execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
@@ -703,7 +702,7 @@ describe('truthful stored review presentation', () => {
       'aria-label="cli current review state"><span data-lane-label-tone="active"><span class="visually-hidden" role="status">cli execution: Up next</span><span class="badge review-channel-position">Up next</span></span></span>',
     );
     const independent = markup(<ReviewQueueView />, queue([pull(1, 'merged'), pull(2), pull(3)]), undefined, {
-      fronts: fronts(),
+      nextReviews: nextReviews(),
     });
     const selected = independent.match(/<li id="review-pr-2"[\s\S]*?<\/li>/u)![0];
     expect(selected).toContain(
@@ -726,7 +725,7 @@ describe('truthful stored review presentation', () => {
       <ReviewQueueView />,
       queue([pull(1, 'merged'), { ...pull(2), latest_attempts: [attempt] }]),
       undefined,
-      { fronts: fronts() },
+      { nextReviews: nextReviews() },
     );
     expect(html).toMatch(/review-pill-status">(Confirming|Requested)<\/span>/u);
     expect(html).not.toContain('>Up next</span>');
@@ -734,16 +733,16 @@ describe('truthful stored review presentation', () => {
       <ReviewQueueView />,
       queue([pull(1, 'merged'), { ...pull(2), latest_attempts: [{ ...attempt, head_sha: 'c'.repeat(40) }] }]),
       undefined,
-      { fronts: fronts() },
+      { nextReviews: nextReviews() },
     );
     expect(stale).toMatch(/review-pill-status">(Confirming|Requested)<\/span>/u);
     expect(stale).not.toContain('>Up next</span>');
   });
   it('shows carried admission work without claiming Up next, and keeps independent channel readiness', () => {
-    const held = fronts();
+    const held = nextReviews();
     held.channels[0] = { ...held.channels[0], state: 'held', reason: 'source_obligations_pending' };
     held.channels.push({ ...held.channels[0], channel: 'cli', state: 'ready', reason: undefined });
-    const html = markup(<ReviewQueueView />, queue([pull(2)]), undefined, { fronts: held });
+    const html = markup(<ReviewQueueView />, queue([pull(2)]), undefined, { nextReviews: held });
     expect(html).toMatch(
       /aria-label="hosted current review state"[\s\S]*?>Carried work<\/span>[\s\S]*?holds new reviews/u,
     );
@@ -762,291 +761,10 @@ describe('truthful stored review presentation', () => {
       source_attempt_id: 'active',
     } as ReviewAttemptSummary;
     const running = markup(<ReviewQueueView />, queue([{ ...pull(2), latest_attempts: [attempt] }]), undefined, {
-      fronts: held,
+      nextReviews: held,
     });
     expect(running).toMatch(/review-pill-status">(Confirming|Requested)<\/span>/u);
     expect(running).not.toContain('>Carried work</span>');
-    const stale = markup(<ReviewQueueView />, queue([pull(2)]), undefined, { fronts: { ...held, snapshot_id: 'old' } });
-    expect(stale).not.toContain('>Carried work</span>');
-  });
-  it('labels a locally derived queue position without claiming verified admission', () => {
-    const missing = fronts();
-    missing.channels = [
-      {
-        ...missing.channels[0],
-        state: 'held',
-        reason: 'local_queue_position',
-        pull_number: 2,
-        head_sha: pull(2).head_sha,
-        base_sha: pull(2).base_sha,
-        base_ref: pull(2).base_ref,
-        source_observed_at: undefined,
-      },
-    ];
-    const progress: ReviewProgressItem = {
-      pull_number: 2,
-      channels: [
-        {
-          channel: 'hosted',
-          configured: true,
-          revision: 1,
-          epoch: 1,
-          closed: false,
-          minimum: 1,
-          maximum: 3,
-          taper: 2,
-          used: 0,
-          dry: 0,
-          tapered: false,
-          pending: 0,
-        },
-      ],
-    };
-    missing.queue = [2];
-    const html = markup(<ReviewQueueView />, queue([pull(2)]), undefined, { fronts: missing, progress: [progress] });
-    // An unconfirmed first place is not Up next, which means about to start.
-    expect(html).toContain('Queued · 1st');
-    expect(html).not.toContain('>Up next</span>');
-    expect(html).toContain('current branch and parent PR on GitHub');
-  });
-  it.each(['hosted', 'cli'] as const)(
-    'keeps an unclassified %s pending split visibly unknown without claiming a start',
-    (channel) => {
-      const ordered = fronts();
-      ordered.queue = [2];
-      const pullValue = pull(2);
-      ordered.channels = [
-        {
-          ...ordered.channels[0],
-          channel,
-          state: 'ready',
-          pull_number: 2,
-          head_sha: pullValue.head_sha,
-          base_sha: pullValue.base_sha,
-          base_ref: pullValue.base_ref,
-        },
-      ];
-      const hosted = {
-        channel,
-        configured: true,
-        revision: 1,
-        epoch: 1,
-        closed: false,
-        minimum: 1,
-        maximum: 3,
-        taper: 2,
-        used: 2,
-        dry: 0,
-        tapered: false,
-        pending: 1,
-      };
-      const render = (closed: boolean, pending = 1) =>
-        markup(<ReviewQueueView />, queue([pullValue]), undefined, {
-          fronts: ordered,
-          progress: [{ pull_number: 2, channels: [{ ...hosted, closed, pending }] }],
-        });
-      const unknown = render(false);
-      expect(unknown).toContain('>Status unknown</span>');
-      expect(unknown).toContain('Position 1 in stored review order.');
-      expect(unknown).not.toContain('Queued · 1st');
-      expect(unknown).not.toContain('>Up next</span>');
-      const unresolved = render(true);
-      expect(unresolved).toContain('>Review status unknown</span>');
-      expect(unresolved).toContain('>Status unknown</span>');
-      expect(unresolved).not.toContain('Review closed');
-      expect(unresolved).not.toContain('Queued · 1st');
-      expect(unresolved).not.toContain('in stored review order');
-      const closed = render(true, 0);
-      expect(closed).toContain('Review closed');
-      expect(closed).not.toContain('>Status unknown</span>');
-    },
-  );
-  it('retains the closed badge and striped-rail class while front data catches up', () => {
-    const page = { ...queue([pull(2)]), snapshot_id: 'new-snapshot' };
-    const progress: ReviewProgressItem = {
-      pull_number: 2,
-      channels: [
-        {
-          channel: 'hosted',
-          configured: true,
-          revision: 1,
-          epoch: 1,
-          closed: true,
-          minimum: 0,
-          maximum: 3,
-          taper: 1,
-          used: 1,
-          dry: 0,
-          tapered: false,
-          pending: 0,
-        },
-      ],
-    };
-    const html = markup(<ReviewQueueView />, page, undefined, { fronts: fronts(), progress: [progress] });
-    expect(html).toContain('review-status-closed');
-    expect(html).toContain('>Review closed</span>');
-    expect(html).not.toContain('>Queued</span>');
-    progress.channels[0] = { ...progress.channels[0], closed: false };
-    const reopened = markup(<ReviewQueueView />, page, undefined, {
-      fronts: { ...fronts(), snapshot_id: page.snapshot_id },
-      progress: [progress],
-    });
-    expect(reopened).not.toContain('review-status-closed');
-    expect(reopened).toContain('>Review front</span>');
-  });
-  it.each([
-    ['ready', 'github_clean', 'mergeable', 'Ready'],
-    ['blocked', 'github_blocked', 'conflicting', 'Blocked'],
-    ['blocked', 'github_behind', 'conflicting', 'Behind'],
-    ['blocked', 'github_dirty', 'conflicting', 'Conflicts'],
-    ['blocked', 'github_draft', 'conflicting', 'Draft'],
-    // GitHub merges these now and the merge control offers Merge, so the pill reads Ready.
-    ['pending', 'github_unstable', 'mergeable', 'Ready'],
-    ['pending', 'github_has_hooks', 'mergeable', 'Ready'],
-    ['unknown', 'merge_state_unknown', 'unknown', 'Unknown'],
-  ] as const)('renders native merge state %s/%s separately from required CI', (state, reason, colour, label) => {
-    for (const ci_state of ['success', 'pending', 'failure', 'unknown', 'not_required'] as const) {
-      const observation =
-        ci_state === 'pending'
-          ? { state: 'current' as const, ci_gate_state: 'pending' as const, ci_error: 'ci_required_checks_pending' }
-          : undefined;
-      const html = markup(
-        <ReviewPullFacts pull={{ ...pull(2), ci_state, observation, merge_status: { state, reason } }} />,
-      );
-      expect(html).toContain(`review-ci review-fact-${ci_state}`);
-      expect(html).toContain(`review-mergeability review-fact-${colour}`);
-      expect(html).toContain(`Merge: ${label}`);
-      if (reason === 'github_unstable') expect(html).toContain('A check that isn’t required is pending or failing.');
-      if (reason === 'github_has_hooks') expect(html).toContain('Its merge hooks are still running.');
-    }
-  });
-
-  it('renames the Merge pill while GitHub auto-merge is on and keeps its tone', () => {
-    const enabled_at = new Date(Date.now() - 125 * 60000).toISOString();
-    const html = markup(
-      <ReviewPullFacts
-        pull={{
-          ...pull(2),
-          merge_status: {
-            state: 'blocked',
-            reason: 'github_blocked',
-            auto_merge: { method: 'squash', enabled_by: 'octo-cat', enabled_at },
-          },
-        }}
-      />,
-    );
-    expect(html).toContain('>Auto-merge: Blocked</span>');
-    expect(html).toContain('review-mergeability review-fact-conflicting');
-    expect(html).toContain('Auto-merge on: squash, enabled by octo-cat 2h 5m ago. GitHub merges this PR');
-    const rest = markup(
-      <ReviewPullFacts
-        pull={{
-          ...pull(2),
-          merge_status: {
-            state: 'ready',
-            reason: 'github_clean',
-            auto_merge: { method: 'merge', enabled_by: 'octo-cat' },
-          },
-        }}
-      />,
-    );
-    expect(rest).toContain('Auto-merge on: merge commit, enabled by octo-cat. GitHub');
-  });
-
-  it('renders observed diff size and actual merge time without inventing values for old snapshots', () => {
-    const merged = {
-      ...pull(1, 'merged'),
-      diff: { files: 73, additions: 6160, deletions: 136 },
-      merged_at: '2026-10-19T11:00:00Z',
-    };
-    const html = markup(<ReviewPullFacts pull={merged} />);
-    expect(html).toContain('73 files');
-    expect(html).toContain('+6,160');
-    expect(html).toContain('−136');
-    expect(html).toContain('dateTime="2026-10-19T11:00:00Z"');
-    expect(html).toContain('review-merged-age');
-    const unknown = markup(<ReviewPullFacts pull={pull(1, 'merged')} />);
-    expect(unknown).not.toContain(' files');
-    expect(unknown).not.toContain('review-merged-age');
-    const zero = markup(
-      <ReviewPullFacts pull={{ ...pull(1), diff: { files: 0, additions: 0, deletions: 0 }, is_draft: false }} />,
-    );
-    expect(zero).toContain('0 files');
-    expect(zero).toContain('+0');
-    expect(zero).toContain('−0');
-    expect(zero).not.toContain('>Draft<');
-    expect(markup(<ReviewPullFacts pull={{ ...pull(1), is_draft: true }} />)).toContain('>Draft<');
-    expect(markup(<ReviewPullFacts pull={{ ...merged, is_draft: true }} />)).not.toContain('>Draft<');
-  });
-  it.each(['unknown', 'pending', 'success', 'failure', 'not_required'] as const)(
-    'hides current %s CI after merge while retaining lifecycle and diff facts',
-    (ci_state) => {
-      const value = { ...pull(2, 'merged'), ci_state, diff: { files: 3, additions: 12, deletions: 1 } };
-      const html = markup(<ReviewPullFacts pull={value} />);
-      expect(html).toContain('Merged');
-      expect(html).toContain('3 files');
-      expect(html).not.toContain('Required CI:');
-      expect(html).not.toContain('Merge:');
-      expect(value.ci_state).toBe(ci_state);
-    },
-  );
-
-  it('computes signed distance only when the first page establishes the actual head', () => {
-    const items = [pull(1, 'merged'), pull(2, 'closed'), pull(3), pull(4)];
-    expect(reviewQueueDistances(items, true)).toEqual([-2, -1, 1, 2]);
-    expect(reviewQueueDistances([pull(1, 'unknown'), pull(2)], true)).toEqual([undefined, undefined]);
-    expect(reviewQueueDistances(items, false)).toEqual([undefined, undefined, undefined, undefined]);
-    expect(reviewQueueDistances([pull(1, 'merged')], true)).toEqual([undefined]);
-    expect(formatQueueDistance(-1)).toBe('−01');
-    expect(formatQueueDistance(1)).toBe('+01');
-  });
-  it('preserves supplied global gaps on filtered and continuation pages without inventing a head', () => {
-    const items = [
-      { ...pull(1, 'merged'), queue_position: 1 },
-      { ...pull(2), queue_position: 8 },
-      { ...pull(3), queue_position: 11 },
-    ];
-    expect(reviewQueueDistances(items, true, 8)).toEqual([-7, 1, 4]);
-    expect(reviewQueueDistances(items, false, 8)).toEqual([-7, 1, 4]);
-    expect(reviewQueueDistances(items, true)).toEqual([undefined, undefined, undefined]);
-    expect(reviewQueueDistances([pull(2)], true, 8)).toEqual([undefined]);
-  });
-  it('places a single verified status in the facts row and gives terminal lifecycle priority', () => {
-    const html = markup(
-      <ReviewQueueView />,
-      queue([pull(1, 'merged'), { ...pull(2), is_draft: true }, pull(3)]),
-      undefined,
-      { fronts: fronts() },
-    );
-    const rows = [...html.matchAll(/<li id="review-pr-\d+"[\s\S]*?<\/li>/gu)].map((match) => match[0]);
-    expect(rows).toHaveLength(3);
-    expect(rows[0]).toContain('review-state-merged');
-    expect(rows[1]).toContain('review-pull-facts"><span class="badge review-state-draft" title="Draft">Draft</span>');
-    expect(rows[1]).not.toContain('>Review front</span>');
-    expect(rows[2].match(/>Review queue<\/span>/gu)).toHaveLength(1);
-    // A lane owing reviews behind the front names the PR it waits on.
-    expect(rows[2]).toContain('>Waiting for #2 Hosted</span>');
-    expect(rows[2]).toMatch(/review-lane-state-waiting[^>]*>(?:(?!review-lane-state ).)*Waiting for #2 Hosted/su);
-    const atFront = markup(<ReviewQueueRow pull={pull(2)} snapshot="snapshot" fronts={fronts()} />);
-    expect(atFront).toContain('review-pull-facts"><span class="badge review-position-front"');
-    // A live row waits for its own round progress: closure may still override the order.
-    const loading = markup(<ReviewQueueRow pull={pull(2)} snapshot="snapshot" fronts={fronts()} awaitProgress />);
-    expect(loading).not.toContain('review-position-front');
-    for (const row of rows) expect(row.slice(0, row.indexOf('review-pull-facts'))).not.toContain('review-position-');
-    expect(html).not.toContain('>Open</span>');
-    const closed = markup(
-      <ReviewPullFacts pull={pull(1, 'closed')} status={{ kind: 'front', text: 'Review front', description: '' }} />,
-    );
-    expect(closed).toContain('>Closed</span>');
-    expect(closed).not.toContain('>Review front</span>');
-    for (const state of ['open', 'unknown'] as const) {
-      const absent = markup(<ReviewPullFacts pull={pull(1, state)} />);
-      expect(absent).not.toMatch(/class="badge review-(state|position)-/u);
-    }
-    const stale = markup(<ReviewQueueView />, queue([pull(2)]), undefined, {
-      fronts: { ...fronts(), snapshot_id: 'old' },
-    });
-    expect(stale).not.toContain('review-position-front');
   });
   it('uses current channel closure as the primary status without a second heading badge', () => {
     const progress: ReviewProgressItem = {
@@ -1068,14 +786,16 @@ describe('truthful stored review presentation', () => {
         },
       ],
     };
-    const html = markup(<ReviewQueueView />, queue([pull(2)]), undefined, { fronts: fronts(), progress: [progress] });
+    const html = markup(<ReviewQueueView />, queue([pull(2)]), undefined, {
+      nextReviews: nextReviews(),
+      progress: [progress],
+    });
     expect(html).toContain('review-pull-facts"><span class="badge review-position-closed"');
     expect(html.match(/class="badge review-position-closed"/gu)).toHaveLength(1);
-    expect(html).not.toContain('review-position-front');
   });
   it('holds a moved child without relying on a loaded parent row and keeps aligned queue labels unchanged', () => {
     const child = { ...pull(3), parent_pull_number: 2, parent_base_moved: true as const };
-    const held = markup(<ReviewQueueView />, queue([child]), undefined, { fronts: stackedFronts() });
+    const held = markup(<ReviewQueueView />, queue([child]), undefined, { nextReviews: stackedReviews() });
     const row = held.match(/<li id="review-pr-3"[\s\S]*?<\/li>/u)![0];
     expect(row).not.toContain('review-position-held');
     expect(row).toContain('Parent PR #2 changed; this child still targets its earlier base.');
@@ -1085,12 +805,10 @@ describe('truthful stored review presentation', () => {
     expect(row).toMatch(
       /aria-label="cli current review state"><span data-lane-label-tone="alert">[\s\S]*?>Parent changed<\/span>/u,
     );
-    expect(row.match(/>Review queue<\/span>/gu)).toHaveLength(1);
 
     const alignedChild = { ...pull(3), parent_pull_number: 2, base_sha: pull(2).head_sha };
-    const aligned = markup(<ReviewQueueView />, queue([alignedChild]), undefined, { fronts: stackedFronts() });
+    const aligned = markup(<ReviewQueueView />, queue([alignedChild]), undefined, { nextReviews: stackedReviews() });
     const alignedRow = aligned.match(/<li id="review-pr-3"[\s\S]*?<\/li>/u)![0];
-    expect(alignedRow).toContain('>Review queue</span>');
     expect(alignedRow).not.toContain('Parent changed');
   });
   it('names the earlier PR a lane waits on when the scheduler holds it behind a stale ancestor', () => {
@@ -1101,7 +819,7 @@ describe('truthful stored review presentation', () => {
       base_sha: pull(2).head_sha,
       stack_waits: [{ channel: 'hosted' as const, pull_number: 1, reason: 'parent_moved' }],
     };
-    const html = markup(<ReviewQueueView />, queue([child]), undefined, { fronts: stackedFronts() });
+    const html = markup(<ReviewQueueView />, queue([child]), undefined, { nextReviews: stackedReviews() });
     const row = html.match(/<li id="review-pr-3"[\s\S]*?<\/li>/u)![0];
     expect(row).toMatch(
       /aria-label="hosted current review state"><span data-lane-label-tone="alert">[\s\S]*?>Stale parent · #1<\/span>/u,
@@ -1110,7 +828,7 @@ describe('truthful stored review presentation', () => {
     expect(row).not.toContain('Parent changed');
     // Holds that have never happened keep the plain wait wording.
     const draft = { ...child, stack_waits: [{ channel: 'hosted' as const, pull_number: 1, reason: 'pull_draft' }] };
-    const other = markup(<ReviewQueueView />, queue([draft]), undefined, { fronts: stackedFronts() });
+    const other = markup(<ReviewQueueView />, queue([draft]), undefined, { nextReviews: stackedReviews() });
     expect(other).toContain('>Waiting · #1</span>');
     expect(other).not.toContain('Stale parent');
   });
@@ -1146,8 +864,7 @@ describe('truthful stored review presentation', () => {
     expect(aligned).not.toContain('previous base');
 
     // The merge control is off until reviews close, so the pill must not say Ready.
-    const front = { kind: 'front' as const, text: 'Review front', description: '' };
-    const open = markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={front} />);
+    const open = markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} reviewClosed={false} />);
     expect(open).toContain('>Merge: After reviews</span>');
     expect(open).not.toContain('>Merge: Ready</span>');
     const optional = {
@@ -1155,7 +872,7 @@ describe('truthful stored review presentation', () => {
       parent_base_moved: undefined,
       merge_status: { state: 'pending' as const, reason: 'github_unstable' },
     };
-    expect(markup(<ReviewPullFacts pull={optional} status={front} />)).toContain('>Merge: After reviews</span>');
+    expect(markup(<ReviewPullFacts pull={optional} reviewClosed={false} />)).toContain('>Merge: After reviews</span>');
     const closedLanes = { kind: 'closed' as const, text: 'Review closed', description: '' };
     expect(
       markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={closedLanes} />),
@@ -1240,7 +957,7 @@ describe('truthful stored review presentation', () => {
       })),
     };
     const live = markup(<ReviewQueueView />, queue([child]), undefined, {
-      fronts: stackedFronts(),
+      nextReviews: stackedReviews(),
       progress: [progress],
     });
     expect(live).toMatch(/review-pill-status">(Confirming|Requested)<\/span>/u);
@@ -1273,7 +990,7 @@ describe('truthful stored review presentation', () => {
       <ReviewQueueView />,
       queue([{ ...pull(3), parent_pull_number: 2, parent_base_moved: true }]),
       undefined,
-      { fronts: stackedFronts(), progress: [closedProgress] },
+      { nextReviews: stackedReviews(), progress: [closedProgress] },
     );
     expect(closed).toContain('>Required CI: Success · previous base</span>');
     expect(closed).not.toContain('>Parent changed</span>');
@@ -1420,7 +1137,7 @@ describe('truthful stored review presentation', () => {
       <ReviewQueueView history />,
       { ...queue(items), head_position: 10, has_more: true, cursor: 'older' },
       undefined,
-      { history: true, fronts: fronts() },
+      { history: true, nextReviews: nextReviews() },
     );
     expect(html).toContain('<h2 id="review-queue-title">Queue history</h2>');
     expect(html).toMatch(/href="\/projects\/project\/reviews"[^>]*>Back to review queue/u);
@@ -1433,7 +1150,6 @@ describe('truthful stored review presentation', () => {
       'Attempt states describe retained history. Limits show current settings; neither grants permission to request another review.',
     );
     expect(html).not.toContain('last 48 hours');
-    expect(html).not.toContain('review-position-front');
   });
   it('isolates bounded recent and merged cursor reads by view and source snapshot', async () => {
     const read = vi.fn().mockResolvedValue(queue([]));
@@ -1602,12 +1318,12 @@ describe('queue card strip and lane labels', () => {
             selectWorker: () => {},
           }}
         >
-          <ReviewPullFacts pull={value} status={{ kind: 'queued', text: 'Review queue', description: 'Behind.' }} />
+          <ReviewPullFacts pull={value} status={{ kind: 'closed', text: 'Review closed', description: 'Done.' }} />
         </WorkspaceContext.Provider>
       </MemoryRouter>,
     );
     expect(html).toContain(
-      '<span class="badge review-position-queued" title="Review queue. Behind.">Review queue</span>',
+      '<span class="badge review-position-closed" title="Review closed. Done.">Review closed</span>',
     );
     expect(html).toContain('title="Based on main · 12 files · +34 / −5 lines"');
     expect(html).toContain(

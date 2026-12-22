@@ -1,7 +1,7 @@
 package reviewexec
 
-// FrontSchemaSQL is independent canonical DDL for the optional current cache.
-func FrontSchemaSQL() []string {
+// NextReviewSchemaSQL is independent canonical DDL for the optional current cache.
+func NextReviewSchemaSQL() []string {
 	return []string{`CREATE TABLE review_front_frames(
  project_id TEXT NOT NULL REFERENCES projects(id),channel TEXT NOT NULL CHECK(channel IN ('cli','hosted')),
  repository_id INTEGER NOT NULL CHECK(repository_id>0),configuration_revision INTEGER NOT NULL CHECK(configuration_revision>0),
