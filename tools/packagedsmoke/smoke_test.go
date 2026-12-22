@@ -869,9 +869,14 @@ func (d *daemonProcess) stop(t *testing.T) {
 
 var shutdownReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO daemon_shutdown \{"total_ms":[0-9]+,"phases_ms":(?:null|\{[^\n]*\})\}\n`)
 
-// withoutShutdownReport drops the daemon's one shutdown timing line.
+// A browser cancels its page reads on every refresh and page change. The daemon
+// logs each as an abandoned read, which is no fault.
+var abandonedRead = regexp.MustCompile(`(?m)^\{"event":"request_overloaded","method":"GET","route":"[^"\n]*","cause":"canceled","abandoned":true,"elapsed_ms":[0-9]+\}\n`)
+
+// withoutShutdownReport drops the daemon's ordinary lines: its one shutdown
+// timing line and any abandoned reads.
 func withoutShutdownReport(output []byte) []byte {
-	return shutdownReport.ReplaceAll(output, nil)
+	return abandonedRead.ReplaceAll(shutdownReport.ReplaceAll(output, nil), nil)
 }
 
 func health(t *testing.T, ctx context.Context, address string) {
