@@ -134,6 +134,98 @@ class InstalledGuidanceTests(unittest.TestCase):
             with self.subTest(files=list(files)), self.assertRaises(ValueError):
                 clients.installed_skill_guidance(files, "a" * 40)
 
+    def test_release_pair_flushes_private_stages_and_orders_durable_publication(self):
+        from types import SimpleNamespace
+
+        for fail, platform, expected in (
+            (None, "posix", {"archive", "checksum"}),
+            ("stage fsync", "posix", set()),
+            ("checksum directory fsync", "posix", set()),
+            ("archive link committed", "posix", {"archive", "checksum"}),
+            ("archive directory fsync", "posix", {"archive", "checksum"}),
+            (None, "nt", {"archive", "checksum"}),
+        ):
+            with self.subTest(fail=fail, platform=platform):
+                events = []
+                records = {"stage": SimpleNamespace(st_dev=1, st_ino=1),
+                           "stage-checksum": SimpleNamespace(st_dev=1, st_ino=2)}
+
+                class MemoryPath:
+                    parent = "destination"
+
+                    def __init__(self, name):
+                        self.name = name
+
+                    def stat(self):
+                        try:
+                            return records[self.name]
+                        except KeyError:
+                            raise FileNotFoundError(self.name) from None
+
+                    lstat = stat
+
+                    def open(self, mode):
+                        if mode != "r+b":
+                            raise AssertionError("read/write handle required for portable file fsync")
+                        return contextlib.nullcontext(SimpleNamespace(fileno=lambda: self.name))
+
+                    def unlink(self):
+                        events.append(("unlink", self.name))
+                        del records[self.name]
+
+                def sync(fd):
+                    if fd == "directory":
+                        phase = "archive" if "archive" in records else "checksum"
+                        events.append(("directory fsync", phase))
+                        if fail == phase + " directory fsync":
+                            raise OSError(fail)
+                    else:
+                        events.append(("stage fsync", fd))
+                        if fail == "stage fsync":
+                            raise OSError(fail)
+
+                def link(source, target):
+                    events.append(("link", target.name))
+                    if target.name in records:
+                        raise FileExistsError(target.name)
+                    records[target.name] = records[source.name]
+                    if fail == "archive link committed" and target.name == "archive":
+                        raise OSError(fail)
+
+                fake_os = SimpleNamespace(
+                    name=platform, fsync=sync, link=link,
+                    open=lambda path, flags: "directory", close=lambda fd: None,
+                    O_RDONLY=0, O_DIRECTORY=1,
+                    path=SimpleNamespace(lexists=lambda path: path.name in records,
+                                         samestat=os.path.samestat),
+                )
+                args = tuple(MemoryPath(name) for name in
+                             ("stage", "archive", "stage-checksum", "checksum"))
+                with patch.object(clients, "os", fake_os):
+                    if fail is None:
+                        clients.publish_release_pair(*args)
+                    else:
+                        with self.assertRaisesRegex(OSError, fail):
+                            clients.publish_release_pair(*args)
+                self.assertEqual(set(records) - {"stage", "stage-checksum"}, expected)
+                if fail is None:
+                    order = [("stage fsync", "stage"), ("stage fsync", "stage-checksum"),
+                             ("link", "checksum")]
+                    if platform == "posix":
+                        order.append(("directory fsync", "checksum"))
+                    order.append(("link", "archive"))
+                    if platform == "posix":
+                        order.append(("directory fsync", "archive"))
+                    self.assertEqual(events, order)
+                elif fail == "stage fsync":
+                    self.assertEqual(events, [("stage fsync", "stage")])
+                elif fail == "checksum directory fsync":
+                    self.assertEqual(events[-1], ("unlink", "checksum"))
+                    self.assertNotIn(("link", "archive"), events)
+                if "archive" in records:
+                    self.assertIs(records["archive"], records["stage"])
+                    self.assertIs(records["checksum"], records["stage-checksum"])
+
     def test_archive_link_commit_keeps_the_matching_checksum_on_interruption(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -708,6 +800,44 @@ else:
                 )
                 self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
                 self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
+
+    def test_account_overlay_shared_metadata_layout_matrix(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        fields = (
+            ("apps", "./.app.json", "./other.app.json", "app metadata"),
+            ("hooks", ["./hooks/one.json"], [], "hooks"),
+            ("requires_local_executor", True, False, "requires_local_executor"),
+            ("publicationPolicy", {"fixture": True}, {"fixture": 1}, "publicationPolicy"),
+            ("id", "assigned-id", "other-id", "id"),
+            ("onboardingSkill", "./skills/firecontroller-onboard/SKILL.md", "./other/SKILL.md", "onboarding skill"),
+            ("interface", {"displayName": "Synthetic"}, {"displayName": "Other"}, "interface metadata"),
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            base = Path(tmp) / "base.json"
+            for key, value, other, label in fields:
+                for layout in ("legacy", "nested", "matching", "conflicting"):
+                    with self.subTest(key=key, layout=layout):
+                        supplied = {"name": "synthetic", "version": "1.2.3"}
+                        if layout != "nested":
+                            supplied[key] = value
+                        if layout != "legacy":
+                            supplied["extensions"] = {"com.openai": {key: other if layout == "conflicting" else value}}
+                        base.write_text(json.dumps(supplied))
+                        output = Path(tmp) / f"{key}-{layout}.tar.gz"
+                        with patch.object(clients, "plugin_files", return_value=payload):
+                            if layout == "conflicting":
+                                with self.assertRaisesRegex(ValueError, label + " conflicts between manifest layouts"):
+                                    clients.account_plugin_archive("a" * 40, base, output)
+                                self.assertFalse(output.exists())
+                                continue
+                            clients.account_plugin_archive("a" * 40, base, output)
+                        with tarfile.open(output) as archive:
+                            root = json.load(archive.extractfile("plugin.json"))
+                            legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                        self.assertEqual(root["extensions"]["com.openai"], {key: value})
+                        self.assertEqual(legacy, dict(supplied, version="1.2.42", skills="./skills/"))
 
     def test_account_overlay_rejects_conflicting_hook_or_executor_declarations(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",

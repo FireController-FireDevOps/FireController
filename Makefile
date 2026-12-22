@@ -82,6 +82,7 @@ vet:
 
 docs-check:
 	npm run docs:check
+	$(GO) test -count=1 -run '^TestDocumentedCommandsAndToolsExist$$' ./internal/cli
 
 browser-check:
 	npm --prefix webapp run check
