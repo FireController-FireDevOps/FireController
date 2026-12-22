@@ -78,3 +78,36 @@ func TestCIWatchRemembersAnEndedWait(t *testing.T) {
 		}
 	}
 }
+
+// The label needs proof on both sides: a new run failed after a pass, and the
+// pass was recorded against the same base. Clients that don't ask never see it.
+func TestCIWaitLabelsFailuresWithoutACodeChange(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	admissionSQL(t, f, `INSERT INTO review_ci_results(project_id,pull_number,head_sha,result,base_sha,sent_at) VALUES(?,2,?,'success',?,'2026-12-22T04:00:00Z')`, attemptProject, head, base)
+	check := []reviewprovider.RequiredCIAssessmentCheck{{Context: "validate", AppID: actionsAppID, State: "failed", CheckRunID: 5, RunID: 2}}
+	rerun := headCIObservation("failed", check, headCIRun(1, 1, "completed", "success", 0), headCIRun(2, 1, "completed", "failure", 9))
+	first := headCIObservation("failed", check, headCIRun(2, 1, "completed", "failure", 9))
+	gate := headCIObservation("failed", append(slices.Clone(check), reviewprovider.RequiredCIAssessmentCheck{Context: reviewprovider.MergeGateContext, State: "failed", StatusID: 1}), rerun.Actions.Runs...)
+	for _, tc := range []struct {
+		name, header, base string
+		o                  reviewprovider.CIObservation
+		want               bool
+	}{
+		{"new run after a pass", "1", base, rerun, true},
+		{"older client", "", base, rerun, false},
+		{"base moved", "1", strings.Repeat("c", 40), rerun, false},
+		{"first run failed", "1", base, first, false},
+		{"review gate failed too", "1", base, gate, false},
+	} {
+		r := httptest.NewRequest("POST", "/", nil)
+		if tc.header != "" {
+			r.Header.Set(codeChangeHeader, tc.header)
+		}
+		items := []CIWatchItem{{CIWatchTarget: CIWatchTarget{PullNumber: 2}, State: "failed", ObservedHeadSHA: head, ObservedBaseSHA: tc.base, FailedWithoutCodeChange: requiredFailuresWithoutChange(tc.o)}}
+		f.e.labelFailuresWithoutChange(r, evidenceReadScope(t, f, attemptProject, f.reader), items)
+		if items[0].FailedWithoutCodeChange != tc.want {
+			t.Errorf("%s: got %v", tc.name, items[0].FailedWithoutCodeChange)
+		}
+	}
+}

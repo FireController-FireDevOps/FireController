@@ -110,6 +110,9 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	if item.WaitingForChange {
 		return "waiting_for_change", &ReviewOperationDiagnostic{"Required CI still has the failure identified by after_observation_key. No changed result was observed before this response; the failed checks remain observed facts.", "Retain the original source comparison when rearming. A changed failure or a pass will return normally; this never reruns CI."}
 	}
+	if item.FailedWithoutCodeChange {
+		return "failed_without_code_change", &ReviewOperationDiagnostic{"Required CI failed on a new run after this same head and base had already passed, so the code did not change in between. A title or description edit, a label or a reopen can start such a run. The failure still blocks the merge.", "Read the failed job before changing code: the cause is likely the edit itself or an unreliable check. A passing rerun arrives as an inbox message."}
+	}
 	if item.State != "pending" {
 		return "", nil
 	}

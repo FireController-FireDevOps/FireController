@@ -513,6 +513,7 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 				providerErr = scopedErr
 			}
 		} else if applyScopedStackCI(target.project, observation, &item, proof) {
+			item.FailedWithoutCodeChange = item.State == "failed" && observation.Actions != nil && rerunsWithoutChange(observation.Actions.Runs, []int64{proof.RunID})
 			return nil
 		}
 	}
@@ -546,6 +547,7 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	}
 	item.ObservationKey = ciWatchObservationKey(target.project, observation, item)
 	if item.State == "failed" {
+		item.FailedWithoutCodeChange = requiredFailuresWithoutChange(observation)
 		item.FailedJobTests = ciWatchFailedJobDetails(observation, item.Checks)
 		item.failedJobRepository = observation.Target.Repository
 	}

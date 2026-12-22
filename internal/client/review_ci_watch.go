@@ -98,6 +98,9 @@ type CIWatchTargetResult struct {
 	OwnPendingFixItems     []OwnFindingRef         `json:"own_pending_fix_items,omitempty"`
 	OwnUndecidedFindings   int64                   `json:"own_undecided_findings,omitempty"`
 	OwnUndecidedItems      []OwnFindingRef         `json:"own_undecided_finding_items,omitempty"`
+	// Every failed check came from a new run on a head and base whose CI had
+	// already passed, for example after a description edit.
+	FailedWithoutCodeChange bool `json:"failed_without_code_change,omitempty"`
 }
 
 type CIWatchResult struct {
@@ -342,6 +345,9 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 			return false
 		}
 		if item.MergeBaseMismatch != nil && (item.Reason != "ci_merge_base_mismatch" || item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" || pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || !validCIMergeBaseMismatch(item.MergeBaseMismatch, item.ObservedHeadSHA, item.ObservedBaseSHA)) {
+			return false
+		}
+		if item.FailedWithoutCodeChange && item.State != "failed" {
 			return false
 		}
 		if item.IncomingRoutesPending < 0 || item.IncomingRoutesPending > maxIncomingRoutePending || !validOwnFindingRefs(item.OwnPendingFixes, item.OwnPendingFixItems) || !validOwnFindingRefs(item.OwnUndecidedFindings, item.OwnUndecidedItems) || !validCIWatchWorkflowFailures(item, pin) || !validCIWatchWorkflowObservations(item, pin) {

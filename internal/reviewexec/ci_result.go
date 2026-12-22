@@ -105,6 +105,22 @@ func rerunsWithoutChange(runs []reviewprovider.ActionsHeadRun, failed []int64) b
 	return len(failed) > 0
 }
 
+// requiredFailuresWithoutChange applies rerunsWithoutChange to every failed
+// required check, for the label on a CI wait. A failed review gate or a report
+// has no run, so the label stays off. The caller also compares the base.
+func requiredFailuresWithoutChange(o reviewprovider.CIObservation) bool {
+	if o.Actions == nil {
+		return false
+	}
+	var failed []int64
+	for _, check := range o.Assessment.Checks {
+		if check.State == "failed" {
+			failed = append(failed, check.RunID)
+		}
+	}
+	return rerunsWithoutChange(o.Actions.Runs, failed)
+}
+
 // latestHeadRuns keeps the newest run of every workflow and event.
 func latestHeadRuns(runs []reviewprovider.ActionsHeadRun) []reviewprovider.ActionsHeadRun {
 	type key struct {

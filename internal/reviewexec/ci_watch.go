@@ -63,6 +63,9 @@ type CIWatchItem struct {
 	OwnPendingFixItems     []OwnFindingRef                     `json:"own_pending_fix_items,omitempty"`
 	OwnUndecidedFindings   int64                               `json:"own_undecided_findings,omitempty"`
 	OwnUndecidedItems      []OwnFindingRef                     `json:"own_undecided_finding_items,omitempty"`
+	// FailedWithoutCodeChange: every failed check came from a new run on a head
+	// and base whose CI had already passed. The failure still counts as failed.
+	FailedWithoutCodeChange bool `json:"failed_without_code_change,omitempty"`
 }
 
 type CIWatchResult struct {

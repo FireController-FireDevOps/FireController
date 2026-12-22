@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"time"
 
@@ -57,6 +58,35 @@ func (e *Engine) settleCIWaits(ctx context.Context, scope core.Scope, targets []
 	var refused *core.Error
 	if err != nil && !(errors.As(err, &refused) && refused.Status < 500) {
 		slog.Warn("CI wait was not remembered; its result goes to the PR's assigned worker", "error", err)
+	}
+}
+
+// codeChangeHeader opts a wait response into failed_without_code_change.
+// Strict older clients never send it, so their response shapes stay unchanged.
+const codeChangeHeader = "X-FC-CI-Code-Change"
+
+// labelFailuresWithoutChange keeps the label only where the head's CI pass was
+// announced against the same base, the proof the inbox message uses. Anything
+// else, a failed read included, stays an ordinary failure.
+func (e *Engine) labelFailuresWithoutChange(r *http.Request, scope core.Scope, items []CIWatchItem) {
+	requested := len(r.Header.Values(codeChangeHeader)) == 1 && r.Header.Get(codeChangeHeader) == "1"
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+	defer cancel()
+	for i := range items {
+		item := &items[i]
+		if !item.FailedWithoutCodeChange {
+			continue
+		}
+		passed := false
+		if requested && item.State == "failed" {
+			if err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) (err error) {
+				passed, err = reviews.CIPassAnnounced(ctx, tx, scope.ProjectID, item.PullNumber, item.ObservedHeadSHA, item.ObservedBaseSHA)
+				return err
+			}); err != nil {
+				passed = false
+			}
+		}
+		item.FailedWithoutCodeChange = passed
 	}
 }
 

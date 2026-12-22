@@ -80,6 +80,14 @@ func dueCINotice(ctx context.Context, tx *sql.Tx, project string, number int64, 
 	return kind, nil
 }
 
+// CIPassAnnounced reports whether this head's CI pass was already recorded
+// against the same base.
+func CIPassAnnounced(ctx context.Context, tx *sql.Tx, project string, number int64, head, base string) (bool, error) {
+	var found bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_ci_results WHERE project_id=? AND pull_number=? AND head_sha=? AND base_sha=? AND result=?)`, project, number, head, base, ciPassed).Scan(&found)
+	return found, err
+}
+
 // publishCINotice records the result and tells the first group that exists:
 // every worker waiting on this head, else the PR's assigned worker, else the
 // review queue owner. Unowned PRs stay quiet, like merge and close notices.

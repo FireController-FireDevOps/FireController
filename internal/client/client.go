@@ -496,6 +496,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		if wait.ciFailedTests {
 			r.Header.Set("X-FC-CI-Failed-Tests", "1")
 		}
+		if wait.ciWatchChange {
+			r.Header.Set("X-FC-CI-Code-Change", "1")
+		}
 		if wait.ciFailedJobs {
 			r.Header.Set("X-FC-CI-Failed-Jobs", "1")
 		}

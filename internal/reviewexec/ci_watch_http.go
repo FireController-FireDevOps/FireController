@@ -170,6 +170,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	e.labelFailuresWithoutChange(r, scope, result.Targets)
 	if incomingRoutesRequested(r) {
 		numbers := make([]int64, 0, len(result.Targets))
 		for _, item := range result.Targets {
