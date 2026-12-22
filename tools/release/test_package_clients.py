@@ -790,7 +790,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
 
     def test_copy_is_unavailable_without_platform_permission_verification(self):
         with patch.object(clients.sys, "platform", "win32"):
-            with self.assertRaisesRegex(ValueError, "platform ACL enforcement is not yet supported"):
+            with self.assertRaisesRegex(ValueError, r"copy mode is not supported.*--managed-current"):
                 self.install(apply=True)
         self.assertFalse(self.installed.exists())
 

@@ -426,8 +426,8 @@ def copy_destination_matches(path, body):
 
 def install_copied_skills(root, layout, files, *, apply):
     if not sys.platform.startswith("linux") or not hasattr(os, "O_NOFOLLOW"):
-        raise ValueError("copy installation requires verified Linux destination ownership and permissions; "
-                         "platform ACL enforcement is not yet supported")
+        raise ValueError("copy mode is not supported on this platform yet: destination ACLs "
+                         "have not been verified. Use managed mode with --managed-current.")
     # There is no verified earlier copy release yet. Preflight every skill before
     # touching any destination, and never infer file provenance from a manifest name.
     actions = []
