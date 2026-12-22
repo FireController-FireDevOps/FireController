@@ -1043,7 +1043,7 @@ func postPreparationHoldReason(channel string, err error) string {
 		return ""
 	}
 	reason := preparationReason(err)
-	if reason == "source_obligations_pending" || reason == "repository_changed" ||
+	if reason == "routed_findings_pending" || reason == "source_obligations_pending" || reason == "repository_changed" ||
 		(channel == "hosted" && reason == "hosted_continuation_superseded") {
 		return reason
 	}

@@ -145,3 +145,34 @@ func runSelectionWithLateReceivingRoute(t *testing.T, block bool) {
 		t.Fatal("unexpected source read count", reader.calls.Load())
 	}
 }
+
+func TestSupervisorIncomingRouteDuringPrepareRemainsHeld(t *testing.T) {
+	f, source, sourceID := routeFixture(t, 1)
+	adjudicationComplete(t, f, source)
+	admin := f.scope(t, attemptProject, f.admin, true)
+	scope := f.scope(t, attemptProject, f.writer, false)
+	policy, err := f.e.ReadPolicy(t.Context(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := policyInput(policy.Revision)
+	block := true
+	input.BlockReviewsOnIncomingFindings = block
+	policyConfigure(t, f, admin, "hold-incoming-before-admit", input)
+	request := f.enqueue(t, attemptProject, "request-before-incoming", "cli", 4, 2)
+	driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
+		route := routeRequest(0, 0, 4)
+		route.Reason = "Review finding belongs with the receiving PR"
+		routeCreate(t, f, sourceID, "route-during-preparation", route)
+		return Preparation{Anchor: attemptAnchor(o.ProjectID, o.PullNumber)}, nil
+	}}
+	if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
+		t.Fatal(err)
+	}
+	held, err := f.e.ReadOperation(t.Context(), scope, request.ID)
+	if err != nil || held.State != "held" || held.Reason != "routed_findings_pending" || held.AttemptID == "" ||
+		driver.prepares.Load() != 1 || driver.calls.Load() != 0 ||
+		attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+		t.Fatalf("incoming route did not hold the prepared attempt before dispatch: %+v / %v", held, err)
+	}
+}
