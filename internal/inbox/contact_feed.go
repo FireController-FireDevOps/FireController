@@ -63,8 +63,9 @@ func WithdrawUnwatchedContactRed(ctx context.Context, tx *sql.Tx, project string
 	return err
 }
 
-// PublishContactRed presents project-local check names in one notice.
-func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, branch, head, transition string, failed []string, quiet bool) error {
+// PublishContactRed presents project-local check names in one notice. It
+// always wakes: the feed's quiet mode covers merges only.
+func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, branch, head, transition string, failed []string) error {
 	names := make([]string, 0, 3)
 	for _, check := range failed[:min(len(failed), 2)] {
 		runes := []rune(strings.Join(strings.Fields(check), " "))
@@ -76,7 +77,7 @@ func PublishContactRed(ctx context.Context, tx *sql.Tx, scope core.Scope, worker
 	checks := strings.Join(names, ", ")
 	body := fmt.Sprintf("Branch %s is red at %s. Failed checks: %s.", branch, head[:min(len(head), 12)], checks)
 	key := fmt.Sprintf("contact:branch-red:%x", sha256.Sum256([]byte(branch+"\x00"+transition)))
-	return PublishContactNotice(ctx, tx, scope, key, worker, body, ContactRed, branch, 0, checks, quiet)
+	return PublishContactNotice(ctx, tx, scope, key, worker, body, ContactRed, branch, 0, checks, false)
 }
 
 const contactDigestGroups = 3

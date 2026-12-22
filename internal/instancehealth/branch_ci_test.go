@@ -118,14 +118,14 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	setContact(game, contact, "quiet")
 	assertContact := func(active, history int, checks string) {
 		t.Helper()
-		var pending, total, audible int
+		var pending, total, quiet int
 		var latest string
-		err := f.store.DB().QueryRow(`SELECT count(*),coalesce(sum(c.inactive=0),0),coalesce(sum(c.quiet=0),0),
+		err := f.store.DB().QueryRow(`SELECT count(*),coalesce(sum(c.inactive=0),0),coalesce(sum(c.quiet=1),0),
  coalesce(max(CASE WHEN c.inactive=0 THEN c.checks END),'') FROM inbox_contact_notices c
  JOIN inbox_messages m ON m.project_id=c.project_id AND m.id=c.message_id WHERE m.project_id=? AND m.recipient_worker_id=?`, game, contact).
-			Scan(&total, &pending, &audible, &latest)
-		if err != nil || pending != active || total != history || latest != checks || audible != 0 {
-			t.Fatalf("contact projection pending=%d total=%d audible=%d checks=%q error=%v", pending, total, audible, latest, err)
+			Scan(&total, &pending, &quiet, &latest)
+		if err != nil || pending != active || total != history || latest != checks || quiet != 0 { // the quiet feed still wakes for a red branch
+			t.Fatalf("contact projection pending=%d total=%d quiet=%d checks=%q error=%v", pending, total, quiet, latest, err)
 		}
 	}
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+game+"/watched-branches", f.admin, "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"branches":["main","develop"],"revision":1`) {

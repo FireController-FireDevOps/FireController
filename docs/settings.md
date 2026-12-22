@@ -46,7 +46,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.ci.watched_branches` | branch names, comma separated, at most ten | none | project | Branches whose CI failures raise a [health alert](instance-health.md#watched-branch-ci). Store `branches`. |
 | `settings.health.operations_home` | project id | none | instance | Project that receives instance health issues. Changing it clears the operators. Store `health`. |
 | `settings.health.operators` | worker ids, comma separated, at most 16 | none | instance | Active workers in the operations home project who receive health issues. Store `health`. |
-| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers to the inbox. |
+| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers merges to the inbox without a wake; a red branch still wakes. |
 
 Integer descriptors carry `minimum`, `maximum` and `unit`. Text descriptors (`type: text`) take at most 2048 bytes of printable UTF-8. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
 

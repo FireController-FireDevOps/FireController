@@ -242,7 +242,7 @@ Add an entry when an approved pull request establishes or changes a behavior, in
 
 ### B32 The contact feed covers watched-branch CI and verified queued merges
 
-- **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers to the inbox without starting or re-arming a wake. Existing recipients take precedence for the same event.
+- **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers merges to the inbox without starting or re-arming a wake; a red watched branch still wakes the contact. Existing recipients take precedence for the same event.
 - **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
 
 ### Chat lifecycle notices go to the project contact

@@ -583,12 +583,12 @@ func publishBranchContact(ctx context.Context, tx *sql.Tx, ops operators, projec
 	if err := inbox.WithdrawContactRed(ctx, tx, project, branch); err != nil || len(pending.Failed) == 0 {
 		return err
 	}
-	worker, quiet, err := inbox.ContactFeedRecipient(ctx, tx, project)
+	worker, _, err := inbox.ContactFeedRecipient(ctx, tx, project)
 	if err != nil || worker == "" || project == ops.home && slices.Contains(ops.workers, worker) {
 		return err
 	}
 	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
-	return inbox.PublishContactRed(ctx, tx, scope, worker, branch, pending.Head, pending.Transition, pending.Failed, quiet)
+	return inbox.PublishContactRed(ctx, tx, scope, worker, branch, pending.Head, pending.Transition, pending.Failed)
 }
 
 // branchDetail is the one message for every project's red branch: the red
