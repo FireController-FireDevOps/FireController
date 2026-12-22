@@ -176,7 +176,10 @@ def check_database(path):
     uri = Path(path).absolute().as_uri()
     db = sqlite3.connect(uri + "?mode=ro", uri=True)
     try:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        # The scratch copy is deleted, so the host journal keeps what SQLite found.
+        found = [row[0] for row in db.execute("PRAGMA integrity_check(5)")]
+        if found != ["ok"]:
+            print("integrity_check with SQLite", sqlite3.sqlite_version + ":", *found, sep="\n", file=sys.stderr)
             raise Failure("integrity_check_failed")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Failure("foreign_key_check_failed")
@@ -268,6 +271,7 @@ def main(argv=None):
                     raise Failure("fetch_failed") from None
                 time.sleep(a.retry_seconds)
         bundle = summary["path"]
+        report.update(bundle_id=summary.get("id"), snapshot_finished_at=summary.get("snapshot_finished_at"))
         if summary.get("source_instance_id") != instance:
             raise Failure("bundle_instance_mismatch")
         inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=within(3000))
@@ -278,8 +282,7 @@ def main(argv=None):
         if result.get("source_instance_id") != instance or result.get("bundle_id") != summary.get("id"):
             raise Failure("restore_mismatch")
         check_database(os.path.join(restored, "firecontroller.sqlite"))
-        report.update(state="succeeded", bundle_id=summary.get("id"), snapshot_finished_at=summary.get("snapshot_finished_at"),
-                      bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
+        report.update(state="succeeded", bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
         mirror["state"] = "succeeded"
     except Failure as failure:
         mirror["state"], mirror["reason"] = "failed", failure.reason

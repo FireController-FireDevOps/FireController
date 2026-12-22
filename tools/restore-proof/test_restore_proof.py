@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import datetime
 import io
 import json
@@ -153,6 +153,25 @@ class RestoreProofLocalIO(unittest.TestCase):
             with patch.object(restore_proof.sqlite3, "connect", wraps=sqlite3.connect) as connect:
                 restore_proof.check_database(path)
             connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
+
+    def test_failed_integrity_check_logs_what_sqlite_found(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "firecontroller.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id, title);
+                    INSERT INTO jobs VALUES (1, 2);
+                    CREATE INDEX jobs_by_id ON jobs (id);
+                    PRAGMA writable_schema = 1;
+                    UPDATE sqlite_schema SET sql = 'CREATE INDEX jobs_by_id ON jobs (title)' WHERE name = 'jobs_by_id';
+                """)
+            finally:
+                db.close()
+            errors = io.StringIO()
+            with redirect_stderr(errors), self.assertRaisesRegex(restore_proof.Failure, "integrity_check_failed"):
+                restore_proof.check_database(path)
+            self.assertIn("missing from index jobs_by_id", errors.getvalue())
 
 
 class RestoreProofRetainedMetadata(unittest.TestCase):
