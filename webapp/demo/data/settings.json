@@ -922,5 +922,26 @@
     "effect_boundary": "before_coordinator_notice_publication",
     "instance_off_veto": false,
     "restart_required": false
+  },
+  {
+    "key": "settings.pages.pictures",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Let agents take pictures of FireController's own pages they can already read. Mainly for working on those pages; needs the page picture service.",
+    "default": "off",
+    "values": [
+      "off",
+      "on"
+    ],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_page_picture",
+    "instance_off_veto": false,
+    "restart_required": false
   }
 ]
