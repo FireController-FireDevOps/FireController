@@ -67,6 +67,10 @@ func Load(directory string) (*Catalog, error) {
 	return &Catalog{directory: directory, manifest: manifest}, nil
 }
 
+// Release is the source commit of the release these bundles were built with,
+// which is the running service's own; empty without bundles.
+func (c *Catalog) Release() string { return c.manifest.SourceRevision }
+
 func archivePath(directory, platform string) string {
 	return filepath.Join(directory, "firecontroller-"+platform+".tar.gz")
 }

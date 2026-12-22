@@ -345,6 +345,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	clientBundles, err := clientbundle.Load(*clientBundleDir)
+	if err != nil {
+		// Clients keep what they have; the service itself is unaffected.
+		diagnostic(stderr, "client_bundles_unavailable", "The client bundles beside this service could not be used: "+err.Error())
+	}
+	if err = store.RecordRelease(ctx, clientBundles.Release()); err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
 	if err = boot.SetStage(ctx, instancehealth.BootBackups); err != nil {
 		diagnosticError(stderr, err)
 		return 3
@@ -411,11 +420,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if err = boot.ReportPrevious(ctx); err != nil {
 		diagnosticError(stderr, err)
 		return 3
-	}
-	clientBundles, err := clientbundle.Load(*clientBundleDir)
-	if err != nil {
-		// Clients keep what they have; the service itself is unaffected.
-		diagnostic(stderr, "client_bundles_unavailable", "The client bundles beside this service could not be used: "+err.Error())
 	}
 	index := search.New(store, *dataDir)
 	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, index, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))

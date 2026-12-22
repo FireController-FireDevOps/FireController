@@ -703,9 +703,19 @@ def launch_restore_proof(selector, releases, script, proof_args):
     lease_fd = None
     try:
         lease_fd = _acquire_generation_lease(selector, False, backup_exclusion=True, on_backup_acquired=acquired)
-        binary = verify_generation(read_record(selector)["current"], releases)
+        record = read_record(selector)
+        binary = verify_generation(record["current"], releases)
         binary_fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
+        previous_fd = None
         try:
+            # The newest offsite copy can predate the last upgrade. Only the
+            # release before it can read that copy's database layout.
+            if record["previous"] is not None:
+                try:
+                    previous_fd = os.open(verify_generation(record["previous"], releases), os.O_RDONLY | os.O_NOFOLLOW)
+                    os.set_inheritable(previous_fd, True)
+                except (GenerationError, OSError):
+                    pass  # The proof reports a mismatch itself if it needs this release.
             # The open executable survives unlink. Deploy can switch and prune
             # as soon as we drop flock, while the disk exclusion stays held.
             fcntl.flock(lease_fd, fcntl.LOCK_UN)
@@ -717,11 +727,13 @@ def launch_restore_proof(selector, releases, script, proof_args):
             argv = ["/usr/bin/timeout", f"--kill-after={RESTORE_PROOF_GRACE_SECONDS}s", f"{remaining:.6f}s",
                     "/usr/bin/python3", "-I", script, "--fcd-fd", str(binary_fd), "--lease-fd", str(lease_fd),
                     "--custody-acquired-at", custody_at.isoformat(), "--attempt-deadline-at", deadline_at.isoformat(),
-                    *proof_args]
+                    *(["--previous-fcd-fd", str(previous_fd)] if previous_fd is not None else []), *proof_args]
             signal.setitimer(signal.ITIMER_REAL, 0)
             os.execv(argv[0], argv)
         finally:
             os.close(binary_fd)
+            if previous_fd is not None:
+                os.close(previous_fd)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         if lease_fd is not None:

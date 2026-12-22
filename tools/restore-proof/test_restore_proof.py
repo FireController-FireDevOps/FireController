@@ -71,6 +71,8 @@ if command == "backup-push-batch":
 elif command == "backup-fetch":
     bundle = option("--destination") / "bundle"
     bundle.mkdir(parents=True)
+    if SOURCE == os.environ.get("TEST_NEWER_LAYOUT"):
+        sys.exit('{"error":{"code":"backup_release_mismatch"}}')
     (bundle / "marker").write_text(SOURCE)
     checkpoint("fetch")
     print(json.dumps({"path": str(bundle), "source_instance_id": INSTANCE, "id": "bundle"}))
@@ -531,6 +533,23 @@ class RestoreProofExclusion(unittest.TestCase):
             deploy_host.flock_wait(self.lease)
         (self.root / "batch-continue").touch()
         self.finish(batch)
+
+    def test_copy_from_before_the_upgrade_uses_the_previous_release(self):
+        generation.write_record(self.selector, self.new, self.old, access_from=self.phase)
+        proof = self.start("proof", TEST_NEWER_LAYOUT=NEW)
+        self.assertEqual(self.wait_for("fetch", proof), OLD)
+        (self.root / "fetch-continue").touch()
+        stdout, stderr = proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 0, (stdout, stderr))
+        self.assertTrue(json.loads(stdout)["used_previous_release"])
+        self.assertEqual(json.loads(self.mirror.read_text())["state"], "succeeded")
+
+    def test_copy_no_kept_release_can_read_names_the_mismatch(self):
+        proof = self.start("proof", TEST_NEWER_LAYOUT=OLD)
+        proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 1)
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual((result["state"], result["reason"]), ("failed", "backup_release_mismatch"))
 
     def test_terminated_proof_cleans_scratch_before_releasing_batch(self):
         previous = {"version": 1, "instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}

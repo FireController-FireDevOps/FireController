@@ -22,6 +22,7 @@ import tempfile
 import time
 
 INSTANCE = re.compile(r"^instance_[0-9a-f]{32}$")
+RELEASE_MISMATCH = "backup_release_mismatch"
 INVOCATION = re.compile(r"[0-9a-f]{32}")
 MIRROR_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z")
 MAX_MIRROR_BUNDLE_BYTES = (1 << 63) - 1  # daemon mirror schema uses int64
@@ -192,6 +193,7 @@ def check_database(path):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fcd-fd", required=True, type=int, help="open helper from the generation launcher")
+    p.add_argument("--previous-fcd-fd", type=int, help="open helper of the release before it, for a copy made before the upgrade")
     p.add_argument("--lease-fd", required=True, type=int, help="open backup exclusion lease from the launcher")
     p.add_argument("--custody-acquired-at", required=True, type=utc_argument)
     p.add_argument("--attempt-deadline-at", required=True, type=utc_argument)
@@ -238,12 +240,21 @@ def main(argv=None):
         if expected and free < expected * MIN_FREE_FACTOR:
             raise Failure("insufficient_disk")
         fetched = os.path.join(scratch, "fetched")
-        for attempt in range(1, a.fetch_attempts + 1):
+        attempt = 0
+        while True:
+            attempt += 1
             try:
                 summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
                 break
             except (Failure, subprocess.TimeoutExpired) as failure:
                 clear_scratch(fetched)
+                if isinstance(failure, Failure) and failure.reason == RELEASE_MISMATCH:
+                    # Another attempt with the same helper cannot succeed.
+                    if a.previous_fcd_fd is None or fds[0] == a.previous_fcd_fd:
+                        raise
+                    fds, attempt = (a.previous_fcd_fd, a.lease_fd), 0
+                    report["used_previous_release"] = True
+                    continue
                 if attempt == a.fetch_attempts:
                     if isinstance(failure, Failure) and failure.reason == "invalid_helper_output":
                         raise

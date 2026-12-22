@@ -336,10 +336,11 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, err
 	}
 	if version != core.SchemaVersion || !domainsMatch {
+		mismatch := releaseMismatch(ctx, db, version, versions)
 		if version <= core.SchemaVersion && noNewerDomainVersions(versions) {
-			return nil, errors.Join(invalid(), ErrSnapshotSchemaOutdated)
+			return nil, errors.Join(mismatch, ErrSnapshotSchemaOutdated)
 		}
-		return nil, invalid()
+		return nil, mismatch
 	}
 	matches, err := core.MatchesBaselineSchema(ctx, db)
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 var (
@@ -255,8 +256,10 @@ func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, 
 	}
 	s, err := backup.Inspect(ctx, filepath.Join(destination, r.ID))
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(err, backup.ErrSnapshotSchemaOutdated) {
-			return backup.Summary{}, errors.Join(failure("offsite_archive_invalid"), backup.ErrSnapshotSchemaOutdated)
+		var refused *core.Error
+		if ctx.Err() == nil && errors.Is(err, backup.ErrReleaseMismatch) && errors.As(err, &refused) {
+			// Keep the message: it says which release can read this copy.
+			return backup.Summary{}, errors.Join(core.Fail("backup_release_mismatch", refused.Message, 409), err)
 		}
 		return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
 	}

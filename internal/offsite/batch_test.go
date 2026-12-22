@@ -187,7 +187,7 @@ func TestBatchPublishesFreshCopyBeforePruningAnOlderSchemaKeeper(t *testing.T) {
 	before := maps.Clone(remote.puts)
 	result, err := pushBatch(t.Context(), b, configs, transports)
 	wantCode(t, err, "offsite_batch_failed")
-	if result.Destinations[dest].Reason != "offsite_archive_invalid" ||
+	if result.Destinations[dest].Reason != "backup_release_mismatch" ||
 		remote.deletes != 0 || !maps.Equal(remote.puts, before) || *state(t, c).LastSuccess != receipt {
 		t.Fatal("outdated keeper changed the protected publication", result)
 	}
