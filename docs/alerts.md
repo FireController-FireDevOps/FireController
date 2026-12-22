@@ -64,6 +64,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `stuck_review_operation` | A finished Hosted review could not be imported for 5 minutes, or at once if its request has already ended | Operations, and the project page. The PR owner has `review-capture-attention` | Operator reminders; critical after 3 hours | It is recovered or released | The reader needs a code fix |
 | `stuck_review_operation` | A review stopped on a fault and automatic retries ran out or did not run | Operations and PR owner, and the project page | Operator reminders to operations, never critical; owner reminders to the PR owner | A newer review runs, or the stop is 3 days old | Operations fixes the cause; the owner has to ask for the review again |
 | `branch_ci_failed` | A [watched branch](instance-health.md#watched-branch-ci) is red | Contact; operations if there is none | Owner reminders; for operations, operator reminders, critical after 1 hour | The branch is green or no longer watched | A red shared branch is the project's work |
+| `branch_ci_failed` | A [scheduled workflow](instance-health.md#watched-branch-ci) failed its latest scheduled run on a watched branch | Contact; operations if there is none | A message when it opens, then one a day, at most three; for operations, operator reminders | The workflow passes, is disabled or deleted, or its branch is no longer watched | Nobody is waiting on a scheduled run, so its failure is easy to miss |
 | `contact:branch-red` | The same red branch, or a different set of failures, when the [contact feed](project-roles.md#contact-feed) is on | Contact. Skipped for an operator in the operations home project | Once per set of failures. It replaces the opening `branch_ci_failed` message | The branch is green or no longer watched | As above |
 | `contact:queued-merge` | A queued PR merged into a watched branch and the contact feed is on | Contact, unless already told about this merge | Once | Acknowledged | News about a shared branch |
 | `review_blocked` | A PR's parent moved and it needs a restack, or auto-restack hit a conflict | PR owner | Owner reminders | The PR can be reviewed, owes no review, or has a new head | Only the owner can push the branch |
@@ -96,6 +97,5 @@ These also reach an inbox or wake a worker, but they are messages rather than al
 These are being built and are not in the table above.
 
 - A Hosted review that lists more findings than FireController could read alerts operations.
-- A failed scheduled workflow on a watched branch alerts the contact, with daily reminders, at most three.
 - The contact feed's quiet mode silences merge notices only. Today it also silences the opening red-branch notice, so the first wake is the reminder an hour later.
 - CI wake-ups come once per head when CI settles, and tell apart a failure caused only by editing the PR's title or description.
