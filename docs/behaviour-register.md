@@ -233,7 +233,7 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B31 The merge gate checks review lanes and native CI
 
-- **Rule.** The [merge gate](github-merge-gate.md#what-the-signal-proves) evaluates a front PR's review lanes by PR number and its native CI for the verified test merge. When front PRs share a test-merge SHA, a single GitHub status reports their combined result.
+- **Rule.** The [merge gate](github-merge-gate.md#what-the-signal-proves) evaluates a front PR's review lanes by PR number and selects native CI for the verified test merge or the existing exact-head fallback when that merge has no other results. The linked gate contract governs those selection rules and the passing-status requirements. When front PRs share a test-merge SHA, a single GitHub status reports their combined result.
 - **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
