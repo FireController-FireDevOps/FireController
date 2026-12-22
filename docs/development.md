@@ -56,7 +56,20 @@ Stack PRs into `main` are slices of `develop`, and `develop` must contain every 
 - **New work** starts on `develop` and is later cut into a stack slice, which passes at once.
 - **Review fixes** are committed on the stack branch that holds the reviewed code, so the fix is one commit in both places. FireController's [integration branch](review-source.md#integration-branch) setting (`develop` here) merges each stack push into `develop` within minutes; a conflict goes to the PR's review owner and the status stays red until someone merges the head into `develop` by hand. Later stack branches pick the fix up at their next restack.
 - **Never rebase or force-push a stack branch.** New commits would be missing from `develop`.
+- **"Contained" is not proof the content is there.** Some reconciling merges recorded a slice as merged and kept `develop`'s files. Before saying a slice is already in `develop`, and before merging `develop` into `main`, run [`tests-not-on-develop.py`](../tools/diagnostics/README.md#tests-missing-from-develop) and look at what the listed tests covered. Many were renamed or replaced on purpose; copy the doubtful ones into a scratch copy of `develop` and run them.
 - **CI travels with the code.** A slice that adds code or tests also carries the Makefile and workflow lines that run them; a CI change several slices need goes in the lowest one. `tools/ci/test-coverage.py`, run by `make ci-selection-check`, fails when any tracked `test_*.py` is not reached by a `unittest discover` line. A test that must not run in CI goes in [`tools/ci/test-coverage-skips.txt`](../tools/ci/test-coverage-skips.txt) with its reason. Go and browser tests run whole-tree and are not listed.
+
+## Easy to miss
+
+- **A new page** also needs its route in `uiRoute` in `internal/webui/webui.go`. Without it, links inside the app work but a reload or direct link returns a JSON 404.
+- **A new server error code** also goes in `serverErrorCodes` in `webapp/src/api.ts`, or the browser shows a generic error.
+- **A new normal wait** in review scheduling goes in `normalStopReasons` in `internal/reviewexec/held_faults.go`. Otherwise it counts as a fault, and its retries can spend reviews.
+- **Anything new that is stored** needs a limit or a clean-up in the same change.
+- **An index** must not use `julianday` on times with nanoseconds. SQLite versions round them differently, so another version's integrity check fails. Cut the text to milliseconds first: `julianday(substr(x,1,23))`.
+
+### Slow or refused reads
+
+Reads that pass their time limit are refused as `overloaded`. Count database pages before timing anything, because timings vary too much on a busy machine: run the page's statements against a private full-size copy and add up `SQLITE_DBSTATUS_CACHE_MISS` for each one. The usual cause is a plan that walks a whole project's history; start from the listed IDs with `CROSS JOIN` or `INDEXED BY`. Then add the read to `TestRepeatedReviewReadsStaySmallAtRealSize`, which holds it to a page budget.
 
 ## Local operation help
 

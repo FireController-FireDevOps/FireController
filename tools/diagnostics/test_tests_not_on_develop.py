@@ -1,0 +1,54 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("tests-not-on-develop.py")
+
+
+class TestsNotOnDevelopTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.git("init", "-q")
+        self.commit("a_test.go", "func TestShared(t *testing.T) {}\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def git(self, *args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        subprocess.run(["git", *identity, *args], cwd=self.root, env=self.env, check=True)
+
+    def commit(self, name, body):
+        (self.root / name).write_text(body)
+        self.git("add", name)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
+
+    def run_script(self, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            cwd=self.root, env=self.env, capture_output=True, text=True,
+        )
+
+    def test_lists_only_what_each_slice_adds(self):
+        self.commit("b_test.go", "func TestLower(t *testing.T) {}\n")
+        self.git("branch", "lower")
+        self.commit("c.test.ts", "  it('upper case', () => {})\n")
+        result = self.run_script("origin/main", "lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "lower: 1 tests, 1 not on develop\n  TestLower\n"
+            "HEAD: 1 tests, 1 not on develop\n  upper case\n",
+        )
+
+    def test_unknown_ref_fails(self):
+        self.assertNotEqual(self.run_script("no-such-ref").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
