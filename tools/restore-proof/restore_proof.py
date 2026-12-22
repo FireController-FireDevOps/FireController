@@ -27,6 +27,8 @@ INVOCATION = re.compile(r"[0-9a-f]{32}")
 MIRROR_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z")
 MAX_MIRROR_BUNDLE_BYTES = (1 << 63) - 1  # daemon mirror schema uses int64
 MIN_FREE_FACTOR = 3  # fetched archive + bundle + restored copy, with margin
+STOP_MARGIN_SECONDS = 120  # to clean up and record the reason before the launcher stops the run
+RETRY_NEEDS_SECONDS = 1800  # a fetch started later could not be inspected and restored in time
 
 
 def now():
@@ -209,6 +211,11 @@ def main(argv=None):
         p.error("expected a systemd invocation ID")
     if a.attempt_deadline_at <= a.custody_acquired_at:
         p.error("attempt deadline must follow storage custody acquisition")
+    stop_at = time.monotonic() + (a.attempt_deadline_at - a.custody_acquired_at).total_seconds() - STOP_MARGIN_SECONDS
+
+    def within(limit):
+        return max(10, min(limit, stop_at - time.monotonic()))
+
     fds = (a.fcd_fd, a.lease_fd)
     previous = read_mirror(a.mirror)
     with open(a.config, encoding="utf-8") as f:
@@ -244,7 +251,7 @@ def main(argv=None):
         while True:
             attempt += 1
             try:
-                summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
+                summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=within(3600))
                 break
             except (Failure, subprocess.TimeoutExpired) as failure:
                 clear_scratch(fetched)
@@ -255,7 +262,7 @@ def main(argv=None):
                     fds, attempt = (a.previous_fcd_fd, a.lease_fd), 0
                     report["used_previous_release"] = True
                     continue
-                if attempt == a.fetch_attempts:
+                if attempt >= a.fetch_attempts or stop_at - time.monotonic() < a.retry_seconds + RETRY_NEEDS_SECONDS:
                     if isinstance(failure, Failure) and failure.reason == "invalid_helper_output":
                         raise
                     raise Failure("fetch_failed") from None
@@ -263,11 +270,11 @@ def main(argv=None):
         bundle = summary["path"]
         if summary.get("source_instance_id") != instance:
             raise Failure("bundle_instance_mismatch")
-        inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=3000)
+        inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=within(3000))
         if inspected.get("id") != summary.get("id") or inspected.get("state") != "verified":
             raise Failure("inspect_mismatch")
         restored = os.path.join(scratch, "restored")
-        result = fcd(fds, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=3000)
+        result = fcd(fds, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=within(3000))
         if result.get("source_instance_id") != instance or result.get("bundle_id") != summary.get("id"):
             raise Failure("restore_mismatch")
         check_database(os.path.join(restored, "firecontroller.sqlite"))
@@ -277,6 +284,9 @@ def main(argv=None):
     except Failure as failure:
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
+    except subprocess.TimeoutExpired:
+        mirror["state"], mirror["reason"] = "failed", "timed_out"
+        report["reason"] = "timed_out"
     except ProofInterrupted:
         mirror["state"], mirror["reason"] = "failed", "proof_interrupted"
         report.update(state="failed", reason="proof_interrupted")

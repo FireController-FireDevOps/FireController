@@ -251,7 +251,7 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.previous = {"instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
         self.mirror.write_text(json.dumps(self.previous))
 
-    def run_proof(self):
+    def run_proof(self, fetch_attempts="2"):
         output = io.StringIO()
         with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
               patch.object(restore_proof.signal, "signal"), redirect_stdout(output)):
@@ -260,7 +260,7 @@ class RestoreProofScratchCleanup(unittest.TestCase):
                 "--custody-acquired-at", "2026-12-07T00:00:00Z",
                 "--attempt-deadline-at", "2026-12-07T02:00:00Z",
                 "--config", str(self.config), "--work", str(self.work),
-                "--mirror", str(self.mirror), "--fetch-attempts", "2",
+                "--mirror", str(self.mirror), "--fetch-attempts", fetch_attempts,
             ])
         return status, json.loads(output.getvalue())
 
@@ -395,6 +395,31 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assertEqual(command.call_count, 2)
         sleep.assert_called_once()
         self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_stages_share_the_two_hour_budget_and_name_their_own_failure(self):
+        for slow, reason, commands in (("backup-fetch", "fetch_failed", ["backup-fetch", "backup-fetch"]),
+                                       ("restore", "timed_out", ["backup-fetch", "backup-inspect", "restore"])):
+            with self.subTest(slow=slow):
+                clock, calls = [0.0], []
+
+                def command(fds, name, *args, timeout):
+                    calls.append(name)
+                    self.assertLessEqual(clock[0] + timeout, 7200 - restore_proof.STOP_MARGIN_SECONDS)
+                    if name == slow:
+                        clock[0] += timeout
+                        raise restore_proof.subprocess.TimeoutExpired(name, timeout)
+                    clock[0] += min(timeout, 2900)
+                    return {"path": "bundle", "id": "synthetic", "state": "verified", "source_instance_id": INSTANCE}
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                with (patch.object(restore_proof, "fcd", side_effect=command),
+                      patch.object(restore_proof.time, "monotonic", side_effect=lambda: clock[0]),
+                      patch.object(restore_proof.time, "sleep", side_effect=sleep)):
+                    status, report = self.run_proof("5")
+                self.assertEqual((status, report["reason"], calls), (1, reason, commands))
+                self.assertEqual(json.loads(self.mirror.read_text())["reason"], reason)
 
 
 class RestoreProofExclusion(unittest.TestCase):
