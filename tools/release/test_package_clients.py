@@ -471,9 +471,29 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=env).strip()
-        label = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=root, text=True, env=env).strip()
-        files = clients.plugin_files(revision, root=root, published_source=label)
+        tracked = ("LICENSE", "NOTICE", "docs", "skills")
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=env)
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "source"
+            fixture.mkdir()
+            with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
+                archive.extractall(fixture, filter="data")
+            env = temporary_git_env()
+            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True, env=env)
+            git = ["git", "-C", str(fixture), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                   "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(Path(tmp) / "no-hooks")]
+            subprocess.run(git + ["add", "-f", "--", *tracked], check=True, env=env)
+            subprocess.run(git + ["commit", "-qm", "published fixture"], check=True, env=env)
+            label = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            notice = fixture / "NOTICE"
+            candidate_notice = notice.read_bytes() + b"\nCandidate fixture.\n"
+            notice.write_bytes(candidate_notice)
+            subprocess.run(git + ["add", "-f", "--", "NOTICE"], check=True, env=env)
+            subprocess.run(git + ["commit", "-qm", "candidate fixture"], check=True, env=env)
+            revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            files = clients.plugin_files(revision, root=fixture, published_source=label)
+        self.assertNotEqual(revision, label)
+        self.assertEqual(files["plugins/firecontroller/NOTICE"], candidate_notice)
         marker = json.loads(files["source.json"])
         self.assertEqual(marker["source_revision"], revision)
         self.assertEqual(marker["comparison_label_revision"], label)
