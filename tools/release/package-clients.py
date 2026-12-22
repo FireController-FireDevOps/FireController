@@ -40,23 +40,6 @@ def git_repository_env():
     return env
 
 
-def artifact_lease_options():
-    """Preserve an optional local managed-runner lease; never infer remote custody."""
-    raw = os.environ.get("FC_ARTIFACT_LEASE_FD")
-    if raw is None:
-        return {}
-    if os.name != "posix" or not re.fullmatch(r"[0-9]{1,10}", raw):
-        raise ValueError("invalid inherited artifact lease")
-    fd = int(raw)
-    if fd < 3:
-        raise ValueError("invalid inherited artifact lease")
-    try:
-        os.fstat(fd)
-    except (OSError, OverflowError):
-        raise ValueError("unavailable inherited artifact lease") from None
-    return {"pass_fds": (fd,)}
-
-
 def installed_skill_guidance(files, revision, *, published_source=None):
     """Generate portable skill-local docs from this archive's canonical docs."""
     link_revision = published_source or revision
@@ -206,7 +189,7 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
             body = (Path(binary_dir) / filename).read_bytes()
             snapshot = Path(temporary) / filename
             snapshot.write_bytes(body)
-            metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True, **artifact_lease_options())
+            metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True)
             if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
                 raise ValueError("binary does not identify a clean build of the selected revision: " + name)
             if build_target(metadata) != expected_target:
@@ -217,19 +200,18 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
 
 
 def package(binary_dir, platform, destination, revision):
-    artifact_lease_options()  # Refuse invalid enrollment before packaging writes.
     root = Path(__file__).resolve().parents[2]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("revision must be a full Git commit")
     if not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64)", platform):
         raise ValueError("unsupported platform")
-    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=git_repository_env(), **artifact_lease_options()).strip()
+    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=git_repository_env()).strip()
     if actual != revision:
         raise ValueError("package revision does not match this checkout")
     expected_target = tuple(platform.split("-"))
     suffix = ".exe" if expected_target[0] == "windows" else ""
     binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target)
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / ("firecontroller-" + platform + ".tar.gz")
@@ -519,13 +501,13 @@ def plugin_files(revision, *, root=None, published_source=None):
         raise ValueError("revision must be a full Git commit")
     shallow = subprocess.check_output(
         ["git", "rev-parse", "--is-shallow-repository"],
-        cwd=root, text=True, env=git_repository_env(), **artifact_lease_options(),
+        cwd=root, text=True, env=git_repository_env(),
     ).strip()
     if shallow != "false":
         raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
-    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env(), **artifact_lease_options()).strip()
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
+    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
         for info in source:
