@@ -32,13 +32,16 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(key)
 	events := make(chan receivedEvent, 8)
-	var refuse atomic.Bool
+	var refuse, misanswer atomic.Bool
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var control struct {
 			Type, Challenge string
 		}
 		if json.Unmarshal(body, &control) == nil && control.Type == "verification" {
+			if misanswer.Load() {
+				control.Challenge = "not-" + control.Challenge
+			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": control.Challenge})
 			return
 		}
@@ -104,6 +107,15 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	if failed := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb","secret":"whsec_c2hvcnQ="}}`); failed["error"] == nil {
 		t.Fatal("accepted a short secret")
 	}
+	misanswer.Store(true)
+	failed := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":`+delivery+`}`)
+	if refusal, ok := failed["error"].(map[string]any); !ok || refusal["code"] != float64(-32015) {
+		t.Fatalf("a callback that failed its challenge was accepted: %v", failed)
+	}
+	if stored, err := f.store.ConnectorEventSubscriptions(t.Context()); err != nil || len(stored) != 0 {
+		t.Fatal("an unproven callback was subscribed", stored, err)
+	}
+	misanswer.Store(false)
 	subscribed := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":`+delivery+`,"cursor":null}`)
 	result, ok := subscribed["result"].(map[string]any)
 	if !ok || !strings.HasPrefix(result["id"].(string), "sub_") || result["refreshBefore"] == nil {

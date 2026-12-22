@@ -14,7 +14,7 @@ import (
 // controller fault, so a new reason alerts until it is listed here.
 var normalStopReasons = []string{
 	"allowance_exhausted", HostedReplyWaitReason, hostedCaptureAttentionHold,
-	"provider_rate_limited", "provider_activity_rate_limited", "source_rate_limited",
+	"source_rate_limited",
 	"preparation_source_refresh_provider_rate_limited", "preparation_source_resolution_provider_rate_limited",
 	"routed_findings_pending", "review_evidence_pending", "source_obligations_pending", "source_not_finalized",
 	"predecessor_unfinished", "predecessor_parent_moved", "predecessor_identity_changed", "predecessor_unavailable",
@@ -55,8 +55,8 @@ func FaultStopSQL(o string) string {
 	return `(` + faultStateSQL(o) + ` AND NOT (` + retrying + `) AND NOT (` + cooling + `) AND NOT (` + faultRetrying + `))`
 }
 
-// faultStateSQL matches a held or failed operation, aliased o, whose stop is
-// not a normal wait and whose lane is still open.
+// faultStateSQL matches a held or failed operation, or one a restart cancelled,
+// aliased o, whose stop is not a normal wait and whose lane is still open.
 func faultStateSQL(o string) string {
 	quoted := make([]string, len(normalStopReasons))
 	for i, reason := range normalStopReasons {
@@ -66,7 +66,11 @@ func faultStateSQL(o string) string {
 	// waits on nobody; the same deliberate close normalStopReasons lists, seen
 	// after the stop (11 Dec 2026, #140 closed while preparing).
 	closedLane := `EXISTS(SELECT 1 FROM review_round_controls rc WHERE rc.project_id=` + o + `.project_id AND rc.pull_number=` + o + `.pull_number AND rc.channel=` + o + `.channel AND rc.closed=1)`
-	return o + `.state IN ('held','failed') AND NOT ` + closedLane + ` AND ` + o + `.reason NOT IN (` + strings.Join(quoted, ",") + `)`
+	// A restart while a review was being prepared cancels the attempt before
+	// anything was asked of the provider. Nobody asked for that stop, so it is
+	// a fault too; every other cancellation is somebody's decision.
+	return `(` + o + `.state IN ('held','failed') AND ` + o + `.reason NOT IN (` + strings.Join(quoted, ",") + `)
+ OR ` + o + `.state='cancelled' AND ` + o + `.reason IN ('supervisor_stopping','supervisor_interrupted')) AND NOT ` + closedLane
 }
 
 // faultRetryableSQL matches a fault stop, aliased o, that no dedicated retry

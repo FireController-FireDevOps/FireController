@@ -271,7 +271,7 @@ func TestSelectionWallCeilingKeepsWorkerAliveAndNoAdmission(t *testing.T) {
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
 		t.Fatal("wall timeout admitted operation")
 	}
-	if !transientAutomaticSourceHold(Run{Channel: "cli", State: "held", Reason: choice.reason, Revision: 3}) || transientAutomaticSourceHold(Run{Channel: "cli", State: "held", Reason: choice.reason, Revision: 9}) {
+	if !transientAutomaticSourceHold(Run{Channel: "cli", State: "held", Reason: choice.reason, Revision: 3}) || transientAutomaticSourceHold(Run{Channel: "cli", State: "held", Reason: choice.reason, Revision: 21}) {
 		t.Fatal("wall limit changed bounded retry cap")
 	}
 }

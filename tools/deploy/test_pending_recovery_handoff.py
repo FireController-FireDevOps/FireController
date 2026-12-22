@@ -191,3 +191,98 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
         for change in ({"path": "catalog.json"}, {"previous": "0"}, {"candidate": None}, {"extra": 1}):
             with self.subTest(change=change), self.assertRaises(generations.GenerationError):
                 generations.make_record(self.a, pending={**common, "catalog": {**valid, **change}})
+
+
+class FencedPriorRecoveryTest(unittest.TestCase):
+    def test_unready_candidate_restores_exact_still_serving_prior_before_resuming(self):
+        generation_a = {"source": "a" * 40, "sha256": "a" * 64}
+        generation_b = {"source": "b" * 40, "sha256": "b" * 64}
+        generation_c = {"source": "c" * 40, "sha256": "c" * 64}
+        old_image, new_image = ("localhost/fixture@sha256:" + letter * 64 for letter in "de")
+        pending = {"candidate": generation_c, "image": new_image,
+                   "old_image": old_image, "prior_controller": generation_b}
+        record = {"current": generation_a, "previous": None, "pending": pending}
+        selector, releases = Path("fixture-selector.json"), Path("fixture-releases")
+        events = []
+
+        def template(generation, image):
+            return {"metadata": {"annotations": {"firecontroller.dev/source-commit": generation["source"]},
+                                 "labels": {"app": "fixture", "pod-template-hash": "replica-hash"}},
+                    "spec": {"containers": [{"name": "controller", "image": image}]}}
+
+        live = {"metadata": {"generation": 8},
+                "spec": {"template": template(generation_c, new_image),
+                         "selector": {"matchLabels": {"app": "fixture"}}},
+                "status": {"observedGeneration": 8}}
+        prior_template = template(generation_b, old_image)
+
+        def fence():
+            events.append("fence")
+            return live
+
+        def verify(source, image):
+            if (source, image) == (generation_c["source"], new_image):
+                events.append("reject-candidate")
+                raise host.DeployError("synthetic candidate not ready")
+            self.assertEqual((source, image), (generation_b["source"], old_image))
+            events.append("verify-prior")
+
+        def kubectl(*args):
+            if args == ("get", "pods", "-l", "app=fixture"):
+                events.append("prior-pod")
+                return {"items": [{"metadata": {},
+                                   "status": {"phase": "Running", "containerStatuses": [
+                                       {"name": "controller", "ready": True, "imageID": old_image}]}}]}
+            if args == ("get", "deployment", host.DEPLOYMENT):
+                events.append("paused-observed")
+                return live
+            self.assertEqual(args, ("get", "replicasets", "-l", "app=fixture"))
+            events.append("prior-template")
+            return {"items": [{"spec": {"replicas": 1, "template": prior_template}}]}
+
+        def mutate(command, **kwargs):
+            self.assertEqual(command[:len(host.KUBECTL)], host.KUBECTL)
+            self.assertEqual(command[len(host.KUBECTL):len(host.KUBECTL) + 4],
+                             ["patch", "deployment", host.DEPLOYMENT, "--type"])
+            self.assertTrue(kwargs["check"])
+            operations = json.loads(command[command.index("-p") + 1])
+            if len(operations) == 1:
+                self.assertEqual(operations, [{"op": "add", "path": "/spec/paused", "value": True}])
+                events.append("pause")
+            else:
+                self.assertEqual(operations[0], {"op": "remove", "path": "/spec/paused"})
+                replacement = operations[1]
+                self.assertEqual((replacement["op"], replacement["path"]),
+                                 ("replace", "/spec/template"))
+                self.assertEqual(replacement["value"], prior_template)
+                self.assertNotIn("pod-template-hash", replacement["value"]["metadata"]["labels"])
+                events.append("restore-template")
+            return SimpleNamespace(returncode=0)
+
+        def verify_helper(generation, path):
+            self.assertEqual((generation, path), (generation_b, releases))
+            events.append("verify-helper")
+
+        def restore_catalog(intent):
+            self.assertIsNone(intent)
+            events.append("restore-catalog")
+            return False
+
+        def selected(path, generation, previous):
+            self.assertEqual((path, generation, previous), (selector, generation_b, generation_a))
+            events.append("select-prior")
+
+        with patch.object(host, "_record_or_none", return_value=record), \
+                patch.object(host, "fence_deployment", side_effect=fence), \
+                patch.object(host, "verify_when_ready", side_effect=verify), \
+                patch.object(host, "kubectl_json", side_effect=kubectl), \
+                patch.object(host.subprocess, "run", side_effect=mutate), \
+                patch.object(host.helper_generation, "verify_generation", side_effect=verify_helper), \
+                patch.object(host, "restore_review_catalog", side_effect=restore_catalog), \
+                patch.object(host, "resume_admission", side_effect=lambda: events.append("resume")), \
+                patch.object(host.helper_generation, "write_record", side_effect=selected), \
+                patch.object(host, "log"):
+            self.assertEqual(host._settle_pending_rollout_locked(selector, releases), "prior")
+        self.assertEqual(events, ["fence", "reject-candidate", "prior-pod", "pause",
+                                  "paused-observed", "prior-pod", "prior-template", "restore-template",
+                                  "verify-prior", "verify-helper", "restore-catalog", "resume", "select-prior"])

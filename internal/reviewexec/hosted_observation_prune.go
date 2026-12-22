@@ -46,7 +46,8 @@ AND julianday(p.pruned_at) IS NOT NULL)`
 
 // prunableHostedAttempts selects finished attempts past the cutoff whose PR is
 // closed or merged since before the cutoff, with an observation below the
-// latest, and no Hosted continuation still waiting to start its child.
+// latest, and no retained Hosted continuation referencing the root. Legacy
+// receipts retain their full bounded journal even after a child is assigned.
 const prunableHostedAttempts = `SELECT a.id,a.project_id FROM review_execution_attempts a
 JOIN review_operations o ON o.id=a.operation_id
 WHERE a.id>? AND a.state IN ` + hostedTerminalAttemptStates + `
@@ -57,7 +58,7 @@ AND EXISTS(SELECT 1 FROM review_current_pulls p
  JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
  JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
  WHERE p.project_id=o.project_id AND p.number=o.pull_number AND v.state IN ('closed','merged') AND julianday(s.recorded_at)<julianday(?))
-AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=a.id AND c.child_operation IS NULL)
+AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=a.id)
 ORDER BY a.id LIMIT ?`
 
 // hostedObservationKeep is the first position an attempt must keep: its

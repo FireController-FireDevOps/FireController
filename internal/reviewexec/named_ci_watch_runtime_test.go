@@ -184,7 +184,7 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT max(revision) FROM review_execution_config WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
 		t.Fatal(err)
 	}
-	pin := core.NamedCIWatchReaderPin{Capability: capability.ID, Fingerprint: capability.Fingerprint, Revision: revision, Account: exact.AccountID}
+	pin := core.NamedCIWatchReaderPin{Capability: capability.ID, Fingerprint: capability.Fingerprint, Account: exact.AccountID}
 	insert := func(instance string, expiry time.Time, pauseRevision int64, identity core.NamedCIWatchIdentity) {
 		data, _ := json.Marshal(struct {
 			core.NamedCIWatchIdentity
@@ -284,10 +284,17 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 		t.Fatal("freshly opted-in current pause revision was not discovered")
 	}
 
-	f.configure(t, attemptProject, capability.ID, revision, true)
+	// A queue edit is a new configuration revision with the same reader.
+	f.configure(t, attemptProject, capability.ID, revision, false)
 	restart(reader)
 	step()
-	if fake.observations != 4 {
+	if fake.observations != 5 {
+		t.Fatal("an ordinary configuration revision ended the retained watch")
+	}
+	f.configure(t, attemptProject, capability.ID, revision+1, true)
+	restart(reader)
+	step()
+	if fake.observations != 5 {
 		t.Fatal("project configuration changed; retained watch must not poll")
 	}
 }

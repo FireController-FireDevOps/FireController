@@ -169,7 +169,7 @@ func TestCoordinationImportBackupRejectsResealedLogicalCorruption(t *testing.T) 
 	ordinarySource, _, ordinaryID := coordinationImportRestoreFixture(t)
 	ordinaryRows := backupRows(t, ordinarySource.store.DB())
 	copyOrdinary := historyInventoryBundleCopies(restoreBundle(t, ordinarySource))
-	for _, kind := range []string{"source_hash", "item_json", "checkpoint"} {
+	for _, kind := range []string{"source_hash", "item_json", "checkpoint", "blob_source"} {
 		t.Run(kind, func(t *testing.T) {
 			f, id, sourceRows := ordinarySource, ordinaryID, ordinaryRows
 			var bundle Summary

@@ -625,17 +625,17 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 
 var errIncoherentCgroupMemory = errors.New("incoherent cgroup memory sample")
 
-type stuckDiscoveryCursor [6]struct{ created, id string }
+type stuckDiscoveryCursor [7]struct{ created, id string }
 
 const stuckDiscoverySeek = `SELECT id,created_at FROM review_operations INDEXED BY review_operations_pending
  WHERE state=? AND (created_at,id)>(?,?) AND updated_at<?
- AND (state NOT IN ('failed','held') OR (updated_at>=? AND updated_at<?)
+ AND (state NOT IN ('failed','held','cancelled') OR (updated_at>=? AND updated_at<? AND (state<>'cancelled' OR reason IN ('supervisor_stopping','supervisor_interrupted')))
   OR (state='failed' AND channel='hosted' AND reason='` + reviewexec.HostedFinishedIncompleteReason + `'))
  ORDER BY created_at,id LIMIT ?`
 
 // Split the bounded discovery allowance across indexed states.
 func stuckDiscoveryPage(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, after stuckDiscoveryCursor) (string, stuckDiscoveryCursor, error) {
-	states := [...]string{"active", "preparing", "posting", "uncertain", "failed", "held"}
+	states := [...]string{"active", "preparing", "posting", "uncertain", "failed", "held", "cancelled"}
 	ids := make([]string, 0, stuckLimit)
 	next := after
 	for i, state := range states {
@@ -645,7 +645,7 @@ func stuckDiscoveryPage(ctx context.Context, tx *sql.Tx, now time.Time, limits t
 		}
 		cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
 		switch state {
-		case "failed", "held":
+		case "failed", "held", "cancelled":
 			cutoff = now
 		case "uncertain":
 			cutoff = now.Add(-min(limits.stuck, limits.hostedStuck, importBlockedAfter))

@@ -134,10 +134,6 @@ export function OAuthConsent() {
     call<ConsentView>(`/api/v1/oauth/authorization?${query}`)
       .then((value) => {
         if (!live) return;
-        if (value.error_redirect) {
-          follow(value.error_redirect);
-          return;
-        }
         setView(value);
         const initial: Record<string, Choice> = {};
         for (const project of value.projects ?? [])
@@ -159,6 +155,14 @@ export function OAuthConsent() {
     setChoices((previous) => ({ ...previous, [id]: { ...previous[id], ...change } }));
   const selected = Object.entries(choices).filter(([, choice]) => choice.selected);
   const ready = selected.length > 0 && selected.every(([, choice]) => choice.all || choice.workers.length > 0);
+
+  function returnToApp() {
+    try {
+      follow(view?.error_redirect);
+    } catch (error) {
+      setFailure(error as PageError);
+    }
+  }
 
   async function decide(decision: 'approve' | 'deny', event?: FormEvent) {
     event?.preventDefault();
@@ -206,6 +210,23 @@ export function OAuthConsent() {
           ) : (
             <p className="muted">Checking the request…</p>
           )
+        ) : view.error_redirect ? (
+          // Anyone can register an app, so an invalid request never sends the
+          // visitor to its address by itself.
+          <>
+            <h2>This connection cannot continue</h2>
+            <p>The app sent an invalid request. Go back to it only if you were connecting it yourself.</p>
+            {failure && (
+              <div className="notice" role="alert">
+                {failure.message}
+              </div>
+            )}
+            <p>
+              <button type="button" onClick={returnToApp}>
+                Return to {view.redirect_host}
+              </button>
+            </p>
+          </>
         ) : (
           <form onSubmit={(event) => void decide('approve', event)}>
             <p className="eyebrow">Connect an app</p>

@@ -280,6 +280,27 @@ func TestMachineFollowsTheServiceBothWays(t *testing.T) {
 	f.unchanged(revisionA)
 }
 
+func TestLocalBundleSelectsRenamedReleaseAndCleansStaging(t *testing.T) {
+	f := setup(t)
+	f.unchanged(revisionA)
+
+	release := newRelease(revisionB)
+	result, err := f.Install(t.Context(), f.local(release), false)
+	if err != nil || result.State != "updated" || result.SourceRevision != revisionB || result.PreviousRevision != revisionA || result.WakeHelper != "restarting" {
+		t.Fatal(result, err)
+	}
+	if target, err := os.Readlink(f.current()); err != nil || target != revisionB {
+		t.Fatalf("selected release link = %q, err = %v; want %s", target, err, revisionB)
+	}
+	for _, name := range binaries {
+		data, err := os.ReadFile(filepath.Join(f.Root, revisionB, "bin", name))
+		if err != nil || !bytes.Equal(data, []byte(release.programs[name])) {
+			t.Fatalf("selected release lost exact %s bytes: %v", name, err)
+		}
+	}
+	f.unchanged(revisionB)
+}
+
 func TestBadReleaseLeavesTheMachineAsItWas(t *testing.T) {
 	broken := "#!/bin/sh\nexit 1\n"
 	for name, damage := range map[string]func(*release){
@@ -456,5 +477,82 @@ func TestMachinesWithoutClientsAreLeftAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(i.Root); !os.IsNotExist(err) {
 		t.Fatal("something was installed", err)
+	}
+}
+
+// The launcher follows current, but a user-owned command has priority.
+func TestFctlFollowsCurrentAndPreservesExistingCommand(t *testing.T) {
+	dir := t.TempDir()
+	i := Installation{Root: filepath.Join(dir, "clients"), Home: filepath.Join(dir, "home")}
+	for _, rev := range []string{revisionA, revisionB} {
+		target := filepath.Join(i.Root, rev, "bin", "fc")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(rev), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launcher := filepath.Join(i.Home, ".local", "bin", "fctl")
+	for _, rev := range []string{revisionA, revisionB} {
+		if err := i.selectRelease(rev); err != nil {
+			t.Fatal(err)
+		}
+		if err := i.linkFctl(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(launcher); err != nil || string(got) != rev {
+			t.Fatal(string(got), err)
+		}
+	}
+	if err := os.Remove(launcher); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("user command"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.linkFctl(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(launcher); err != nil || string(got) != "user command" {
+		t.Fatal(string(got), err)
+	}
+}
+
+func TestClientUpdateDoesNotInstallAnAbsentWakeHelper(t *testing.T) {
+	f := setup(t)
+	if err := os.Remove(f.helper()); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.Install(t.Context(), f.local(newRelease(revisionB)), false)
+	if err != nil || result.State != "updated" || result.WakeHelper != "" || f.Current() != revisionB {
+		t.Fatal(result, err)
+	}
+	if _, err := os.Stat(f.helper()); !os.IsNotExist(err) {
+		t.Fatal("wake helper was installed", err)
+	}
+}
+
+func TestLocalInstallFailureDistinguishesSelection(t *testing.T) {
+	dir := t.TempDir()
+	f := &fixture{t: t, Installation: Installation{Root: filepath.Join(dir, "clients"), Home: filepath.Join(dir, "home")}}
+	if _, err := f.Install(t.Context(), f.local(newRelease(revisionA)), true); err != nil {
+		t.Fatal(err)
+	}
+	bad := f.local(newRelease(revisionB))
+	bad.SHA256 = strings.Repeat("0", 64)
+	before, err := f.Install(t.Context(), bad, false)
+	if err == nil || before.State != "" || f.Current() != revisionA {
+		t.Fatal(before, err, f.Current())
+	}
+	if err := os.Remove(f.statePath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.statePath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.Install(t.Context(), f.local(newRelease(revisionB)), false)
+	if err == nil || after.State != "updated" || after.SourceRevision != revisionB || after.PreviousRevision != revisionA || f.Current() != revisionB {
+		t.Fatal(after, err, f.Current())
 	}
 }

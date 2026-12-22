@@ -145,8 +145,10 @@ func TestProjectManagerReplacesConnectorWorkers(t *testing.T) {
 	require(t, request(f.handler, "PUT", path, manager, "bad-duplicate", "", body(`["`+first+`"]`, `["`+first+`","`+first+`"]`)), http.StatusBadRequest)
 	require(t, request(f.handler, "PUT", path, manager, "stale", "", body(both, `["`+first+`"]`)), http.StatusConflict)
 	require(t, request(f.handler, "PUT", path, manager, "other-project-worker", "", body(`["`+first+`"]`, `["`+first+`","`+other+`"]`)), http.StatusNotFound)
-	if w := request(f.handler, "GET", "/api/v1/projects/"+one+"/workers", token, "", second, ""); w.Code == http.StatusOK {
-		t.Fatal("connector acted as a worker it was not given")
+	require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/workers", token, "", first, ""), http.StatusOK)
+	denied := require(t, request(f.handler, "GET", "/api/v1/projects/"+one+"/workers", token, "", second, ""), http.StatusForbidden)
+	if denied["error"].(map[string]any)["code"] != "forbidden" {
+		t.Fatal("connector did not receive the worker-binding refusal", denied)
 	}
 	updated := require(t, request(f.handler, "PUT", path, manager, "add-second", "", body(`["`+first+`"]`, both)), http.StatusOK)
 	if updated["outcome"] != "updated" {

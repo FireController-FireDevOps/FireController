@@ -190,6 +190,48 @@ func TestPreparingIntentReplacementIsAtomicAndDoesNotCharge(t *testing.T) {
 	}
 }
 
+func TestPreparingHostedRetryRebindPreservesCooldownAndSnapshot(t *testing.T) {
+	f, baseline, input, now := queuedCooldown(t)
+	old := cliWaitRead(t, f, baseline.OperationID)
+	if old.Wait == nil || old.Wait.BaselineAttemptID != baseline.ID {
+		t.Fatal("missing original cooldown", old)
+	}
+	originalFloor := old.Wait.RetryNotBefore
+	originalProof := snapshotTable(t, f, "review_hosted_preflight") + snapshotTable(t, f, "review_hosted_allowance_queries") + snapshotTable(t, f, "review_hosted_observations")
+	*now = input.Observation.RetryNotBefore.Add(time.Second)
+	f.e.attemptNow = func() time.Time { return *now }
+	retry := f.start(t, attemptProject, Receipt{ID: old.ID})
+	preparing := cliWaitRead(t, f, old.ID)
+	source := freshIntentSource(preparing)
+	source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+	next, err := f.e.replacePreparingIntent(t.Context(), preparing, retry, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := cliWaitRead(t, f, old.ID)
+	if prior.State != "cancelled" || prior.Reason != "source_superseded" || prior.Wait == nil || prior.Wait.BaselineAttemptID != baseline.ID || prior.Wait.RetryNotBefore != originalFloor || next.State != "queued" {
+		t.Fatal("replacement lost original wait", prior, next)
+	}
+	lineage, err := readIntentLineage(t.Context(), f.store.DB(), attemptProject, next.ID)
+	if err != nil || lineage == nil || lineage.NotBefore != originalFloor || lineage.RootOperationID != old.ID {
+		t.Fatal("successor lost cooldown floor", lineage, err)
+	}
+	if after := snapshotTable(t, f, "review_hosted_preflight") + snapshotTable(t, f, "review_hosted_allowance_queries") + snapshotTable(t, f, "review_hosted_observations"); after != originalProof {
+		t.Fatal("replacement rewrote original provider evidence")
+	}
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		return ValidateOperationWaitsSnapshot(ctx, tx)
+	}); err != nil {
+		t.Fatal("replacement history failed snapshot validation", err)
+	}
+	if n := attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, retry.ID); n != 0 {
+		t.Fatal("replacement retained unused capacity", n)
+	}
+	if roundRead(t, f, old.PullNumber, "hosted").Used != 0 {
+		t.Fatal("unused retry spent a round")
+	}
+}
+
 func TestQueuedIntentDoesNotReserveLaterPlanningCandidates(t *testing.T) {
 	f := supervisorFixture(t)
 	f.enqueue(t, attemptProject, "late-front-pending", "cli", 2, 1)

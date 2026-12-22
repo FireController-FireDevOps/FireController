@@ -65,6 +65,7 @@ class ProofInterrupted(Exception):
 
 
 def interrupted(signum, frame):
+    # Do not let a repeated stop interrupt exception unwinding or final cleanup.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise ProofInterrupted
 
@@ -322,10 +323,16 @@ def tree_bytes(root):
 
 def check_database(path):
     uri = Path(path).absolute().as_uri()
-    db = sqlite3.connect(uri + "?mode=ro", uri=True)
     try:
-        # The scratch copy is deleted, so the host journal keeps what SQLite found.
-        found = [row[0] for row in db.execute("PRAGMA integrity_check(5)")]
+        db = sqlite3.connect(uri + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        raise Failure("restored_database_unreadable") from None
+    try:
+        try:
+            # The scratch copy is deleted, so the host journal keeps what SQLite found.
+            found = [row[0] for row in db.execute("PRAGMA integrity_check(5)")]
+        except sqlite3.Error:
+            raise Failure("integrity_check_failed") from None
         if found != ["ok"]:
             print("integrity_check with SQLite", sqlite3.sqlite_version + ":", *found, sep="\n", file=sys.stderr)
             raise Failure("integrity_check_failed")
@@ -338,7 +345,7 @@ def check_database(path):
         db.execute("SELECT count(*) FROM grants").fetchone()
         db.execute("SELECT id,state,updated_at FROM review_operations ORDER BY updated_at DESC LIMIT 1").fetchall()
     except sqlite3.Error:
-        raise Failure("representative_read_failed")
+        raise Failure("representative_read_failed") from None
     finally:
         db.close()
 

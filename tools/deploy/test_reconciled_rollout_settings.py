@@ -28,6 +28,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         }}}
         patch_values = {
             "DEPLOY_LOCK": root / "deploy.lock",
+            "REPLAY_DIR": root / "replay",
             "INSTANCE_FILE": instance,
             "URL": "https://example.invalid",
             "sha256": Mock(return_value=self.digest),
@@ -76,3 +77,16 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
             host.main([*self.args, "--expect-rollout-record", "0" * 64])
         host._settle_pending_rollout_locked.assert_not_called()
         self.run_rollout.assert_not_called()
+
+    def test_recovery_flag_is_preserved_through_guarded_rollout(self):
+        host._settle_pending_rollout_locked.return_value = "crashloop"
+        self.assertEqual(host.main(self.args[:-1] + ["--recover-crashloop"]), 0)
+        host._settle_pending_rollout_locked.assert_called_once_with(host.HELPER_SELECTOR, host.HELPER_RELEASES, True)
+        host._begin_helper_rollout_locked.assert_called_once()
+        self.assertIs(host._begin_helper_rollout_locked.call_args.kwargs["recover_crashloop"], True)
+        self.run_rollout.assert_called_once()
+        command = self.run_rollout.call_args.args[0]
+        self.assertIn("--recover-crashloop", command)
+        self.assertNotIn("--require-idle", command)
+        self.assertEqual(self.run_rollout.call_args.kwargs["pass_fds"], (10, 11, 12))
+        self.assertEqual(self.run_rollout.call_args.kwargs["env"]["FC_ROLLOUT_CUSTODY_FDS"], "10,11,12")

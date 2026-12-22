@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { ContextualNoteRows, ContextualNotes, contextualNoteScope, contextualNotesQuery } from './contextual-notes';
+import * as workspace from './workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { NoteOptions, NoteSummary, Page } from './types';
 
@@ -39,11 +40,12 @@ function renderPanel(
   target: { workerId: string } | { jobId: string } = { workerId: 'worker_one' },
   project = 'project_one',
   read = vi.fn(),
+  cursor = '',
 ) {
   const env = environment(project, read);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   const scope = contextualNoteScope(target)!;
-  const options = contextualNotesQuery(env.session, env.key, scope);
+  const options = contextualNotesQuery(env.session, env.key, scope, cursor);
   if (value) client.setQueryData(options.queryKey, value);
   if (error) client.getQueryCache().build(client, options).setState({ status: 'error', error });
   try {
@@ -86,6 +88,34 @@ describe('contextual pending notes', () => {
     expect(failed).toContain('role="alert"');
     expect(failed).not.toContain('PRIVATE_RAW_ERROR');
     expect(failed).toContain('View all notes and history');
+  });
+  it('keeps Previous available when a continuation read fails before caching data', () => {
+    const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
+      cursor: 'cursor_next',
+      number: 2,
+      reloadRetained: false,
+      previous: vi.fn(),
+      next: vi.fn(),
+    });
+    try {
+      const failed = renderPanel(
+        undefined,
+        new Error('PRIVATE_RAW_ERROR'),
+        { workerId: 'worker_one' },
+        'project_one',
+        vi.fn(),
+        'cursor_next',
+      );
+      expect(failed).toContain('role="alert"');
+      expect(failed).not.toContain('PRIVATE_RAW_ERROR');
+      expect(failed).toContain('Page 2');
+      expect(failed).toContain('aria-label="Previous pending notes"');
+      expect(failed).not.toContain('aria-label="Previous pending notes" disabled');
+      expect(failed).toContain('aria-label="Next pending notes" disabled');
+    } finally {
+      paging.mockRestore();
+    }
+    expect(renderPanel(undefined, new Error('PRIVATE_RAW_ERROR'))).not.toContain('Previous pending notes');
   });
   it('keeps empty worker and job history explicitly linked to their project and target without an archive read', () => {
     for (const project of ['project_one', 'project_two']) {

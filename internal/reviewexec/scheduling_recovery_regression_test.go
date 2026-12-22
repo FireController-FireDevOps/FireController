@@ -33,7 +33,7 @@ func TestAutomaticCLISourceRetryKeepsOriginalIntentAndBudget(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, original := cliSourceRetryFixture(t)
 			schedulingCLIGenerate(t, f, false)
-			for _, revision := range []int64{6, 9} {
+			for _, revision := range []int64{6, 9, 12, 15, 18, 21} {
 				ageSourceRetry(t, f, original.ID)
 				restarted, err := New(f.store, attemptCapabilities)
 				if err != nil {
@@ -83,7 +83,7 @@ func TestAutomaticCLISourceRetryKeepsOriginalIntentAndBudget(t *testing.T) {
 }
 
 func TestAutomaticCLISourceRetrySafetyFences(t *testing.T) {
-	for _, mode := range []string{"revoked", "disabled", "pause", "restore", "later-cli", "later-hosted", "rate-limited", "configuration"} {
+	for _, mode := range []string{"revoked", "disabled", "pause", "restore", "later-cli", "later-hosted", "configuration"} {
 		t.Run(mode, func(t *testing.T) {
 			f, r := cliSourceRetryFixture(t)
 			ageSourceRetry(t, f, r.ID)
@@ -104,8 +104,6 @@ func TestAutomaticCLISourceRetrySafetyFences(t *testing.T) {
 				later, _ := selectionEnqueue(t, f, "later-recovery-fence", channel, nil)
 				// A later settled intent must still prevent revival of the old one.
 				admissionSQL(t, f, `UPDATE review_selections SET state='held',reason='selection_changed',revision=revision+1 WHERE id=?`, later.ID)
-			case "rate-limited":
-				admissionSQL(t, f, `UPDATE review_selections SET reason='source_rate_limited' WHERE id=?`, r.ID)
 			case "configuration":
 				f.configure(t, attemptProject, "other-account", 1, false)
 			}

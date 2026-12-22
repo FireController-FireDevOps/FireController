@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -33,7 +34,10 @@ func TestExternalRoundCreditSharesNativeOrdinalsAndRecognizesLaterAlias(t *testi
 				if err := reviews.FinalizeExternalHostedRun(ctx, tx, scope, reviews.NativeAdjudication{SourceRunID: run.SourceRunID, Finalized: true, FrozenCounts: &reviews.NativeCounts{}}); err != nil {
 					return err
 				}
-				return creditExternalHostedRound(ctx, tx, attemptProject, 2, "fixture-batch", []string{run.ID}, 0, at)
+				if err := creditExternalHostedRound(ctx, tx, attemptProject, 2, "fixture-batch", []string{run.ID}, 0, at); err != nil {
+					return err
+				}
+				return core.AppendEvent(ctx, tx, scope, "reviews.external_hosted_settled", "fixture-batch", 1, map[string]any{"pull_number": 2, "run_ids": []string{run.ID}, "round_counted": true})
 			})
 			roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
 				return creditExternalHostedRound(ctx, tx, attemptProject, 2, "fixture-batch", []string{run.ID}, 0, at)

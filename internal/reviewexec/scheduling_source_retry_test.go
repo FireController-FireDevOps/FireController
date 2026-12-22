@@ -28,7 +28,7 @@ func sourceRetryFixture(t *testing.T) (*attemptFixture, Run) {
 }
 func ageSourceRetry(t *testing.T, f *attemptFixture, id string) {
 	t.Helper()
-	at := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	at := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
 	if _, err := f.store.DB().Exec(`UPDATE review_selections SET created_at=?,updated_at=? WHERE id=?`, at, at, id); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestAutomaticSourceRetryBudgetSurvivesEngineRestart(t *testing.T) {
 	reader := &refreshTestReader{repository: func(context.Context, int64) (reviewprovider.Repository, error) {
 		return reviewprovider.Repository{}, context.DeadlineExceeded
 	}}
-	for _, expected := range []int64{6, 9} {
+	for _, expected := range []int64{6, 9, 12, 15, 18, 21} {
 		ageSourceRetry(t, f, original.ID)
 		restarted, err := New(f.store, attemptCapabilities)
 		if err != nil {
@@ -104,7 +104,7 @@ func TestAutomaticSourceRetryBudgetSurvivesEngineRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if reader.calls.Load() != 2 || attemptCount(t, f.store, `SELECT count(*) FROM review_selections`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
+	if reader.calls.Load() != 6 || attemptCount(t, f.store, `SELECT count(*) FROM review_selections`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
 		t.Fatal("retry budget reset")
 	}
 }
@@ -118,7 +118,7 @@ func TestAutomaticSourceRetryReasonAllowlist(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			want := reason == "selection_budget_exhausted" || reason == "source_budget_exhausted" || reason == "source_fetch_timeout" || reason == "source_provider_unavailable"
+			want := reason == "selection_budget_exhausted" || reason == "source_budget_exhausted" || reason == "source_fetch_timeout" || reason == "source_provider_unavailable" || reason == "source_rate_limited"
 			if got := retrySourceDirect(t, f, r, time.Now().Add(time.Minute)); got != want {
 				t.Fatal(reason, got)
 			}
@@ -150,7 +150,7 @@ func TestAutomaticSourceRetryFences(t *testing.T) {
 				}
 				admissionSQL(t, f, `DELETE FROM review_automatic_selections WHERE selection_id='`+r.ID+`'`)
 			case "budget":
-				admissionSQL(t, f, `UPDATE review_selections SET revision=9 WHERE id='`+r.ID+`'`)
+				admissionSQL(t, f, `UPDATE review_selections SET revision=21 WHERE id='`+r.ID+`'`)
 			case "capability":
 				admissionSQL(t, f, `UPDATE review_selections SET capability_fingerprint='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' WHERE id='`+r.ID+`'`)
 			}
@@ -236,8 +236,12 @@ func TestAutomaticSourceRetryInterruptedClaimConsumesBudget(t *testing.T) {
 	if got := schedulingLatest(t, f); got.Revision != 8 || got.State != "held" {
 		t.Fatal(got)
 	}
+	// The interruption used up part of the schedule without ending it.
 	ageSourceRetry(t, f, r.ID)
-	schedulingGenerate(t, f, false)
+	schedulingGenerate(t, f, true)
+	if delay, left := automaticSourceRetryDelay(8); !left || delay != unusedPreparationRetrySchedule[1] {
+		t.Fatal(delay, left)
+	}
 }
 
 func TestAutomaticSourceRetryFencedByLaterOperation(t *testing.T) {

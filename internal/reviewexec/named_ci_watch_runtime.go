@@ -195,14 +195,14 @@ func (e *Engine) enrollNamedCIWatchHTTP(w http.ResponseWriter, r *http.Request) 
 
 	var pin core.NamedCIWatchReaderPin
 	err = e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		config, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
+		config, _, err := readConfiguration(ctx, tx, scope.ProjectID)
 		if err != nil {
 			return err
 		}
 		if config.Paused {
 			return unavailableNamedCIWatch()
 		}
-		pin = core.NamedCIWatchReaderPin{Capability: config.CapabilityID, Revision: revision}
+		pin = core.NamedCIWatchReaderPin{Capability: config.CapabilityID}
 		return nil
 	})
 	if err != nil {

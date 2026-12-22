@@ -1006,20 +1006,43 @@ class Snapshots(unittest.TestCase):
             c.execute("INSERT INTO t VALUES (1),(2)")
             c.commit()  # keep the writer open, as the daemon does
             root = d / "snapshots"
-            for label in ["20261118T010000Z-a", "20261118T020000Z-b", "20261118T030000Z-c"]:
+            for label in ["20261118T010000Z-aaaaaaaa", "20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"]:
                 path = h.snapshot(live, root, label)
             c.close()
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-b", "20261118T030000Z-c"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"])
             # A copy cut off by a killed deploy is neither kept nor counted.
-            (root / ".20261118T040000Z-d.partial").mkdir()
+            (root / ".20261118T040000Z-dddddddd.partial").mkdir()
             with patch.object(h, "prune_snapshots", side_effect=AssertionError), \
                     self.assertRaises(sqlite3.OperationalError):
-                h.snapshot(root / "missing.sqlite", root, "20261118T050000Z-e")
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-b", "20261118T030000Z-c"])
+                h.snapshot(root / "missing.sqlite", root, "20261118T050000Z-eeeeeeee")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"])
             s = sqlite3.connect(path)
             self.assertEqual(s.execute("SELECT count(*) FROM t").fetchone()[0], 2)
             s.close()
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+
+
+    def test_snapshot_retains_the_new_copy_after_clock_rollback_and_leaves_other_folders(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "snapshots"
+            kept = root / "before-manual-repair"
+            kept.mkdir(parents=True)
+            (kept / "firecontroller.sqlite").write_bytes(b"operator copy")
+            live = Path(d) / "source.sqlite"
+            with contextlib.closing(sqlite3.connect(live)) as opening:
+                opening.execute("CREATE TABLE samples(value INTEGER)")
+                opening.execute("INSERT INTO samples VALUES (1)")
+                opening.commit()
+                old = h.snapshot(live, root, "20261118T030000Z-33333333")
+                newest = h.snapshot(live, root, "20261118T040000Z-44444444")
+                opening.execute("INSERT INTO samples VALUES (2)")
+                opening.commit()
+                backdated = h.snapshot(live, root, "20261118T020000Z-22222222", keep=2)
+            self.assertFalse(old.parent.exists())
+            self.assertTrue(newest.is_file())
+            self.assertEqual((kept / "firecontroller.sqlite").read_bytes(), b"operator copy")
+            with contextlib.closing(sqlite3.connect(backdated)) as recovered:
+                self.assertEqual(recovered.execute("SELECT count(*) FROM samples").fetchone(), (2,))
 
 
 class MigrationRehearsal(unittest.TestCase):
@@ -1948,6 +1971,47 @@ class DeploySettings(unittest.TestCase):
         self.assertIsNone(h.URL)
 
 
+class GoSDKDiscovery(unittest.TestCase):
+    def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for name, layout in (
+                ("go1.9", "bin/go"),
+                ("go1.27.5", "go/bin/go"),
+                ("go1.27.10", "bin/go"),
+                ("go1.28beta12", "bin/go"),
+                ("go1.28rc2", "bin/go"),
+                ("go1.28rc10", "bin/go"),
+                ("go1.28.0", "bin/go"),
+                ("go-custom", "bin/go"),
+            ):
+                candidate = home / "sdk" / name / layout
+                candidate.parent.mkdir(parents=True)
+                candidate.touch()
+            (home / "sdk" / "go1.99").mkdir()
+            with patch.object(deploy.Path, "home", return_value=home), patch.object(deploy.shutil, "which") as which:
+                which.return_value = "/synthetic/path/go"
+                self.assertEqual(deploy.find_go({"go": "/synthetic/override/go"}), "/synthetic/override/go")
+                which.assert_not_called()
+                self.assertEqual(deploy.find_go(), "/synthetic/path/go")
+                which.return_value = None
+                for expected in (
+                    "go1.28.0/bin/go",
+                    "go1.28rc10/bin/go",
+                    "go1.28rc2/bin/go",
+                    "go1.28beta12/bin/go",
+                    "go1.27.10/bin/go",
+                    "go1.27.5/go/bin/go",
+                    "go1.9/bin/go",
+                    "go-custom/bin/go",
+                ):
+                    candidate = home / "sdk" / expected
+                    self.assertEqual(deploy.find_go(), str(candidate))
+                    candidate.unlink()
+                self.assertIsNone(deploy.find_go())
+
+
+
 class LocalClientRefresh(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -2042,6 +2106,36 @@ class LocalClientRefresh(unittest.TestCase):
             deploy.prepare_local_clients(NEW, self.home, none)
             self.assertTrue(deploy.refresh_local_clients(NEW, self.home, none))
         run.assert_not_called()
+
+    def test_failed_bootstrap_extraction_cleans_only_its_private_stage(self):
+        current = self.root / "current"
+        current.symlink_to(self.release(OLD, 0).name)
+        untouched = self.root / ("." + NEW + ".unrelated")
+        untouched.mkdir()
+        (untouched / "keep").write_text("existing work")
+        self.bundle(0)
+        settings = {"clients": {"root": str(self.root), "skills": [], "platforms": [deploy.local_platform()]}}
+        stages = []
+
+        def partial_extract(member, work, *, filter):
+            self.assertEqual((member, filter), ("bin/fc", "data"))
+            stage = Path(work)
+            self.assertEqual(stage.parent, self.home)
+            (stage / "partial-client").write_text("synthetic partial bytes")
+            stages.append(stage)
+            raise tarfile.ReadError("truncated fixture")
+
+        with patch.object(deploy.tarfile, "open") as opener, patch.object(deploy, "run") as run, \
+                patch.object(deploy, "repin_launchers") as repin, contextlib.redirect_stdout(io.StringIO()):
+            opener.return_value.__enter__.return_value.extract.side_effect = partial_extract
+            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, settings))
+        run.assert_not_called()
+        repin.assert_not_called()
+        self.assertEqual(len(stages), 1)
+        self.assertFalse(stages[0].exists())
+        self.assertFalse((self.root / NEW).exists())
+        self.assertEqual(current.readlink(), Path(OLD))
+        self.assertEqual((untouched / "keep").read_text(), "existing work")
 
     def test_bundles_need_go_unless_none_are_offered(self):
         with patch.object(deploy, "find_go", return_value=None):

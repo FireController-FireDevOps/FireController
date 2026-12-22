@@ -267,9 +267,12 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
     """Online-backup the live database into root/<label>/ and keep the newest `keep` snapshots.
 
     The copy is built under a hidden name and renamed once it is complete, so
-    an interrupted deploy never leaves a partial copy that counts as a snapshot.
-    The caller holds the deploy lock: any partial copy found is abandoned."""
+    an interrupted deploy never leaves a partial copy that counts as a snapshot."""
     root.mkdir(mode=0o700, exist_ok=True)
+    target_dir = root / label
+    if target_dir.exists() or target_dir.is_symlink():
+        raise FileExistsError(target_dir)
+    # The caller holds the deploy lock: any old hidden partial is abandoned.
     for abandoned in root.glob(".*" + PARTIAL_SUFFIX):
         shutil.rmtree(abandoned)
     partial = root / ("." + label + PARTIAL_SUFFIX)
@@ -277,37 +280,45 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
     target = partial / "firecontroller.sqlite"
     try:
         src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
-        dst = sqlite3.connect(str(target))
         try:
-            # Read from one snapshot. Otherwise SQLite restarts a stepwise copy at
-            # every write by the running controller and it never finishes.
-            src.execute("BEGIN")
-            src.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
-            deadline = time.monotonic() + SNAPSHOT_COPY_TIMEOUT_SECONDS
+            dst = sqlite3.connect(str(target))
+            try:
+                # Read from one snapshot. Otherwise SQLite restarts a stepwise copy at
+                # every write by the running controller and it never finishes.
+                src.execute("BEGIN")
+                src.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+                deadline = time.monotonic() + SNAPSHOT_COPY_TIMEOUT_SECONDS
 
-            def check_copy_deadline(_status, _remaining, _total):
-                if time.monotonic() >= deadline:
-                    raise DeployError("SQLite snapshot copy exceeded its time limit")
+                def check_copy_deadline(_status, _remaining, _total):
+                    if time.monotonic() >= deadline:
+                        raise DeployError("SQLite snapshot copy exceeded its time limit")
 
-            src.backup(dst, pages=256, progress=check_copy_deadline, sleep=0.1)
+                src.backup(dst, pages=256, progress=check_copy_deadline, sleep=0.1)
+            finally:
+                dst.close()
         finally:
-            dst.close()
             src.close()
         os.chmod(target, 0o600)
         _fsync_path(target)
         _fsync_path(partial, directory=True)
-        partial.rename(root / label)
+        partial.rename(target_dir)
         _fsync_path(root, directory=True)
     except BaseException:
         shutil.rmtree(partial, ignore_errors=True)
         raise
-    prune_snapshots(root, keep)
-    return root / label / "firecontroller.sqlite"
+    prune_snapshots(root, keep, preserve=target_dir)
+    return target_dir / "firecontroller.sqlite"
 
 
-def prune_snapshots(root, keep):
-    dirs = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink()
-                   and not p.name.startswith(".")), key=lambda p: p.name)
+def prune_snapshots(root, keep, *, preserve=None):
+    # Only names a deploy gives its copies: anything else here is an operator's.
+    dirs = [path for path in root.iterdir() if path.is_dir() and not path.is_symlink()
+            and re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)", path.name)]
+    if keep > 0 and preserve in dirs:
+        # A backward clock step can give this newly published copy the oldest label.
+        dirs.remove(preserve)
+        keep -= 1
+    dirs.sort(key=lambda path: path.name)
     for old in dirs[:-keep] if keep > 0 else dirs:
         shutil.rmtree(old)
 

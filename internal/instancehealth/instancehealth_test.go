@@ -505,6 +505,8 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	insert("op-fixes", 7, "held", "review_evidence_pending", at(20*time.Minute)) // accepted findings await the owner's fixes.
 	insert("op-closed", 8, "held", "review_round_closed", at(20*time.Minute))    // lane closed on purpose (non-front slice).
 	insert("op-fresh", 3, "held", "workspace_unavailable", at(5*time.Minute))
+	insert("op-restarted", 12, "cancelled", "supervisor_interrupted", at(20*time.Minute)) // its retry never came.
+	insert("op-withdrawn", 13, "cancelled", "operator_cancelled", at(20*time.Minute))
 	insert("op-old", 4, "held", "workspace_unavailable", at(30*time.Minute))
 	insert("op-newer", 4, "queued", "", at(25*time.Minute))
 	insert("op-history", 5, "held", "workspace_unavailable", at(5*24*time.Hour))
@@ -531,7 +533,7 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	if _, err := f.store.DB().Exec(`INSERT INTO review_pr_followers(project_id,pull_number,worker_id,mode,revision,updated_at) VALUES(?,1,?,'auto',1,?)`, f.home, worker, at(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if open := check(); len(open) != 4 || !open["op-fault"] || !open["op-chat-stuck"] || !open["op-untimed"] || !open["op-fault owner"] {
+	if open := check(); len(open) != 5 || !open["op-restarted"] || !open["op-fault"] || !open["op-chat-stuck"] || !open["op-untimed"] || !open["op-fault owner"] {
 		t.Fatal("only the fault stops should alert, and the PR's owner hears too", open)
 	}
 	var recipient, project string
@@ -540,6 +542,7 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	}
 	insert("op-retry", 1, "active", "", now.Format(time.RFC3339Nano))
 	insert("op-retry-11", 11, "active", "", now.Format(time.RFC3339Nano))
+	insert("op-retry-12", 12, "active", "", now.Format(time.RFC3339Nano))
 	insert("op-retry-9", 9, "active", "", now.Format(time.RFC3339Nano))
 	insert("op-retry-10", 10, "active", "", now.Format(time.RFC3339Nano))
 	if open := check(); len(open) != 0 {

@@ -81,6 +81,29 @@ func TestAuthenticatedCredentialIDRetainsExactIdentityAndScopeCeilings(t *testin
 			}
 		})
 	}
+	// An OAuth sign-in presents an access token of its own; it still acts as
+	// the credential its grant names.
+	access := OAuthAccessPrefix + "synthetic-oauth-access-token-1234567"
+	digest := strings.TrimPrefix(tokenHash(access), oauthHashMarker)
+	if _, err := s.DB().Exec(`INSERT INTO oauth_clients VALUES('client','','none','App','[]','2026-12-23T00:00:00Z');
+INSERT INTO oauth_grants VALUES('grant','client','credential','refresh','','','2999-01-01T00:00:00Z','2026-12-23T00:00:00Z','',0);
+INSERT INTO oauth_access_tokens VALUES(?,'grant','2999-01-01T00:00:00Z')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.SetPathValue("project_id", "project")
+	r.Header.Set("Authorization", "Bearer "+access)
+	r.Header.Set("X-FC-Worker", "worker")
+	signedIn, err := s.AdminScope(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oauthTx := automationTx(t, s)
+	named, err := s.AuthenticatedCredentialID(t.Context(), oauthTx, signedIn)
+	_ = oauthTx.Rollback()
+	if err != nil || named != "credential" {
+		t.Fatal("OAuth sign-in did not resolve to its credential", named, err)
+	}
 	// A browser read may identify its own credential, but identifying it must
 	// not remove its original read-only ceiling after a later role upgrade.
 	browserStore, _, _ := streamFixture(t)

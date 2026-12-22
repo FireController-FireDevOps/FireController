@@ -2,6 +2,9 @@ package reviewexec
 
 import (
 	"context"
+	"slices"
+
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // advanceRoundReplay follows immutable completion ordinals, not timestamps or
@@ -68,6 +71,11 @@ func advanceRoundReplayMode(ctx context.Context, q EvidenceQuery, c *roundRecord
 				if isLateHostedCredit(v.batch) {
 					err = validateLateHostedRound(ctx, q, c.ProjectID, c.PullNumber, c.Epoch, v.batch, members, v.accepted)
 				} else {
+					if validatePolicy {
+						if err := validateExternalRoundSettlementEvent(ctx, q, c.ProjectID, c.PullNumber, v.batch, members); err != nil {
+							return err
+						}
+					}
 					err = validateExternalRoundAccepted(ctx, q, c.ProjectID, c.PullNumber, members, v.accepted)
 				}
 				if err != nil {
@@ -224,6 +232,44 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 		return err
 	}
 	if current.RoundControl != previous.RoundControl || current.grantRevision != previous.grantRevision || current.cumulative != previous.cumulative {
+		return roundUnavailable()
+	}
+	return nil
+}
+
+// Validate the independent settlement witness on maintenance replay only.
+func validateExternalRoundSettlementEvent(ctx context.Context, q EvidenceQuery, project string, pull int64, batch string, members []string) error {
+	rows, err := q.QueryContext(ctx, `SELECT payload_json FROM events WHERE project_id=? AND resource_id=? AND revision=1 AND event_type='reviews.external_hosted_settled' LIMIT 2`, project, batch)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return roundUnavailable()
+	}
+	var body string
+	if err := rows.Scan(&body); err != nil {
+		return err
+	}
+	if rows.Next() {
+		return roundUnavailable()
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var event struct {
+		PullNumber   int64    `json:"pull_number"`
+		RunIDs       []string `json:"run_ids"`
+		RoundCounted bool     `json:"round_counted"`
+	}
+	if len(body) > 4096 || strictjson.Decode([]byte(body), &event) != nil || event.PullNumber != pull || !event.RoundCounted || len(event.RunIDs) != len(members) {
+		return roundUnavailable()
+	}
+	slices.Sort(event.RunIDs)
+	if !slices.Equal(event.RunIDs, members) {
 		return roundUnavailable()
 	}
 	return nil

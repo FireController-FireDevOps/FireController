@@ -274,6 +274,31 @@ func TestHostedObservationsCorruptionFailsClosed(t *testing.T) {
 	}
 }
 
+func TestHostedObservationReplayRefusesForeignIndexedProject(t *testing.T) {
+	f, a, input := hostedObservationFixture(t)
+	if _, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	admissionSQL(t, f, `UPDATE review_hosted_observations SET project_id=? WHERE attempt_id=? AND capture_sha256=?`, otherAttemptProject, a.ID, input.CaptureSHA256)
+	before := hostedObservationState(t, f, a)
+	var indexed string
+	readIndexed := func() string {
+		t.Helper()
+		if err := f.store.DB().QueryRow(`SELECT project_id FROM review_hosted_observations WHERE attempt_id=? AND capture_sha256=?`, a.ID, input.CaptureSHA256).Scan(&indexed); err != nil {
+			t.Fatal(err)
+		}
+		return indexed
+	}
+	if readIndexed() != otherAttemptProject {
+		t.Fatal("did not inject foreign indexed project")
+	}
+	got, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, input)
+	attemptCode(t, err, "storage_unavailable")
+	if got != (Receipt{}) || readIndexed() != otherAttemptProject || hostedObservationState(t, f, a) != before {
+		t.Fatal("corrupt indexed project replay changed journal or returned receipt")
+	}
+}
+
 func TestHostedObservationUncertainCanRetainNewFacts(t *testing.T) {
 	f, a, input := hostedObservationFixture(t)
 	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "uncertain", "response_lost", ""); err != nil {

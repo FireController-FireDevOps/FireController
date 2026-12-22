@@ -154,6 +154,35 @@ class RestoreProofLocalIO(unittest.TestCase):
             self.assertEqual(events, ["mode", "owner", "file_sync", "replace", "directory_sync"])
             self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_check_database_classifies_unreadable_integrity_and_representative_failures(self):
+        path = Path("/synthetic/restore/firecontroller.sqlite")
+        problem = sqlite3.OperationalError("dummy SQLite failure")
+        with patch.object(restore_proof.sqlite3, "connect", side_effect=problem) as connect:
+            with self.assertRaisesRegex(restore_proof.Failure, "^restored_database_unreadable$"):
+                restore_proof.check_database(path)
+        connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
+
+        for statement, result in (
+            ("PRAGMA integrity_check(5)", "integrity_check_failed"),
+            ("SELECT count(*) FROM jobs", "representative_read_failed"),
+        ):
+            with self.subTest(statement=statement), patch.object(restore_proof.sqlite3, "connect") as connect:
+                db = connect.return_value
+
+                def execute(sql):
+                    if sql == statement:
+                        raise sqlite3.DatabaseError("dummy SQLite failure")
+                    if sql == "PRAGMA integrity_check(5)":
+                        return iter([("ok",)])
+                    cursor = db.cursor.return_value
+                    cursor.fetchone.return_value = None
+                    return cursor
+
+                db.execute.side_effect = execute
+                with self.assertRaisesRegex(restore_proof.Failure, "^" + result + "$"):
+                    restore_proof.check_database(path)
+                db.close.assert_called_once_with()
+
     def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "local #1?"
