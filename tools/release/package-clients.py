@@ -561,7 +561,7 @@ PLUGIN = "firecontroller"
 PLUGIN_SKILLS = OPERATIONAL_SKILLS + ("firecontroller-onboard", "firecontroller-review-health-check")
 
 
-def plugin_files(revision, *, root=None, published_source=None):
+def plugin_files(revision, *, root=None, published_source=None, _comparison_content=False):
     """Build the Claude Code / Codex plugin marketplace tree for one exact revision.
 
     Returns {relative path: bytes}. The skills are the same release-matched,
@@ -570,6 +570,8 @@ def plugin_files(revision, *, root=None, published_source=None):
     for a revision and increasing along its descendants.
     """
     root = Path(root or Path(__file__).resolve().parents[2])
+    if _comparison_content and published_source is None:
+        raise ValueError("comparison content requires a published source")
     label = published_source or revision
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (revision, label)):
         raise ValueError("revision must be a full Git commit")
@@ -621,20 +623,56 @@ def plugin_files(revision, *, root=None, published_source=None):
             "name": PLUGIN, "source": {"source": "local", "path": "./plugins/" + PLUGIN},
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
             "category": "Developer Tools"}]})
-    provenance = {"source_revision": revision, "version": version}
+    # Only the in-memory comparison reproduces the old labels. Any
+    # comparison artifact written for inspection identifies its actual source.
+    receipt_revision = label if _comparison_content else revision
+    provenance = {"source_revision": receipt_revision, "version": version}
     comparison = ""
-    if published_source is not None:
+    if published_source is not None and not _comparison_content:
         provenance.update(comparison_only=True, comparison_label_revision=label)
         comparison = (
             "\nComparison only: release labels and reference links use " + label
             + ". The source revision above identifies the archived content. Do not publish this artifact.\n"
         )
     result["source.json"] = dump(provenance)
-    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + revision +
+    result["README.md"] = ("# FireController plugin\n\nGenerated from FireController " + receipt_revision +
                            " by tools/release/package-clients.py build-plugin. Do not edit; see "
                            "[installing the plugin](" + REPOSITORY + "/blob/" + label + "/docs/plugin.md).\n"
                            + comparison).encode()
     return result
+
+
+def plugin_tree_matches(revision, published_source, expected_tree, *, root=None):
+    """Compare the exact generated files without writing an unmarked artifact."""
+    if published_source is None or not re.fullmatch(r"[0-9a-f]{40}", expected_tree):
+        raise ValueError("tree comparison requires a published source and full tree SHA")
+    root = Path(root or Path(__file__).resolve().parents[2])
+    files = plugin_files(revision, published_source=published_source, root=root,
+                         _comparison_content=True)
+    env = git_repository_env()
+    tree = subprocess.check_output(["git", "ls-tree", "-rtz", expected_tree], cwd=root, env=env)
+    expected = {}
+    expected_dirs = set()
+    for entry in tree.split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.split()
+        if mode == b"040000" and kind == b"tree":
+            expected_dirs.add(name)
+            continue
+        if mode != b"100644" or kind != b"blob":
+            return False
+        expected[name] = oid
+    actual_dirs = {parent.as_posix().encode() for name in files for parent in PurePosixPath(name).parents
+                   if parent.as_posix() != "."}
+    if expected.keys() != {name.encode() for name in files} or expected_dirs != actual_dirs:
+        return False
+    for name, body in files.items():
+        oid = subprocess.check_output(["git", "hash-object", "--stdin"], input=body, cwd=root, env=env).strip()
+        if expected[name.encode()] != oid:
+            return False
+    return True
 
 
 def build_plugin(revision, output, *, published_source=None):
@@ -649,7 +687,7 @@ def build_plugin(revision, output, *, published_source=None):
     print(f"plugin {json.loads(files['source.json'])['version']} for {revision} in {output}")
 
 
-def account_plugin_archive(revision, base_manifest, output, *, published_source=None):
+def account_plugin_archive(revision, base_manifest, output, *, published_source=None, compare_sha256=None):
     """Write an update archive that adds the skills to an existing account plugin.
 
     The account plugin (for example a Codex/ChatGPT App-backed plugin that
@@ -660,6 +698,11 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     overlays these files on the current release and retains omitted app files
     and assets. This is not a complete ZIP for dashboard submission.
     """
+    if compare_sha256 is not None:
+        if output is not None or published_source is None or not re.fullmatch(r"[0-9a-f]{64}", compare_sha256):
+            raise ValueError("archive comparison requires a published source and SHA-256, with no output")
+    elif output is None:
+        raise ValueError("archive output is required")
     base = json.loads(Path(base_manifest).read_text(encoding="utf-8"))
     if not isinstance(base, dict) or not isinstance(base.get("name"), str):
         raise ValueError("base manifest must be a plugin.json object with a name")
@@ -700,7 +743,7 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     for key in ("review", "publication"):
         if key in existing:
             openai[key] = existing[key]
-    for key in ("hooks", "requires_local_executor"):
+    for key in ("hooks", "requires_local_executor", "id"):
         if key in existing:
             if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
                 raise ValueError("account plugin " + key + " conflicts between manifest layouts")
@@ -733,8 +776,8 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     legal_prefix = "licenses/" + PLUGIN + "/"
     legal_files = {legal_prefix + name: files["plugins/" + PLUGIN + "/" + name]
                    for name in ("LICENSE", "NOTICE")}
-    output = Path(output)
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".fc-plugin-") as stage:
+    output = Path(output) if output is not None else None
+    with tempfile.TemporaryDirectory(dir=output.parent if output is not None else None, prefix=".fc-plugin-") as stage:
         pending = Path(stage) / "archive"
         with pending.open("xb") as stream, gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed, \
                 tarfile.open(fileobj=compressed, mode="w") as out:
@@ -746,12 +789,14 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
             payload = {"skills/" + name[len(prefix):]: body
                        for name, body in files.items() if name.startswith(prefix)}
             payload.update(legal_files)
-            if published_source is not None:
+            if published_source is not None and compare_sha256 is None:
                 payload["source.json"] = files["source.json"]
             for name, body in sorted(payload.items()):
                 info = tarfile.TarInfo(name)
                 info.mode, info.size = 0o644, len(body)
                 out.addfile(info, io.BytesIO(body))
+        if compare_sha256 is not None:
+            return hashlib.sha256(pending.read_bytes()).hexdigest() == compare_sha256
         os.link(pending, output)
     print(json.dumps({"archive": str(output), "name": base["name"], "version": version, "source_revision": revision}))
 
@@ -763,10 +808,16 @@ def build_plugin_command(arguments):
     )
     parser.add_argument("--source", required=True, help="full source revision")
     parser.add_argument("--published-source", help="reuse the previous release labels for a payload comparison")
-    parser.add_argument("--output", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", type=Path)
+    mode.add_argument("--compare-tree", help="compare release-labelled content to a Git tree without writing output")
     parsed = parser.parse_args(arguments)
     try:
-        build_plugin(parsed.source, parsed.output, published_source=parsed.published_source)
+        if parsed.compare_tree is not None:
+            if not plugin_tree_matches(parsed.source, parsed.published_source, parsed.compare_tree):
+                parser.exit(2, "plugin tree differs\n")
+        else:
+            build_plugin(parsed.source, parsed.output, published_source=parsed.published_source)
     except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"build-plugin: {error}\n")
 
@@ -802,10 +853,17 @@ if __name__ == "__main__":
         parser.add_argument("--source", required=True)
         parser.add_argument("--published-source", help="reuse the previous release labels for a payload comparison")
         parser.add_argument("--base-manifest", type=Path, required=True, help="the account plugin's current .codex-plugin/plugin.json")
-        parser.add_argument("--output", type=Path, required=True)
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--output", type=Path)
+        mode.add_argument("--compare-sha256", help="compare release-labelled archive hash without writing output")
         parsed = parser.parse_args(sys.argv[2:])
         try:
-            account_plugin_archive(parsed.source, parsed.base_manifest, parsed.output, published_source=parsed.published_source)
+            if parsed.compare_sha256 is not None:
+                if not account_plugin_archive(parsed.source, parsed.base_manifest, None,
+                                              published_source=parsed.published_source, compare_sha256=parsed.compare_sha256):
+                    parser.exit(2, "account plugin archive differs\n")
+            else:
+                account_plugin_archive(parsed.source, parsed.base_manifest, parsed.output, published_source=parsed.published_source)
         except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
             parser.exit(1, f"account-plugin-archive: {error}\n")
     elif len(sys.argv) == 5:
