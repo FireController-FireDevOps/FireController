@@ -13,7 +13,7 @@ TOOL = Path(__file__).with_name("machine_lock.py")
 class MachineLockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k != "CI"}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k not in ("CI", "HEAVY_JOB_RUNNER")}
         self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = str(Path(self.dir.name) / "heavy.lock")
 
     def tearDown(self):
@@ -68,6 +68,37 @@ class MachineLockTest(unittest.TestCase):
         self.assertNotEqual(distinct["pid"], outer.pid)
         self.assertEqual(same["cwd"], str(original))
         self.assertEqual(same["pid"], outer.pid)
+
+    def test_optional_runner_comes_before_the_lock_and_once(self):
+        log, runner = Path(self.dir.name) / "log", Path(self.dir.name) / "runner"
+        runner.write_text(f'#!/bin/sh\ntest -e "{self.dir.name}/heavy.json" && echo locked >> {log}\necho turn "$1" >> {log}\nshift\nexec "$@"\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = f"{runner} --quiet"
+        inner = f"{sys.executable} {TOOL} run -- sh -c 'exit 5'"
+        proc = self.run_tool("run", "--", "sh", "-c", inner)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, log.read_text()), (5, "turn --quiet\n"), err)
+
+        # A program that holds the lock itself keeps one turn for as long.
+        held = (
+            "import os, subprocess, sys; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "with machine_lock.held('x'): subprocess.run([sys.executable, sys.argv[1] + '/machine_lock.py', 'run', '--', 'true'], check=True)\n"
+            "print(os.environ['HEAVY_JOB_RUNNER'])"
+        )
+        log.unlink()
+        done = subprocess.run([sys.executable, "-c", held, str(TOOL.parent)], env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
+        self.assertEqual((done.returncode, done.stdout, log.read_text()), (0, f"{runner} --quiet\n", "turn --quiet\n"))
+
+        # A runner that gives up stops the work; a missing one does not.
+        runner.write_text("#!/bin/sh\nexit 75\n")
+        proc = self.run_tool("run", "--", "true")
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 75)
+        self.env["HEAVY_JOB_RUNNER"] = str(Path(self.dir.name) / "missing")
+        proc = self.run_tool("run", "--", "true")
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("continuing without it", err)
 
     def test_status_and_exit_code(self):
         proc = self.run_tool("run", "--", "sh", "-c", "exit 3")

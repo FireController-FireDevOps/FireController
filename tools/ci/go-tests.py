@@ -443,6 +443,7 @@ def main():
         parser.error("empty shard")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import machine_lock
+    machine_lock.enter_runner([sys.executable, *sys.argv])
     with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])):
         if os.environ.get("CI") != "true":
             clean_stale_temp()

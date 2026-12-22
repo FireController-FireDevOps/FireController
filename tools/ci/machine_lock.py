@@ -13,11 +13,17 @@ holder is printed while waiting. See tools/ci/README.md#machine-lock.
 Nested heavy steps started under the holder (for example go-tests.py inside
 `make check-predeploy`) reuse its lock instead of waiting on themselves. CI
 (CI=true) never takes the lock. FIRECONTROLLER_MACHINE_LOCK=off disables it.
+
+HEAVY_JOB_RUNNER may name a command that this machine runs heavy work through,
+for example to share one turn with other projects. It is optional and is taken
+before this lock, never after it, so the two cannot block each other.
 """
 import contextlib
 import fcntl
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -26,6 +32,7 @@ from pathlib import Path
 ENV_HOLDER = "FIRECONTROLLER_MACHINE_LOCK_HOLDER"
 ENV_SWITCH = "FIRECONTROLLER_MACHINE_LOCK"
 ENV_PATH = "FIRECONTROLLER_MACHINE_LOCK_PATH"
+ENV_RUNNER = "HEAVY_JOB_RUNNER"
 REPORT_SECONDS = 60
 
 
@@ -70,6 +77,43 @@ def _describe(meta):
     return "pid {pid} since {started} in {cwd}: {command}".format(**{k: info.get(k, "?") for k in ("pid", "started", "cwd", "command")})
 
 
+def _runner():
+    """The machine's own heavy-work command as a list, or None to go without one."""
+    prefix = shlex.split(os.environ.get(ENV_RUNNER, ""))
+    if not prefix or disabled() or _inherited(lock_path()):
+        return None
+    if not shutil.which(prefix[0]):
+        print(f"{ENV_RUNNER} names a command that is not here ({prefix[0]}); continuing without it", file=sys.stderr, flush=True)
+        return None
+    return prefix
+
+
+def enter_runner(command):
+    """Restart this program under the machine's heavy-work command, if there is one."""
+    prefix = _runner()
+    if prefix:
+        # Cleared for the restarted program, so nested steps do not queue again.
+        os.execvpe(prefix[0], [*prefix, *command], {k: v for k, v in os.environ.items() if k != ENV_RUNNER})
+
+
+@contextlib.contextmanager
+def _runner_turn():
+    """Keep a turn while this process does the work itself, as deploy.py does."""
+    prefix = _runner()
+    if not prefix:
+        yield
+        return
+    with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as turn:
+        if turn.stdout.readline() != b"ready\n":
+            raise SystemExit(turn.wait() or 1)
+        previous = os.environ.pop(ENV_RUNNER)
+        try:
+            yield
+        finally:
+            os.environ[ENV_RUNNER] = previous
+            turn.stdin.close()
+
+
 @contextlib.contextmanager
 def held(label, out=sys.stderr):
     """Hold the machine lock for the duration of the block, waiting as long as needed."""
@@ -77,6 +121,12 @@ def held(label, out=sys.stderr):
     if disabled() or _inherited(path):
         yield
         return
+    with _runner_turn(), _locked(path, label, out):
+        yield
+
+
+@contextlib.contextmanager
+def _locked(path, label, out):
     path.parent.mkdir(parents=True, exist_ok=True)
     meta = path.with_suffix(".json")
     with open(path, "a+") as handle:
@@ -131,6 +181,7 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     command = argv[argv.index("--") + 1:]
+    enter_runner([sys.executable, os.path.abspath(__file__), *argv])
     with held(" ".join(command)):
         return subprocess.run(command).returncode
 
