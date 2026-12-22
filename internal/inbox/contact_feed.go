@@ -19,6 +19,8 @@ import (
 const (
 	ContactRed   = "branch_red"
 	ContactMerge = "queued_merge"
+	// ContactCIUnchanged is a CI notice that waits in the inbox without waking.
+	ContactCIUnchanged = "ci_unchanged"
 )
 
 // ContactFeedRecipient resolves the current role when a producer has a new fact.

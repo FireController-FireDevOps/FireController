@@ -165,6 +165,7 @@ type lifecycleSchedule struct {
 	watches                      map[ciWatchKey]*ciWatchEntry
 	watchers                     map[*ciWatchSubscription]bool
 	watchPrincipals              map[string]int
+	ciAnswers                    map[ciAnswer]ciAnswered // results waits just returned
 	watchTurn                    bool
 	startedAt                    time.Time
 	claim                        chan struct{}

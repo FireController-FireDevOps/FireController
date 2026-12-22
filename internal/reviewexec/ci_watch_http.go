@@ -163,6 +163,9 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		return result
 	}
 	result, err := e.watchCIFromProjected(r.Context(), scope, targets, wait, started, project)
+	if wait > 0 {
+		e.settleCIWaits(r.Context(), scope, targets, result, started)
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return

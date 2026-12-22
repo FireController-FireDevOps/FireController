@@ -14,9 +14,25 @@ A finding routed to a PR sends one Controller message to that PR's normal primar
 
 Controller messages use the ordinary inbox pending/unread discovery, selected-message reads and explicit seen/acknowledgment. Pending and unread views show the current attention projection described below. They are one-way notification roots and have no worker reply destination. Receipt changes do not change PR state, grant authority or mark review work complete. The [incoming feed](message-events.md) owns delivery and wait semantics; host wakeup remains a separate capability.
 
-When the controller's own CI read (the lifecycle source status publication, run on its schedule or forced by a GitHub webhook) moves an open PR's required-CI verdict to `success` or `failure` for a head, the PR's owner (below) gets one Controller message: "Required CI passed|failed on PR #N at head SHA", with the PR link. Pending and unknown verdicts stay quiet, as do unowned PRs. The message key is the repository, PR, head and result, so a repeated read, a cleared verdict read again, or a restart never sends the same head result twice; a rerun with the other result, or a new head, sends one new message. It is an ordinary inbox message. A configured host that supports wakeup can act on it through the [wake helper](worker-wake.md) or [remote MCP events](remote-mcp.md#events); inbox delivery alone does not wake an idle agent. It adds no polling, store or attention kind, and it is not a merge instruction; an active pinned CI wait still returns its own result.
+## CI results
 
-A passed message adds GitHub's merge state from the same read: mergeable, still blocked (unresolved review conversations or another branch rule, so not ready to merge), merge conflicts, behind its base, or still a draft. Green CI alone is not merge readiness. When GitHub later first reports a head with passed required CI mergeable (CLEAN, UNSTABLE or HAS_HOOKS), for example after its last conversation is resolved, the owner gets one more message: "PR #N at head SHA: required CI passed and GitHub now reports it mergeable." Its key is the repository, PR and head, so it is sent at most once per head and never alongside a passed message that already said mergeable. Both read the merge state the lifecycle read already retains; nothing new is stored.
+When CI settles on the current head of an open queued PR, one Controller message says "CI passed|failed on PR #N at head SHA", with the PR link. It is sent once per head and result, never per failing check, and a repeated read or a restart never repeats it; a rerun with the other result, or a new head, sends one more. The controller's own CI read decides, on its schedule or when a GitHub webhook forces it.
+
+It goes to the first of these that exists:
+
+1. every worker whose [CI wait](ci-wait.md#the-result-after-a-wait-ends) on that head ended without the result;
+2. the PR's assigned worker, the live follower who most recently worked on or followed the PR;
+3. the `review-queue-owner` role holder.
+
+A worker whose open wait returns the same result gets no message. Unowned PRs stay quiet.
+
+CI has settled when no required check is pending. The `FireController review gate` is a verdict on reviews, so it never counts. In a project with an integration branch (`settings.review.integration_branch`), required checks can wait on that branch and stacked PRs run different checks, so the latest run of every workflow on the head decides instead, the same rule integration uses. None of this changes the stored CI state, the CI pill or the merge gate.
+
+**Failed without a code change.** GitHub does not say what started a run. What can be proven is a first attempt that failed after the same workflow had passed on the same head and base: a title or description edit, a label or a reopen. That failure still blocks the merge and shows as red, so the same recipient gets a message with that label, but it wakes nobody. If a rerun passes, a second quiet message says so; if a rerun fails, it is a real failure and wakes. Anything that cannot be proven counts as a real failure.
+
+It is an ordinary inbox message, not a merge instruction. A configured host that supports wakeup can act on it through the [wake helper](worker-wake.md) or [remote MCP events](remote-mcp.md#events).
+
+A passed message adds GitHub's merge state from the same read: mergeable, still blocked (unresolved review conversations or another branch rule, so not ready to merge), merge conflicts, behind its base, or still a draft. Green CI alone is not merge readiness. When GitHub later first reports a head with passed required CI mergeable (CLEAN, UNSTABLE or HAS_HOOKS), for example after its last conversation is resolved, the PR's [owner](#one-owner-per-notice) gets one more message: "PR #N at head SHA: required CI passed and GitHub now reports it mergeable." Its key is the repository, PR and head, so it is sent at most once per head and never alongside a passed message that already said mergeable. Both read the merge state the lifecycle read already retains; nothing new is stored.
 
 ## One owner per notice
 
@@ -46,7 +62,7 @@ The terminal transition and notice commit together. The original operation and r
 
 An inbox insertion failure rolls back the terminal transition, so it can also prevent retaining the original preparation outcome. On restart, a newly recovered original `preparing` attempt with no admission anchor, trigger intent or external identifier becomes `cancelled` with `supervisor_interrupted`. That narrowly defined pre-dispatch interruption produces a truthful notice that the original preparation outcome is unavailable, without guessing its lost cause. Ordinary user cancellation, clean supervisor shutdown, and interrupted posting/active attempts do not use this fallback. A continuing inbox/storage failure can still prevent recovery until the underlying write problem is repaired. This is bounded interrupted-request recovery, not durable retention of an error that never committed.
 
-Focused local tests cover requester-only and automatic-follower routing, pre-attempt holds, draft stops, muted/retired/standalone cases, quiet outcomes, original-request replay, acknowledgment persistence, final-admission round closure, and an injected inbox failure followed by actual database reopen/recovery. No provider review is invoked by these tests. CI-finished messages are covered by their own test above; an active pinned CI wait continues to return its own result without creating an inbox notice.
+Focused local tests cover requester-only and automatic-follower routing, pre-attempt holds, draft stops, muted/retired/standalone cases, quiet outcomes, original-request replay, acknowledgment persistence, final-admission round closure, and an injected inbox failure followed by actual database reopen/recovery. No provider review is invoked by these tests. CI messages have their own tests.
 
 ## Review rounds changed
 

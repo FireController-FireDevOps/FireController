@@ -14,6 +14,8 @@ type SourceStatus struct {
 	// Empty CIState means this poll did not collect CI. The publisher retains
 	// it only for an unchanged comparison; explicit unknown clears old credit.
 	CIState string
+	// CI is the head's settled result for messages, separate from CIState.
+	CI CIResult
 	// Empty Mergeability means it was not collected by this observation; the
 	// publisher retains it only for an unchanged comparison, like empty CIState.
 	Mergeability     string
@@ -37,6 +39,9 @@ func PublishSourceStatus(ctx context.Context, tx *sql.Tx, scope core.Scope, repo
 	for _, observation := range observations {
 		if !oneOf(observation.CIState, "", "unknown", "pending", "success", "failure", "not_required") || !oneOf(observation.Mergeability, "", "unknown", "mergeable", "conflicting") || !oneOf(observation.MergeStateStatus, "", "BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE") {
 			return SourcePublication{}, validationError("Source status contains an unsupported observation.")
+		}
+		if !oneOf(observation.CI.State, "", ciPassed, ciFailed) {
+			return SourcePublication{}, validationError("Source status contains an unsupported CI result.")
 		}
 		if !oneOf(observation.UnavailableMergeAction, "", "enable", "disable", "merge") {
 			return SourcePublication{}, validationError("Source status contains an unsupported merge action.")

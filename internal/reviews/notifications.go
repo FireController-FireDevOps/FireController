@@ -216,24 +216,6 @@ func mergedNoticeChildren(ctx context.Context, tx *sql.Tx, project, previous, cu
 	return children, nil
 }
 
-// publishCINotice tells the PR's owner that required CI finished on a head.
-// The key and body depend only on the repository, PR, head and result, so a
-// repeated observation of the same head result never sends a second message.
-// Unowned PRs stay quiet, like merge and close notices.
-// A passed result adds GitHub's merge state from the same read, so green CI
-// on a PR GitHub still blocks is not reported as ready.
-func publishCINotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, head, state, mergeState string) error {
-	result := "passed"
-	if state == "failure" {
-		result = "failed"
-	}
-	merge := ""
-	if state == "success" {
-		merge = mergeStateSentence(mergeState)
-	}
-	return publishOwnerNotice(ctx, tx, scope, number, fmt.Sprintf("pr-ci:%%s:%d:%s:%s", number, head, state), "Required CI "+result+" on PR #%d at head %s."+merge, head)
-}
-
 // publishMergeableNotice tells the PR's owner, once per head, that GitHub now
 // reports a PR with passed required CI mergeable, such as after its last
 // review conversation was resolved.

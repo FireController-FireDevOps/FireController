@@ -35,7 +35,7 @@ Rules marked **Decided** are in the [behavior register](behaviour-register.md) o
 
 ## Delivery and repeats
 
-Every inbox message can wake its recipient's chat when that worker has [wake-ups](worker-wake.md) set up. The exception is a merge notice when the contact feed is in quiet mode. A message left unacknowledged wakes the recipient again after one hour, then every four hours, whatever kind it is. The table uses these names for what the alert itself does:
+Every inbox message can wake its recipient's chat when that worker has [wake-ups](worker-wake.md) set up. The exceptions are a merge notice when the contact feed is in quiet mode, and a CI failure without a code change. A message left unacknowledged wakes the recipient again after one hour, then every four hours, whatever kind it is. The table uses these names for what the alert itself does:
 
 - **Once:** one message for that event. Nothing new is sent, only the ordinary inbox reminder above.
 - **Owner reminders:** a message when it opens, another after one hour, then every four hours until it clears. It is never critical and never goes to the phone.
@@ -72,7 +72,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `review_blocked` | A PR head conflicts with the integration branch or keeps failing to merge into it | Integrator and PR owner | Owner reminders | It merges, or the head changes | The integrator resolves it; the owner keeps pushing to the branch |
 | `review_blocked` | A requested review was dropped because the PR got a new head first | Requester | Once; it clears before the first reminder | 50 minutes, or a newer request | Only the requester knows if it is still wanted |
 | `review_blocked` | For an hour a PR has had undecided findings, missing fixes, unhandled incoming findings or failed required CI | PR owner; project page if there is nobody | Owner reminders | Every item is done | The owner has to do the work |
-| `pr-ci` | Required CI passed or failed on a PR head | PR owner, but not the contact as a stand-in | Once per head and result | Acknowledged | The owner takes the next step |
+| `pr-ci` | CI passed or failed on a PR head | The workers waiting on it; if none, the PR's assigned worker; if none, the `review-queue-owner` role. A failure from a run started without a code change, on a head that had already passed, goes to the inbox without waking anyone | Once per head and result | Acknowledged | Whoever waits on it takes the next step |
 | `pr-mergeable` | GitHub first reports a head with passed CI as mergeable | PR owner, but not the contact as a stand-in | Once per head | Acknowledged | As above |
 | `pr-terminal` | A PR merged or closed | PR owner, but not the contact as a stand-in. A merge also goes to the PR's own review worker and those of PRs stacked directly on it | Once | A newer state, or the PR reopens | PRs stacked on it need a new base |
 | `review-ready` | A review finished with results | PR owner | Once | Acknowledged, the PR merges with every finding handled, or it closes unmerged | The owner decides the findings |
@@ -97,4 +97,3 @@ These also reach an inbox or wake a worker, but they are messages rather than al
 These are being built and are not in the table above.
 
 - A Hosted review that lists more findings than FireController could read alerts operations.
-- CI wake-ups come once per head when CI settles, and tell apart a failure caused only by editing the PR's title or description.

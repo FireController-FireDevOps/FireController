@@ -16,10 +16,14 @@ func publishStatus(t *testing.T, f *apiFixture, pins map[int64]SourceMetadataPin
 	if len(mergeState) != 0 {
 		state = mergeState[0]
 	}
+	result := CIResult{}
+	if ci == ciPassed || ci == ciFailed {
+		result.State = ci
+	}
 	var receipt SourcePublication
 	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		receipt, err = PublishSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins, []SourceStatus{{Pull: p, CIState: ci, Mergeability: merge, MergeStateStatus: state}})
+		receipt, err = PublishSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"}, 701, pins, []SourceStatus{{Pull: p, CIState: ci, CI: result, Mergeability: merge, MergeStateStatus: state}})
 		return err
 	})
 	return receipt, err

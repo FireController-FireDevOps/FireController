@@ -217,6 +217,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 		return err
 	}
 	ciState := ""
+	var ciObserved *reviewprovider.CIObservation
 	ciReason := ""
 	// CI is less frequent than lifecycle reads. Same-comparison retained status
 	// is not refreshed by a cheap poll; a new head always requires fresh evidence.
@@ -269,6 +270,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 				ciReason = "ci_unproven"
 			}
 			ciState = sourceCIQueueState(observation.State)
+			ciObserved = &observation
 			if observation.State == "satisfied" {
 				ciProof = jobBlockerCIProof(plan, observation)
 			}
@@ -324,7 +326,19 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			if err != nil || !bound {
 				return err
 			}
-			_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, target.pins, []reviews.SourceStatus{{Pull: display, CIState: ciState, Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true}})
+			var ciResult reviews.CIResult
+			if ciObserved != nil {
+				branch, err := integrationBranch(ctx, tx, target.project)
+				if err != nil {
+					return err
+				}
+				settled := settledHeadCI(*ciObserved, branch != "")
+				ciResult = reviews.CIResult{State: settled.State, Unchanged: settled.Unchanged}
+				if settled.State != "" {
+					ciResult.Answered, ciResult.Waiting = s.openCIWaiters(target, *ciObserved, settled.State)
+				}
+			}
+			_, err = reviews.PublishSourceStatus(ctx, tx, core.Scope{ProjectID: target.project, PrincipalID: "service-lifecycle-sync"}, target.repository, target.pins, []reviews.SourceStatus{{Pull: display, CIState: ciState, CI: ciResult, Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: sourceAutoMerge(pull), AutoMergeObserved: true}})
 			if err != nil {
 				return err
 			}

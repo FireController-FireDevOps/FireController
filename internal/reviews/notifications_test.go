@@ -669,7 +669,7 @@ func TestCINoticesOncePerHeadResult(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT recipient_worker_id,body FROM inbox_messages ORDER BY created_at DESC LIMIT 1`).Scan(&recipient, &body); err != nil {
 		t.Fatal(err)
 	}
-	if recipient != "participant" || !strings.Contains(body, "Required CI passed on PR #1 at head bbbbbbbbbbbb") || !strings.Contains(body, "https://github.com/owner/reviews/pull/1") {
+	if recipient != "participant" || !strings.Contains(body, "CI passed on PR #1 at head bbbbbbbbbbbb") || !strings.Contains(body, "https://github.com/owner/reviews/pull/1") {
 		t.Fatal(recipient, body)
 	}
 }
@@ -699,7 +699,7 @@ func TestCINoticeMergeStateAndMergeableOncePerHead(t *testing.T) {
 	}
 	step("pending", "BLOCKED", 0)
 	step("success", "BLOCKED", 1)
-	if body := last(); !strings.Contains(body, "Required CI passed on PR #1") || !strings.Contains(body, "GitHub still blocks merging") {
+	if body := last(); !strings.Contains(body, "CI passed on PR #1") || !strings.Contains(body, "GitHub still blocks merging") {
 		t.Fatal(body)
 	}
 	step("", "BLOCKED", 1)
