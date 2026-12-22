@@ -277,11 +277,14 @@ class InstalledGuidanceTests(unittest.TestCase):
         custom = installed / "firecontroller-reviews/references/host-local.md"
         mkdir_private_fixture(custom.parent, parents=True)
         custom.write_text("Custom host instructions.\n")
+        custom.chmod(0o600)
         metadata = installed / "firecontroller-reviews/agents/openai.yaml"
         mkdir_private_fixture(metadata.parent)
         metadata.write_text("custom: preserve\n")
+        metadata.chmod(0o600)
         existing_skill = installed / "firecontroller-reviews/SKILL.md"
         existing_skill.write_bytes((package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
+        existing_skill.chmod(0o600)
         with contextlib.redirect_stdout(io.StringIO()) as plan:
             clients.install_skills(bundle, checksum, revision, client, scope)
         self.assertIn("planned", plan.getvalue())
@@ -864,6 +867,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             with self.subTest(name=name):
                 original = f"---\nname: {name}\n---\nKeep this.\n"
                 existing.write_text(original)
+                existing.chmod(0o600)
                 with self.assertRaisesRegex(ValueError, "not upgraded"):
                     self.install(apply=True)
                 self.assertEqual(existing.read_text(), original)
@@ -888,6 +892,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         review = self.installed / "firecontroller-reviews/SKILL.md"
         mkdir_private_fixture(review.parent, parents=True)
         review.write_text("---\nname: other-skill\n---\nLocal.\n")
+        review.chmod(0o600)
         with self.assertRaisesRegex(ValueError, "not upgraded"):
             self.install(apply=True)
         self.assertIn("Local.", review.read_text())
@@ -901,6 +906,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         local = self.installed / relative
         mkdir_private_fixture(local.parent, parents=True)
         local.write_bytes(b"Local instructions.")
+        local.chmod(0o600)
         with self.assertRaisesRegex(ValueError, "no verified predecessor"):
             self.install(apply=True)
         self.assertEqual(local.read_bytes(), b"Local instructions.")
