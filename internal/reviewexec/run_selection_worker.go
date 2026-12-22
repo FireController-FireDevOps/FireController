@@ -103,6 +103,9 @@ func (b *runSourceBudget) read(ctx context.Context, read func(context.Context) e
 
 // runReads coalesces source identities only within one bounded selection phase.
 type runReads struct {
+	// stored is the PR state stored when the walk began. A cached read that
+	// differs from it may be the older of the two, so GitHub is asked instead.
+	stored map[int64]turnFacts
 	reader TargetReader
 	// synced, when set, answers member reads from the lifecycle observer's
 	// recent live reads; fromSync records which members it answered.
@@ -167,7 +170,7 @@ func (r *runReads) syncedPull(repo string, n int64) (reviewprovider.Pull, bool) 
 		return reviewprovider.Pull{}, false
 	}
 	v, ok := r.synced(id, n)
-	if !ok || !sameTarget(v, id, n) {
+	if !ok || !sameTarget(v, id, n) || !r.cachedReadCurrent(v) {
 		return reviewprovider.Pull{}, false
 	}
 	if r.pulls[repo] == nil {
@@ -176,6 +179,11 @@ func (r *runReads) syncedPull(repo string, n int64) (reviewprovider.Pull, bool) 
 	r.pulls[repo][n] = v
 	r.fromSync[n] = true
 	return v, true
+}
+
+func (r *runReads) cachedReadCurrent(pull reviewprovider.Pull) bool {
+	stored, found := r.stored[pull.Number]
+	return !found || stored.matches(pull)
 }
 
 func (r *runReads) RefreshParentMismatch(ctx context.Context, old SourcePlan) (SourcePlan, bool, error) {
@@ -271,7 +279,7 @@ func (r *runReads) ParentPull(ctx context.Context, repository, branch string) (r
 		return value, nil
 	}
 	if r.parentsShared != nil {
-		if value, ok := r.parentsShared.get(key, time.Now()); ok {
+		if value, ok := r.parentsShared.get(key, time.Now()); ok && r.cachedReadCurrent(value) {
 			r.cacheParent(key, repository, value)
 			if value.Number > 0 {
 				// Not read in this pass: verified live if it becomes the choice.
@@ -523,6 +531,9 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 				return err
 			}
 			choice.orderedQueue = queue
+			if reads.stored, err = readTurnFacts(ctx, tx, r.ProjectID, queue); err != nil {
+				return err
+			}
 			if index := slices.Index(queue, r.ExpectedPullNumber); index >= 0 {
 				queue = queue[:index+1]
 			}

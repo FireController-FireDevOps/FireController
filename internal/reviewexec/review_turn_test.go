@@ -500,6 +500,75 @@ func TestReviewTurnWalksAgainAfterSwapBack(t *testing.T) {
 	}
 }
 
+// The same without any request: automatic scheduling must not go idle because
+// an overtaken walk already used the planning basis. Every further overtaken
+// walk is retried too, each after twice the delay.
+func TestReviewTurnOvertakenWalkIsRetriedWithoutRequest(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2, 4)
+	live := f.reader.pull
+	for walk := range 3 {
+		f.e.planNow.Store(true)
+		if !f.plan(t) {
+			t.Fatal("no walk was planned")
+		}
+		f.reader.pull = func(ctx context.Context, repo string, n int64) (reviewprovider.Pull, error) {
+			admissionSQL(t, f.attemptFixture, `INSERT INTO review_queue_priority VALUES(?,1,'[4]') ON CONFLICT(project_id) DO UPDATE SET pulls_json='[4]'`, attemptProject)
+			return live(ctx, repo, n)
+		}
+		selectionNext(t, f.attemptFixture, f.reader)
+		admissionSQL(t, f.attemptFixture, `DELETE FROM review_queue_priority`)
+		f.reader.pull = live
+		f.now = time.Now() // the walk is stamped with the real time
+		f.e.planNow.Store(true)
+		if f.plan(t) {
+			t.Fatal("walked again at once")
+		}
+		f.now = f.now.Add(automaticSourceRetryDelay<<walk - time.Second)
+		f.e.planNow.Store(true)
+		if f.plan(t) {
+			t.Fatal("walked again too soon")
+		}
+		f.now = f.now.Add(2 * time.Second)
+	}
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("automatic scheduling went idle after an overtaken walk")
+	}
+	if _, found := f.queued(t, 2); !found {
+		t.Fatal("the front PR filed no request")
+	}
+}
+
+// A cached read older than what is stored must neither decide the walk nor
+// replace the stored state.
+func TestReviewTurnOldCachedReadDoesNotDecide(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		f := newTurnFixture(t, channel, 2, 4)
+		old := f.pull(2)
+		old.IsDraft = new(true)
+		f.e.syncedPulls.store(f.e.syncedPulls.generation(801, 2), old, time.Now())
+		f.e.planNow.Store(true)
+		if !f.check(t) {
+			t.Fatal("no walk was planned")
+		}
+		if _, passed := f.queued(t, 4); passed {
+			t.Fatal("an old cached Draft let a later PR pass")
+		}
+		if _, found := f.queued(t, 2); !found {
+			t.Fatal("the ready front PR filed no request")
+		}
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			facts, err := readTurnFacts(ctx, tx, attemptProject, []int64{2})
+			if err == nil && *facts[2].Draft {
+				t.Error("an old cached read replaced the stored state")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // PR 2 was held for a local reason that is no part of the planning digest. Once
 // that clears, the stored walk must not keep it out, and planning asks for it.
 func TestReviewTurnRechecksLocalState(t *testing.T) {

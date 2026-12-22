@@ -70,6 +70,17 @@ type turnFacts struct {
 	Draft                            *bool
 }
 
+// matches reports whether a GitHub read shows this stored state. Older stored
+// state may not say whether the PR is a Draft.
+func (f turnFacts) matches(pull reviewprovider.Pull) bool {
+	state := pull.State
+	if pull.Merged {
+		state = "merged"
+	}
+	return f.State == state && f.HeadSHA == pull.HeadSHA && f.BaseRef == pull.BaseRef && f.BaseSHA == pull.BaseSHA &&
+		(f.Draft == nil || pull.IsDraft != nil && *f.Draft == *pull.IsDraft)
+}
+
 // readTurnFacts omits a PR whose state nobody has stored yet.
 func readTurnFacts(ctx context.Context, tx *sql.Tx, project string, numbers []int64) (map[int64]turnFacts, error) {
 	facts := map[int64]turnFacts{}
@@ -115,8 +126,7 @@ func walkContradicted(ctx context.Context, tx *sql.Tx, project string, choice ru
 		if !found || plan.retainedMerged || plan.schedulingPaused || encoded(stored) == encoded(choice.startFacts[plan.Pull.Number]) {
 			return false
 		}
-		p := sourceDisplayPull(plan)
-		return encoded(stored) != encoded(turnFacts{State: p.State, HeadSHA: p.HeadSHA, BaseRef: p.BaseRef, BaseSHA: p.BaseSHA, Draft: p.IsDraft})
+		return !stored.matches(plan.Pull)
 	}), nil
 }
 
@@ -138,11 +148,8 @@ func turnPlans(f sourceFrame, facts map[int64]turnFacts) map[int64]*SourcePlan {
 	plans := f.plans()
 	current := func(p SourcePlan) bool {
 		stored, found := facts[p.Pull.Number]
-		state := p.Pull.State
-		if p.Pull.Merged {
-			state = "merged"
-		}
-		return !found || stored.State == state && stored.HeadSHA == p.Pull.HeadSHA && stored.BaseRef == p.Pull.BaseRef && stored.BaseSHA == p.Pull.BaseSHA
+		p.Pull.IsDraft = stored.Draft // the frame does not keep it
+		return !found || stored.matches(p.Pull)
 	}
 	unchanged := true
 	byNumber := map[int64]*SourcePlan{}
@@ -324,26 +331,57 @@ func (e *Engine) turnIntentRetained(ctx context.Context, tx *sql.Tx, o Operation
 	return partialCLIComparisonExists(ctx, tx, o.ProjectID, plan.Repository.ID, number, plan.Pull.HeadSHA, plan.Pull.BaseSHA, plan.Pull.BaseRef, plan.ParentSHA, plan.ParentPullNumber)
 }
 
-// uncheckedBasis lets planning walk again when the present facts were already
-// walked but a waiting slot still has an unchecked PR ahead of it: the walk was
-// overtaken by a change, or something outside the planning basis was settled.
-// It is empty when nothing waits, or when the last walk failed: provider and
-// local failures keep their own retry rules.
-func (e *Engine) uncheckedBasis(ctx context.Context, tx *sql.Tx, project, channel, basis string) (string, error) {
+// walkAgainBasis lets planning walk again although the present facts were
+// already walked. That is needed when the walk of these very facts was overtaken
+// by a change that has since been undone, or when a waiting slot still has an
+// unchecked PR ahead of it because something outside the planning basis was
+// settled. It is empty otherwise, and until the retry delay has passed.
+// Provider and local failures keep their own retry rules.
+func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channel, basis string, settled bool) (string, error) {
+	next := func(last string) string {
+		sum := sha256.Sum256([]byte("fc.walk-again/v1\x00" + basis + "\x00" + last))
+		return hex.EncodeToString(sum[:])
+	}
+	due := func(updated string, delay time.Duration) bool {
+		at, valid := attemptRecordedTime(updated)
+		return valid && !schedulingNow(ctx).Before(at.Add(delay))
+	}
+	var last, state, reason, updated string
+	if !settled {
+		// Follow the walks of these facts to the latest one. Each overtaken
+		// walk gives the next its own basis, so none is repeated, and doubles
+		// the delay up to five minutes.
+		delay := automaticSourceRetryDelay
+		for walk := basis; ; walk = next(last) {
+			err := tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at FROM review_automatic_selections a JOIN review_selections s ON s.id=a.selection_id WHERE a.project_id=? AND a.basis_sha256=? AND s.channel=?`, project, walk, channel).Scan(&last, &state, &reason, &updated)
+			if errors.Is(err, sql.ErrNoRows) && walk != basis {
+				if !due(updated, delay) {
+					return "", nil
+				}
+				return walk, nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if err != nil || state != "held" || reason != "selection_changed" {
+				break
+			}
+			if walk != basis {
+				delay = min(2*delay, 5*time.Minute)
+			}
+		}
+	}
 	needed, err := e.turnWaitUnchecked(ctx, tx, project, channel)
 	if err != nil || !needed {
 		return "", err
 	}
-	var last, state, reason, updated string
 	if err := tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id WHERE s.project_id=? AND s.channel=? ORDER BY s.created_at DESC,s.id DESC LIMIT 1`, project, channel).Scan(&last, &state, &reason, &updated); err != nil {
 		return "", err
 	}
-	at, valid := attemptRecordedTime(updated)
-	if !valid || schedulingNow(ctx).Before(at.Add(automaticSourceRetryDelay)) || state == "held" && !judgedRunReason(reason) {
+	if !due(updated, automaticSourceRetryDelay) || state == "held" && !judgedRunReason(reason) {
 		return "", nil
 	}
-	sum := sha256.Sum256([]byte("fc.unchecked-ahead/v1\x00" + basis + "\x00" + last))
-	return hex.EncodeToString(sum[:]), nil
+	return next(last), nil
 }
 
 type reviewTurn int

@@ -1001,7 +1001,7 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return nil, err
 		}
 		if plan.retry == nil {
-			if plan.basis, err = e.uncheckedBasis(ctx, tx, project, channel, basis); err != nil {
+			if plan.basis, err = e.walkAgainBasis(ctx, tx, project, channel, basis, settled); err != nil {
 				return nil, err
 			}
 			if plan.basis == "" {
