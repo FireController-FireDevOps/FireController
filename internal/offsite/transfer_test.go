@@ -30,6 +30,8 @@ type memoryTransport struct {
 	corruptDownload  bool
 	failDelete       bool
 	block            chan struct{}
+	gets             int
+	failCheck        bool
 }
 
 func memory() *memoryTransport {
@@ -68,6 +70,7 @@ func (m *memoryTransport) put(ctx context.Context, source, name string) error {
 func (m *memoryTransport) get(_ context.Context, name, dest string, limits ...int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gets++
 	v, ok := m.files[name]
 	if !ok {
 		return notFound
@@ -91,6 +94,28 @@ func (m *memoryTransport) remove(_ context.Context, name string) error {
 	}
 	delete(m.files, name)
 	m.deletes++
+	return nil
+}
+
+func (m *memoryTransport) size(_ context.Context, name string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.files[name]
+	if !ok {
+		return 0, notFound
+	}
+	return int64(len(v)), nil
+}
+func (m *memoryTransport) check(_ context.Context, source, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	if m.failCheck || !bytes.Equal(b, m.files[name]) {
+		return failure("offsite_transport_failed")
+	}
 	return nil
 }
 

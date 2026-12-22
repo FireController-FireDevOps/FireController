@@ -28,7 +28,7 @@ type batchTransportTiming struct {
 }
 type batchTimedTransport struct {
 	transport
-	timings [4]batchTransportTiming
+	timings [6]batchTransportTiming
 }
 
 func (t *batchTimedTransport) record(op int, started time.Time, err error) {
@@ -58,8 +58,18 @@ func (t *batchTimedTransport) remove(ctx context.Context, name string) (err erro
 	defer func() { t.record(3, started, err) }()
 	return t.transport.remove(ctx, name)
 }
+func (t *batchTimedTransport) size(ctx context.Context, name string) (n int64, err error) {
+	started := time.Now()
+	defer func() { t.record(4, started, err) }()
+	return t.transport.size(ctx, name)
+}
+func (t *batchTimedTransport) check(ctx context.Context, local, name string) (err error) {
+	started := time.Now()
+	defer func() { t.record(5, started, err) }()
+	return t.transport.check(ctx, local, name)
+}
 func (t *batchTimedTransport) report(ctx context.Context, destination int) {
-	for i, op := range []string{"read_receipt", "upload", "download", "delete_owned"} {
+	for i, op := range []string{"read_receipt", "upload", "download", "delete_owned", "read_size", "compare_checksum"} {
 		m := t.timings[i]
 		slog.InfoContext(context.WithoutCancel(ctx), "Offsite batch transport totals", "destination", destination, "operation", op, "calls", m.calls, "failures", m.failures, "duration_ms", m.elapsed.Milliseconds())
 	}

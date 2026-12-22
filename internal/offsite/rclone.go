@@ -22,6 +22,10 @@ type transport interface {
 	put(context.Context, string, string) error
 	get(context.Context, string, string, ...int64) error
 	remove(context.Context, string) error
+	// size reads the object's size; check compares it with a local file through
+	// the provider's own checksum. Neither downloads the object.
+	size(context.Context, string) (int64, error)
+	check(context.Context, string, string) error
 }
 
 var notFound = errors.New("offsite object absent")
@@ -150,7 +154,15 @@ func (r *rclone) read(ctx context.Context, name string) ([]byte, error) {
 	return b, nil
 }
 func (r *rclone) put(ctx context.Context, source, name string) error {
-	_, err := r.run(ctx, "copyto", source, name, "--ignore-times")
+	args := []string{"copyto", source, name, "--ignore-times"}
+	if r.c.Verify == verifyChecksum {
+		if info, err := os.Stat(source); err == nil && info.Size() <= maxChecksumBytes {
+			// For a multipart upload rclone reports the checksum it sent along,
+			// not one the provider computed from the bytes it received.
+			args = append(args, "--s3-upload-cutoff", "5G")
+		}
+	}
+	_, err := r.run(ctx, args...)
 	if errors.Is(err, notFound) {
 		return failure("offsite_transport_failed")
 	}
@@ -186,6 +198,45 @@ func (r *rclone) get(ctx context.Context, name, destination string, limits ...in
 		}
 	}
 	return err
+}
+func (r *rclone) size(ctx context.Context, name string) (int64, error) {
+	return r.exactFileSize(ctx, name)
+}
+
+// check encrypts the local file again with the key material in the remote
+// object's header and compares the result with the provider's checksum.
+func (r *rclone) check(ctx context.Context, source, name string) error {
+	i := strings.LastIndexByte(name, '/')
+	if i < 0 {
+		return failure("offsite_configuration_invalid")
+	}
+	dir, err := os.MkdirTemp(r.work, "check-")
+	if err != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	defer os.RemoveAll(dir)
+	local, log, file := filepath.Join(dir, "local"), filepath.Join(dir, "log"), name[i+1:]
+	// rclone compares directories, so give the archive its remote name.
+	if os.Mkdir(local, 0700) != nil || os.Link(source, filepath.Join(local, file)) != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	out, err := r.run(ctx, "cryptcheck", local, name[:i], "--one-way", "--combined", "-", "--log-level", "NOTICE", "--log-file", log)
+	if errors.Is(err, notFound) {
+		return failure("offsite_transport_failed")
+	}
+	if err != nil {
+		return err
+	}
+	// Without a provider checksum rclone still reports a match and exits zero.
+	// Only its log then says that nothing was compared.
+	notes, err := os.ReadFile(log)
+	if err != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	if string(out) != "= "+file+"\n" || !bytes.Contains(notes, []byte(": 1 matching files")) || bytes.Contains(notes, []byte("could not be checked")) {
+		return failure("offsite_checksum_unavailable")
+	}
+	return nil
 }
 func (r *rclone) remove(ctx context.Context, name string) error {
 	_, err := r.run(ctx, "deletefile", name)

@@ -794,12 +794,20 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if e == nil {
 		discardOnCancel = false // A known remote receipt must be reconciled.
 	}
-	if errors.Is(e, notFound) {
+	uploaded := errors.Is(e, notFound)
+	if uploaded {
 		if err = s.transport.put(ctx, archive, s.object(r, "archive.tar.gz")); err != nil {
 			return result, err
 		}
 	}
-	if err = s.verifyRemote(ctx, r); err != nil {
+	// Only an upload made just now is known to have a checksum the provider
+	// computed itself; any other remote copy is downloaded again.
+	if uploaded && c.Verify == verifyChecksum && r.ArchiveBytes <= maxChecksumBytes {
+		err = s.transport.check(ctx, archive, s.object(r, "archive.tar.gz"))
+	} else {
+		err = s.verifyRemote(ctx, r)
+	}
+	if err != nil {
 		return result, err
 	}
 	if ctx.Err() != nil {
@@ -899,17 +907,8 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		if err := receiptTransferSize(ctx, r, s.c); err != nil {
 			return err
 		}
-		archive := filepath.Join(s.work, "prune.tar.gz")
-		e = s.downloadArchive(ctx, r, archive)
-		if e != nil && !errors.Is(e, notFound) {
-			return e
-		}
-		if e == nil {
-			h, n, e := fileHash(ctx, archive, s.c.MaxBundleBytes)
-			os.Remove(archive)
-			if e != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
-				return cancelOrFailure(ctx, "offsite_remote_conflict")
-			}
+		if err := s.matchesExpired(ctx, r); err != nil {
+			return err
 		}
 		if ctx.Err() != nil {
 			return failure("offsite_cancelled")
@@ -927,6 +926,36 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		if err = s.save(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// matchesExpired refuses to delete an archive that is no longer the one this
+// destination recorded. An archive already gone needs no check. Where downloads
+// cost money only its size is compared, beside its exact receipt.
+func (s *session) matchesExpired(ctx context.Context, r Receipt) error {
+	if s.c.Verify == verifyChecksum {
+		n, err := s.transport.size(ctx, s.object(r, "archive.tar.gz"))
+		if errors.Is(err, notFound) {
+			return nil
+		}
+		if err == nil && n != r.ArchiveBytes {
+			return failure("offsite_remote_conflict")
+		}
+		return err
+	}
+	archive := filepath.Join(s.work, "prune.tar.gz")
+	err := s.downloadArchive(ctx, r, archive)
+	if errors.Is(err, notFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	h, n, err := fileHash(ctx, archive, s.c.MaxBundleBytes)
+	os.Remove(archive)
+	if err != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
+		return cancelOrFailure(ctx, "offsite_remote_conflict")
 	}
 	return nil
 }

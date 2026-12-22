@@ -40,7 +40,7 @@ func TestBatchDiagnosticsBoundedAndPrivate(t *testing.T) {
 			}
 		}
 	}
-	if phases["destination"] != 3 || phases["source_inspection"] != 1 || phases["archive_pack"] != 1 || phases["archive_validation"] != 1 || totals != 12 {
+	if phases["destination"] != 3 || phases["source_inspection"] != 1 || phases["archive_pack"] != 1 || phases["archive_validation"] != 1 || totals != 18 {
 		t.Fatal(phases, totals)
 	}
 	for _, c := range cs {
