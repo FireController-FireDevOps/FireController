@@ -4,7 +4,6 @@ import { ReviewScoreGraphs, roundScores } from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
 
 const severity = (major: number, minor: number, trivial: number, complete = true): ReviewAcceptedSeverity => ({
-  critical: 0,
   major,
   minor,
   trivial,

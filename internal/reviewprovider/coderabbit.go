@@ -302,10 +302,8 @@ func cliSeverity(value string) string {
 		return "low"
 	case "medium":
 		return "medium"
-	case "major", "high":
+	case "critical", "major", "high":
 		return "high"
-	case "critical":
-		return "critical"
 	}
 	return "unknown"
 }

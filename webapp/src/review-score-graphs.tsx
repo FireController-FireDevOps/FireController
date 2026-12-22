@@ -1,8 +1,8 @@
 import type { ReviewAcceptedSeverity, ReviewChannel, ReviewRunCounts, ReviewRunSummary } from './types';
 
-// Accepted-finding score per review round: major 3, minor 2, trivial 1
-// (critical counts as major). Weights from Ben, 12 Dec 2026.
-export const SCORE_WEIGHTS = { critical: 3, major: 3, minor: 2, trivial: 1 } as const;
+// Accepted-finding score per review round: major 3, minor 2, trivial 1.
+// Weights from Ben, 12 Dec 2026.
+export const SCORE_WEIGHTS = { major: 3, minor: 2, trivial: 1 } as const;
 const SMOOTHING_ROUNDS = 3;
 
 export interface RoundScore {
@@ -52,7 +52,6 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
       if (run.current_accepted === 0) score = 0;
       else if (counts)
         score =
-          counts.critical * SCORE_WEIGHTS.critical +
           counts.major * SCORE_WEIGHTS.major +
           counts.minor * SCORE_WEIGHTS.minor +
           counts.trivial * SCORE_WEIGHTS.trivial;

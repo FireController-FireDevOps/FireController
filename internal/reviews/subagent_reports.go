@@ -165,6 +165,9 @@ func subagentRun(in SubagentRecordRequest, sourceID, actor, at string) (RunInput
 		if !oneOf(disposition, "unadjudicated", "accepted", "rejected", "deferred") || !nativeAdjudicationText(f.Reason, 2048, disposition != "unadjudicated") || disposition == "unadjudicated" && (f.Reason != "" || in.Finalized) {
 			return run, validationError("Each decided finding requires its own reason; finalize after every decision.")
 		}
+		if !oneOf(f.Severity, "info", "low", "medium", "high", "unknown") {
+			return run, validationError("Use severity info, low, medium, high or unknown.")
+		}
 		if disposition == "deferred" && reviewprovider.SevereSeverity(f.Severity) {
 			return run, deferRefused()
 		}
@@ -505,5 +508,5 @@ func guardSubagentImport(ctx context.Context, tx HistoryQuery, project, source s
 }
 
 func deferRefused() error {
-	return core.Fail("defer_refused", "A high or critical finding cannot be deferred: fix it, or route it (unassigned is fine).", http.StatusConflict)
+	return core.Fail("defer_refused", "A major finding cannot be deferred: fix it, or route it (unassigned is fine).", http.StatusConflict)
 }

@@ -547,6 +547,7 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		foldFindingSeverities(response.Findings)
 		var body []byte
 		if paged {
 			if view == "display" {

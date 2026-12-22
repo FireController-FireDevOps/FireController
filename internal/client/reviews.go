@@ -158,7 +158,6 @@ func (v ReviewChannelRunCounts) valid(total int64) bool {
 }
 
 type ReviewAcceptedSeverity struct {
-	Critical int64 `json:"critical"`
 	Major    int64 `json:"major"`
 	Minor    int64 `json:"minor"`
 	Trivial  int64 `json:"trivial"`
@@ -526,7 +525,7 @@ func validReviewFinding(value ReviewFinding) bool {
 		return false
 	}
 	if !cleanReviewText(value.SourceFindingID, 256, true) || !cleanReviewText(value.Title, reviewprovider.MaxFindingTitleBytes, true) || !cleanReviewText(value.Detail, reviewprovider.MaxFindingDetailBytes, false) ||
-		!oneReviewOf(value.Severity, "info", "low", "medium", "high", "critical", "unknown") || !oneReviewOf(value.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") ||
+		!oneReviewOf(value.Severity, "info", "low", "medium", "high", "unknown") || !oneReviewOf(value.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") ||
 		!cleanReviewText(value.DecisionReason, 2<<10, false) || !cleanReviewText(value.Actor, 128, false) || !validReviewSHA(value.FixSHA) || !cleanReviewText(value.ProofNote, 2<<10, false) {
 		return false
 	}

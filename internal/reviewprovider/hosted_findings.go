@@ -254,10 +254,8 @@ func findingSeverity(text string) string {
 		return "info"
 	case "Minor":
 		return "low"
-	case "Major":
+	case "Major", "Critical":
 		return "high"
-	case "Critical":
-		return "critical"
 	}
 	return ""
 }

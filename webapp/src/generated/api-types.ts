@@ -663,7 +663,6 @@ export interface PresentationRevision {
 }
 
 export interface ReviewAcceptedSeverity {
-  critical: number;
   major: number;
   minor: number;
   trivial: number;
@@ -849,7 +848,7 @@ export interface ReviewFinding {
   source_finding_id: string;
   title: string;
   detail: string;
-  severity: 'info'|'low'|'medium'|'high'|'critical'|'unknown';
+  severity: 'info'|'low'|'medium'|'high'|'unknown';
   disposition: 'unadjudicated'|'accepted'|'routed'|'rejected'|'deferred';
   decision_reason: string;
   actor: string;
@@ -857,7 +856,7 @@ export interface ReviewFinding {
   fix_sha: string;
   proof_note: string;
   resolved_at: string;
-  display_severity?: 'info'|'low'|'medium'|'high'|'critical'|'unknown';
+  display_severity?: 'info'|'low'|'medium'|'high'|'unknown';
 }
 
 export interface ReviewSnapshot {
@@ -1498,7 +1497,7 @@ export const apiShapes = {
   QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's' },
   QuestionUser: { id: 's', name: 's' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
-  ReviewAcceptedSeverity: { critical: 'i', major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
+  ReviewAcceptedSeverity: { major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
   ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s', check_finished_at: '?s', check_stopped: '?b', publication_retained: '?b', ended_without_result_at: '?s' },
   ReviewAllowanceObservation: { kind: 's', observed_at: 's', remaining: '?i', limit: '?i', full_capacity_in_ms: '?i', rolling_window_ms: '?i', retry_not_before: '?s' },
   ReviewAnchor: { repository_id: 'i', repository: 's', pull_number: 'i', candidate_sha: 's', base_sha: 's', parent_sha: 's', parent_pull_number: 'i', base_ref: 's', merge_base_sha: 's', patch_sha256: 's', observed_at: 's' },

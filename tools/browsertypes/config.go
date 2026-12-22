@@ -30,7 +30,7 @@ var externals = map[string]external{}
 const (
 	reviewState   = "'open'|'merged'|'closed'|'unknown'"
 	ciState       = "'unknown'|'pending'|'success'|'failure'|'not_required'"
-	severity      = "'info'|'low'|'medium'|'high'|'critical'|'unknown'"
+	severity      = "'info'|'low'|'medium'|'high'|'unknown'"
 	messageOrigin = "'controller'"
 	questionState = "'open'|'replied'|'answered'|'withdrawn'"
 )

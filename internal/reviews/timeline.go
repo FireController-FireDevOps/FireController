@@ -165,9 +165,7 @@ func serveTimelineRuns(w http.ResponseWriter, r *http.Request, store *core.Store
 
 func displayBucket(severity string) string {
 	switch severity {
-	case "critical":
-		return "critical"
-	case "high", "major":
+	case "high", "major", "critical":
 		return "major"
 	case "medium", "low", "minor":
 		return "minor"
@@ -182,11 +180,17 @@ func derivedHostedSeverity(detail string) string {
 		detail = detail[:4096]
 	}
 	severity := reviewprovider.HostedDisplaySeverity(detail)
-	if oneOf(severity, "critical", "high", "medium", "low", "info") {
+	if oneOf(severity, "high", "medium", "low", "info") {
 		return severity
 	}
 	return "unknown"
 }
+func foldFindingSeverities(findings []FindingView) {
+	for i := range findings {
+		findings[i].Severity = reviewprovider.ShownSeverity(findings[i].Severity)
+	}
+}
+
 func addFindingDisplaySeverity(response *RunDetailResponse) {
 	if response.Run.Channel != "hosted" {
 		return
@@ -312,8 +316,6 @@ func acceptedSeverityBuckets(ctx context.Context, tx *sql.Tx, project, snapshot 
 			bucket = displayBucket(derivedHostedSeverity(string(detail)))
 		}
 		switch bucket {
-		case "critical":
-			buckets[i].Critical++
 		case "major":
 			buckets[i].Major++
 		case "minor":

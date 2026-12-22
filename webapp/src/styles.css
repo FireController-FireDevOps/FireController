@@ -1333,8 +1333,7 @@ select {
   gap: 8px;
   flex-wrap: wrap;
 }
-.review-severity-high,
-.review-severity-critical {
+.review-severity-high {
   background: var(--fc-blocked_background, #ecd1d3);
   color: var(--fc-blocked_text, #a12434);
 }

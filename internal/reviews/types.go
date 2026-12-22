@@ -135,7 +135,6 @@ type AttemptSummary struct {
 // Complete means the accepted severity buckets reconcile to the accepted scalar.
 // A partial review can have a complete breakdown of its recorded accepted findings.
 type AcceptedSeverity struct {
-	Critical int64 `json:"critical"`
 	Major    int64 `json:"major"`
 	Minor    int64 `json:"minor"`
 	Trivial  int64 `json:"trivial"`

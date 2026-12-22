@@ -33,7 +33,7 @@ func TestTimelineSeverityPreservesFinalizedPartitionAfterRoutingAndCorrection(t 
 		t.Fatal("current-revision confirmation changed adjudication audit or projection", state)
 	}
 	finalized, finalizedBytes := read("")
-	if finalized.AcceptedSeverity == nil || !finalized.AcceptedSeverity.Complete || finalized.Accepted != 2 || finalized.AcceptedSeverity.Major+finalized.AcceptedSeverity.Minor+finalized.AcceptedSeverity.Trivial+finalized.AcceptedSeverity.Unknown+finalized.AcceptedSeverity.Critical != 2 {
+	if finalized.AcceptedSeverity == nil || !finalized.AcceptedSeverity.Complete || finalized.Accepted != 2 || finalized.AcceptedSeverity.Major+finalized.AcceptedSeverity.Minor+finalized.AcceptedSeverity.Trivial+finalized.AcceptedSeverity.Unknown != 2 {
 		t.Fatal("original finalized partition missing", finalized)
 	}
 	finalizedSnapshot := routeProjectionRead(t, f, evidence.ID).SnapshotID

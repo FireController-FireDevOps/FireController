@@ -82,7 +82,7 @@ func TestCLIReviewExactCompletedEvidenceAndPlainFindings(t *testing.T) {
 }
 
 func TestCLIReviewSeverityAndOptionalLocations(t *testing.T) {
-	for source, expected := range map[string]string{"trivial": "info", "minor": "low", "major": "high", "critical": "critical", "info": "info", "low": "low", "medium": "medium", "high": "high", "new-provider-level": "unknown"} {
+	for source, expected := range map[string]string{"trivial": "info", "minor": "low", "major": "high", "critical": "high", "info": "info", "low": "low", "medium": "medium", "high": "high", "new-provider-level": "unknown"} {
 		t.Run(source, func(t *testing.T) {
 			finding := map[string]any{"type": "finding", "title": "Title", "comment": "", "severity": source}
 			result, err := ParseCLIReview(cliJSONLines(t, cliContextEvent(), finding, cliCompleteEvent(1)), 0, syntheticCLIContext)

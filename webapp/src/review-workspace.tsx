@@ -3297,12 +3297,6 @@ function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
       <strong>
         {counts.major}/{counts.minor}/{counts.trivial}
       </strong>
-      {counts.critical > 0 && (
-        <>
-          <DetailGap />
-          {counts.critical} Critical
-        </>
-      )}
       {counts.unknown > 0 && (
         <>
           <DetailGap />

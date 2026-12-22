@@ -129,7 +129,7 @@ describe('bounded channel review history', () => {
     );
     const withSplit = {
       ...captured,
-      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
     };
     expect(count(withSplit)).toContain('Accepted: <strong>1/0/0</strong>');
     expect(count(withSplit)).toContain('(captured)');

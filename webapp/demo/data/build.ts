@@ -238,7 +238,7 @@ const samples: [title: string, detail: string, severity: ReviewFinding['severity
   ],
   ['Label is read twice by screen readers', 'The icon and the text both carry the same name.', 'low'],
   ['Unused helper left behind', 'Nothing calls this function after the change.', 'info'],
-  ['Stale cache entry can leak another reader’s list', 'The cache key leaves out the account.', 'critical'],
+  ['Stale cache entry can leak another reader’s list', 'The cache key leaves out the account.', 'high'],
   ['Date is formatted in the server’s time zone', 'Readers in other zones can see the wrong day.', 'unknown'],
 ];
 export function finding(name: string, index: number, extra: Partial<ReviewFinding> = {}): ReviewFinding {

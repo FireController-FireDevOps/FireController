@@ -17,14 +17,14 @@ func TestAcceptedSourceSeverityPartitionsAndExcludesOtherDecisions(t *testing.T)
 		state.Findings = append(state.Findings, FindingDecision{Finding: int64(i), Disposition: "accepted"})
 	}
 	got := acceptedSourceSeverity(evidence, state)
-	want := &reviewprovider.CheckpointAcceptedSeverity{Major: 1, Minor: 1, Trivial: 1, Critical: 1, Unknown: 2}
+	want := &reviewprovider.CheckpointAcceptedSeverity{Major: 2, Minor: 1, Trivial: 1, Unknown: 2}
 	if !reflect.DeepEqual(got, want) || !got.Valid(6) {
 		t.Fatal(got, want)
 	}
 	state.Findings[0].Disposition = "routed"
 	state.Findings[1].Disposition = "rejected"
 	got = acceptedSourceSeverity(evidence, state)
-	if got.Major != 0 || got.Minor != 0 || !got.Valid(4) {
+	if got.Major != 1 || got.Minor != 0 || !got.Valid(4) {
 		t.Fatal(got)
 	}
 }

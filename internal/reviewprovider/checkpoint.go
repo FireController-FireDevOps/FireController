@@ -38,9 +38,11 @@ type CheckpointPayload struct {
 // CheckpointAcceptedSeverity partitions the original accepted source findings.
 // A nil partition is unknown, never a guessed all-zero result.
 type CheckpointAcceptedSeverity struct {
-	Major    int64 `json:"major"`
-	Minor    int64 `json:"minor"`
-	Trivial  int64 `json:"trivial"`
+	Major   int64 `json:"major"`
+	Minor   int64 `json:"minor"`
+	Trivial int64 `json:"trivial"`
+	// Critical exists only in summaries already on GitHub, which are matched
+	// word for word. New partitions count critical as major.
 	Critical int64 `json:"critical,omitempty"`
 	Unknown  int64 `json:"unknown,omitempty"`
 }
