@@ -38,7 +38,7 @@ func Handler() http.Handler {
 }
 
 func handlerFS(files fs.FS) http.Handler {
-	compressed := gzipAssets(files)
+	compressed := compressAssets(files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
 		path := r.URL.Path
@@ -73,11 +73,17 @@ func handlerFS(files fs.FS) http.Handler {
 			writeError(w, r, "not_found", "This browser resource is unavailable.", http.StatusNotFound)
 			return
 		}
-		data, hasVariant := compressed[name]
-		if hasVariant {
+		variant := compressed[name]
+		accepted := r.Header.Values("Accept-Encoding")
+		if variant.gzip != nil || variant.brotli != nil {
 			w.Header().Add("Vary", "Accept-Encoding")
 		}
-		if hasVariant && core.AcceptsGzip(r.Header.Values("Accept-Encoding")) {
+		var data []byte
+		if variant.brotli != nil && core.AcceptsBrotli(accepted) {
+			data = variant.brotli
+			w.Header().Set("Content-Encoding", "br")
+		} else if variant.gzip != nil && core.AcceptsGzip(accepted) {
+			data = variant.gzip
 			w.Header().Set("Content-Encoding", "gzip")
 		} else {
 			var err error
@@ -103,8 +109,13 @@ func handlerFS(files fs.FS) http.Handler {
 
 // The public build emits its bundles directly in assets. Only retain useful
 // variants of existing immutable JS/CSS; never compress request-derived data.
-func gzipAssets(files fs.FS) map[string][]byte {
-	variants := make(map[string][]byte)
+//
+// The build adds Brotli copies (webapp/scripts/finish-embed.mjs), because Go has
+// no Brotli writer. A build without them is served as gzip.
+type assetVariants struct{ gzip, brotli []byte }
+
+func compressAssets(files fs.FS) map[string]assetVariants {
+	variants := make(map[string]assetVariants)
 	entries, err := fs.ReadDir(files, "assets")
 	if err != nil {
 		return variants
@@ -118,12 +129,19 @@ func gzipAssets(files fs.FS) map[string][]byte {
 		if err != nil {
 			continue
 		}
+		var variant assetVariants
+		if brotli, err := fs.ReadFile(files, name+".br"); err == nil && len(brotli) > 0 && len(brotli) < len(data) {
+			variant.brotli = brotli
+		}
 		var buf bytes.Buffer
 		writer := gzip.NewWriter(&buf)
 		_, writeErr := writer.Write(data)
 		closeErr := writer.Close()
 		if writeErr == nil && closeErr == nil && buf.Len() < len(data) {
-			variants[name] = buf.Bytes()
+			variant.gzip = buf.Bytes()
+		}
+		if variant.gzip != nil || variant.brotli != nil {
+			variants[name] = variant
 		}
 	}
 	return variants

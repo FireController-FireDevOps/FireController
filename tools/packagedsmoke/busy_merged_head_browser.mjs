@@ -78,8 +78,32 @@ try {
   });
   report.hero_undetermined =
     (await hero.getByText("Queue head not determined").count()) > 0;
+
+  // How many reads one visit costs, counted rather than timed, so a busy
+  // computer cannot fail it. A page that asks for each row separately does.
+  phase = "request-count";
+  report.reads = {};
+  for (const [name, path] of [
+    ["overview", `/projects/${config.project}`],
+    ["queue", reviewsPath],
+  ]) {
+    let reads = 0;
+    let last = Date.now();
+    const count = (request) => {
+      if (!new URL(request.url()).pathname.startsWith("/api/")) return;
+      reads += 1;
+      last = Date.now();
+    };
+    page.on("request", count);
+    await page.goto(config.origin + path);
+    await expect(page.locator(".review-row-merged, .delivery-merge-head").first()).toBeVisible({ timeout });
+    while (Date.now() - last < 1000) await page.waitForTimeout(100);
+    page.off("request", count);
+    report.reads[name] = reads;
+  }
   await context.close();
   const pass =
+    Object.values(report.reads).every((reads) => reads <= config.reads_limit) &&
     report.first_page_merged === config.shown &&
     report.head_rendered &&
     report.head_in_view &&

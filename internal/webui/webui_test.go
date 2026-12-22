@@ -284,6 +284,29 @@ func TestImmutableBundleEncodingNegotiationAndHEAD(t *testing.T) {
 	}
 }
 
+func TestBrotliCopyIsSentOnlyToBrowsersThatNameIt(t *testing.T) {
+	path := "/assets/app-Ab12_c-D.js"
+	source := bytes.Repeat([]byte("export const fixture = true;\n"), 200)
+	handler := handlerFS(fstest.MapFS{
+		"index.html":       {Data: []byte("fixture")},
+		path[1:]:           {Data: source},
+		path[1:] + ".br":   {Data: []byte("brotli fixture")},
+		"assets/x.js.br":   {Data: []byte("no script beside it")},
+		"assets/x.html.br": {Data: []byte("not an asset")},
+	})
+	browser := request(t, handler, http.MethodGet, path, "gzip, deflate, br, zstd")
+	if browser.Header().Get("Content-Encoding") != "br" || browser.Body.String() != "brotli fixture" || browser.Header().Get("Content-Length") != "14" || browser.Header().Get("Vary") != "Accept-Encoding" || browser.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+		t.Fatalf("browser did not get the Brotli copy: %v", browser.Header())
+	}
+	assertGzipBytes(t, request(t, handler, http.MethodGet, path, "gzip"), source)
+	if plain := request(t, handler, http.MethodGet, path); !bytes.Equal(plain.Body.Bytes(), source) || plain.Header().Get("Content-Encoding") != "" {
+		t.Fatal("a client that names no encoding got a compressed file")
+	}
+	for _, direct := range []string{path + ".br", "/assets/x.js.br", "/assets/x.html.br"} {
+		assertJSONError(t, request(t, handler, http.MethodGet, direct), http.StatusNotFound, "not_found")
+	}
+}
+
 func assertGzipBytes(t *testing.T, response *httptest.ResponseRecorder, original []byte) {
 	t.Helper()
 	if response.Header().Get("Content-Encoding") != "gzip" || response.Body.Len() >= len(original) {
@@ -380,10 +403,39 @@ func TestPublicHandlerUsesEmbeddedBuild(t *testing.T) {
 			t.Fatal("embedded identity asset changed")
 		}
 		assertGzipBytes(t, encoded, original)
+		if brotli := request(t, handler, http.MethodGet, "/"+name, "br"); brotli.Header().Get("Content-Encoding") != "br" || brotli.Body.Len() >= encoded.Body.Len() {
+			t.Fatalf("the build made no smaller Brotli copy of %s", name)
+		}
 		count++
 	}
 	if count < 2 {
 		t.Fatal("embedded JS/CSS proof did not exercise both bundles")
+	}
+}
+
+// Every page downloads these files on a first visit, and our own again after a
+// release. If a change goes over, look for a new library or a page's code that
+// could load later before raising the limit.
+func TestFirstVisitDownloadStaysSmall(t *testing.T) {
+	requireBrowserBuild(t)
+	const scriptLimit, styleLimit = 280 << 10, 26 << 10
+	handler := Handler()
+	page := request(t, handler, http.MethodGet, "/").Body.String()
+	scripts, styles := 0, 0
+	for _, match := range regexp.MustCompile(`(?:src|href)="(/assets/[^"]+\.(js|css))"`).FindAllStringSubmatch(page, -1) {
+		size := request(t, handler, http.MethodGet, match[1], "gzip, br").Body.Len()
+		t.Logf("%s: %d bytes", match[1], size)
+		if match[2] == "js" {
+			scripts += size
+		} else {
+			styles += size
+		}
+	}
+	if scripts == 0 || styles == 0 {
+		t.Fatal("the page names no scripts or styles")
+	}
+	if scripts > scriptLimit || styles > styleLimit {
+		t.Fatalf("a first visit downloads %d bytes of scripts (limit %d) and %d of styles (limit %d)", scripts, scriptLimit, styles, styleLimit)
 	}
 }
 
