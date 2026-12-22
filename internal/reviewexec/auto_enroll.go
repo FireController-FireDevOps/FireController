@@ -518,12 +518,23 @@ func (e *Engine) noticeAutoEnrollStopped(ctx context.Context, project string, re
 			return err
 		}
 		worker, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleCoordinator)
-		if err != nil || worker == "" {
+		if err != nil {
 			return err
 		}
+		key := "auto-enroll-stopped:" + project + ":" + strconv.FormatInt(revision, 10)
+		body := "Automatic queueing (" + settingsmodel.AutoEnroll + ") stopped: the person who set its rules no longer has project write access or an active worker. Set the rules again to resume."
+		if worker == "" {
+			// Nobody in the project holds the coordinator role: operations
+			// hears instead, so the alert does not disappear.
+			var name string
+			if err = tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, project).Scan(&name); err != nil {
+				return err
+			}
+			return inbox.NotifyOperators(ctx, tx, autoEnrollService, key,
+				fmt.Sprintf("Project %s (%s) has no coordinator, so nobody there was told. %s Ask a manager of that project to set a coordinator (project_role_set, CLI: fc roles set coordinator WORKER).", name, project, body))
+		}
 		notice := core.Scope{ProjectID: project, PrincipalID: autoEnrollService}
-		_, err = inbox.PublishControllerMessage(ctx, tx, notice, "auto-enroll-stopped:"+strconv.FormatInt(revision, 10), worker,
-			"Automatic queueing ("+settingsmodel.AutoEnroll+") stopped: the person who set its rules no longer has project write access or an active worker. Set the rules again to resume.")
+		_, err = inbox.PublishControllerMessage(ctx, tx, notice, key, worker, body)
 		return err
 	})
 }

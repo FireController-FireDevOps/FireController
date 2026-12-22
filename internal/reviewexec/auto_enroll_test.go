@@ -221,3 +221,45 @@ func TestForeignCommit(t *testing.T) {
 		}
 	}
 }
+
+// With nobody in the coordinator role, the stopped alert goes to operations
+// instead of disappearing; with a coordinator, only the coordinator hears.
+func TestAutoEnrollStoppedAlertReachesOperationsWithoutCoordinator(t *testing.T) {
+	for _, withCoordinator := range []bool{false, true} {
+		f := autoEnrollFixture(t)
+		scope := selectionScope(t, f, attemptProject, f.writer, "write")
+		rules := `[{"author_id":29139614,"rounds":{"cli":{"closed":true}}}]`
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 0)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'ops-worker','Operator')`, attemptProject)
+		admissionSQL(t, f, `INSERT INTO instance_health_settings(id,operations_home_project_id,actor_id,updated_at) VALUES(1,?,'test','2026-12-22T00:00:00Z')`, attemptProject)
+		admissionSQL(t, f, `INSERT INTO instance_operators(project_id,worker_id) VALUES(?,'ops-worker')`, attemptProject)
+		if withCoordinator {
+			admissionSQL(t, f, `INSERT INTO project_roles(project_id,role,worker_id,revision,actor_id,updated_at) VALUES(?,'coordinator','selection-worker',1,'test','2026-12-22T00:00:00Z')`, attemptProject)
+		}
+		admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id=(SELECT credential_id FROM review_auto_enroll WHERE project_id=?)`, attemptProject)
+		source := &enrollSource{}
+		for range 2 {
+			if err := f.e.AutoEnrollPass(t.Context(), attemptProject, func(string) AutoEnrollSource { return source }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var operator, coordinator int
+		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			count := `SELECT count(*) FROM inbox_messages WHERE recipient_worker_id=? AND origin_kind='controller' AND body LIKE '%Automatic queueing%stopped%'`
+			if err := tx.QueryRowContext(ctx, count, "ops-worker").Scan(&operator); err != nil {
+				return err
+			}
+			return tx.QueryRowContext(ctx, count, "selection-worker").Scan(&coordinator)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if withCoordinator && (coordinator != 1 || operator != 0) || !withCoordinator && (operator != 1 || coordinator != 0) {
+			t.Fatalf("with coordinator %v: operator told %d times, coordinator %d", withCoordinator, operator, coordinator)
+		}
+	}
+}

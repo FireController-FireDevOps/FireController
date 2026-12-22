@@ -195,6 +195,15 @@ func notifyOperatorsRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Sco
 	if err := tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, scope.ProjectID).Scan(&project); err != nil {
 		return err
 	}
+	body := fmt.Sprintf("Worker %s of project %s (%s) was retired and the project has no coordinator, so nobody there was told. These roles are now vacant: %s. Ask a manager of that project to set a coordinator (project_role_set, CLI: fc roles set coordinator WORKER) and then the other roles.", worker, project, scope.ProjectID, strings.Join(roles, ", "))
+	return NotifyOperators(ctx, tx, scope.PrincipalID, "roles-vacated:"+worker, body)
+}
+
+// NotifyOperators sends a controller message to each instance operator in the
+// operations home project. It is the fallback for an alert whose project role
+// is empty, so the alert never disappears because nobody holds that role.
+// With no operations home or operators set it sends nothing.
+func NotifyOperators(ctx context.Context, tx *sql.Tx, principal, key, body string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT o.project_id,o.worker_id FROM instance_operators o JOIN instance_health_settings s ON s.id=1 AND s.operations_home_project_id=o.project_id ORDER BY o.worker_id LIMIT 16`)
 	if err != nil {
 		return err
@@ -211,9 +220,8 @@ func notifyOperatorsRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Sco
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Worker %s of project %s (%s) was retired and the project has no coordinator, so nobody there was told. These roles are now vacant: %s. Ask a manager of that project to set a coordinator (project_role_set, CLI: fc roles set coordinator WORKER) and then the other roles.", worker, project, scope.ProjectID, strings.Join(roles, ", "))
 	for _, o := range operators {
-		if _, err := PublishControllerMessage(ctx, tx, core.Scope{ProjectID: o[0], PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, o[1], body); err != nil {
+		if _, err := PublishControllerMessage(ctx, tx, core.Scope{ProjectID: o[0], PrincipalID: principal}, key, o[1], body); err != nil {
 			return err
 		}
 	}
