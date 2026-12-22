@@ -43,6 +43,10 @@ While the setting is off, hosted connections don't list the tool, any call is to
 
 There the browser opens pages on `http://127.0.0.1`, which leads straight to FireController inside the cluster. That way the network rule can allow FireController and nothing else, with no public address and no DNS.
 
+A network rule alone is not enough: it covers only IPv4 between containers. So a first step, [only-firecontroller.sh](../tools/pageshot/only-firecontroller.sh), removes every other route out of the container and turns its IPv6 off before the browser starts, and the browser has no right to undo that. What remains is the server's own cluster address, where the rule blocks everything except ping and ports 30000 to 32767 (NodePorts), and connections in from the server itself, which the health checks need.
+
+Going back to a FireController version from before page pictures needs `--page-picture-mode disable` in the same deploy, because the older version refuses the options and does not start.
+
 ## Running the service safely
 
 The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController. The browser itself also refuses every other address.

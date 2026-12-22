@@ -3,5 +3,6 @@
 !NOTICE
 !tools/pageshot/capture.mjs
 !tools/pageshot/service.mjs
+!tools/pageshot/only-firecontroller.sh
 !webapp/package.json
 !webapp/package-lock.json
