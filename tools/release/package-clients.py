@@ -640,13 +640,15 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
             if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
                 raise ValueError("account plugin " + key + " conflicts between manifest layouts")
             openai[key] = existing[key]
-    # The portable layout already receives the legacy top-level value. Refuse
-    # ambiguous duplicate policy instead of choosing one of two declarations.
-    if "publicationPolicy" in openai and "publicationPolicy" in existing:
-        top_policy = json.dumps(openai["publicationPolicy"], sort_keys=True)
-        nested_policy = json.dumps(existing["publicationPolicy"], sort_keys=True)
-        if top_policy != nested_policy:
-            raise ValueError("account plugin publicationPolicy conflicts between manifest layouts")
+    # Preserve an existing declaration under the same portable key, and
+    # refuse ambiguous duplicates rather than picking one of two policies.
+    if "publicationPolicy" in existing:
+        if "publicationPolicy" in openai:
+            top_policy = json.dumps(openai["publicationPolicy"], sort_keys=True)
+            nested_policy = json.dumps(existing["publicationPolicy"], sort_keys=True)
+            if top_policy != nested_policy:
+                raise ValueError("account plugin publicationPolicy conflicts between manifest layouts")
+        openai["publicationPolicy"] = existing["publicationPolicy"]
     if "interface" in base:
         openai["interface"] = base["interface"]
     if "interface" in existing:

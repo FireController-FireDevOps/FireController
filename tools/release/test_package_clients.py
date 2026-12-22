@@ -574,6 +574,7 @@ else:
                 "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
                 "review": {"test_cases": {"positive": [{"description": "synthetic"}]}},
                 "publication": {"release_notes": "synthetic update"},
+                "publicationPolicy": {"fixtureAudience": "example"},
                 "hooks": [],
                 "requires_local_executor": True,
                 "unrecognized": {"fixture": "legacy only"},
@@ -596,9 +597,11 @@ else:
                 legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
                 self.assertEqual(root["extensions"]["com.openai"], {
                     "apps": existing["apps"], "interface": existing["interface"],
-                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "hooks", "requires_local_executor")},
+                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "publicationPolicy",
+                                                   "hooks", "requires_local_executor")},
                 })
                 self.assertEqual(legacy["extensions"], existing["extensions"])
+                self.assertNotIn("publicationPolicy", legacy)
                 self.assertEqual(
                     set(archive.getnames()),
                     {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
