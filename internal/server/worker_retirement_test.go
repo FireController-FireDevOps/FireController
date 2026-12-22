@@ -75,8 +75,8 @@ func retirementStatus(t *testing.T, f *fixture, path, token string) retirementPr
 	return result
 }
 
-func TestWorkerRetirementForwardsControllerNoticeToProjectContact(t *testing.T) {
-	f, project, contact, target := retirementFixture(t)
+func TestWorkerRetirementForwardsControllerNoticeToProjectCoordinator(t *testing.T) {
+	f, project, coordinator, target := retirementFixture(t)
 	base := "/api/v1/projects/" + project
 	retire := base + "/workers/" + target + "/retire"
 	var notice string
@@ -97,9 +97,9 @@ func TestWorkerRetirementForwardsControllerNoticeToProjectContact(t *testing.T) 
 	publish()
 	refused := require(t, request(f.handler, "POST", retire, f.admin, "retire-notice", "", `{}`), 409)
 	if refused["error"].(map[string]any)["code"] != "no_role_holder" {
-		t.Fatal("missing contact did not leave retirement retryable", refused)
+		t.Fatal("missing coordinator did not leave retirement retryable", refused)
 	}
-	retirementJSON(t, f, "PUT", base+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}, 200)
+	retirementJSON(t, f, "PUT", base+"/roles/coordinator", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": coordinator}, 200)
 	preview := retirementStatus(t, f, base+"/workers/"+target+"/retirement", f.admin)
 	if !preview.CanRetire || preview.MessagesToForward.Count != 1 || preview.MessagesToForward.IDs[0] != notice {
 		t.Fatalf("pending Controller notice missing from preview: %+v", preview)
@@ -107,20 +107,20 @@ func TestWorkerRetirementForwardsControllerNoticeToProjectContact(t *testing.T) 
 	require(t, request(f.handler, "POST", retire, f.admin, "retire-notice", "", `{}`), 200)
 	publish()
 	messagePath := base + "/messages/" + notice
-	require(t, request(f.handler, "GET", messagePath, f.admin, "", contact, ""), 404)
+	require(t, request(f.handler, "GET", messagePath, f.admin, "", coordinator, ""), 404)
 	optIn := httptest.NewRequest("GET", messagePath, nil)
 	optIn.Header.Set("Authorization", "Bearer "+f.admin)
-	optIn.Header.Set("X-FC-Worker", contact)
+	optIn.Header.Set("X-FC-Worker", coordinator)
 	optIn.Header.Set(core.InboxOriginHeader, "controller-v1")
 	got := httptest.NewRecorder()
 	f.handler.ServeHTTP(got, optIn)
 	value := require(t, got, 200)
 	forward := value["forwarded_on_retirement"].(map[string]any)
-	if value["recipient_worker_id"] != contact || value["origin_kind"] != "controller" || forward["from_worker_id"] != target ||
+	if value["recipient_worker_id"] != coordinator || value["origin_kind"] != "controller" || forward["from_worker_id"] != target ||
 		forward["actor_id"] == "" || forward["actor_worker_id"] != nil {
 		t.Fatalf("Controller origin or workerless forwarding context lost: %s", got.Body.String())
 	}
-	list := httptest.NewRequest("GET", base+"/inbox/"+contact+"?unacknowledged=true", nil)
+	list := httptest.NewRequest("GET", base+"/inbox/"+coordinator+"?unacknowledged=true", nil)
 	list.Header = optIn.Header.Clone()
 	page := httptest.NewRecorder()
 	f.handler.ServeHTTP(page, list)
@@ -133,32 +133,32 @@ func TestWorkerRetirementForwardsControllerNoticeToProjectContact(t *testing.T) 
 	}
 }
 
-func TestWorkerChatLifecycleNotifiesContact(t *testing.T) {
+func TestWorkerChatLifecycleNotifiesCoordinator(t *testing.T) {
 	for _, tc := range []struct {
-		name, kind, host, target, contact string
-		peerClaim, wantNotice             bool
+		name, kind, host, target, coordinator string
+		peerClaim, wantNotice                 bool
 	}{
-		{name: "routine", kind: "routine", target: "trig_archive_fixture", contact: "other", wantNotice: true},
-		{name: "no contact", kind: "routine", target: "trig_archive_fixture"},
-		{name: "contact is the worker", kind: "routine", target: "trig_archive_fixture", contact: "self"},
-		{name: "helper claim", kind: "codex", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", contact: "other"},
-		{name: "same kind without enrollment", kind: "codex", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", contact: "other", peerClaim: true, wantNotice: true},
-		{name: "unclaimed", contact: "other"},
+		{name: "routine", kind: "routine", target: "trig_archive_fixture", coordinator: "other", wantNotice: true},
+		{name: "no coordinator", kind: "routine", target: "trig_archive_fixture"},
+		{name: "coordinator is the worker", kind: "routine", target: "trig_archive_fixture", coordinator: "self"},
+		{name: "helper claim", kind: "codex", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", coordinator: "other"},
+		{name: "same kind without enrollment", kind: "codex", host: "desktop", target: "906f8301-1e2c-4b9b-90d1-1af5224fe596", coordinator: "other", peerClaim: true, wantNotice: true},
+		{name: "unclaimed", coordinator: "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, project, contact, worker := retirementFixture(t)
+			f, project, coordinator, worker := retirementFixture(t)
 			base := "/api/v1/projects/" + project
 			path := base + "/workers/" + worker
-			if tc.contact == "self" {
-				contact = worker
+			if tc.coordinator == "self" {
+				coordinator = worker
 			}
-			if tc.contact != "" {
-				retirementJSON(t, f, "PUT", base+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}, 200)
+			if tc.coordinator != "" {
+				retirementJSON(t, f, "PUT", base+"/roles/coordinator", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": coordinator}, 200)
 			}
 			if tc.kind != "" {
 				claimant := worker
 				if tc.peerClaim {
-					claimant = contact
+					claimant = coordinator
 				}
 				retirementJSON(t, f, "PUT", path+"/wake-location", f.admin, claimant, map[string]string{"kind": tc.kind, "host": tc.host, "target": tc.target}, 200)
 			}
@@ -166,7 +166,7 @@ func TestWorkerChatLifecycleNotifiesContact(t *testing.T) {
 				t.Helper()
 				r := httptest.NewRequest("GET", path, nil)
 				r.Header.Set("Authorization", "Bearer "+f.admin)
-				r.Header.Set("X-FC-Worker", contact)
+				r.Header.Set("X-FC-Worker", coordinator)
 				r.Header.Set(core.InboxOriginHeader, "controller-v1")
 				w := httptest.NewRecorder()
 				f.handler.ServeHTTP(w, r)
@@ -210,14 +210,14 @@ func TestWorkerChatLifecycleNotifiesContact(t *testing.T) {
 					}
 					if tc.wantNotice {
 						wantMessages++
-						items := readInbox(base + "/inbox/" + contact + "?unacknowledged=true&newest=true&limit=1")["items"].([]any)
+						items := readInbox(base + "/inbox/" + coordinator + "?unacknowledged=true&newest=true&limit=1")["items"].([]any)
 						if len(items) != 1 {
-							t.Fatal("notice missing from contact's pending inbox", items)
+							t.Fatal("notice missing from coordinator's pending inbox", items)
 						}
 						id := items[0].(map[string]any)["id"].(string)
 						got := readInbox(base + "/messages/" + id)
-						if got["body"] != transition.body || got["origin_kind"] != "controller" || got["recipient_worker_id"] != contact {
-							t.Fatalf("wrong contact notice: %v, want body %q", got, transition.body)
+						if got["body"] != transition.body || got["origin_kind"] != "controller" || got["recipient_worker_id"] != coordinator {
+							t.Fatalf("wrong coordinator notice: %v, want body %q", got, transition.body)
 						}
 					}
 					if got := count(t, f.store, "inbox_messages"); got != wantMessages {

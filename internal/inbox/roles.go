@@ -22,17 +22,28 @@ import (
 const RolesDomain = "project_roles"
 
 const (
-	// RoleContact receives messages sent to "project" and notices nobody owns.
-	RoleContact = "contact"
+	// RoleCoordinator runs the project for its user. It receives messages sent
+	// to "coordinator" and notices nobody owns.
+	RoleCoordinator = "coordinator"
 	// RoleReviewQueueOwner receives every review notice of its project.
 	RoleReviewQueueOwner = "review-queue-owner"
 	// RoleIntegrator receives integration-branch conflicts in place of the
 	// PR's review owner.
 	RoleIntegrator = "integrator"
-	// ContactRecipient is the short address for the contact role.
-	ContactRecipient = "project"
-	maxRoles         = 64
+	// CoordinatorRecipient is the short address for the coordinator role.
+	CoordinatorRecipient = RoleCoordinator
+	maxRoles             = 64
 )
+
+// The coordinator role was called "contact" and addressed as "project". An
+// agent that still has the old wording is told the new name: setting "contact"
+// would otherwise create a role nothing reads. Remove both refusals once the
+// rename has been live for a week.
+const oldRoleName, oldCoordinatorRecipient = "contact", "project"
+
+func renamedRole(message string) error {
+	return core.Fail("validation_failed", message, http.StatusBadRequest)
+}
 
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
@@ -102,13 +113,15 @@ func RoleHolder(ctx context.Context, tx *sql.Tx, project, role string) (string, 
 }
 
 // resolveRecipient turns a message address into a worker: a worker ID, a
-// role ("role:NAME", or "project" for the contact) or a job ("job:JOB_ID",
+// role ("role:NAME", or "coordinator" for that role) or a job ("job:JOB_ID",
 // its current assignee). It reports whether the address was indirect.
 func resolveRecipient(ctx context.Context, tx *sql.Tx, project, address string) (string, bool, error) {
 	switch {
-	case address == ContactRecipient || strings.HasPrefix(address, "role:"):
-		role := RoleContact
-		if address != ContactRecipient {
+	case address == oldCoordinatorRecipient || address == "role:"+oldRoleName:
+		return "", true, renamedRole(`Nothing was sent. The project contact is now called the coordinator; send to "coordinator" instead.`)
+	case address == CoordinatorRecipient || strings.HasPrefix(address, "role:"):
+		role := RoleCoordinator
+		if address != CoordinatorRecipient {
 			role = strings.TrimPrefix(address, "role:")
 		}
 		if !ValidRoleName(role) {
@@ -139,9 +152,9 @@ func resolveRecipient(ctx context.Context, tx *sql.Tx, project, address string) 
 	return address, false, nil
 }
 
-// NotifyRolesVacated tells the contact which roles a newly retired worker
-// held, so they do not go silently dead. With no active contact, such as when
-// the contact itself retired, it tells the instance's operators instead.
+// NotifyRolesVacated tells the coordinator which roles a newly retired worker
+// held, so they do not go silently dead. With no active coordinator, such as when
+// the coordinator itself retired, it tells the instance's operators instead.
 func NotifyRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string) error {
 	if ok, err := rolesInstalled(ctx, tx); err != nil || !ok {
 		return err
@@ -165,15 +178,15 @@ func NotifyRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worke
 	if err != nil || len(roles) == 0 {
 		return err
 	}
-	contact, err := RoleHolder(ctx, tx, scope.ProjectID, RoleContact)
+	coordinator, err := RoleHolder(ctx, tx, scope.ProjectID, RoleCoordinator)
 	if err != nil {
 		return err
 	}
-	if contact == "" {
+	if coordinator == "" {
 		return notifyOperatorsRolesVacated(ctx, tx, scope, worker, roles)
 	}
 	body := fmt.Sprintf("Worker %s was retired, so these roles are now vacant: %s. Move each to an active worker with project_role_set (CLI: fc roles set ROLE WORKER).", worker, strings.Join(roles, ", "))
-	_, err = PublishControllerMessage(ctx, tx, core.Scope{ProjectID: scope.ProjectID, PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, contact, body)
+	_, err = PublishControllerMessage(ctx, tx, core.Scope{ProjectID: scope.ProjectID, PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, coordinator, body)
 	return err
 }
 
@@ -198,7 +211,7 @@ func notifyOperatorsRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Sco
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Worker %s of project %s (%s) was retired and the project has no contact, so nobody there was told. These roles are now vacant: %s. Ask a manager of that project to set a contact (project_role_set, CLI: fc roles set contact WORKER) and then the other roles.", worker, project, scope.ProjectID, strings.Join(roles, ", "))
+	body := fmt.Sprintf("Worker %s of project %s (%s) was retired and the project has no coordinator, so nobody there was told. These roles are now vacant: %s. Ask a manager of that project to set a coordinator (project_role_set, CLI: fc roles set coordinator WORKER) and then the other roles.", worker, project, scope.ProjectID, strings.Join(roles, ", "))
 	for _, o := range operators {
 		if _, err := PublishControllerMessage(ctx, tx, core.Scope{ProjectID: o[0], PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, o[1], body); err != nil {
 			return err
@@ -253,6 +266,10 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 	role := r.PathValue("role")
 	if !ValidRoleName(role) {
 		core.WriteError(w, core.Fail("validation_failed", "Role names are lowercase slugs: a letter, then letters, digits or hyphens, at most 63.", http.StatusBadRequest))
+		return
+	}
+	if role == oldRoleName {
+		core.WriteError(w, renamedRole("The contact role is now called coordinator; set that role instead."))
 		return
 	}
 	var raw struct {

@@ -25,8 +25,8 @@ func TestJobBlockerNotices(t *testing.T) {
 		t.Helper()
 		return f.create(project+"/workers", map[string]any{"name": name})
 	}
-	creator, setter, contact := newWorker("Creator"), newWorker("Setter"), newWorker("Contact")
-	if w := f.do(http.MethodPut, project+"/roles/contact", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": contact}); w.Code != http.StatusOK {
+	creator, setter, coordinator := newWorker("Creator"), newWorker("Setter"), newWorker("Coordinator")
+	if w := f.do(http.MethodPut, project+"/roles/coordinator", f.admin, "", map[string]any{"expected_revision": 0, "worker_id": coordinator}); w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	f.route()
@@ -93,7 +93,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 		notices(creator, job, 1)
 		count(creator, job, 1)
 		count(setter, job, 0)
-		count(contact, job, 0)
+		count(coordinator, job, 0)
 		edit(job, 2, setter, map[string]any{"status": "blocked", "progress": map[string]string{"next": "Wait for the answer"}})
 		count(creator, job, 1)
 		now := start
@@ -143,7 +143,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 			t.Fatal(w.Code, w.Body.String())
 		}
 		count(creator, job, 0)
-		count(contact, job, 0)
+		count(coordinator, job, 0)
 		edit(prerequisite, 1, setter, map[string]any{"status": "completed"})
 		count(creator, job, 0)
 	})
@@ -162,10 +162,10 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 		retiredJob := newJob(retired, "active")
 		retire(retired)
 		for _, tc := range []struct{ name, job, actor, recipient string }{
-			{"creator set the blocker", newJob(setter, "active"), setter, contact},
-			{"creator retired", retiredJob, setter, contact},
-			{"no bound creator", newJob("", "active"), setter, contact},
-			{"contact set their own blocker", newJob(contact, "active"), contact, ""},
+			{"creator set the blocker", newJob(setter, "active"), setter, coordinator},
+			{"creator retired", retiredJob, setter, coordinator},
+			{"no bound creator", newJob("", "active"), setter, coordinator},
+			{"coordinator set their own blocker", newJob(coordinator, "active"), coordinator, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				edit(tc.job, 1, tc.actor, map[string]any{"status": "blocked", "add_blocker": blocker("Need a decision")})

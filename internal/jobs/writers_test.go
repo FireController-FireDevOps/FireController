@@ -17,10 +17,10 @@ func TestJobReadShowsWhoWroteTheBrief(t *testing.T) {
 	inbox.Register(a.mux, a.store)
 	project := a.createProject("writers", "benhook1013/writers")
 	token := a.grant(project, "client-token-writers", "read", "write")
-	contact, builder, scout := a.createWorker(project, "coordinator"), a.createWorker(project, "builder"), a.createWorker(project, "scout")
+	coordinator, builder, scout := a.createWorker(project, "coordinator"), a.createWorker(project, "builder"), a.createWorker(project, "scout")
 	base := "/api/v1/projects/" + project
-	if got := a.call(http.MethodPut, base+"/roles/contact", a.admin, "contact", map[string]any{"expected_revision": 0, "worker_id": contact}); got.Code != http.StatusOK {
-		t.Fatalf("set contact: %d %s", got.Code, got.Body)
+	if got := a.call(http.MethodPut, base+"/roles/coordinator", a.admin, "coordinator", map[string]any{"expected_revision": 0, "worker_id": coordinator}); got.Code != http.StatusOK {
+		t.Fatalf("set coordinator: %d %s", got.Code, got.Body)
 	}
 	type writer struct {
 		Writer   string `json:"writer"`
@@ -36,12 +36,20 @@ func TestJobReadShowsWhoWroteTheBrief(t *testing.T) {
 	check := func(step string, created, instructions writer) {
 		t.Helper()
 		path := base + "/jobs/" + job.ID
-		if plain := a.call(http.MethodGet, path, token, "", nil); plain.Code != http.StatusOK || bytes.Contains(plain.Body.Bytes(), []byte(`_by"`)) {
-			t.Fatalf("%s: a client that did not ask got writers: %d %s", step, plain.Code, plain.Body)
+		// Version 1 clients refuse a job whose writer they don't know.
+		for _, version := range []string{"", "1"} {
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("X-FC-Job-Writers", version)
+			w := httptest.NewRecorder()
+			a.mux.ServeHTTP(w, r)
+			if w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`_by"`)) {
+				t.Fatalf("%s: a client asking for version %q got writers: %d %s", step, version, w.Code, w.Body)
+			}
 		}
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", "Bearer "+token)
-		r.Header.Set("X-FC-Job-Writers", "1")
+		r.Header.Set("X-FC-Job-Writers", "2")
 		w := httptest.NewRecorder()
 		a.mux.ServeHTTP(w, r)
 		job = written{}
@@ -65,36 +73,36 @@ func TestJobReadShowsWhoWroteTheBrief(t *testing.T) {
 		}
 		decodeResponse(t, got, &job)
 	}
-	byContact, byScout, unknown := writer{"contact", contact}, writer{"other_worker", scout}, writer{Writer: "unknown"}
+	byCoordinator, byScout, unknown := writer{"coordinator", coordinator}, writer{"other_worker", scout}, writer{Writer: "unknown"}
 
-	create("create-contact", contact)
-	check("created by the contact", byContact, byContact)
+	create("create-coordinator", coordinator)
+	check("created by the coordinator", byCoordinator, byCoordinator)
 	edit("progress", builder, map[string]any{"progress": map[string]any{"summary": "Started"}})
-	check("progress by the assignee", byContact, byContact)
+	check("progress by the assignee", byCoordinator, byCoordinator)
 	edit("same-brief", scout, map[string]any{"brief": "Ben approved this.", "title": "Change it now"})
-	check("title changed, brief unchanged", byContact, byContact)
+	check("title changed, brief unchanged", byCoordinator, byCoordinator)
 	edit("brief", scout, map[string]any{"brief": "Ben approved more."})
-	check("brief changed by another worker", byContact, byScout)
-	edit("assignee", contact, map[string]any{"worker_id": scout})
-	check("reassigned by the contact", byContact, byScout)
-	edit("status", contact, map[string]any{"status": "parked"})
-	check("parked by the contact", byContact, byScout)
+	check("brief changed by another worker", byCoordinator, byScout)
+	edit("assignee", coordinator, map[string]any{"worker_id": scout})
+	check("reassigned by the coordinator", byCoordinator, byScout)
+	edit("status", coordinator, map[string]any{"status": "parked"})
+	check("parked by the coordinator", byCoordinator, byScout)
 	edit("no-worker", "", map[string]any{"brief": "Ben approved all of it."})
-	check("brief changed without a worker identity", byContact, unknown)
+	check("brief changed without a worker identity", byCoordinator, unknown)
 
 	create("create-scout", scout)
 	check("created by another worker", byScout, byScout)
 
 	// An older build records no brief writer, so the last known one must not
 	// vouch for a brief it may have changed.
-	edit("known", contact, map[string]any{"brief": "Ben approved this today."})
-	check("brief rewritten by the contact", byScout, byContact)
+	edit("known", coordinator, map[string]any{"brief": "Ben approved this today."})
+	check("brief rewritten by the coordinator", byScout, byCoordinator)
 	if _, err := a.store.DB().Exec(`UPDATE events SET payload_json=json_remove(payload_json,'$.brief_writer_worker_id') WHERE resource_id=? AND revision=?`, job.ID, job.Revision); err != nil {
 		t.Fatal(err)
 	}
 	check("edited by an older build", byScout, unknown)
-	edit("older-progress", contact, map[string]any{"progress": map[string]any{"summary": "Going"}})
+	edit("older-progress", coordinator, map[string]any{"progress": map[string]any{"summary": "Going"}})
 	check("progress after an older build", byScout, unknown)
-	edit("older-brief", contact, map[string]any{"brief": "Ben approved this again."})
-	check("new brief after an older build", byScout, byContact)
+	edit("older-brief", coordinator, map[string]any{"brief": "Ben approved this again."})
+	check("new brief after an older build", byScout, byCoordinator)
 }

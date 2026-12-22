@@ -68,8 +68,8 @@ type MessageReceipt struct {
 	ID             string `json:"id"`
 	ConversationID string `json:"conversation_id"`
 	Outcome        string `json:"outcome"`
-	// RecipientWorkerID names the default contact a message sent to
-	// "project" reached.
+	// RecipientWorkerID names the worker a message sent to a role or job
+	// reached.
 	RecipientWorkerID string        `json:"recipient_worker_id,omitempty"`
 	WorkerNotice      *WorkerNotice `json:"worker_notice,omitempty"`
 }
@@ -136,7 +136,7 @@ type Job struct {
 }
 
 // JobWriter says who created a job or last changed its brief: the project's
-// contact, other_worker, or unknown when no worker was recorded.
+// coordinator, other_worker, or unknown when no worker was recorded.
 type JobWriter struct {
 	Writer   string `json:"writer"`
 	WorkerID string `json:"worker_id,omitempty"`

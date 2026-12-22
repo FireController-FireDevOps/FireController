@@ -172,10 +172,10 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 		if _, err := inbox.PublishControllerAttention(ctx, tx, scope, "report-terminal", worker, "PRIVATE notice body", inbox.Attention{PullNumber: 42, Kind: inbox.AttentionTerminal}); err != nil {
 			return err
 		}
-		if err := inbox.PublishContactNotice(ctx, tx, scope, "report-quiet", worker, "PRIVATE quiet body", inbox.ContactRed, "develop", 0, "check", true); err != nil {
+		if err := inbox.PublishBranchNotice(ctx, tx, scope, "report-quiet", worker, "PRIVATE quiet body", inbox.NoticeBranchRed, "develop", 0, "check", true); err != nil {
 			return err
 		}
-		return inbox.PublishContactNotice(ctx, tx, scope, "report-audible", worker, "PRIVATE audible body", inbox.ContactRed, "feature/report", 0, "check", false)
+		return inbox.PublishBranchNotice(ctx, tx, scope, "report-audible", worker, "PRIVATE audible body", inbox.NoticeBranchRed, "feature/report", 0, "check", false)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,13 +189,13 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 	}
 	var value client.FleetWakeReport
 	decodeResponse(t, r, &value)
-	var notice, contact bool
+	var notice, coordinator bool
 	for _, item := range value.Items {
 		if !item.Paused {
 			t.Fatal("current pause missing", item)
 		}
 		if item.Source == "controller:branch_red" {
-			contact = item.RelatedKind == "branch" && item.RelatedID == "feature/report" && item.Count == 1
+			coordinator = item.RelatedKind == "branch" && item.RelatedID == "feature/report" && item.Count == 1
 			continue
 		}
 		if item.Cause == "message.sent" {
@@ -205,7 +205,7 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 			notice = true
 		}
 	}
-	if !notice || !contact {
+	if !notice || !coordinator {
 		t.Fatal("controller notice absent", value)
 	}
 }

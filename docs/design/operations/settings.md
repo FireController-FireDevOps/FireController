@@ -31,7 +31,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R3 | `settings.review.cli_dispatch` | `on` | Keep live (3) | Drain a broken CLI reviewer without killing running attempts. |
 | R4 | `settings.jobs.quiet_timeout_seconds` **NEW** | 7200 | Keep live | Projects differ in how long work can sit before it counts as quiet. A per-job value still wins. |
 | R5 | `settings.workers.launch_deadline_seconds` **NEW** | 600 | Keep live | Slow hosts need longer for a spawned worker to send its startup receipt. |
-| R6 | `settings.contact.feed` (project only) **NEW** | `off` | Keep live | Lets a project choose whether its contact is woken, only inboxed or not told about red watched branches and merges. |
+| R6 | `settings.coordinator.feed` (project only) **NEW** | `off` | Keep live | Lets a project choose whether its coordinator is woken, only inboxed or not told about red watched branches and merges. |
 | R7 | `settings.wake.routine_interval_seconds.<worker>` | 900 | Keep live (20) | The routine wake interval is the main usage cost of an idle worker. |
 | R8 | `settings.review.summary_posts` (was F2) | `on` | Built 18 Dec | Hold summary posts during a comment flood or embargo; held summaries stay queued and post when released. |
 | R9 | `settings.review.base_repair` (was F4) | `on` | Built 18 Dec | Stop unexpected same-base GitHub writes without stopping reads; the PR stays held for its owner. |
@@ -84,7 +84,7 @@ These are live, but each belongs to one PR, worker or role, is a list of PRs, or
 | K5 | Suggested PR size (was L7) | `presentation_replace` | Expose live (14) | Part of the presentation document the public status page publishes. |
 | K6 | Worker pause and wake location (was L10) | `worker_pause_replace`, `worker_wake_location_claim` | Expose live (10) | Belongs to one worker. A host- or project-wide wake stop is still missing. |
 | K7 | Notice follow and mute (was L11) | `review_following_update` | Expose live (21) | Belongs to one worker and PR. |
-| K8 | Project roles (contact, review-queue owner) (was L12) | `project_role_set` | Expose live | Names a worker for a role; routing, not a value. |
+| K8 | Project roles (coordinator, review-queue owner) (was L12) | `project_role_set` | Expose live | Names a worker for a role; routing, not a value. |
 
 ## Startup and host
 

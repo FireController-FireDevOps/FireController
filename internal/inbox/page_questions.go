@@ -19,7 +19,7 @@ import (
 )
 
 // A page question is a question a person asks from a PR or job page. It goes
-// to the project contact as an ordinary question message, and the replies are
+// to the project coordinator as an ordinary question message, and the replies are
 // read back on that page. See docs/page-questions.md.
 const (
 	pagePull = "pull"
@@ -124,7 +124,7 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		if err := checkPage(ctx, tx, scope.ProjectID, request.Page, request.PageID); err != nil {
 			return nil, err
 		}
-		contact, _, err := resolveRecipient(ctx, tx, scope.ProjectID, ContactRecipient)
+		coordinator, _, err := resolveRecipient(ctx, tx, scope.ProjectID, CoordinatorRecipient)
 		if err != nil {
 			return nil, err
 		}
@@ -150,23 +150,23 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		}
 		body := fmt.Sprintf("Question from the %s page: %s\n\nPage: %s\nReply to this message, addressed to its sender (%s). The reply shows on that page to the person who asked.", name, request.Question, link, mailbox)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,kind,question_state) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			scope.ProjectID, id, conversation, mailbox, contact, reply, body, at, questionKind, questionOpen); err != nil {
+			scope.ProjectID, id, conversation, mailbox, coordinator, reply, body, at, questionKind, questionOpen); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)`, scope.ProjectID, id, contact); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)`, scope.ProjectID, id, coordinator); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page_questions(project_id,message_id,conversation_id,page,page_id,question) VALUES(?,?,?,?,?,?)`,
 			scope.ProjectID, id, conversation, request.Page, request.PageID, request.Question); err != nil {
 			return nil, err
 		}
-		if err := core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "sender_worker_id": mailbox, "recipient_worker_id": contact}); err != nil {
+		if err := core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "sender_worker_id": mailbox, "recipient_worker_id": coordinator}); err != nil {
 			return nil, err
 		}
 		if err := pageQuestionChanged(ctx, tx, scope, conversation); err != nil {
 			return nil, err
 		}
-		notice, err := core.NoticeForQuestion(ctx, tx, scope, contact)
+		notice, err := core.NoticeForQuestion(ctx, tx, scope, coordinator)
 		if err != nil {
 			return nil, err
 		}

@@ -153,7 +153,7 @@ func sendCINotice(ctx context.Context, tx *sql.Tx, scope core.Scope, n ciNotice,
 		_, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
 		return err
 	}
-	return inbox.PublishContactNotice(ctx, tx, scope, key, worker, body, inbox.ContactCIUnchanged, n.baseRef, n.number, "", true)
+	return inbox.PublishBranchNotice(ctx, tx, scope, key, worker, body, inbox.NoticeCIUnchanged, n.baseRef, n.number, "", true)
 }
 
 // ciWaiters lists live workers whose CI wait on this head ended early.

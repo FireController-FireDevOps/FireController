@@ -15,7 +15,7 @@ import (
 
 const wakeInboxJoin = ` FROM inbox_messages m
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
- LEFT JOIN inbox_contact_notices c ON c.project_id=m.project_id AND c.message_id=m.id`
+ LEFT JOIN inbox_branch_notices c ON c.project_id=m.project_id AND c.message_id=m.id`
 
 const wakePendingRows = ` WHERE m.project_id=? AND m.recipient_worker_id=? AND ` + deliveryPending
 
@@ -36,13 +36,17 @@ type WakeDigestEntry struct {
 	Notices   int       `json:"notices,omitempty"`
 }
 
+// wakeBranchesHeader asks for the digest's branches line. Older wake helpers
+// refuse fields they don't know and would hold the wake.
+const wakeBranchesHeader = "X-FC-Wake-Branches"
+
 type WakeDigest struct {
 	OpenQuestions int               `json:"open_questions,omitempty"`
 	Pending       int               `json:"pending"`
 	OverHour      int               `json:"over_hour"`
 	Oldest        *WakeDigestEntry  `json:"oldest,omitempty"`
 	Repeated      []WakeDigestEntry `json:"repeated,omitempty"`
-	Contact       string            `json:"contact,omitempty"`
+	Branches      string            `json:"branches,omitempty"`
 	// The project's reminder cadence, so host helpers remind on the same
 	// schedule as the server.
 	ReminderFirstSeconds int `json:"reminder_first_seconds,omitempty"`
@@ -66,8 +70,8 @@ func (d WakeDigest) SummaryLine(now time.Time) string {
 		}
 		line += " from " + d.Oldest.PreviewLine()
 	}
-	if d.Contact != "" {
-		line += " · " + d.Contact
+	if d.Branches != "" {
+		line += " · " + d.Branches
 	}
 	if d.OpenQuestions != 0 {
 		line += " · Reply or close as obsolete with a reason."
@@ -155,6 +159,9 @@ func (h *handler) wakeDigest(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	if r.Header.Get(wakeBranchesHeader) != "1" {
+		digest.Branches = ""
+	}
 	core.WriteJSON(w, http.StatusOK, digest)
 }
 
@@ -185,7 +192,7 @@ func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now 
 	var digest WakeDigest
 	var oldestSubject wakeNoticeSubject
 	groups := map[wakeNoticeSubject]wakeNoticeGroup{}
-	contact := contactDigest{}
+	branches := branchDigest{}
 	for rows.Next() {
 		var entry WakeDigestEntry
 		var created, body, origin, operation, questionState string
@@ -218,7 +225,7 @@ func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now 
 		if !active {
 			continue
 		}
-		contact.add(kind, branch, checks, pull)
+		branches.add(kind, branch, checks, pull)
 		digest.Pending++
 		if questionState == questionOpen {
 			digest.OpenQuestions++
@@ -252,7 +259,7 @@ func ReadWakeDigest(ctx context.Context, q queryer, project, worker string, now 
 		return strings.Compare(a.Preview, b.Preview)
 	})
 	digest.Repeated = digest.Repeated[:min(wakeDigestRepeatLimit, len(digest.Repeated))]
-	digest.Contact = contact.line()
+	digest.Branches = branches.line()
 	first, every := WakeFirstReminder, WakeReminderEvery
 	switch source := q.(type) {
 	case *sql.Tx:

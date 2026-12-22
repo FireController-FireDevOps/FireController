@@ -133,7 +133,7 @@ export interface JobChecklistSummary {
 }
 
 export interface JobWriter {
-  writer: 'contact'|'other_worker'|'unknown';
+  writer: 'coordinator'|'other_worker'|'unknown';
   worker_id?: string;
 }
 

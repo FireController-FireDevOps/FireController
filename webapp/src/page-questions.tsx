@@ -66,7 +66,7 @@ function AskForm({
           </button>
           {action.error instanceof ApiError && action.error.code === 'no_role_holder' ? (
             <p className="notice" role="alert">
-              This project has no contact to answer. Set the contact role on a worker’s page first.
+              This project has no coordinator to answer. Set the coordinator role on a worker’s page first.
             </p>
           ) : (
             <ActionNotice error={action.error} />
@@ -139,7 +139,7 @@ function PageQuestionList({
   );
 }
 
-/** Asks the project's contact about this page and shows the replies here. */
+/** Asks the project's coordinator about this page and shows the replies here. */
 export function AskAboutThis(target: QuestionPage) {
   const { session, key } = useWorkspace();
   // Kept here because a reply's own form goes away once it is sent.

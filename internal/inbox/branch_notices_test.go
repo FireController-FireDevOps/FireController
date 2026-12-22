@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
-func TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic(t *testing.T) {
+func TestQuietCoordinatorFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic(t *testing.T) {
 	f := setup(t)
 	path := f.path(f.a, "inbox/"+f.recipient)
 	snapshot := func(wake bool) client.InboxSnapshot {
@@ -25,23 +26,23 @@ func TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic(t 
 		return result
 	}
 	before := snapshot(true)
-	sendContact := func(kind, branch string, pull int64, checks string) {
+	sendNotice := func(kind, branch string, pull int64, checks string) {
 		t.Helper()
 		err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			key := fmt.Sprintf("contact-test:%s:%s:%d", kind, branch, pull)
-			return inbox.PublishContactNotice(ctx, tx, core.Scope{ProjectID: f.a, PrincipalID: "service-test"},
-				key, f.recipient, "Contact feed fact", kind, branch, pull, checks, true)
+			key := fmt.Sprintf("coordinator-test:%s:%s:%d", kind, branch, pull)
+			return inbox.PublishBranchNotice(ctx, tx, core.Scope{ProjectID: f.a, PrincipalID: "service-test"},
+				key, f.recipient, "Coordinator feed fact", kind, branch, pull, checks, true)
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	sendContact(inbox.ContactRed, "develop", 0, "Go race")
+	sendNotice(inbox.NoticeBranchRed, "develop", 0, "Go race")
 	for _, pull := range []int64{41, 42, 43, 44} {
-		sendContact(inbox.ContactMerge, "develop", pull, "")
+		sendNotice(inbox.NoticeQueuedMerge, "develop", pull, "")
 	}
-	sendContact(inbox.ContactMerge, "main", 45, "")
-	sendContact(inbox.ContactMerge, "release", 46, "")
+	sendNotice(inbox.NoticeQueuedMerge, "main", 45, "")
+	sendNotice(inbox.NoticeQueuedMerge, "release", 46, "")
 	if _, err := f.store.DB().Exec(`UPDATE inbox_messages SET created_at=? WHERE recipient_worker_id=?`,
 		time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano), f.recipient); err != nil {
 		t.Fatal(err)
@@ -66,7 +67,7 @@ func TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic(t 
 		decode(t, f.request(http.MethodGet, path+"/wake-digest", f.clientA, f.recipient, "", nil), http.StatusOK, &d)
 		return d
 	}
-	if d := readWake(); d.Pending != 0 || d.Oldest != nil || d.Contact != "" {
+	if d := readWake(); d.Pending != 0 || d.Oldest != nil || d.Branches != "" {
 		t.Fatalf("quiet notices re-armed the wake: %+v", d)
 	}
 	wakeEvents := func(cursor string) core.EventPage {
@@ -85,5 +86,26 @@ func TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic(t 
 	}
 	if d := readWake(); d.Pending != 1 || d.OverHour != 0 || d.Oldest == nil || d.Oldest.Preview != "Urgent question" {
 		t.Fatalf("quiet notice displaced urgent digest: %+v", d)
+	}
+	// An older wake helper refuses the branches line, so it gets the wake
+	// without it.
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		return inbox.PublishBranchNotice(ctx, tx, core.Scope{ProjectID: f.a, PrincipalID: "service-test"},
+			"audible-red", f.sender, "develop is red", inbox.NoticeBranchRed, "develop", 0, "Go race", false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, header := range []string{"", "1"} {
+		r := httptest.NewRequest(http.MethodGet, f.path(f.a, "inbox/"+f.sender)+"/wake-digest", nil)
+		r.Header.Set("Authorization", "Bearer "+f.clientA)
+		r.Header.Set("X-FC-Worker", f.sender)
+		r.Header.Set("X-FC-Wake-Branches", header)
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, r)
+		var d client.WakeInboxDigest
+		decode(t, w, http.StatusOK, &d)
+		if want := map[string]string{"1": "develop red (Go race)"}[header]; d.Pending != 1 || d.Branches != want {
+			t.Fatalf("header %q: %+v", header, d)
+		}
 	}
 }

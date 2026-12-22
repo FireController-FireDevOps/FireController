@@ -145,7 +145,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B19 A person-facing job blocker alerts the job creator
 
-- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
+- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project coordinator. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
 - **Origin:** the user, 12 Dec 2026.
 - **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
@@ -159,10 +159,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
-- **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
+- **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project coordinator when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
 - **Why.** Pending coordination needs a new owner when a worker retires.
 - **Origin.** The user selected option B on 12 Dec 2026.
-- **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
+- **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectCoordinator`.
 
 ### B22 Restore proof and offsite batch wait for each other
 
@@ -247,15 +247,15 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
 - **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.
 
-### B32 The contact feed covers watched-branch CI and verified queued merges
+### B32 The coordinator feed covers watched-branch CI and verified queued merges
 
-- **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers merges to the inbox without starting or re-arming a wake; a red watched branch still wakes the contact. Existing recipients take precedence for the same event.
-- **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
+- **Rule.** The project coordinator receives red and changed watched-branch CI and verified queued merges into watched branches when the [coordinator feed](project-roles.md#coordinator-feed) is enabled. Quiet delivers merges to the inbox without starting or re-arming a wake; a red watched branch still wakes the coordinator. Existing recipients take precedence for the same event.
+- **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestCoordinatorMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietCoordinatorFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
 
-### Chat lifecycle notices go to the project contact
+### Chat lifecycle notices go to the project coordinator
 
-- **Rule.** When a retiring or restoring worker has a wake location outside the host helper's chat archive support, FireController [notifies the active project contact](worker-retirement.md#chat-lifecycle-notice) with the exact wake kind and target. A worker never receives this notice about its own transition.
-- **Pinned by.** `TestWorkerChatLifecycleNotifiesContact`.
+- **Rule.** When a retiring or restoring worker has a wake location outside the host helper's chat archive support, FireController [notifies the active project coordinator](worker-retirement.md#chat-lifecycle-notice) with the exact wake kind and target. A worker never receives this notice about its own transition.
+- **Pinned by.** `TestWorkerChatLifecycleNotifiesCoordinator`.
 
 ### Retiring a worker archives its local Codex chat
 
@@ -307,24 +307,24 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B38 A PR queued by its author passes unreviewed only on the author's own commits
 
-- **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project contact hears once and the setting shows it.
+- **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project coordinator hears once and the setting shows it.
 - **Why:** skipping review is safe only while the PR is exactly what the trusted account produced.
 - **Origin:** the user, 22 Dec 2026.
 - **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestForeignCommit`.
 
 ### B39 Alerts reach someone who can act, once
 
-- **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the contact hears, then operations. So the last operator cannot retire, a retired contact's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
+- **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the coordinator hears, then operations. So the last operator cannot retire, a retired coordinator's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
 - **Why:** one failing review sent seven unread notices before its real alert, while several real faults reached nobody or only the chat that could not be woken.
 - **Origin:** the user, 22 Dec 2026, job_642ea685.
 - **Pinned by:** `internal/reviewexec/scheduling_cli_source_retry_test.go`: `TestAutomaticFaultStopRetriesUntilScheduleEnds`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeQuietReasonsAndPreferences`; `internal/instancehealth`: `TestFaultStopAlertsOnlyForRealFaults`, `TestStaleExplicitRequestTellsItsRequesterOnce`, `TestInstanceHealthLifecycle`, `TestCPUWarningNeedsSustainedSaturation`, `TestOverloadRefusalsNeedTwoBusyChecks`, `TestJobQuietAndLaunchAttention`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`.
 
 ### B40 Senders hear when a worker is asleep
 
-- **Rule:** giving a job or message to a paused worker is accepted, never refused. The receipt says the worker is paused and why, and suggests another worker for a job. A worker that nothing can wake gets a similar notice. A person who asks a question from a page is told the same about the project's contact. Only clients that ask for the notice get it, because older ones would take the unknown field for a failed send and send again. When an active job stops moving on a paused worker, the project's contact is told instead of that worker.
+- **Rule:** giving a job or message to a paused worker is accepted, never refused. The receipt says the worker is paused and why, and suggests another worker for a job. A worker that nothing can wake gets a similar notice. A person who asks a question from a page is told the same about the project's coordinator. Only clients that ask for the notice get it, because older ones would take the unknown field for a failed send and send again. When an active job stops moving on a paused worker, the project's coordinator is told instead of that worker.
 - **Why:** a job given to a paused worker sat untouched because nothing told the sender.
 - **Origin:** Ben, 22 Dec 2026.
-- **Pinned by:** `internal/jobs/worker_pause_test.go`: `TestJobReceiptTellsSenderAboutUnreachableWorker`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/instancehealth/job_attention_test.go`: `TestQuietJobOnPausedWorkerReachesContact`.
+- **Pinned by:** `internal/jobs/worker_pause_test.go`: `TestJobReceiptTellsSenderAboutUnreachableWorker`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/instancehealth/job_attention_test.go`: `TestQuietJobOnPausedWorkerReachesCoordinator`.
 
 ### Back from PR review history resumes the queue's reading position
 

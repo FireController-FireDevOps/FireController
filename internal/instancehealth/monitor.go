@@ -236,8 +236,8 @@ func (m *Monitor) Check(ctx context.Context) error {
 	}
 	pushErr := m.push(ctx, now)
 	for _, f := range findings {
-		if f.branches != nil && f.branches.contactErr != nil {
-			pushErr = errors.Join(pushErr, f.branches.contactErr)
+		if f.branches != nil && f.branches.noticeErr != nil {
+			pushErr = errors.Join(pushErr, f.branches.noticeErr)
 		}
 	}
 	return pushErr

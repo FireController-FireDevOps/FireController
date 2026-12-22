@@ -151,7 +151,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if err := recordWorkerLifecycle(ctx, tx, scope, id, "retired", 2); err != nil {
 				return nil, err
 			}
-			// Roles the worker held become vacant; tell the contact, or operations.
+			// Roles the worker held become vacant; tell the coordinator, or operations.
 			if err := inbox.NotifyRolesVacated(ctx, tx, scope, id); err != nil {
 				return nil, err
 			}
@@ -185,14 +185,14 @@ func recordWorkerLifecycle(ctx context.Context, tx *sql.Tx, scope core.Scope, wo
 	if core.WakeHelperManagesChatArchive(kind, hostWake) {
 		return nil
 	}
-	contact, err := inbox.RoleHolder(ctx, tx, scope.ProjectID, inbox.RoleContact)
-	if err != nil || contact == "" || contact == worker {
+	coordinator, err := inbox.RoleHolder(ctx, tx, scope.ProjectID, inbox.RoleCoordinator)
+	if err != nil || coordinator == "" || coordinator == worker {
 		return err
 	}
 	body := fmt.Sprintf("Worker retired: %s (%s). Its chat (%s, %s) is no longer needed; archive it if your client allows.", name, worker, kind, target)
 	if transition == "restored" {
 		body = fmt.Sprintf("Worker restored: %s (%s). Its chat (%s, %s) is needed again; restore it if your client allows.", name, worker, kind, target)
 	}
-	_, err = inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("worker-chat-lifecycle:%d", sequence), contact, body)
+	_, err = inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("worker-chat-lifecycle:%d", sequence), coordinator, body)
 	return err
 }

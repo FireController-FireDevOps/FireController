@@ -21,7 +21,7 @@ type WakeInboxDigest struct {
 	OpenQuestions int               `json:"open_questions,omitempty"`
 	Oldest        *WakeDigestEntry  `json:"oldest,omitempty"`
 	Repeated      []WakeDigestEntry `json:"repeated,omitempty"`
-	Contact       string            `json:"contact,omitempty"`
+	Branches      string            `json:"branches,omitempty"`
 	// The project's reminder cadence; zero means the built-in default.
 	ReminderFirstSeconds int `json:"reminder_first_seconds,omitempty"`
 	ReminderEverySeconds int `json:"reminder_every_seconds,omitempty"`
@@ -40,6 +40,10 @@ func (d WakeInboxDigest) ReminderCadence() (first, every time.Duration) {
 	return first, every
 }
 
+func wakeDigestPath(parts []string) bool {
+	return len(parts) == 7 && parts[4] == "inbox" && parts[6] == "wake-digest"
+}
+
 func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) (WakeInboxDigest, error) {
 	worker, err := c.selectedWorker(selectedWorker)
 	if err != nil {
@@ -50,8 +54,8 @@ func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) 
 		return WakeInboxDigest{}, err
 	}
 	if digest.ReminderFirstSeconds < 0 || digest.ReminderEverySeconds < 0 || digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || digest.OpenQuestions < 0 || digest.OpenQuestions > digest.Pending || len(digest.Repeated) > 3 ||
-		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && (len(digest.Repeated) > 0 || digest.Contact != "") ||
-		digest.Contact != "" && (!cleanText(digest.Contact, 4096) || strings.ContainsAny(digest.Contact, "\r\n")) ||
+		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && (len(digest.Repeated) > 0 || digest.Branches != "") ||
+		digest.Branches != "" && (!cleanText(digest.Branches, 4096) || strings.ContainsAny(digest.Branches, "\r\n")) ||
 		digest.Oldest != nil && (!validWakeDigestEntry(*digest.Oldest) || digest.Oldest.Notices == 1) {
 		return WakeInboxDigest{}, invalidResponse()
 	}

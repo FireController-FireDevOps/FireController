@@ -1,6 +1,6 @@
 # Operator settings
 
-Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and contact notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
+Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and coordinator notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |
@@ -46,7 +46,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.ci.watched_branches` | branch names, comma separated, at most ten | none | project | Branches whose CI failures raise a [health alert](instance-health.md#watched-branch-ci). Store `branches`. |
 | `settings.health.operations_home` | project id | none | instance | Project that receives instance health issues. Changing it clears the operators. Store `health`. |
 | `settings.health.operators` | worker ids, comma separated, at most 16 | none | instance | Active workers in the operations home project who receive health issues. Store `health`. |
-| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers merges to the inbox without a wake; a red branch still wakes. |
+| `settings.coordinator.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [coordinator feed](project-roles.md#coordinator-feed). `on` wakes the coordinator. `quiet` delivers merges to the inbox without a wake; a red branch still wakes. |
 
 Integer descriptors carry `minimum`, `maximum` and `unit`. Text descriptors (`type: text`) take at most 2048 bytes of printable UTF-8. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
 

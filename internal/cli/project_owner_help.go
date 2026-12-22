@@ -43,7 +43,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	case "workers retirement", "workers retire":
 		out.Usage += " WORKER_ID"
 		out.Required = []string{"WORKER_ID"}
-		out.Semantics = []string{"Retirement preserves historical worker references. Unfinished assigned jobs and pending direct or assigned-job notes block it. Pending messages move to the acting worker, or to the project contact when there is no acting worker."}
+		out.Semantics = []string{"Retirement preserves historical worker references. Unfinished assigned jobs and pending direct or assigned-job notes block it. Pending messages move to the acting worker, or to the project coordinator when there is no acting worker."}
 		if operation == "workers retire" {
 			out.Usage += " --key KEY"
 			out.Required = append(out.Required, "--key KEY")

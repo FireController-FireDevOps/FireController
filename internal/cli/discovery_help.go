@@ -251,7 +251,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		semantics += " Set/unset generate a key when omitted; --project selects the bound project's override for writes/history."
 	case "roles list", "roles set", "roles history":
 		out.Documentation = "docs/project-roles.md"
-		semantics = "Project roles: named responsibilities (contact, review-queue-owner or any lowercase slug) each pointing at one worker. Message a role as role:NAME (project = role:contact) or a job as job:JOB_ID with inbox send. Set needs write access and generates a key when omitted."
+		semantics = "Project roles: named responsibilities (coordinator, review-queue-owner or any lowercase slug) each pointing at one worker. Message a role as role:NAME (coordinator = role:coordinator) or a job as job:JOB_ID with inbox send. Set needs write access and generates a key when omitted."
 		switch strings.TrimPrefix(operation, "roles ") {
 		case "set":
 			args = "NAME WORKER_ID --expect-revision N [--key KEY] (or NAME --vacate --expect-revision N)"

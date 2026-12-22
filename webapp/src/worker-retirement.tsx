@@ -113,7 +113,7 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
               <p>
                 {session.worker && session.worker.id !== worker.id
                   ? 'Pending messages will move to your inbox.'
-                  : 'Pending messages will move to the project contact.'}
+                  : 'Pending messages will move to the project coordinator.'}
               </p>
             )}
             {canWrite && preview.data.retired && <WorkerRestoreButton worker={worker} />}

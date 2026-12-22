@@ -74,6 +74,8 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence)
 		WHERE origin_kind='worker' AND outbox_state<3;
 		DROP TABLE page_questions;
+		DROP INDEX inbox_branch_notices_red;
+		ALTER TABLE inbox_branch_notices RENAME TO inbox_contact_notices;
 		UPDATE metadata SET value='8' WHERE key='schema:inbox';
 		INSERT INTO projects(id,name,github_repository_id,repository)
 		VALUES('project_fixture','Fixture',1,'example/fixture');
@@ -107,13 +109,14 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
 		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
-		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "11" || preserved != 2 {
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "12" || preserved != 2 {
 		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
 	}
 }
 
-// The CI notice step keeps contact notices, and counts the current head of
-// every open PR as announced so an upgrade does not repeat old results.
+// The upgrade keeps branch notices, renames the contact role with its history,
+// feed setting and unsent notice to coordinator, and counts the current head of
+// every open PR as announced so it does not repeat old results.
 func TestMigrateAddsCINotices(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	migrate := func() {
@@ -126,7 +129,7 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	schema := func(db *sql.DB) string {
 		t.Helper()
 		var text string
-		if err := db.QueryRow(`SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('inbox_contact_notices','review_ci_waits','review_ci_results') AND sql IS NOT NULL ORDER BY name)`).Scan(&text); err != nil {
+		if err := db.QueryRow(`SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('inbox_branch_notices','review_ci_waits','review_ci_results') AND sql IS NOT NULL ORDER BY name)`).Scan(&text); err != nil {
 			t.Fatal(err)
 		}
 		return text
@@ -142,14 +145,19 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	if _, err := db.Exec(`PRAGMA foreign_keys=OFF;
 		DROP TABLE review_ci_waits; DROP TABLE review_ci_results;
 		UPDATE metadata SET value='1' WHERE key='schema:review_notifications';
-		DROP TABLE inbox_contact_notices;
+		DROP TABLE inbox_branch_notices;
 		CREATE TABLE inbox_contact_notices (project_id TEXT NOT NULL, message_id TEXT NOT NULL,
 		 kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge')), branch TEXT NOT NULL, pull_number INTEGER NOT NULL,
 		 checks TEXT NOT NULL, quiet INTEGER NOT NULL, inactive INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project_id,message_id));
 		CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0;
 		UPDATE metadata SET value='10' WHERE key='schema:inbox';
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture');
-		INSERT INTO workers(project_id,id,name) VALUES('p','w','Contact');
+		INSERT INTO workers(project_id,id,name) VALUES('p','w','Coordinator');
+		UPDATE metadata SET value='1' WHERE key='schema:project_roles';
+		INSERT INTO project_roles(project_id,role,worker_id,revision,actor_id,updated_at) VALUES('p','contact','w',2,'a','2026-12-13T00:00:00Z'),('p','integrator','w',1,'a','2026-12-13T00:00:00Z');
+		INSERT INTO project_role_history(project_id,role,revision,worker_id,actor_id,actor_worker_id,created_at) VALUES('p','contact',1,'w','a','','2026-12-12T00:00:00Z'),('p','contact',2,'w','a','','2026-12-13T00:00:00Z');
+		INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES('p','settings.:contact.feed',1,'quiet','a','2026-12-13T00:00:00Z');
+		INSERT INTO metadata(key,value) VALUES('instance_health:branch_ci:p main','{"failed":["Go"],"pending_contact":{"head":"abc","failed":["Go"],"transition":"t"}}');
 		INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES('p','c','m');
 		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES('p','m','c','w','w',NULL,'Merged','2026-12-13T00:00:00Z');
 		INSERT INTO inbox_contact_notices VALUES('p','m','queued_merge','main',7,'',1,0);
@@ -173,11 +181,22 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	}
 	var announced, notice string
 	if err := db.QueryRow(`SELECT (SELECT group_concat(pull_number||' '||head_sha||' '||result,',') FROM (SELECT * FROM review_ci_results ORDER BY result)),
-		(SELECT kind||' '||pull_number||' '||quiet FROM inbox_contact_notices)`).Scan(&announced, &notice); err != nil {
+		(SELECT kind||' '||pull_number||' '||quiet FROM inbox_branch_notices)`).Scan(&announced, &notice); err != nil {
 		t.Fatal(err)
 	}
 	if announced != "7 "+open+" failure,7 "+open+" success" || notice != "queued_merge 7 1" {
 		t.Fatalf("announced %q, kept notice %q", announced, notice)
+	}
+	var roles, history, feed, pending string
+	if err := db.QueryRow(`SELECT (SELECT group_concat(role||' '||revision,',') FROM (SELECT * FROM project_roles ORDER BY role)),
+		(SELECT group_concat(role||' '||revision,',') FROM (SELECT * FROM project_role_history ORDER BY revision)),
+		(SELECT key||'='||value FROM operator_variable_history),
+		(SELECT value FROM metadata WHERE key='instance_health:branch_ci:p main')`).Scan(&roles, &history, &feed, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if roles != "coordinator 2,integrator 1" || history != "coordinator 1,coordinator 2" || feed != "settings.:coordinator.feed=quiet" ||
+		pending != `{"failed":["Go"],"pending_notice":{"head":"abc","failed":["Go"],"transition":"t"}}` {
+		t.Fatalf("roles %q, history %q, feed %q, pending notice %s", roles, history, feed, pending)
 	}
 }
 

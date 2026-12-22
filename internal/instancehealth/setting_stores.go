@@ -51,7 +51,7 @@ func writeBranchesSetting(ctx context.Context, tx *sql.Tx, scope core.Scope, _ s
 	if err != nil {
 		return 0, err
 	}
-	return current.Revision, inbox.WithdrawUnwatchedContactRed(ctx, tx, scope.ProjectID)
+	return current.Revision, inbox.WithdrawUnwatchedBranchRed(ctx, tx, scope.ProjectID)
 }
 
 func healthRevision(ctx context.Context, tx *sql.Tx) (int64, error) {

@@ -20,12 +20,12 @@ const (
 )
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	err := store.EnsureSchema(ctx, "inbox", core.InboxMessageKindStep, core.InboxPageQuestionsStep, core.InboxQuietCIStep)
+	err := store.EnsureSchema(ctx, "inbox", core.InboxMessageKindStep, core.InboxPageQuestionsStep, core.InboxQuietCIStep, core.InboxBranchNoticesStep)
 	if err != nil {
 		return err
 	}
 	if err = store.EnsureSchema(ctx, "inbox_attention"); err != nil {
 		return err
 	}
-	return store.EnsureSchema(ctx, RolesDomain)
+	return store.EnsureSchema(ctx, RolesDomain, core.CoordinatorRoleStep)
 }

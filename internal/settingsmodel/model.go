@@ -26,7 +26,7 @@ const (
 	Off               = "off"
 	Hold              = "hold"
 	Quiet             = "quiet"
-	ContactFeed       = Prefix + "contact.feed"
+	CoordinatorFeed   = Prefix + "coordinator.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
@@ -184,7 +184,7 @@ var registry = []spec{
 	{key: WatchedBranches, description: "Branches whose CI failures raise an alert, comma separated (at most ten).", boundary: "next_branch_ci_check", def: "", text: true, scopes: projectScope, store: StoreBranches, write: "project_write"},
 	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: Operators, description: "Workers in the operations home project who receive instance health issues, comma separated (at most 16).", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
-	{key: ContactFeed, description: "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers merges to the inbox without a wake; a red branch still wakes.", boundary: "before_contact_notice_publication", def: Off, values: []string{Off, On, Quiet}, scopes: projectScope},
+	{key: CoordinatorFeed, description: "Send watched branch CI failures and verified queued PR merges to the project coordinator. Quiet delivers merges to the inbox without a wake; a red branch still wakes.", boundary: "before_coordinator_notice_publication", def: Off, values: []string{Off, On, Quiet}, scopes: projectScope},
 }
 
 func (s spec) descriptor() Descriptor {

@@ -86,7 +86,7 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
                   Give this worker a role
                   <input
                     value={name}
-                    placeholder="contact, review-queue-owner…"
+                    placeholder="coordinator, review-queue-owner…"
                     pattern="[a-z][a-z0-9\\-]{0,62}"
                     disabled={action.busy}
                     onChange={(event) => {

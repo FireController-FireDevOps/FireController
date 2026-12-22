@@ -44,12 +44,12 @@ func ForwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, work
 
 	recipient := scope.WorkerID
 	if recipient == "" || recipient == worker {
-		recipient, _, err = resolveRecipient(ctx, tx, scope.ProjectID, ContactRecipient)
+		recipient, _, err = resolveRecipient(ctx, tx, scope.ProjectID, CoordinatorRecipient)
 		if err != nil {
 			return err
 		}
 		if recipient == worker {
-			return core.Fail("no_role_holder", "Choose another active project contact before retiring this worker with messages to forward.", http.StatusConflict)
+			return core.Fail("no_role_holder", "Choose another active project coordinator before retiring this worker with messages to forward.", http.StatusConflict)
 		}
 	}
 	if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, recipient); err != nil {

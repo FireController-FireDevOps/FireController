@@ -34,7 +34,7 @@ func scheduledIssue(issue Issue) bool {
 // open holds the subjects already alerted. One stays open while GitHub cannot
 // be read, while a new run is going, or when frequent schedules pushed its
 // workflow off the page that is read.
-func (m *Monitor) scheduledCI(ctx context.Context, w core.ProjectBranchWatch, branch, contact string, open []string, f *finding) {
+func (m *Monitor) scheduledCI(ctx context.Context, w core.ProjectBranchWatch, branch, coordinator string, open []string, f *finding) {
 	prefix := branchSubject(w.ProjectID, branch) + " "
 	keepOpen := func() {
 		for _, subject := range open {
@@ -84,8 +84,8 @@ func (m *Monitor) scheduledCI(ctx context.Context, w core.ProjectBranchWatch, br
 				continue
 			}
 			o := observation{kind: branchCIKind, subject: subject, severity: "warning", detail: scheduledDetail(w, branch, run)}
-			if contact != "" {
-				o.project, o.recipient = w.ProjectID, contact
+			if coordinator != "" {
+				o.project, o.recipient = w.ProjectID, coordinator
 			}
 			f.problems = append(f.problems, o)
 		}

@@ -437,10 +437,10 @@ func notifyIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, ke
 		return notify(ctx, tx, ops, issue, key, body)
 	}
 	if issue.Kind == branchCIKind && key == "open" && !scheduledIssue(issue) {
-		// With the contact feed on, its red-branch notice already told this
-		// contact; the condition adds only the reminders.
+		// With the coordinator feed on, its red-branch notice already told this
+		// coordinator; the condition adds only the reminders.
 		// The feed skips an operator of the operations home project.
-		feed, _, err := inbox.ContactFeedRecipient(ctx, tx, issue.ProjectID)
+		feed, _, err := inbox.CoordinatorFeedRecipient(ctx, tx, issue.ProjectID)
 		if err != nil {
 			return false, err
 		}
@@ -464,10 +464,10 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 		return fmt.Sprintf("%s %s FireController reminds you after one hour, then every four hours until the condition clears.", lead, issue.Detail)
 	}
 	if scheduledIssue(issue) {
-		return short(fmt.Sprintf("FireController: %s You are this project's contact, so this is yours, not an operator alert. It repeats daily up to %d times, and clears itself once the workflow passes or is disabled. Condition %s.", issue.Detail, maxReminders, issue.ID), 2000)
+		return short(fmt.Sprintf("FireController: %s You are this project's coordinator, so this is yours, not an operator alert. It repeats daily up to %d times, and clears itself once the workflow passes or is disabled. Condition %s.", issue.Detail, maxReminders, issue.ID), 2000)
 	}
 	if issue.Kind == branchCIKind {
-		return short(fmt.Sprintf("FireController: %s You are this project's contact, so this is yours, not an operator alert. It repeats after one hour, then every four hours, and clears itself once the branch is green. Condition %s.", issue.Detail, issue.ID), 2000)
+		return short(fmt.Sprintf("FireController: %s You are this project's coordinator, so this is yours, not an operator alert. It repeats after one hour, then every four hours, and clears itself once the branch is green. Condition %s.", issue.Detail, issue.ID), 2000)
 	}
 	return short(fmt.Sprintf("%s %s This notice repeats an hour after it opens and then every four hours until the condition clears. It is your work, not an instance fault: it never goes to the operators' health alerts, but if it holds up the front of a queue for many hours the operators see it as stuck work. Condition %s.", lead, issue.Detail, issue.ID), 2000)
 }

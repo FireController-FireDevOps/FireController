@@ -8,13 +8,13 @@ The role store with history, its API, typed client, `fc roles`, MCP tools, role 
 
 A role is a named responsibility in one project that points at one worker. Messages and notices addressed to the role reach whoever holds it now, so moving a responsibility is one change. These roles have built-in meaning:
 
-- `contact` receives messages sent to `project` and review notices for a PR nobody owns. It is normally the project's coordinator.
+- `coordinator` is the worker that runs the project for its user. It receives messages sent to `coordinator` and review notices for a PR nobody owns.
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).
 - `integrator`, when held, receives [integration branch](review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
 
 Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 roles.
 
-`project_roles` (domain `project_roles` v1) holds the current pointer per role. `project_role_history` keeps every change with its revision, worker, acting principal and worker, and time. A NULL worker is a vacant role.
+`project_roles` (domain `project_roles` v2) holds the current pointer per role. `project_role_history` keeps every change with its revision, worker, acting principal and worker, and time. A NULL worker is a vacant role.
 
 ### API
 
@@ -27,24 +27,24 @@ Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63)
 `POST /messages` accepts these `recipient_worker_id` values besides a worker ID:
 
 - `role:NAME` delivers to the role's holder.
-- `project` is short for `role:contact`.
+- `coordinator` is short for `role:coordinator`.
 - `job:JOB_ID` delivers to the job's current assignee.
 
 The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives, and the receipt [tells the sender](worker-pause.md#what-senders-are-told). Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
 
-### Contact feed
+### Coordinator feed
 
-Project managers can set [`settings.contact.feed`](settings.md) to `on` for inbox notices with normal wakes, or `quiet` to deliver merge notices without wakes. A red watched branch wakes the contact in both modes. The default is `off`. FireController resolves the contact at publication and creates no backlog for a vacancy.
+Project managers can set [`settings.coordinator.feed`](settings.md) to `on` for inbox notices with normal wakes, or `quiet` to deliver merge notices without wakes. A red watched branch wakes the coordinator in both modes. The default is `off`. FireController resolves the coordinator at publication and creates no backlog for a vacancy.
 
 - A watched branch turning red produces one notice with the branch and failed checks. A changed failure set replaces it. A green head or removing the branch from the watched list withdraws it. The operators continue to receive [instance health alerts](instance-health.md#watched-branch-ci) under their own policy.
-- A verified merge of a queued PR produces one notice when its actual merge base is in the project's explicit watched branch list. The feed skips first observations of already-terminal PRs and applies the contact's explicit PR mute. Existing review or operator delivery to the contact takes precedence for the same transition.
-- The ordinary [job blocker](job-state.md#blocker-notices) and [project address](#addressing) routes continue to deliver under their existing policy.
+- A verified merge of a queued PR produces one notice when its actual merge base is in the project's explicit watched branch list. The feed skips first observations of already-terminal PRs and applies the coordinator's explicit PR mute. Existing review or operator delivery to the coordinator takes precedence for the same transition.
+- The ordinary [job blocker](job-state.md#blocker-notices) and [coordinator address](#addressing) routes continue to deliver under their existing policy.
 
 The [inbox wake digest](worker-wake.md#wake-rule) and [agent inbox summary](agent-client.md#agent-inbox-summary) group pending feed notices by branch, with an overflow count. The wake helper, its startup scan, inbox reminders and hosted MCP wakes exclude quiet feed notices. Ordinary inbox reads include them.
 
 ### Retirement
 
-Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the contact holder gets one Controller notice listing them. When the retired worker was the contact itself, or no contact is set, the instance's operators get the notice instead.
+Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the coordinator gets one Controller notice listing them. When the retired worker was the coordinator itself, or no coordinator is set, the instance's operators get the notice instead.
 
 ### Surfaces
 
@@ -52,4 +52,4 @@ Retiring a worker does not move its roles. They show as `vacant_holder_retired`,
 - MCP: `project_roles_list`, `project_role_set` and `project_role_history`.
 - Browser: a worker's details page lists the project's roles with their state. It moves a role to that worker, vacates one the worker holds, or assigns a new role by name.
 
-Onboarding sets `contact` for a new project. Holding a role is routing, never authorization.
+Onboarding sets `coordinator` for a new project. Holding a role is routing, never authorization.

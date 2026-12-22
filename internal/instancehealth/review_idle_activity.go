@@ -13,7 +13,7 @@ import (
 // review queue role was assigned to it, if it holds that role. A newly
 // assigned owner gets a fresh hour. Nothing else the owner does moves the
 // clock: following, routing, replying or requesting reviews leaves the work
-// outstanding. A muted row cannot establish inactivity. A project contact
+// outstanding. A muted row cannot establish inactivity. A project coordinator
 // without a retained active following is not a proven PR owner for this use.
 func readReviewIdleOwnerAssignment(ctx context.Context, tx *sql.Tx, project string, pull int64, owner string) (assignedAt time.Time, known bool, err error) {
 	if project == "" || owner == "" || pull <= 0 {

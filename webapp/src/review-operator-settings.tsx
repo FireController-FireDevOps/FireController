@@ -34,7 +34,7 @@ const labels: Record<string, string> = {
   'settings.inbox.reminder_second_seconds': 'Later reminders',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
-  'settings.contact.feed': 'Contact feed',
+  'settings.coordinator.feed': 'Coordinator feed',
   'settings.review.paused': 'Pause reviews',
   'settings.review.mode': 'Review mode',
   'settings.review.queue_sort': 'Queue sorting',
@@ -59,7 +59,7 @@ const groups: [string, string][] = [
   ['settings.health.', 'Health'],
   ['settings.inbox.', 'Reminders'],
   ['settings.ci.', 'CI'],
-  ['settings.', 'Jobs, workers and contact'],
+  ['settings.', 'Jobs, workers and coordinator'],
 ];
 
 function groupOf(key: string) {

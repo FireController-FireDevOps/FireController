@@ -303,17 +303,17 @@ func sourcePullForMergeNotice(p PullInput) PullInput {
 	return p
 }
 
-func TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) {
+func TestCoordinatorMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name, contact, mode, state, base string
-		keepQueue, mute                  bool
-		want                             bool
+		name, coordinator, mode, state, base string
+		keepQueue, mute                      bool
+		want                                 bool
 	}{
 		{"retargeted to watched", "uninvolved", "on", "merged", "develop", true, false, true},
 		{"retargeted to stack", "uninvolved", "on", "merged", "stack", true, false, false},
 		{"quiet", "uninvolved", "quiet", "merged", "develop", true, false, true},
 		{"existing PR owner", "participant", "quiet", "merged", "develop", true, false, false},
-		{"muted contact", "uninvolved", "on", "merged", "develop", true, true, false},
+		{"muted coordinator", "uninvolved", "on", "merged", "develop", true, true, false},
 		{"vacant", "", "on", "merged", "develop", true, false, false},
 		{"default off", "uninvolved", "", "merged", "develop", true, false, false},
 		{"first-seen terminal", "uninvolved", "on", "merged", "develop", true, false, false},
@@ -330,19 +330,19 @@ func TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) 
 				if _, err := core.ReplaceWatchedBranches(ctx, tx, f.project, "test", 0, []string{"develop"}, time.Now()); err != nil {
 					return err
 				}
-				if tc.contact != "" {
-					if _, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'contact',?,1,'test','2026-01-01T00:00:00Z')`, f.project, tc.contact); err != nil {
+				if tc.coordinator != "" {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'coordinator',?,1,'test','2026-01-01T00:00:00Z')`, f.project, tc.coordinator); err != nil {
 						return err
 					}
 				}
 				if tc.mode != "" {
-					desc, _ := settingsmodel.Lookup(settingsmodel.ContactFeed)
+					desc, _ := settingsmodel.Lookup(settingsmodel.CoordinatorFeed)
 					if _, err := tx.ExecContext(ctx, `INSERT INTO operator_variable_history VALUES(?,?,1,?,'test','2026-01-01T00:00:00Z')`, f.project, desc.StorageKey(), tc.mode); err != nil {
 						return err
 					}
 				}
 				if tc.mute {
-					_, err := tx.ExecContext(ctx, `INSERT INTO review_pr_followers VALUES(?,1,?,'muted',1,'2026-01-01T00:00:00Z')`, f.project, tc.contact)
+					_, err := tx.ExecContext(ctx, `INSERT INTO review_pr_followers VALUES(?,1,?,'muted',1,'2026-01-01T00:00:00Z')`, f.project, tc.coordinator)
 					return err
 				}
 				return nil
@@ -351,7 +351,7 @@ func TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) 
 			}
 			if !tc.keepQueue {
 				edit := queueEditRequest(1, nil, []RetiredPull{{Number: 1, Reason: "defunct"}})
-				if w := queueEditHTTP(f, edit, "remove-before-contact-merge"); w.Code != 201 {
+				if w := queueEditHTTP(f, edit, "remove-before-coordinator-merge"); w.Code != 201 {
 					t.Fatal(w.Body.String())
 				}
 			}
@@ -363,14 +363,14 @@ func TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
-			var total, contact, quiet int
+			var total, coordinator, quiet int
 			var base string
 			err := f.store.DB().QueryRow(`SELECT count(*),count(c.message_id),coalesce(max(c.quiet),0),coalesce(max(c.branch),'')
- FROM inbox_messages m LEFT JOIN inbox_contact_notices c ON c.project_id=m.project_id AND c.message_id=m.id`).Scan(&total, &contact, &quiet, &base)
-			if err != nil || (contact == 1) != tc.want || contact > 1 || total-contact > 1 ||
-				tc.keepQueue && before == "open" && total-contact != 1 ||
+ FROM inbox_messages m LEFT JOIN inbox_branch_notices c ON c.project_id=m.project_id AND c.message_id=m.id`).Scan(&total, &coordinator, &quiet, &base)
+			if err != nil || (coordinator == 1) != tc.want || coordinator > 1 || total-coordinator > 1 ||
+				tc.keepQueue && before == "open" && total-coordinator != 1 ||
 				tc.want && (base != tc.base || (quiet == 1) != (tc.mode == "quiet")) {
-				t.Fatalf("notice routing total=%d extras=%d quiet=%d base=%q error=%v", total, contact, quiet, base, err)
+				t.Fatalf("notice routing total=%d extras=%d quiet=%d base=%q error=%v", total, coordinator, quiet, base, err)
 			}
 		})
 	}
@@ -552,7 +552,7 @@ func TestNotificationPreferenceValidationRejectsCoercedAndOversizedStorage(t *te
 	}
 }
 
-func TestFollowerNoticeOwnerMovesAndUnownedFallsBackToContact(t *testing.T) {
+func TestFollowerNoticeOwnerMovesAndUnownedFallsBackToCoordinator(t *testing.T) {
 	f := noticeFixture(t, "open")
 	recipients := func() []string {
 		t.Helper()
@@ -591,10 +591,10 @@ func TestFollowerNoticeOwnerMovesAndUnownedFallsBackToContact(t *testing.T) {
 	if got := recipients(); len(got) != 1 || got[0] != "uninvolved" {
 		t.Fatal("owner did not move to the latest participant", got)
 	}
-	// PR 2 has no follower: a review notice goes to the default contact, a
-	// merge/close notice stays quiet, and a contact that muted the PR is skipped.
+	// PR 2 has no follower: a review notice goes to the default coordinator, a
+	// merge/close notice stays quiet, and a coordinator that muted the PR is skipped.
 	write(func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'contact','participant',1,'test','2026-01-01T00:00:00Z')`, f.project)
+		_, err := tx.ExecContext(ctx, `INSERT INTO project_roles VALUES(?,'coordinator','participant',1,'test','2026-01-01T00:00:00Z')`, f.project)
 		return err
 	})
 	write(func(ctx context.Context, tx *sql.Tx) error {
@@ -611,10 +611,10 @@ func TestFollowerNoticeOwnerMovesAndUnownedFallsBackToContact(t *testing.T) {
 		return err
 	})
 	write(func(ctx context.Context, tx *sql.Tx) error {
-		return PublishFollowerNotice(ctx, tx, scope, 3, "muted-contact", "ready")
+		return PublishFollowerNotice(ctx, tx, scope, 3, "muted-coordinator", "ready")
 	})
 	if got := recipients(); len(got) != 2 {
-		t.Fatal("muted contact still notified", got)
+		t.Fatal("muted coordinator still notified", got)
 	}
 }
 

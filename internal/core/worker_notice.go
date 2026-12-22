@@ -72,11 +72,11 @@ func NoticeForMessage(ctx context.Context, tx *sql.Tx, scope Scope, worker strin
 }
 
 // NoticeForQuestion returns what to tell a person who asked the project's
-// contact something from a page, or nil.
-func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, contact string) (*WorkerNotice, error) {
-	return workerNotice(ctx, tx, scope, contact,
-		"The project's contact is paused and won't be woken for your question until it is resumed, so don't expect a quick answer.",
-		"Nothing can wake the project's contact for your question. It sees the question only when its chat next checks, so don't expect a quick answer.")
+// coordinator something from a page, or nil.
+func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, coordinator string) (*WorkerNotice, error) {
+	return workerNotice(ctx, tx, scope, coordinator,
+		"The project's coordinator is paused and won't be woken for your question until it is resumed, so don't expect a quick answer.",
+		"Nothing can wake the project's coordinator for your question. It sees the question only when its chat next checks, so don't expect a quick answer.")
 }
 
 func workerNotice(ctx context.Context, tx *sql.Tx, scope Scope, worker, paused, unreachable string) (*WorkerNotice, error) {

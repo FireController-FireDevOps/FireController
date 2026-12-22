@@ -12,7 +12,7 @@ package core
 // InboxWakePendingIndexSQL keeps periodic inbox summaries off acknowledged history.
 const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`
 
-const InboxContactNoticeTableSQL = `CREATE TABLE inbox_contact_notices (
+const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged')),
@@ -48,7 +48,7 @@ const (
 	workerLaunchStartedEffortColumn = `started_effort TEXT NOT NULL DEFAULT ''`
 )
 
-const InboxContactActiveBranchIndexSQL = `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
+const InboxBranchNoticeRedIndexSQL = `CREATE INDEX inbox_branch_notices_red ON inbox_branch_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
 
 const (
 	inboxMessageKindColumn   = `kind TEXT NOT NULL DEFAULT 'report'`
@@ -511,8 +511,8 @@ var baselineSchema = []string{
  FOREIGN KEY(project_id,recipient_worker_id) REFERENCES workers(project_id,id),
  FOREIGN KEY(project_id,reply_to_message_id) REFERENCES inbox_messages(project_id,id)
 )`,
-	InboxContactNoticeTableSQL,
-	InboxContactActiveBranchIndexSQL,
+	InboxBranchNoticeTableSQL,
+	InboxBranchNoticeRedIndexSQL,
 	pageQuestionsTableSQL,
 	pageQuestionsPageIndexSQL,
 	pageQuestionsConversationIndexSQL,
@@ -1321,7 +1321,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             11,
+	"inbox":                             12,
 	"inbox_attention":                   4,
 	"instance_health":                   9,
 	"job_progress_retention":            1,
@@ -1336,7 +1336,7 @@ var baselineDomainVersions = map[string]int{
 	"project_management":                1,
 	"project_map":                       7,
 	"project_presentation":              1,
-	"project_roles":                     1,
+	"project_roles":                     2,
 	"project_tracking":                  2,
 	"project_watched_branches":          1,
 	"public_site":                       1,
@@ -1469,15 +1469,28 @@ var WorkerLaunchStartedStep = []string{
 // InboxPageQuestionsStep upgrades inbox v9 to v10. Remove it after it is live.
 var InboxPageQuestionsStep = []string{pageQuestionsTableSQL, pageQuestionsPageIndexSQL, pageQuestionsConversationIndexSQL}
 
-// InboxQuietCIStep upgrades inbox v10 to v11: contact notices also hold quiet
-// CI notices. It rebuilds the table under its own name so the stored SQL
-// matches the baseline exactly. Remove it after it is live.
-var InboxQuietCIStep = []string{
-	`ALTER TABLE inbox_contact_notices RENAME TO inbox_contact_notices_v10`,
-	InboxContactNoticeTableSQL,
-	`INSERT INTO inbox_contact_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_contact_notices_v10`,
-	`DROP TABLE inbox_contact_notices_v10`,
-	InboxContactActiveBranchIndexSQL,
+// InboxQuietCIStep upgrades inbox v10 to v11. The next step replaces the table
+// this one changed, so it has nothing left to do. Remove it after it is live.
+var InboxQuietCIStep = []string{}
+
+// InboxBranchNoticesStep upgrades inbox v11 to v12: inbox_contact_notices
+// becomes inbox_branch_notices, with the baseline's stored SQL. Remove it
+// after it is live.
+var InboxBranchNoticesStep = []string{
+	InboxBranchNoticeTableSQL,
+	`INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_contact_notices`,
+	`DROP TABLE inbox_contact_notices`,
+	InboxBranchNoticeRedIndexSQL,
+}
+
+// CoordinatorRoleStep upgrades project_roles v1 to v2: the contact role becomes
+// the coordinator, with its history, its feed setting and any red-branch notice
+// still waiting to be sent. Remove it after it is live.
+var CoordinatorRoleStep = []string{
+	`UPDATE project_roles SET role='coordinator' WHERE role='contact'`,
+	`UPDATE project_role_history SET role='coordinator' WHERE role='contact'`,
+	`UPDATE operator_variable_history SET key='settings.:coordinator.feed' WHERE key='settings.:contact.feed'`,
+	`UPDATE metadata SET value=replace(value,'"pending_contact":','"pending_notice":') WHERE key LIKE 'instance_health:branch_ci:%'`,
 }
 
 // A worker whose CI wait ended before CI settled gets the result as a message.

@@ -204,16 +204,16 @@ const branchStatePrefix = "instance_health:branch_ci:"
 // branchState is one watched branch's last head seen green and the failed
 // checks of its current red streak (empty while not red).
 type branchState struct {
-	Green          string               `json:"green,omitempty"`
-	Failed         []string             `json:"failed,omitempty"`
-	PendingContact *branchContactNotice `json:"pending_contact,omitempty"`
+	Green         string        `json:"green,omitempty"`
+	Failed        []string      `json:"failed,omitempty"`
+	PendingNotice *branchNotice `json:"pending_notice,omitempty"`
 }
 
 // The pending notice retains the last verified transition independently of the
 // latest observation. Its stable key and its inbox projection settle together.
-const branchContactMaxChecks = 1000
+const branchNoticeMaxChecks = 1000
 
-type branchContactNotice struct {
+type branchNotice struct {
 	Head       string   `json:"head,omitempty"`
 	Failed     []string `json:"failed,omitempty"`
 	Transition string   `json:"transition"`
@@ -228,7 +228,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	var unreadable map[string]bool
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
-	contacts := map[string]string{}
+	coordinators := map[string]string{}
 	var scheduled []string // open scheduled-workflow subjects
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
@@ -236,7 +236,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			return err
 		}
 		for _, w := range watches {
-			if contacts[w.ProjectID], err = inbox.RoleHolder(ctx, tx, w.ProjectID, inbox.RoleContact); err != nil {
+			if coordinators[w.ProjectID], err = inbox.RoleHolder(ctx, tx, w.ProjectID, inbox.RoleCoordinator); err != nil {
 				return err
 			}
 		}
@@ -335,10 +335,10 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 				state.Failed = v.failed
 				redHeads[subject] = head
 				o := observation{kind: branchCIKind, subject: subject, severity: "warning", escalate: branchCIEscalate, renotify: changed, detail: branchDetail(w, branch, head, state.Green, v.shown)}
-				if contact := contacts[w.ProjectID]; contact != "" {
+				if coordinator := coordinators[w.ProjectID]; coordinator != "" {
 					// A red branch is the project's work, not an instance
-					// fault: its contact owns it, with no banner and no push.
-					o.project, o.recipient, o.escalate = w.ProjectID, contact, 0
+					// fault: its coordinator owns it, with no banner and no push.
+					o.project, o.recipient, o.escalate = w.ProjectID, coordinator, 0
 				}
 				record.problem = len(f.problems)
 				f.problems = append(f.problems, o)
@@ -393,7 +393,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	defer stop()
 	for _, w := range watches {
 		for _, branch := range w.Branches {
-			m.scheduledCI(scheduledCtx, w, branch, contacts[w.ProjectID], scheduled, &f)
+			m.scheduledCI(scheduledCtx, w, branch, coordinators[w.ProjectID], scheduled, &f)
 		}
 	}
 	f.branches = &branchFindings{watches: watches, states: states, stored: stored, redHeads: redHeads, unreadable: unreadable}
@@ -474,7 +474,7 @@ type branchFindings struct {
 	states           map[string]branchState
 	stored, redHeads map[string]string
 	unreadable       map[string]bool
-	contactErr       error
+	noticeErr        error
 }
 
 // reconcileBranchStates persists the observation separately from its Inbox
@@ -497,24 +497,24 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, obser
 		var before branchState
 		_ = json.Unmarshal([]byte(stored[subject]), &before)
 		head := redHeads[subject]
-		state.PendingContact = before.PendingContact
+		state.PendingNotice = before.PendingNotice
 		switch {
-		case len(state.Failed) == 0 && (len(before.Failed) > 0 || before.PendingContact != nil && len(before.PendingContact.Failed) > 0):
+		case len(state.Failed) == 0 && (len(before.Failed) > 0 || before.PendingNotice != nil && len(before.PendingNotice.Failed) > 0):
 			// Confirmed recovery supersedes an undelivered notice.
-			state.PendingContact = &branchContactNotice{Transition: stamp(now)}
-		case head != "" && state.PendingContact != nil && state.PendingContact.Head == head:
+			state.PendingNotice = &branchNotice{Transition: stamp(now)}
+		case head != "" && state.PendingNotice != nil && state.PendingNotice.Head == head:
 			// A later partial inventory cannot erase already verified facts on
 			// this same head before Inbox has accepted their notice.
-			failed := append(slices.Clone(state.PendingContact.Failed), state.Failed...)
+			failed := append(slices.Clone(state.PendingNotice.Failed), state.Failed...)
 			slices.Sort(failed)
-			pending := *state.PendingContact
+			pending := *state.PendingNotice
 			failed = slices.Compact(failed)
-			pending.Failed = failed[:min(len(failed), branchContactMaxChecks)]
-			state.PendingContact = &pending
-		case head != "" && (!slices.Equal(before.Failed, state.Failed) || state.PendingContact != nil):
-			state.PendingContact = &branchContactNotice{Head: head, Failed: state.Failed[:min(len(state.Failed), branchContactMaxChecks)], Transition: stamp(now)}
+			pending.Failed = failed[:min(len(failed), branchNoticeMaxChecks)]
+			state.PendingNotice = &pending
+		case head != "" && (!slices.Equal(before.Failed, state.Failed) || state.PendingNotice != nil):
+			state.PendingNotice = &branchNotice{Head: head, Failed: state.Failed[:min(len(state.Failed), branchNoticeMaxChecks)], Transition: stamp(now)}
 		}
-		if state.PendingContact == nil && state.Green == before.Green && slices.Equal(state.Failed, before.Failed) {
+		if state.PendingNotice == nil && state.Green == before.Green && slices.Equal(state.Failed, before.Failed) {
 			continue
 		}
 		raw, err := json.Marshal(state)
@@ -532,19 +532,19 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, obser
 		if err != nil {
 			return err
 		}
-		pending := state.PendingContact
+		pending := state.PendingNotice
 		if changed == 0 || pending == nil || len(pending.Failed) != 0 && head == "" {
 			continue
 		}
 		project, branch, _ := strings.Cut(subject, " ")
-		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_contact_notice"); err != nil {
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT branch_notice"); err != nil {
 			return err
 		}
 		err = func() error {
-			if err := publishBranchContact(ctx, tx, ops, project, branch, pending); err != nil {
+			if err := publishBranchNotice(ctx, tx, ops, project, branch, pending); err != nil {
 				return err
 			}
-			state.PendingContact = nil
+			state.PendingNotice = nil
 			settled, err := json.Marshal(state)
 			if err != nil {
 				return err
@@ -553,14 +553,14 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, obser
 			return err
 		}()
 		if err != nil {
-			if _, cleanup := tx.ExecContext(ctx, "ROLLBACK TO branch_contact_notice"); cleanup != nil {
+			if _, cleanup := tx.ExecContext(ctx, "ROLLBACK TO branch_notice"); cleanup != nil {
 				return errors.Join(err, cleanup)
 			}
-			if observed.contactErr == nil {
-				observed.contactErr = core.Fail("storage_unavailable", "A watched branch contact notice is pending retry.", 500)
+			if observed.noticeErr == nil {
+				observed.noticeErr = core.Fail("storage_unavailable", "A watched branch notice is pending retry.", 500)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "RELEASE branch_contact_notice"); err != nil {
+		if _, err := tx.ExecContext(ctx, "RELEASE branch_notice"); err != nil {
 			return err
 		}
 	}
@@ -569,7 +569,7 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, obser
 			continue
 		}
 		project, branch, _ := strings.Cut(subject, " ")
-		if err := inbox.WithdrawContactRed(ctx, tx, project, branch); err != nil {
+		if err := inbox.WithdrawBranchRed(ctx, tx, project, branch); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=? AND value=?`, branchStatePrefix+subject, stored[subject]); err != nil {
@@ -579,16 +579,16 @@ func reconcileBranchStates(ctx context.Context, tx *sql.Tx, ops operators, obser
 	return nil
 }
 
-func publishBranchContact(ctx context.Context, tx *sql.Tx, ops operators, project, branch string, pending *branchContactNotice) error {
-	if err := inbox.WithdrawContactRed(ctx, tx, project, branch); err != nil || len(pending.Failed) == 0 {
+func publishBranchNotice(ctx context.Context, tx *sql.Tx, ops operators, project, branch string, pending *branchNotice) error {
+	if err := inbox.WithdrawBranchRed(ctx, tx, project, branch); err != nil || len(pending.Failed) == 0 {
 		return err
 	}
-	worker, _, err := inbox.ContactFeedRecipient(ctx, tx, project)
+	worker, _, err := inbox.CoordinatorFeedRecipient(ctx, tx, project)
 	if err != nil || worker == "" || project == ops.home && slices.Contains(ops.workers, worker) {
 		return err
 	}
 	scope := core.Scope{ProjectID: project, PrincipalID: servicePrincipal}
-	return inbox.PublishContactRed(ctx, tx, scope, worker, branch, pending.Head, pending.Transition, pending.Failed)
+	return inbox.PublishBranchRed(ctx, tx, scope, worker, branch, pending.Head, pending.Transition, pending.Failed)
 }
 
 // branchDetail is the one message for every project's red branch: the red

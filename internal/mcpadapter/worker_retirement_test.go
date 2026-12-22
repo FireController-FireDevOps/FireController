@@ -103,7 +103,7 @@ func TestWorkerRetirementSDKAndCLIInvalidStayOffline(t *testing.T) {
 	}
 	for _, operation := range []string{"retirement", "retire"} {
 		var out, diag bytes.Buffer
-		if code := cli.RunContext(t.Context(), []string{"workers", operation, "--help"}, nil, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "Pending messages move") || !strings.Contains(out.String(), "project contact") {
+		if code := cli.RunContext(t.Context(), []string{"workers", operation, "--help"}, nil, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "Pending messages move") || !strings.Contains(out.String(), "project coordinator") {
 			t.Fatal("missing offline retirement help", code, out.String(), diag.String())
 		}
 	}

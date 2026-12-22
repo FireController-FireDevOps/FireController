@@ -210,7 +210,7 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 			return err
 		}
 		if paused {
-			// Nobody wakes a paused worker, so the contact hears instead.
+			// Nobody wakes a paused worker, so the coordinator hears instead.
 			if owner, err = pausedJobOwner(ctx, tx, target.project, target.job, assignee); err != nil {
 				return err
 			}
@@ -247,10 +247,10 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 }
 
 // pausedJobOwner picks who hears about a quiet job whose assignee is paused:
-// the project's contact, then the job's creator, but never a paused worker.
+// the project's coordinator, then the job's creator, but never a paused worker.
 // With neither, the job shows as stuck work on the project page.
 func pausedJobOwner(ctx context.Context, tx *sql.Tx, project, job, assignee string) (string, error) {
-	contact, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleContact)
+	coordinator, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleCoordinator)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +258,7 @@ func pausedJobOwner(ctx context.Context, tx *sql.Tx, project, job, assignee stri
 	if err != nil {
 		return "", err
 	}
-	for _, worker := range []string{contact, creator} {
+	for _, worker := range []string{coordinator, creator} {
 		if worker == "" || worker == assignee {
 			continue
 		}

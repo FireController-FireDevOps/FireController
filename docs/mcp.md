@@ -242,7 +242,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `worker_create` | Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent. |
 | `worker_rename` | Project writer: rename a worker. Required worker_id, expected_name (its current name), name and idempotency_key. |
 | `worker_retirement_read` | Required worker_id. The [retirement preview](worker-retirement.md) shows counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward. |
-| `worker_retire` | Project writer. Required worker_id and idempotency_key. Retire after atomic job and note checks, forwarding pending messages to the acting worker or project contact. |
+| `worker_retire` | Project writer. Required worker_id and idempotency_key. Retire after atomic job and note checks, forwarding pending messages to the acting worker or project coordinator. |
 | `project_credential_grant` | Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. Explicit key; no other-project or instance authority. |
 | `project_list` | Projects your credential can read; the instance administrator sees all. Archived projects are hidden unless include_archived. |
 | `project_create` | Project manager: register a GitHub repository as a new project with your own credential, which becomes its manager. Optional worker_name creates the first worker. See [project lifecycle](project-lifecycle.md). |

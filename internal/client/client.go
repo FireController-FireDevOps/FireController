@@ -489,7 +489,10 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		r.Header.Set("X-FC-Queue-Priority", "v1")
 	}
 	if method == http.MethodGet && jobReadPath(segments) {
-		r.Header.Set("X-FC-Job-Writers", "1")
+		r.Header.Set("X-FC-Job-Writers", "2")
+	}
+	if method == http.MethodGet && wakeDigestPath(segments) {
+		r.Header.Set("X-FC-Wake-Branches", "1")
 	}
 	if mutation {
 		// Go's transport can replay requests carrying Idempotency-Key when

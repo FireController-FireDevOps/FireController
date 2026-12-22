@@ -133,11 +133,11 @@ func publishTerminalNotices(ctx context.Context, tx *sql.Tx, scope core.Scope, s
 			return err
 		}
 	}
-	return publishContactMerge(ctx, tx, scope, previous, number, base, body, sent)
+	return publishCoordinatorMerge(ctx, tx, scope, previous, number, base, body, sent)
 }
 
-func publishContactMerge(ctx context.Context, tx *sql.Tx, scope core.Scope, previous string, number int64, base, body string, sent map[string]bool) error {
-	worker, quiet, err := inbox.ContactFeedRecipient(ctx, tx, scope.ProjectID)
+func publishCoordinatorMerge(ctx context.Context, tx *sql.Tx, scope core.Scope, previous string, number int64, base, body string, sent map[string]bool) error {
+	worker, quiet, err := inbox.CoordinatorFeedRecipient(ctx, tx, scope.ProjectID)
 	if err != nil || sent[worker] {
 		return err
 	}
@@ -155,8 +155,8 @@ func publishContactMerge(ctx context.Context, tx *sql.Tx, scope core.Scope, prev
 	if err != nil || !queued {
 		return err
 	}
-	return inbox.PublishContactNotice(ctx, tx, scope, fmt.Sprintf("contact:queued-merge:%d", number), worker,
-		fmt.Sprintf("Merged to %s. %s", base, body), inbox.ContactMerge, base, number, "", quiet)
+	return inbox.PublishBranchNotice(ctx, tx, scope, fmt.Sprintf("coordinator:queued-merge:%d", number), worker,
+		fmt.Sprintf("Merged to %s. %s", base, body), inbox.NoticeQueuedMerge, base, number, "", quiet)
 }
 
 // mergedNoticeChildren keeps only observed direct stack edges that survive the
@@ -280,7 +280,7 @@ func metadataMergeState(raw any, state string) string {
 // worker: the project's review-queue-owner role holder, else the PR's latest
 // live follower (explicit review work or deliberate follow). Explicit mutes and retirement apply to
 // every notice producer; the scope's acting worker never becomes an inferred
-// recipient. A review notice with neither goes to the contact role holder
+// recipient. A review notice with neither goes to the coordinator role holder
 // unless that worker muted the PR; merge and close notices
 // for unowned PRs stay quiet. See docs/review-notifications.md.
 func PublishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, number int64, key, body string, attention ...inbox.Attention) error {
@@ -301,7 +301,7 @@ func PublishFollowerNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, nu
 
 // FollowerNoticeRecipient selects the one worker a PR review notice goes to:
 // the review-queue-owner role holder, else the PR's latest live follower, else
-// (except for a merged/closed notice) the contact role unless it muted the PR.
+// (except for a merged/closed notice) the coordinator role unless it muted the PR.
 func FollowerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, number int64, terminal bool) (string, error) {
 	worker, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleReviewQueueOwner)
 	if err != nil || worker != "" {
@@ -310,7 +310,7 @@ func FollowerNoticeRecipient(ctx context.Context, tx *sql.Tx, project string, nu
 	if worker, err = ReviewOwner(ctx, tx, project, number); err != nil || worker != "" || terminal {
 		return worker, err
 	}
-	if worker, err = inbox.RoleHolder(ctx, tx, project, inbox.RoleContact); err != nil || worker == "" {
+	if worker, err = inbox.RoleHolder(ctx, tx, project, inbox.RoleCoordinator); err != nil || worker == "" {
 		return worker, err
 	}
 	preference, err := ReadFollowing(ctx, tx, project, worker, number)

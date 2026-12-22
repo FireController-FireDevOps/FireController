@@ -233,7 +233,7 @@ func validJobWriter(v *JobWriter) bool {
 		return true
 	}
 	switch v.Writer {
-	case "contact", "other_worker":
+	case "coordinator", "other_worker":
 		return validID(v.WorkerID)
 	}
 	return v.Writer == "unknown" && v.WorkerID == ""

@@ -154,11 +154,11 @@ func TestHostWakeAttention(t *testing.T) {
 		t.Fatalf("acknowledged message still in backlog: %+v", cleared)
 	}
 	if err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		if err := inbox.PublishContactNotice(ctx, tx, core.Scope{ProjectID: p, PrincipalID: "service-test"},
-			"old-quiet-contact", scout, "Quiet contact merge", inbox.ContactMerge, "develop", 41, "", true); err != nil {
+		if err := inbox.PublishBranchNotice(ctx, tx, core.Scope{ProjectID: p, PrincipalID: "service-test"},
+			"old-quiet-coordinator", scout, "Quiet coordinator merge", inbox.NoticeQueuedMerge, "develop", 41, "", true); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET created_at=? WHERE project_id=? AND body='Quiet contact merge'`, old, p)
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET created_at=? WHERE project_id=? AND body='Quiet coordinator merge'`, old, p)
 		return err
 	}); err != nil {
 		t.Fatal(err)

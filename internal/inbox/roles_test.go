@@ -12,9 +12,9 @@ import (
 )
 
 // Roles: set, move, vacate and history; messages addressed to a role, the
-// project contact or a job reach the current holder or assignee; vacant
+// project coordinator or a job reach the current holder or assignee; vacant
 // roles refuse; a retired holder leaves the role visibly vacant and the
-// contact is told.
+// coordinator is told.
 func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	f := setup(t)
 	set := func(role, worker string, revision int64, key string, want int) map[string]any {
@@ -37,27 +37,34 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return out
 	}
-	// No contact yet: project refuses and nothing is sent.
-	send("project", "to-project-none", http.StatusConflict)
-	if got := set("contact", f.recipient, 0, "contact-1", http.StatusOK); got["state"] != "held" || got["revision"] != float64(1) {
-		t.Fatal("set contact", got)
+	// No coordinator yet: the address refuses and nothing is sent.
+	send("coordinator", "to-coordinator-none", http.StatusConflict)
+	if got := set("coordinator", f.recipient, 0, "coordinator-1", http.StatusOK); got["state"] != "held" || got["revision"] != float64(1) {
+		t.Fatal("set coordinator", got)
 	}
-	set("contact", f.recipient, 0, "contact-stale", http.StatusConflict)
-	if got := send("project", "to-project", http.StatusCreated); got["recipient_worker_id"] != f.recipient {
-		t.Fatal("project did not reach the contact", got)
+	set("coordinator", f.recipient, 0, "coordinator-stale", http.StatusConflict)
+	if got := send("coordinator", "to-coordinator", http.StatusCreated); got["recipient_worker_id"] != f.recipient {
+		t.Fatal("the address did not reach the coordinator", got)
 	}
-	if got := send("role:contact", "to-role", http.StatusCreated); got["recipient_worker_id"] != f.recipient {
+	if got := send("role:coordinator", "to-role", http.StatusCreated); got["recipient_worker_id"] != f.recipient {
 		t.Fatal("role address did not reach its holder", got)
 	}
+	// The old names are refused with the new one, and nothing is sent or set.
+	for _, old := range []string{"project", "role:contact"} {
+		if got := send(old, "to-"+old, http.StatusBadRequest); !strings.Contains(fmt.Sprint(got), `send to "coordinator"`) {
+			t.Fatal("old address did not name the new one", old, got)
+		}
+	}
+	set("contact", f.recipient, 0, "old-role", http.StatusBadRequest)
 	if got := send(f.recipient, "to-worker", http.StatusCreated); got["recipient_worker_id"] != nil {
 		t.Fatal("direct send named a resolved worker", got)
 	}
 	// Moving the role is one change; history keeps both, newest first.
-	set("contact", f.sender, 1, "contact-2", http.StatusOK)
-	if got := send("project", "to-project-moved", http.StatusCreated); got["recipient_worker_id"] != f.sender {
+	set("coordinator", f.sender, 1, "coordinator-2", http.StatusOK)
+	if got := send("coordinator", "to-coordinator-moved", http.StatusCreated); got["recipient_worker_id"] != f.sender {
 		t.Fatal("moved role did not follow", got)
 	}
-	w := f.request(http.MethodGet, f.path(f.a, "roles/contact/history?limit=1"), f.clientA, f.sender, "", nil)
+	w := f.request(http.MethodGet, f.path(f.a, "roles/coordinator/history?limit=1"), f.clientA, f.sender, "", nil)
 	var history struct {
 		Items []struct {
 			Revision int64  `json:"revision"`
@@ -77,7 +84,7 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 		t.Fatal("vacate", got)
 	}
 	send("role:helper", "to-vacant", http.StatusConflict)
-	set("contact", f.bRecipient, 2, "cross-project", http.StatusNotFound)
+	set("coordinator", f.bRecipient, 2, "cross-project", http.StatusNotFound)
 
 	// A job address reaches its current assignee.
 	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
@@ -114,7 +121,7 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	send("job:job_free", "to-unassigned", http.StatusConflict)
 	send("job:job_missing", "to-missing", http.StatusNotFound)
 
-	// Retiring a holder leaves its role visibly vacant and tells the contact.
+	// Retiring a holder leaves its role visibly vacant and tells the coordinator.
 	set("review-queue-owner", f.recipient, 0, "rqo-1", http.StatusOK)
 	if _, err := f.store.DB().Exec(`UPDATE inbox_recipient_state SET seen=1,acknowledged=1 WHERE worker_id=?`, f.recipient); err != nil {
 		t.Fatal(err)
@@ -138,15 +145,15 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	for _, item := range list.Items {
 		states[item.Role] = item.State
 	}
-	if states["review-queue-owner"] != "vacant_holder_retired" || states["contact"] != "held" || states["helper"] != "vacant" {
+	if states["review-queue-owner"] != "vacant_holder_retired" || states["coordinator"] != "held" || states["helper"] != "vacant" {
 		t.Fatal("role states", states)
 	}
 	var notices int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE recipient_worker_id=? AND origin_kind='controller' AND body LIKE '%review-queue-owner%'`, f.sender).Scan(&notices); err != nil || notices != 1 {
-		t.Fatal("contact not told about the vacant role", notices, err)
+		t.Fatal("coordinator not told about the vacant role", notices, err)
 	}
 
-	// When the contact itself retires nobody in the project can be told, so
+	// When the coordinator itself retires nobody in the project can be told, so
 	// the operators are. The last active operator cannot retire.
 	if _, err := f.store.DB().Exec(`INSERT INTO instance_health_settings(id,operations_home_project_id,actor_id,updated_at) VALUES(1,?,'test','2026-12-22T00:00:00Z')`, f.b); err != nil {
 		t.Fatal(err)
@@ -155,11 +162,11 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := f.create(f.path(f.a, "workers"), map[string]any{"name": "Closer"}, "")
-	if r := f.request(http.MethodPost, f.path(f.a, "workers/"+f.sender+"/retire"), f.clientA, other, "retire-contact", map[string]any{}); r.Code != http.StatusOK {
-		t.Fatal("retire contact", r.Code, r.Body.String())
+	if r := f.request(http.MethodPost, f.path(f.a, "workers/"+f.sender+"/retire"), f.clientA, other, "retire-coordinator", map[string]any{}); r.Code != http.StatusOK {
+		t.Fatal("retire coordinator", r.Code, r.Body.String())
 	}
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE '%no contact%vacant: contact%'`, f.b, f.bRecipient).Scan(&notices); err != nil || notices != 1 {
-		t.Fatal("operations not told about a project without a contact", notices, err)
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND recipient_worker_id=? AND origin_kind='controller' AND body LIKE '%no coordinator%vacant: coordinator%'`, f.b, f.bRecipient).Scan(&notices); err != nil || notices != 1 {
+		t.Fatal("operations not told about a project without a coordinator", notices, err)
 	}
 	retireOperator := func(key string) *httptest.ResponseRecorder {
 		return f.request(http.MethodPost, f.path(f.b, "workers/"+f.bRecipient+"/retire"), f.clientB, f.bSender, key, map[string]any{})

@@ -15,19 +15,19 @@ import (
 )
 
 // Each failing scheduled workflow has one issue, told once to the project's
-// contact, that later failures keep and only a real pass, disabling the
+// coordinator, that later failures keep and only a real pass, disabling the
 // workflow or a retired schedule clears.
-func TestScheduledWorkflowFailureAlertsTheContactOnce(t *testing.T) {
+func TestScheduledWorkflowFailureAlertsTheCoordinatorOnce(t *testing.T) {
 	f := setup(t)
 	f.route()
 	game := f.create("/api/v1/projects", map[string]any{"name": "Game", "repository": "example/game", "watched_branches": []string{"develop"}})
 	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", game); err != nil {
 		t.Fatal(err)
 	}
-	contact := f.create("/api/v1/projects/"+game+"/workers", map[string]string{"name": "Contact"})
+	coordinator := f.create("/api/v1/projects/"+game+"/workers", map[string]string{"name": "Coordinator"})
 	for path, body := range map[string]map[string]any{
-		"/roles/contact":                         {"worker_id": contact, "expected_revision": 0},
-		"/settings/" + settingsmodel.ContactFeed: {"scope": "project", "value": "quiet", "expected_revision": 0},
+		"/roles/coordinator":                         {"worker_id": coordinator, "expected_revision": 0},
+		"/settings/" + settingsmodel.CoordinatorFeed: {"scope": "project", "value": "quiet", "expected_revision": 0},
 	} {
 		if w := f.do(http.MethodPut, "/api/v1/projects/"+game+path, f.admin, "", body); w.Code != http.StatusOK {
 			t.Fatal(path, w.Code, w.Body.String())
@@ -60,7 +60,7 @@ func TestScheduledWorkflowFailureAlertsTheContactOnce(t *testing.T) {
 		return open
 	}
 	told := func() (n int) {
-		for _, body := range pending(t, f.store, contact) {
+		for _, body := range pending(t, f.store, coordinator) {
 			if strings.Contains(body, "scheduled workflow Weekly scan.yml failed on develop") {
 				n++
 			}
@@ -93,7 +93,7 @@ func TestScheduledWorkflowFailureAlertsTheContactOnce(t *testing.T) {
 		check(true, run("scan.yml", "completed", "failure", 0))
 	}
 	var reminders int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE recipient_worker_id=? AND body LIKE '%scheduled workflow%'`, contact).Scan(&reminders); err != nil || reminders != 4 {
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE recipient_worker_id=? AND body LIKE '%scheduled workflow%'`, coordinator).Scan(&reminders); err != nil || reminders != 4 {
 		t.Fatal("want one opening and three reminders", reminders, err)
 	}
 	if open = check(true, run("scan.yml", "completed", "success", 0), run("scan.yml", "completed", "failure", 7*day)); len(open) != 0 {

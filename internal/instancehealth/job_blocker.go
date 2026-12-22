@@ -52,14 +52,14 @@ AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_i
 	if !errors.Is(err, sql.ErrNoRows) {
 		return creator, err
 	}
-	contact, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleContact)
-	if contact == excluded {
-		contact = ""
+	coordinator, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleCoordinator)
+	if coordinator == excluded {
+		coordinator = ""
 	}
-	return contact, err
+	return coordinator, err
 }
 
-// A creator can retire or the contact can change after the open notice. Route
+// A creator can retire or the coordinator can change after the open notice. Route
 // the next reminder using current ownership without reopening the condition.
 func refreshJobBlockerOwner(ctx context.Context, tx *sql.Tx, issue *Issue, at string) error {
 	job := strings.TrimPrefix(issue.Subject, issue.ProjectID+"/")

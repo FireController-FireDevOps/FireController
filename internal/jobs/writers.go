@@ -10,10 +10,11 @@ import (
 )
 
 // jobWritersHeader asks for created_by and instructions_by. Older clients
-// refuse fields they don't know, so they are only sent when asked for.
+// refuse fields and writers they don't know, so they are only sent when asked
+// for. Version 2 names the coordinator; version 1 clients get neither field.
 const jobWritersHeader = "X-FC-Job-Writers"
 
-func wantsJobWriters(r *http.Request) bool { return r.Header.Get(jobWritersHeader) == "1" }
+func wantsJobWriters(r *http.Request) bool { return r.Header.Get(jobWritersHeader) == "2" }
 
 // jobWriter is a record of who acted, not proof of authority.
 type jobWriter struct {
@@ -47,19 +48,19 @@ func readJobWriters(ctx context.Context, tx *sql.Tx, item job) (created, instruc
 	if err != nil {
 		return nil, nil, err
 	}
-	contact, err := inbox.RoleHolder(ctx, tx, item.ProjectID, inbox.RoleContact)
+	coordinator, err := inbox.RoleHolder(ctx, tx, item.ProjectID, inbox.RoleCoordinator)
 	if err != nil {
 		return nil, nil, err
 	}
-	return describeWriter(creator, contact), describeWriter(brief, contact), nil
+	return describeWriter(creator, coordinator), describeWriter(brief, coordinator), nil
 }
 
-func describeWriter(worker, contact string) *jobWriter {
+func describeWriter(worker, coordinator string) *jobWriter {
 	switch worker {
 	case "":
 		return &jobWriter{Writer: "unknown"}
-	case contact:
-		return &jobWriter{Writer: "contact", WorkerID: worker}
+	case coordinator:
+		return &jobWriter{Writer: "coordinator", WorkerID: worker}
 	}
 	return &jobWriter{Writer: "other_worker", WorkerID: worker}
 }

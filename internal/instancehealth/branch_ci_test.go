@@ -102,30 +102,30 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", game); err != nil {
 		t.Fatal(err)
 	}
-	setContact := func(project, worker, mode string) {
+	setCoordinator := func(project, worker, mode string) {
 		t.Helper()
 		for path, request := range map[string]map[string]any{
-			"/roles/contact":                         {"worker_id": worker, "expected_revision": 0},
-			"/settings/" + settingsmodel.ContactFeed: {"scope": "project", "value": mode, "expected_revision": 0},
+			"/roles/coordinator":                         {"worker_id": worker, "expected_revision": 0},
+			"/settings/" + settingsmodel.CoordinatorFeed: {"scope": "project", "value": mode, "expected_revision": 0},
 		} {
 			w := f.do(http.MethodPut, "/api/v1/projects/"+project+path, f.admin, "", request)
 			if w.Code != http.StatusOK {
-				t.Fatalf("setting contact %s: %d %s", path, w.Code, w.Body.String())
+				t.Fatalf("setting coordinator %s: %d %s", path, w.Code, w.Body.String())
 			}
 		}
 	}
-	contact := f.create("/api/v1/projects/"+game+"/workers", map[string]string{"name": "Contact"})
-	setContact(game, contact, "quiet")
-	assertContact := func(active, history int, checks string) {
+	coordinator := f.create("/api/v1/projects/"+game+"/workers", map[string]string{"name": "Coordinator"})
+	setCoordinator(game, coordinator, "quiet")
+	assertCoordinator := func(active, history int, checks string) {
 		t.Helper()
 		var pending, total, quiet int
 		var latest string
 		err := f.store.DB().QueryRow(`SELECT count(*),coalesce(sum(c.inactive=0),0),coalesce(sum(c.quiet=1),0),
- coalesce(max(CASE WHEN c.inactive=0 THEN c.checks END),'') FROM inbox_contact_notices c
- JOIN inbox_messages m ON m.project_id=c.project_id AND m.id=c.message_id WHERE m.project_id=? AND m.recipient_worker_id=?`, game, contact).
+ coalesce(max(CASE WHEN c.inactive=0 THEN c.checks END),'') FROM inbox_branch_notices c
+ JOIN inbox_messages m ON m.project_id=c.project_id AND m.id=c.message_id WHERE m.project_id=? AND m.recipient_worker_id=?`, game, coordinator).
 			Scan(&total, &pending, &quiet, &latest)
 		if err != nil || pending != active || total != history || latest != checks || quiet != 0 { // the quiet feed still wakes for a red branch
-			t.Fatalf("contact projection pending=%d total=%d quiet=%d checks=%q error=%v", pending, total, quiet, latest, err)
+			t.Fatalf("coordinator projection pending=%d total=%d quiet=%d checks=%q error=%v", pending, total, quiet, latest, err)
 		}
 	}
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+game+"/watched-branches", f.admin, "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"branches":["main","develop"],"revision":1`) {
@@ -184,7 +184,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if reader.actionsCalls[green] != 2 { // two watched branches on the same exact head
 		t.Fatalf("want one bounded read per candidate-green branch, got %d", reader.actionsCalls[green])
 	}
-	assertContact(0, 0, "")
+	assertCoordinator(0, 0, "")
 	before := len(pending(t, f.store, f.operator))
 	reader.heads["develop"] = red
 	_ = m.Check(t.Context())
@@ -192,15 +192,15 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].Severity != "warning" {
 		t.Fatal("want one open develop issue", got)
 	}
-	// The project's contact owns it: no operator notice, banner or push. The
-	// contact feed already told the contact, so the condition adds only
+	// The project's coordinator owns it: no operator notice, banner or push. The
+	// coordinator feed already told the coordinator, so the condition adds only
 	// reminders (19 Dec 2026: a project's red branch is not an instance fault).
 	owner := func(subject string) (project, recipient string) {
 		_ = f.store.DB().QueryRow(`SELECT project_id,recipient FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject=? AND state='open'`, subject).Scan(&project, &recipient)
 		return project, recipient
 	}
-	if project, recipient := owner(game + " develop"); project != game || recipient != contact {
-		t.Fatal("not owned by the project contact", project, recipient)
+	if project, recipient := owner(game + " develop"); project != game || recipient != coordinator {
+		t.Fatal("not owned by the project coordinator", project, recipient)
 	}
 	if notices := pending(t, f.store, f.operator); len(notices) != before {
 		t.Fatal("operators told about a project's branch", notices[before:])
@@ -208,12 +208,12 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if d := detail(game + " develop"); !strings.Contains(d, "Smoke Gate failed") || strings.Contains(d, "Validation") || !strings.Contains(d, "example/game/compare/"+green[:12]+"..."+red[:12]) {
 		t.Fatal("detail", d)
 	}
-	for _, body := range pending(t, f.store, contact) {
-		if strings.Contains(body, "this project's contact") {
-			t.Fatal("contact told twice", body)
+	for _, body := range pending(t, f.store, coordinator) {
+		if strings.Contains(body, "this project's coordinator") {
+			t.Fatal("coordinator told twice", body)
 		}
 	}
-	assertContact(1, 1, "Smoke Gate")
+	assertCoordinator(1, 1, "Smoke Gate")
 	// A restarted controller (every deploy) still knows the last green head,
 	// and a new head failing the same checks keeps the one issue silently.
 	m = newMonitor()
@@ -226,9 +226,9 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || !strings.Contains(detail(game+" develop"), "compare/"+green[:12]+"..."+sameCause[:12]) || countNotices() != opened {
 		t.Fatal("restart lost the last green, or the same failures notified again", got)
 	}
-	assertContact(1, 1, "Smoke Gate")
+	assertCoordinator(1, 1, "Smoke Gate")
 	// A different set of failed checks is a new break and is notified again
-	// through the contact feed (7e26126 then a474836 sat silent for an hour,
+	// through the coordinator feed (7e26126 then a474836 sat silent for an hour,
 	// 12 Dec 2026). Still red, running or unreadable keeps the one issue; an
 	// owned condition never turns critical.
 	reader.heads["develop"] = redder
@@ -237,7 +237,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/open"].Severity != "warning" || len(pending(t, f.store, f.operator)) != before || !strings.Contains(detail(game+" develop"), "Compile failed") {
 		t.Fatal("changed failures", got)
 	}
-	assertContact(1, 2, "Compile")
+	assertCoordinator(1, 2, "Compile")
 	at := countNotices()
 	_ = m.Check(t.Context())
 	if countNotices() != at {
@@ -277,7 +277,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); len(got) != 1 || got[subject+"/resolved"].State != "resolved" {
 		t.Fatal("green head left it open", got)
 	}
-	assertContact(0, 2, "")
+	assertCoordinator(0, 2, "")
 	// Only the branch's own push CI counts. A PR's workflow_run callback is
 	// filed under the default branch head; GitHub's dynamic Automatic
 	// Dependency Submission fails on registry 429s; another app or a run kind
@@ -304,16 +304,16 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); got["branch_ci_failed:"+game+" main/open"].State != "open" || !strings.Contains(detail(game+" main"), "Last green "+green[:12]) {
 		t.Fatal("main not alerted", got)
 	}
-	assertContact(1, 3, "Smoke Gate")
+	assertCoordinator(1, 3, "Smoke Gate")
 	if w := f.do(http.MethodPut, "/api/v1/projects/"+game+"/settings/"+settingsmodel.WatchedBranches, f.admin, "", map[string]any{"scope": "project", "expected_revision": 1, "value": "develop"}); w.Code != http.StatusOK {
 		t.Fatal("replace", w.Code, w.Body.String())
 	}
-	assertContact(0, 3, "")
+	assertCoordinator(0, 3, "")
 	_ = m.Check(t.Context())
 	if got := branchIssues(); got["branch_ci_failed:"+game+" main/resolved"].State != "resolved" {
 		t.Fatal("unwatched branch kept its issue", got)
 	}
-	setContact(f.home, f.operator, "quiet")
+	setCoordinator(f.home, f.operator, "quiet")
 	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/settings/"+settingsmodel.WatchedBranches, f.admin, "", map[string]any{"scope": "project", "expected_revision": 0, "value": "main"}); w.Code != http.StatusOK {
 		t.Fatal(w.Body.String())
 	}
@@ -321,22 +321,22 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// An operator holding the home project's contact role gets one notice:
-	// the owned condition's, not a contact feed copy.
+	// An operator holding the home project's coordinator role gets one notice:
+	// the owned condition's, not a coordinator feed copy.
 	var duplicate int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_contact_notices WHERE project_id=?`, f.home).Scan(&duplicate); err != nil || duplicate != 0 || countNotices() != opened {
-		t.Fatalf("operator routing lost precedence: contact copies=%d error=%v", duplicate, err)
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_branch_notices WHERE project_id=?`, f.home).Scan(&duplicate); err != nil || duplicate != 0 || countNotices() != opened {
+		t.Fatalf("operator routing lost precedence: coordinator copies=%d error=%v", duplicate, err)
 	}
 	owned := 0
 	for _, body := range pending(t, f.store, f.operator) {
-		if strings.Contains(body, "this project's contact") {
+		if strings.Contains(body, "this project's coordinator") {
 			owned++
 		}
 	}
 	if owned != 1 {
-		t.Fatal("home contact notices", owned)
+		t.Fatal("home branch notices", owned)
 	}
-	// A project with no contact has nobody to own it, so its red branch stays
+	// A project with no coordinator has nobody to own it, so its red branch stays
 	// an operator issue: someone must see it.
 	tool := f.create("/api/v1/projects", map[string]any{"name": "Tool", "repository": "example/tool", "watched_branches": []string{"main"}})
 	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=43 WHERE id=?", tool); err != nil {
@@ -344,7 +344,7 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	}
 	_ = m.Check(t.Context())
 	if project, recipient := owner(tool + " main"); project != "" || recipient != "" || detail(tool+" main") == "" || countNotices() != opened+1 {
-		t.Fatal("contactless project not an operator issue", project, recipient, countNotices()-opened)
+		t.Fatal("coordinator-less project not an operator issue", project, recipient, countNotices()-opened)
 	}
 }
 
@@ -538,17 +538,17 @@ func TestWatchedBranchCIKeepsWarningWhenLateConfirmationExhaustsBudget(t *testin
 	}
 }
 
-func TestWatchedBranchCIKeepsPendingContactEvidenceWithoutRollingBackSiblings(t *testing.T) {
+func TestWatchedBranchCIKeepsPendingNoticeEvidenceWithoutRollingBackSiblings(t *testing.T) {
 	f := setup(t)
 	f.route()
 	project := f.create("/api/v1/projects", map[string]any{"name": "Branch fixture", "repository": "example/fixture", "watched_branches": []string{"main", "develop"}})
 	if _, err := f.store.DB().Exec("UPDATE projects SET github_repository_id=42 WHERE id=?", project); err != nil {
 		t.Fatal(err)
 	}
-	contact := f.create("/api/v1/projects/"+project+"/workers", map[string]string{"name": "Contact"})
+	coordinator := f.create("/api/v1/projects/"+project+"/workers", map[string]string{"name": "Coordinator"})
 	for suffix, request := range map[string]any{
-		"/roles/contact":                         map[string]any{"worker_id": contact, "expected_revision": 0},
-		"/settings/" + settingsmodel.ContactFeed: map[string]any{"scope": "project", "value": "quiet", "expected_revision": 0},
+		"/roles/coordinator":                         map[string]any{"worker_id": coordinator, "expected_revision": 0},
+		"/settings/" + settingsmodel.CoordinatorFeed: map[string]any{"scope": "project", "value": "quiet", "expected_revision": 0},
 	} {
 		w := f.do(http.MethodPut, "/api/v1/projects/"+project+suffix, f.admin, "", request)
 		if w.Code != http.StatusOK {
@@ -579,7 +579,7 @@ func TestWatchedBranchCIKeepsPendingContactEvidenceWithoutRollingBackSiblings(t 
 	active := func(branch string) string {
 		t.Helper()
 		var got string
-		if err := f.store.DB().QueryRow(`SELECT coalesce(max(checks),'') FROM inbox_contact_notices WHERE project_id=? AND branch=? AND inactive=0`, project, branch).Scan(&got); err != nil {
+		if err := f.store.DB().QueryRow(`SELECT coalesce(max(checks),'') FROM inbox_branch_notices WHERE project_id=? AND branch=? AND inactive=0`, project, branch).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		return got
@@ -587,16 +587,16 @@ func TestWatchedBranchCIKeepsPendingContactEvidenceWithoutRollingBackSiblings(t 
 	if err := monitor().Check(t.Context()); err != nil || active("main") != "A" {
 		t.Fatalf("initial failure was not delivered: %v", err)
 	}
-	if _, err := f.store.DB().Exec(`CREATE TRIGGER fixture_branch_contact_refusal BEFORE INSERT ON inbox_contact_notices WHEN NEW.branch='main' BEGIN SELECT RAISE(ABORT,'fixture receipt refused'); END`); err != nil {
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER fixture_branch_notice_refusal BEFORE INSERT ON inbox_branch_notices WHEN NEW.branch='main' BEGIN SELECT RAISE(ABORT,'fixture receipt refused'); END`); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
 	reader.results[main], reader.results[develop] = inventory("A", "B"), inventory("C")
 	if err := monitor().Check(t.Context()); err == nil || !strings.Contains(err.Error(), "pending retry") {
-		t.Fatalf("contact fault was not reported: %v", err)
+		t.Fatalf("coordinator fault was not reported: %v", err)
 	}
 	if active("main") != "A" || active("develop") != "C" {
-		t.Fatal("failed projection displaced old contact notice or rolled back its healthy sibling")
+		t.Fatal("failed projection displaced old branch notice or rolled back its healthy sibling")
 	}
 	var messages int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE project_id=? AND body LIKE 'Branch main is red%'`, project).Scan(&messages); err != nil || messages != 1 {
@@ -604,9 +604,9 @@ func TestWatchedBranchCIKeepsPendingContactEvidenceWithoutRollingBackSiblings(t 
 	}
 	var open int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='branch_ci_failed' AND subject IN (?,?) AND state='open'`, project+" main", project+" develop").Scan(&open); err != nil || open != 2 {
-		t.Fatalf("a contact fault rolled back verified branch warnings: %d, %v", open, err)
+		t.Fatalf("a coordinator fault rolled back verified branch warnings: %d, %v", open, err)
 	}
-	if _, err := f.store.DB().Exec(`DROP TRIGGER fixture_branch_contact_refusal`); err != nil {
+	if _, err := f.store.DB().Exec(`DROP TRIGGER fixture_branch_notice_refusal`); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
@@ -616,6 +616,6 @@ func TestWatchedBranchCIKeepsPendingContactEvidenceWithoutRollingBackSiblings(t 
 	}
 	reader.results[main] = reviewprovider.CIResultInventory{Statuses: []reviewprovider.CICommitStatus{{ID: 1, Context: "A", State: "success", UpdatedAt: now}}}
 	if err := monitor().Check(t.Context()); err != nil || active("main") != "" {
-		t.Fatalf("verified recovery did not retire the contact notice: %v", err)
+		t.Fatalf("verified recovery did not retire the branch notice: %v", err)
 	}
 }

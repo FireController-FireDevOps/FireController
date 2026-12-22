@@ -17,7 +17,7 @@ type sentCINotice struct{ worker, body, kind string }
 func sentCINotices(t *testing.T, f *apiFixture) []sentCINotice {
 	t.Helper()
 	rows, err := f.store.DB().Query(`SELECT m.recipient_worker_id,m.body,coalesce(c.kind||':'||c.quiet,'') FROM inbox_messages m
- LEFT JOIN inbox_contact_notices c ON c.project_id=m.project_id AND c.message_id=m.id ORDER BY m.sequence`)
+ LEFT JOIN inbox_branch_notices c ON c.project_id=m.project_id AND c.message_id=m.id ORDER BY m.sequence`)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,11 +51,11 @@ type EventPage struct {
 	TimedOut bool    `json:"timed_out"`
 }
 
-// WakeEventSQL excludes quiet and withdrawn contact arrivals from wake
+// WakeEventSQL excludes quiet and withdrawn branch notice arrivals from wake
 // projections. A retirement forwarding is a new delivery under its own policy.
 func WakeEventSQL(alias string) string {
 	return " AND (" + alias + ".event_type<>'message.sent' OR " + alias + ".revision>1 OR NOT EXISTS (" +
-		"SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=" + alias + ".project_id AND c.message_id=" + alias +
+		"SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=" + alias + ".project_id AND c.message_id=" + alias +
 		".resource_id AND (c.quiet=1 OR c.inactive=1)))"
 }
 

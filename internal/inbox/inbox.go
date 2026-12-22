@@ -442,11 +442,11 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 		query += ` AND (m.origin_kind='worker' OR f.sequence IS NOT NULL OR NOT EXISTS (
  SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))
  AND (f.sequence IS NOT NULL OR NOT EXISTS (
- SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND c.inactive=1))`
+ SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND c.inactive=1))`
 	}
 	if wakeOnly, _ := ctx.Value(wakeInboxSnapshotKey{}).(bool); wakeOnly {
 		query += ` AND (f.sequence IS NOT NULL OR NOT EXISTS (
- SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND (c.quiet=1 OR c.inactive=1)))`
+ SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND (c.quiet=1 OR c.inactive=1)))`
 	}
 	if newest {
 		query += " ORDER BY m.sequence DESC LIMIT ?"

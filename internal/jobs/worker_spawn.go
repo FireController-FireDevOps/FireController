@@ -170,7 +170,7 @@ func workerFirstMessage(scope core.Scope, result workerspawn.Receipt, req worker
 	if scope.WorkerID != "" {
 		msg += fmt.Sprintf(" via inbox_send to the worker who spawned you (%s).", scope.WorkerID)
 	} else {
-		msg += " via inbox_send to the project contact (recipient project)."
+		msg += " via inbox_send to the project's coordinator (recipient coordinator)."
 	}
 	if req.ExtraInstructions != "" {
 		msg += "\n\nAdditional instructions from the requester:\n" + req.ExtraInstructions

@@ -115,14 +115,14 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	}
 
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return inbox.PublishContactNotice(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-test"},
-			"quiet-contact", f.recipient, "Private body from quiet contact feed", inbox.ContactMerge, "develop", 12, "", true)
+		return inbox.PublishBranchNotice(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-test"},
+			"quiet-coordinator", f.recipient, "Private body from quiet coordinator feed", inbox.NoticeQueuedMerge, "develop", 12, "", true)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case quiet := <-events:
-		t.Fatalf("quiet contact notice dispatched a webhook: %s", quiet.body)
+		t.Fatalf("quiet branch notice dispatched a webhook: %s", quiet.body)
 	case <-time.After(250 * time.Millisecond):
 	}
 

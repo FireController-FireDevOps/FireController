@@ -133,7 +133,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  EXISTS(SELECT 1 FROM inbox_messages pending WHERE pending.project_id=w.project_id AND pending.recipient_worker_id=w.id AND pending.outbox_state IN (1,2)),
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
- (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
+ (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
  FROM recent e
  LEFT JOIN workers w ON w.project_id=? AND w.id=e.recipient
  LEFT JOIN worker_wake_locations l ON l.project_id=w.project_id AND l.worker_id=w.id
@@ -142,7 +142,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  LEFT JOIN jobs j ON j.project_id=w.project_id AND j.id=e.resource_id AND e.event_type='job.ready'
  LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND e.event_type='message.sent'
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
- LEFT JOIN inbox_contact_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
+ LEFT JOIN inbox_branch_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
  ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit+1, scope.ProjectID, scope.ProjectID)
 		if err != nil {
 			return err
@@ -154,10 +154,10 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		for rows.Next() {
 			var item fleetWakeItem
 			var jobStatus, jobWorker, noticeKind, operation, evidence string
-			var pull, contactPull int
-			var contactKind, branch string
+			var pull, branchPull int
+			var branchKind, branch string
 			var audible, activeAssigned, pendingInbox bool
-			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &activeAssigned, &pendingInbox, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &contactKind, &branch, &contactPull, &audible); err != nil {
+			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &activeAssigned, &pendingInbox, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &branchKind, &branch, &branchPull, &audible); err != nil {
 				rows.Close()
 				return err
 			}
@@ -186,9 +186,9 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				}
 			}
 			item.Configured = item.Kind != ""
-			if contactKind != "" {
-				noticeKind = contactKind
-				pull = contactPull
+			if branchKind != "" {
+				noticeKind = branchKind
+				pull = branchPull
 				item.RelatedKind, item.RelatedID = "branch", branch
 			}
 			if item.Source == "controller" && noticeKind != "" {

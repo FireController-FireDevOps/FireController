@@ -122,14 +122,14 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	}
 }
 
-// A paused worker cannot act on its quiet job, so the project's contact hears,
+// A paused worker cannot act on its quiet job, so the project's coordinator hears,
 // once per reminder, and the paused worker does not.
-func TestQuietJobOnPausedWorkerReachesContact(t *testing.T) {
+func TestQuietJobOnPausedWorkerReachesCoordinator(t *testing.T) {
 	f := setup(t)
 	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
 	project := "/api/v1/projects/" + f.other
 	creator := f.create(project+"/workers", map[string]any{"name": "Creator"})
-	contact := f.create(project+"/workers", map[string]any{"name": "Contact"})
+	coordinator := f.create(project+"/workers", map[string]any{"name": "Coordinator"})
 	idle := f.create(project+"/workers", map[string]any{"name": "Idle"})
 	const token = "synthetic-paused-attention-worker-token"
 	f.grant(f.other, token, "read", "write")
@@ -145,7 +145,7 @@ func TestQuietJobOnPausedWorkerReachesContact(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO project_roles(project_id,role,worker_id,revision,updated_at,actor_id) VALUES(?,'contact',?,1,'2026-12-22T00:00:00Z','test')`, f.other, contact)
+	exec(`INSERT INTO project_roles(project_id,role,worker_id,revision,updated_at,actor_id) VALUES(?,'coordinator',?,1,'2026-12-22T00:00:00Z','test')`, f.other, coordinator)
 	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'away')`, f.other, idle)
 	start := time.Now().UTC()
 	now := start
@@ -170,12 +170,12 @@ func TestQuietJobOnPausedWorkerReachesContact(t *testing.T) {
 			}
 		}
 	}
-	told := map[string]int{contact: 1, creator: 0, idle: 0}
-	check(119*time.Minute, map[string]int{contact: 0})
+	told := map[string]int{coordinator: 1, creator: 0, idle: 0}
+	check(119*time.Minute, map[string]int{coordinator: 0})
 	check(121*time.Minute, told)
 	check(125*time.Minute, told)
 	check(185*time.Minute, told) // The reminder replaces the first notice.
-	// With the contact paused as well, the job's creator takes over.
-	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'')`, f.other, contact)
-	check(430*time.Minute, map[string]int{contact: 0, creator: 1, idle: 0})
+	// With the coordinator paused as well, the job's creator takes over.
+	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'')`, f.other, coordinator)
+	check(430*time.Minute, map[string]int{coordinator: 0, creator: 1, idle: 0})
 }

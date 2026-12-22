@@ -54,11 +54,11 @@ beforeEach(() => {
 it.each([
   ['a new question', 0],
   ['a reply', 1],
-])('says after %s that the contact is asleep, until the next one reaches somebody', async (_name, form) => {
+])('says after %s that the coordinator is asleep, until the next one reaches somebody', async (_name, form) => {
   expect(await render()).not.toContain('Question sent.');
-  const worker_notice = { worker_id: 'w', state: 'paused' as const, message: 'The contact is paused.' };
+  const worker_notice = { worker_id: 'w', state: 'paused' as const, message: 'The coordinator is paused.' };
   await fixture.sent[form]({ ...receipt, worker_notice });
-  expect(await render()).toContain('Question sent. The contact is paused.');
+  expect(await render()).toContain('Question sent. The coordinator is paused.');
   await fixture.sent[form](receipt);
   expect(await render()).not.toContain('Question sent.');
 });

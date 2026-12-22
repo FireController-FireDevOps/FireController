@@ -506,7 +506,7 @@ func (e *Engine) autoEnrollReview(ctx context.Context, scope core.Scope, pull re
 	})
 }
 
-// noticeAutoEnrollStopped tells the project contact once per rules revision
+// noticeAutoEnrollStopped tells the project coordinator once per rules revision
 // that automatic enrollment stopped because its authorizer lost access.
 func (e *Engine) noticeAutoEnrollStopped(ctx context.Context, project string, revision int64) error {
 	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -517,7 +517,7 @@ func (e *Engine) noticeAutoEnrollStopped(ctx context.Context, project string, re
 		if _, err = tx.ExecContext(ctx, `UPDATE review_auto_enroll SET notice_revision=? WHERE project_id=? AND revision=?`, revision, project, revision); err != nil {
 			return err
 		}
-		worker, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleContact)
+		worker, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleCoordinator)
 		if err != nil || worker == "" {
 			return err
 		}
