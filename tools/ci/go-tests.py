@@ -417,6 +417,38 @@ def refresh(path=DURATIONS, runs=6, shards=12, repository=PREFIX.removeprefix("g
     print(f"recorded the median of {len(used)} develop runs: " + " ".join(p.name for p in used))
 
 
+BALANCE_WARN_MINUTES = 2.0
+
+
+def balance(log_dir, warn=BALANCE_WARN_MINUTES):
+    """Report how far the slowest race shard ran past the average one.
+
+    Reads each shard's timing file (shard-N.json) from one CI run and sums
+    its package times. Returns the report lines; never fails the run.
+    """
+    shards = {}
+    for path in sorted(Path(log_dir).glob("**/shard-*.json")):
+        total = 0.0
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("Test") is None and event.get("Action") in ("pass", "fail") and "Elapsed" in event:
+                total += event["Elapsed"]
+        shards[path.stem] = total / 60
+    if len(shards) < 2:
+        return [f"Race shard balance: {len(shards)} shard timing file(s) found; nothing to compare."]
+    mean = statistics.mean(shards.values())
+    slowest = max(shards, key=shards.get)
+    gap = shards[slowest] - mean
+    lines = [f"Race shard test minutes: " + " ".join(f"{name.removeprefix('shard-')}={minutes:.1f}" for name, minutes in sorted(shards.items(), key=lambda item: int(item[0].removeprefix("shard-"))))]
+    lines.append(f"Slowest shard {slowest.removeprefix('shard-')} ran {gap:.1f} min past the average ({mean:.1f} min).")
+    if gap > warn:
+        lines.append(f"::warning::The slowest race shard ran {gap:.1f} min past the average. The recorded test timings have drifted: run make race-durations-refresh and commit the result with the next batch.")
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -425,6 +457,8 @@ def main():
     record_parser = sub.add_parser("record", help="record full-suite go test -json timing logs (one directory per run; the median of several) in the durations file")
     record_parser.add_argument("logs", type=Path, nargs="+")
     record_parser.add_argument("--durations", type=Path, default=DURATIONS)
+    balance_parser = sub.add_parser("balance", help="report how far the slowest race shard of one CI run ran past the average (never fails)")
+    balance_parser.add_argument("logs", type=Path)
     refresh_parser = sub.add_parser("refresh", help="record the median race timings of the latest successful develop push runs (needs gh)")
     refresh_parser.add_argument("--runs", type=int, default=6)
     refresh_parser.add_argument("--durations", type=Path, default=DURATIONS)
@@ -449,6 +483,12 @@ def main():
     args = parser.parse_args()
     if args.command == "record":
         record(args.logs, args.durations, replace=True)
+        return 0
+    if args.command == "balance":
+        try:
+            print("\n".join(balance(args.logs)))
+        except Exception as error:  # a report only: never fail the run
+            print(f"Race shard balance could not be read: {error}")
         return 0
     if args.command == "refresh":
         refresh(args.durations, args.runs)

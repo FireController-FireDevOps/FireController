@@ -509,6 +509,18 @@ jobs:
           path: ${{ runner.temp }}/fc-full-ci-proof
           if-no-files-found: error
           retention-days: 7
+      # A report only: warns when the recorded test timings have drifted.
+      - name: Download race shard timings
+        if: ${{ !cancelled() && needs.linux.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: go-test-durations-*-${{ needs.changes.outputs.comparison }}
+          path: ${{ runner.temp }}/go-test-durations
+      - name: Report race shard balance
+        if: ${{ !cancelled() && needs.linux.result == 'success' }}
+        continue-on-error: true
+        run: python3 -I tools/ci/go-tests.py balance "$RUNNER_TEMP/go-test-durations"
 
   publish:
     name: Publish tested container

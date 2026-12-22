@@ -153,6 +153,27 @@ class PlanTests(unittest.TestCase):
             GO.record(runs[0], path)
             self.assertEqual(GO.load_durations(path)[P + "internal/x"]["tests"], {"TestOld": 9.0, "TestOne": 1.0, "TestTwo": 2.0})
 
+    def test_balance_warns_only_past_two_minutes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for shard, minutes in enumerate([10.0, 10.0, 14.0]):
+                folder = Path(directory) / f"go-test-durations-{shard}-abc"
+                folder.mkdir()
+                events = [{"Action": "pass", "Package": P + "internal/x", "Elapsed": minutes * 60},
+                          {"Action": "pass", "Package": P + "internal/x", "Test": "TestOne", "Elapsed": 99.0}]
+                (folder / f"shard-{shard}.json").write_text("\n".join(map(json.dumps, events)) + "\n")
+            lines = GO.balance(directory)
+            self.assertIn("Slowest shard 2 ran 2.7 min past the average (11.3 min).", lines)
+            self.assertTrue(lines[-1].startswith("::warning::") and "make race-durations-refresh" in lines[-1])
+            self.assertFalse(any(line.startswith("::warning::") for line in GO.balance(directory, warn=3.0)))
+        self.assertEqual(len(GO.balance("/nonexistent")), 1)
+
+    def test_balance_report_never_fails_validate(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        step = workflow[workflow.index("- name: Report race shard balance"):]
+        step = step[:step.index("\n\n")]
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn("go-tests.py balance", step)
+
     def test_refresh_expects_ci_shard_count(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         shards = inspect.signature(GO.refresh).parameters["shards"].default
