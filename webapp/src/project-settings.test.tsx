@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createMemoryRouter, RouterProvider } from 'react-router';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router';
 import App, { leavesActionProject } from './App';
 import { BrowserActionMemory } from './browser-actions';
 import { decodePresentationDraft, presentationDraft, ProjectSettings } from './project-settings';
@@ -58,18 +58,33 @@ describe('browser connection and appearance input', () => {
       },
     });
     try {
-      const html = renderToStaticMarkup(
-        <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project_one', ready: true, fail: () => {}, selectWorker: () => {} }}
-          >
-            <ProjectSettings />
-          </WorkspaceContext.Provider>
-        </QueryClientProvider>,
-      );
-      expect(html.includes('>Save queue sorting</button>')).toBe(writes);
-      expect(html.includes('>Save appearance</button>')).toBe(appearance);
-      expect(html.includes('Settings unavailable')).toBe(!writes);
+      const section = (slug: string) =>
+        renderToStaticMarkup(
+          <MemoryRouter initialEntries={[`/projects/project_one/settings?section=${slug}`]}>
+            <QueryClientProvider client={client}>
+              <WorkspaceContext.Provider
+                value={{
+                  session,
+                  key,
+                  home: '/projects/project_one',
+                  ready: true,
+                  fail: () => {},
+                  selectWorker: () => {},
+                }}
+              >
+                <ProjectSettings />
+              </WorkspaceContext.Provider>
+            </QueryClientProvider>
+          </MemoryRouter>,
+        );
+      const sorting = section('queue-sorting');
+      expect(sorting.includes('>Save queue sorting</button>')).toBe(writes);
+      expect(sorting).not.toContain('>Save appearance</button>');
+      expect(sorting.includes('Settings unavailable')).toBe(!writes);
+      expect(section('appearance').includes('>Save appearance</button>')).toBe(appearance);
+      // Only a manager's menu lists the manager sections, and an unknown one opens the first.
+      expect(sorting.includes('Archive or delete')).toBe(appearance);
+      if (writes) expect(section('unknown')).toMatch(/aria-current="page"[^>]*>Reviews</u);
     } finally {
       client.clear();
     }

@@ -552,7 +552,7 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
           <p className="item-meta">
             Recorded by {row.actor_id}
             <DetailGap />
-            Worker {row.actor_worker_id || 'not bound'}
+            Worker {row.actor_worker_id ? <WorkerName id={row.actor_worker_id} /> : 'not bound'}
             <DetailGap />
             <RelativeTime value={row.recorded_at} />
           </p>
@@ -595,7 +595,7 @@ export function NoteRevisionContent({ value, home }: { value: NoteRevision; home
         <p className="item-meta">
           Recorded by {value.actor_id}
           <DetailGap />
-          Worker {value.actor_worker_id || 'not bound'}
+          Worker {value.actor_worker_id ? <WorkerName id={value.actor_worker_id} /> : 'not bound'}
           <DetailGap />
           <RelativeTime value={value.recorded_at} />
         </p>

@@ -24,7 +24,7 @@ FireController and the host helper use the wake location kind and host-wake enro
 
 ## Agent and browser operations
 
-Use `workers retirement WORKER_ID` to preview and `workers retire WORKER_ID --key KEY` to retire with project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. In the browser, open the worker's retirement panel to see blocker links and messages to forward. Use `workers list --include-retired` or the browser archive view for retired workers. Keep the original key after an uncertain mutation outcome.
+Use `workers retirement WORKER_ID` to preview and `workers retire WORKER_ID --key KEY` to retire with project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. In the browser, open the worker's retirement panel to see how many jobs, notes and messages are in the way, each linking to its list. Use `workers list --include-retired` or the browser archive view for retired workers. Keep the original key after an uncertain mutation outcome.
 
 The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` for preview and `POST` to the sibling `/retire` route with an empty JSON object and explicit idempotency key. A successful retirement returns the retained worker ID, revision two and `retired`. A separate request for an already retired worker returns `unchanged`. A `worker_retirement_blocked` response includes the current job and note blocker handles. A project reader can inspect an inbox. Only the bound recipient can change a message's seen or acknowledged state.
 

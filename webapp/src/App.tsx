@@ -1803,7 +1803,10 @@ export function WorkerList({
                     <strong>{worker.name}</strong>
                   </Link>
                   {worker.retired ? (
-                    <span className="badge neutral">Retired</span>
+                    <span className="worker-row-state">
+                      <DetailGap />
+                      Retired
+                    </span>
                   ) : (
                     <button type="button" aria-label={`Open ${worker.name} inbox`} onClick={() => selectWorker(worker)}>
                       Inbox <span aria-hidden="true">↗</span>
