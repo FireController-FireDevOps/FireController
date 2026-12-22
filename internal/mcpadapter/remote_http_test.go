@@ -268,7 +268,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 
 	spawn := map[string]any{
 		"name": "Spawned from SDK", "role_brief": "Work on the assigned job.", "title": "Synthetic spawn", "brief": "Check the new job.",
-		"host": "fixture-host", "kind": "codex", "idempotency_key": "spawn-through-connector", "as_worker": f.sender,
+		"host": "fixture-host", "kind": "codex", "model": "fixture-model", "effort": "high", "idempotency_key": "spawn-through-connector", "as_worker": f.sender,
 	}
 	// A write connector spawns like it creates workers; hosts opt in separately.
 	var spawned, repeated workerspawn.Receipt

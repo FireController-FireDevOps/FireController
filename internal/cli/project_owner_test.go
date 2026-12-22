@@ -70,6 +70,14 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	spawnArgs := []string{"workers", "spawn", "--key", "spawn-cli-worker", "--name", "Launched worker",
 		"--role-brief", "Handle the assigned task.", "--title", "CLI launch", "--brief", "Implement the task.",
 		"--host", "fixture-host", "--kind", "claude", "--permission-mode", "acceptEdits"}
+	if code, out, stderr := mutationInvoke(t, profiles, "owner", spawnArgs...); code != cli.ExitUsage || out != "" || !strings.Contains(stderr, workerspawn.ModelRequired) {
+		t.Fatalf("spawn without a model: %d, %s, %s", code, out, stderr)
+	}
+	spawnArgs = append(spawnArgs, "--model", "fixture-model")
+	if code, out, stderr := mutationInvoke(t, profiles, "owner", spawnArgs...); code != cli.ExitUsage || out != "" || !strings.Contains(stderr, workerspawn.EffortRequired) {
+		t.Fatalf("spawn without an effort: %d, %s, %s", code, out, stderr)
+	}
+	spawnArgs = append(spawnArgs, "--effort", "high")
 	if code, out, stderr := mutationInvoke(t, profiles, "owner", append(slices.Clone(spawnArgs), "--cwd", "/former/checkout")...); code != cli.ExitUsage || out != "" || !strings.Contains(stderr, "invalid_arguments") {
 		t.Fatalf("retired spawn flag accepted: %d, %s, %s", code, out, stderr)
 	}

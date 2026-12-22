@@ -126,6 +126,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		if call.argumentDiagnostic != nil {
 			return reportDetails(stderr, ExitUsage, *call.argumentDiagnostic)
 		}
+		if call.ownerManagement != nil && call.ownerManagement.argumentDiagnostic != nil {
+			return reportDetails(stderr, ExitUsage, *call.ownerManagement.argumentDiagnostic)
+		}
 		if call.notes != nil && call.notes.argumentDiagnostic != nil {
 			return reportDetails(stderr, ExitUsage, *call.notes.argumentDiagnostic)
 		}

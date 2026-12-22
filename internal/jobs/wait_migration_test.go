@@ -28,6 +28,14 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	dropStartedColumns := func() {
+		t.Helper()
+		for _, column := range []string{"started_model", "started_effort"} {
+			if _, err := a.store.DB().Exec(`ALTER TABLE worker_launches DROP COLUMN ` + column); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, target := range []string{open, done} {
 		if _, err := a.store.DB().Exec(`INSERT INTO job_blockers VALUES(?,?,?)`, project, dependent, target); err != nil {
 			t.Fatal(err)
@@ -47,6 +55,7 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 	if err := progressSnapshot(t, a); err != nil {
 		t.Fatal("v14 current progress and archive must agree before conversion", err)
 	}
+	dropStartedColumns()
 	for range 2 {
 		if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
 			t.Fatal(err)
@@ -66,6 +75,7 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 	if err := progressSnapshot(t, a); err == nil {
 		t.Fatal("v15 mismatch was accepted by the backup validator")
 	}
+	dropStartedColumns()
 	for range 2 {
 		if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
 			t.Fatal(err)

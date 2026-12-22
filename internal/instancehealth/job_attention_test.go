@@ -39,7 +39,7 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	require(http.MethodPatch, project+"/jobs/"+quiet.ID, token, creator, map[string]any{"expected_revision": 1, "quiet_timeout_seconds": 1800}, nil, 200)
 	require(http.MethodPatch, project+"/jobs/"+waiting.ID, token, creator, map[string]any{"expected_revision": 1, "quiet_timeout_seconds": 1800, "add_blocker": map[string]any{"kind": "text", "text": "Waiting for a decision"}}, nil, 200)
 	var launch workerspawn.Receipt
-	require(http.MethodPost, project+"/workers/spawn", token, launcher, workerspawn.Request{Name: "Spawned", RoleBrief: "Run assigned work", Title: "Launch example", Brief: "Scope", Host: "fixture", Kind: "codex"}, &launch, 200)
+	require(http.MethodPost, project+"/workers/spawn", token, launcher, workerspawn.Request{Name: "Spawned", RoleBrief: "Run assigned work", Title: "Launch example", Brief: "Scope", Host: "fixture", Kind: "codex", Model: "fixture-model", Effort: "high"}, &launch, 200)
 	start := time.Now().UTC()
 	now := start
 	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {

@@ -53,7 +53,7 @@ func followWorkerLaunches(ctx context.Context, host, project, checkout string, s
 	}
 }
 
-func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host, id, project, checkout string, start func(context.Context, launchRequest) (string, error)) error {
+func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host, id, project, checkout string, start func(context.Context, launchRequest) (launchedChat, error)) error {
 	activity.RLock()
 	defer activity.RUnlock()
 	key := rand.Text()
@@ -80,10 +80,11 @@ func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host,
 			Model: launch.Model, Effort: launch.Effort, Name: launch.Name, Message: launch.Message,
 		})
 		cancel()
-		if workerspawn.Token(chat, 128) {
-			result.ChatID = chat
-		}
-		if err != nil || result.ChatID == "" {
+		recordStarted(&result, chat)
+		if errors.Is(err, errLaunchSettings) {
+			result.Reason = workerspawn.SettingsMismatch
+			log.Printf("worker launch %s: %s", id, err)
+		} else if err != nil || result.ChatID == "" {
 			result.Reason = "launch_unconfirmed"
 			// Launcher output can contain private prompt text.
 			log.Printf("worker launch %s: %s could not confirm its first turn", id, launch.Kind)
@@ -99,6 +100,17 @@ func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host,
 		err = service.FinishWorkerLaunch(recordCtx, id, finishKey, result)
 	}
 	return err
+}
+
+// recordStarted keeps what the runtime reported, dropping values the service
+// would refuse so the outcome itself is still recorded.
+func recordStarted(result *workerspawn.Finish, chat launchedChat) {
+	if workerspawn.Token(chat.ID, 128) {
+		result.ChatID = chat.ID
+	}
+	if workerspawn.StartedSettings(chat.Model, chat.Effort) {
+		result.StartedModel, result.StartedEffort = chat.Model, chat.Effort
+	}
 }
 
 func outcomeUnknown(err error) bool {

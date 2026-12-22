@@ -69,7 +69,7 @@ type registrationLaunchService interface {
 	FinishWorkerLaunch(context.Context, string, string, workerspawn.Finish) error
 }
 
-func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, project, host, id, dir, model, effort string, expected workerspawn.Assignment, start func(context.Context, launchRequest) (string, error)) (string, error) {
+func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, project, host, id, dir, model, effort string, expected workerspawn.Assignment, start func(context.Context, launchRequest) (launchedChat, error)) (string, error) {
 	claimKey := rand.Text()
 	request := workerspawn.ExistingLaunch{Host: host, Assignment: expected}
 	assignment, err := svc.ClaimExistingWorkerLaunch(ctx, id, claimKey, request)
@@ -80,7 +80,7 @@ func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, p
 		return "", err
 	}
 	result := workerspawn.Finish{Host: host, Claim: claimKey, Reason: "launch_unconfirmed"}
-	var chat string
+	var chat launchedChat
 	if assignment != expected || !assignment.Valid() {
 		err = errors.New("this launcher requires the verified Codex assignment protocol; no chat was started")
 	} else {
@@ -95,8 +95,9 @@ func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, p
 				}
 				return err
 			}})
-		if workerspawn.Token(chat, 128) {
-			result.ChatID = chat
+		recordStarted(&result, chat)
+		if errors.Is(err, errLaunchSettings) {
+			result.Reason = workerspawn.SettingsMismatch
 		}
 		if err == nil && result.ChatID != "" {
 			result.Reason = ""
@@ -109,7 +110,7 @@ func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, p
 	if outcomeUnknown(finished) && recordCtx.Err() == nil {
 		finished = svc.FinishWorkerLaunch(recordCtx, id, finishKey, result)
 	}
-	return chat, errors.Join(err, finished)
+	return chat.ID, errors.Join(err, finished)
 }
 
 func registeredLaunch(ctx context.Context, config *Config, project string, assignment workerspawn.Assignment, role, override, effort string) (string, error) {

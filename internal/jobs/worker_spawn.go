@@ -18,28 +18,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
-const WorkerLaunchSchemaSQL = `CREATE TABLE worker_launches (
- project_id TEXT NOT NULL,
- id TEXT NOT NULL,
- instance_id TEXT NOT NULL,
- worker_id TEXT NOT NULL,
- job_id TEXT NOT NULL,
- host TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('codex','claude')),
- state TEXT NOT NULL CHECK(state IN ('pending','claimed','started','failed','unknown')),
- reason TEXT NOT NULL DEFAULT '',
- chat_id TEXT NOT NULL DEFAULT '',
- launch_json TEXT NOT NULL,
- claim_key TEXT NOT NULL DEFAULT '',
- created_unix INTEGER NOT NULL,
- claimed_unix INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(project_id,id),
- UNIQUE(project_id,worker_id),
- FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
-);`
-
-const WorkerLaunchQueueIndexSQL = `CREATE INDEX worker_launch_queue ON worker_launches(project_id,instance_id,host,created_unix,id) WHERE state='pending'`
-
 const (
 	launchMaxPending  = time.Hour
 	launchResultGrace = 2 * time.Minute
@@ -74,6 +52,10 @@ func spawnWorker(store *core.Store, config registration) http.HandlerFunc {
 		var req workerspawn.Request
 		if err := core.ReadJSONLimit(w, r, &req, workerspawn.MaxRequestBytes); err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if _, missing := req.MissingSettings(); missing != "" {
+			core.WriteError(w, core.Fail("validation_failed", missing, 400))
 			return
 		}
 		req.Host = strings.ToLower(req.Host)
@@ -197,9 +179,9 @@ func workerFirstMessage(scope core.Scope, result workerspawn.Receipt, req worker
 func readWorkerLaunchResult(ctx context.Context, tx *sql.Tx, project, instance string, result *workerspawn.Receipt) error {
 	var origin string
 	var created, claimed int64
-	err := tx.QueryRowContext(ctx, `SELECT instance_id,state,reason,chat_id,created_unix,claimed_unix
+	err := tx.QueryRowContext(ctx, `SELECT instance_id,state,reason,chat_id,created_unix,claimed_unix,started_model,started_effort
 		FROM worker_launches WHERE project_id=? AND id=?`, project, result.LaunchID).
-		Scan(&origin, &result.State, &result.Reason, &result.ChatID, &created, &claimed)
+		Scan(&origin, &result.State, &result.Reason, &result.ChatID, &created, &claimed, &result.StartedModel, &result.StartedEffort)
 	if err != nil {
 		return err
 	}
@@ -349,7 +331,7 @@ func finishWorkerLaunch(store *core.Store) http.HandlerFunc {
 		}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			state := "started"
 			switch req.Reason {
-			case "directory_unavailable", workerspawn.ProjectCheckoutMissing:
+			case "directory_unavailable", workerspawn.ProjectCheckoutMissing, workerspawn.SettingsMismatch:
 				state = "failed"
 			case "launch_unconfirmed":
 				state = "unknown"
@@ -372,9 +354,9 @@ func finishWorkerLaunch(store *core.Store) http.HandlerFunc {
 					return nil, core.Fail("launch_claim_unavailable", "The current assignment or registered target changed before acknowledgement.", 409)
 				}
 			}
-			res, err := tx.ExecContext(ctx, `UPDATE worker_launches SET state=?,reason=?,chat_id=?
+			res, err := tx.ExecContext(ctx, `UPDATE worker_launches SET state=?,reason=?,chat_id=?,started_model=?,started_effort=?
 				WHERE project_id=? AND instance_id=? AND id=? AND host=? AND claim_key=? AND state='claimed' AND (chat_id='' OR chat_id=?)`,
-				state, req.Reason, req.ChatID, scope.ProjectID, store.InstanceID(), id, req.Host, req.Claim, req.ChatID)
+				state, req.Reason, req.ChatID, req.StartedModel, req.StartedEffort, scope.ProjectID, store.InstanceID(), id, req.Host, req.Claim, req.ChatID)
 			if err != nil {
 				return nil, err
 			}

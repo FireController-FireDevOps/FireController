@@ -16,6 +16,18 @@ const (
 	MaxRequestBytes        = 320 << 10
 	HostWaitSeconds        = 4
 	ProjectCheckoutMissing = "project_checkouts_missing"
+
+	// SettingsMismatch fails a launch whose runtime opened the chat with another
+	// model or effort than requested. No task was sent to that chat.
+	SettingsMismatch = "launch_settings_mismatch"
+	// EffortNotApplicable is the explicit choice for a model without effort
+	// levels. The host passes no effort to the runtime.
+	EffortNotApplicable = "not_applicable"
+
+	// The host runtime would otherwise fill either gap with whatever its user
+	// last selected.
+	ModelRequired  = "Name the model the new worker should run on. There is no default."
+	EffortRequired = "Name the reasoning effort for the new worker, or not_applicable for a model without effort levels. There is no default."
 )
 
 type Request struct {
@@ -27,8 +39,8 @@ type Request struct {
 	Brief             string `json:"brief,omitempty"`
 	Host              string `json:"host"`
 	Kind              string `json:"kind"`
-	Model             string `json:"model,omitempty"`
-	Effort            string `json:"effort,omitempty"`
+	Model             string `json:"model"`
+	Effort            string `json:"effort"`
 	PermissionMode    string `json:"permission_mode,omitempty"`
 	ExtraInstructions string `json:"extra_instructions,omitempty"`
 }
@@ -42,22 +54,37 @@ func (r Request) Valid() bool {
 		r.Launch("").ValidSettings()
 }
 
+// MissingSettings names the first launch setting a request left out, with the
+// message that asks for it.
+func (r Request) MissingSettings() (field, message string) {
+	switch {
+	case r.Model == "":
+		return "model", ModelRequired
+	case r.Effort == "":
+		return "effort", EffortRequired
+	}
+	return "", ""
+}
+
+// Receipt reports the started settings only when the runtime reported them.
 type Receipt struct {
-	LaunchID string `json:"launch_id"`
-	WorkerID string `json:"worker_id"`
-	JobID    string `json:"job_id"`
-	Host     string `json:"host"`
-	Kind     string `json:"kind"`
-	State    string `json:"state"`
-	ChatID   string `json:"chat_id,omitempty"`
-	Reason   string `json:"reason,omitempty"`
+	LaunchID      string `json:"launch_id"`
+	WorkerID      string `json:"worker_id"`
+	JobID         string `json:"job_id"`
+	Host          string `json:"host"`
+	Kind          string `json:"kind"`
+	State         string `json:"state"`
+	ChatID        string `json:"chat_id,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	StartedModel  string `json:"started_model,omitempty"`
+	StartedEffort string `json:"started_effort,omitempty"`
 }
 
 type Launch struct {
 	Host           string `json:"host"`
 	Kind           string `json:"kind"`
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
+	Model          string `json:"model"`
+	Effort         string `json:"effort"`
 	PermissionMode string `json:"permission_mode,omitempty"`
 	Name           string `json:"name"`
 	Message        string `json:"message"`
@@ -69,7 +96,7 @@ func (r Request) Launch(message string) Launch {
 }
 
 func (l Launch) ValidSettings() bool {
-	if !Token(l.Host, 253) || l.Model != "" && !option(l.Model, 128) || l.Effort != "" && !option(l.Effort, 32) {
+	if !Token(l.Host, 253) || !option(l.Model, 128) || !option(l.Effort, 32) {
 		return false
 	}
 	switch l.Kind {
@@ -128,14 +155,17 @@ func (r WakeRegistration) Valid() bool {
 }
 
 type Finish struct {
-	Host   string `json:"host"`
-	Claim  string `json:"claim"`
-	ChatID string `json:"chat_id,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	Host          string `json:"host"`
+	Claim         string `json:"claim"`
+	ChatID        string `json:"chat_id,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	StartedModel  string `json:"started_model,omitempty"`
+	StartedEffort string `json:"started_effort,omitempty"`
 }
 
 func (f Finish) Valid() bool {
-	if !Token(f.Host, 253) || !Token(f.Claim, 128) || f.ChatID != "" && !Token(f.ChatID, 128) {
+	if !Token(f.Host, 253) || !Token(f.Claim, 128) || f.ChatID != "" && !Token(f.ChatID, 128) ||
+		!StartedSettings(f.StartedModel, f.StartedEffort) {
 		return false
 	}
 	switch f.Reason {
@@ -143,10 +173,15 @@ func (f Finish) Valid() bool {
 		return f.ChatID != ""
 	case "directory_unavailable", ProjectCheckoutMissing:
 		return f.ChatID == ""
-	case "launch_unconfirmed":
+	case "launch_unconfirmed", SettingsMismatch:
 		return true
 	}
 	return false
+}
+
+// StartedSettings accepts the bounded values a runtime reported, or blanks.
+func StartedSettings(model, effort string) bool {
+	return (model == "" || option(model, 128)) && (effort == "" || option(effort, 32))
 }
 
 func Token(value string, max int) bool {

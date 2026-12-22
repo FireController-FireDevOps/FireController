@@ -60,6 +60,7 @@ func TestWorkerLaunchHostDelivery(t *testing.T) {
 		{name: "codex", kind: "codex", checkout: root, id: "chat"},
 		{name: "claude", kind: "claude", mode: "acceptEdits", checkout: otherCheckout, id: "session"},
 		{name: "uncertain", kind: "codex", checkout: root, id: "partial-thread", reason: "launch_unconfirmed", err: errors.New("turn response lost")},
+		{name: "other settings", kind: "codex", checkout: root, id: "other-chat", reason: workerspawn.SettingsMismatch, err: errLaunchSettings},
 		{name: "checkout replaced by a symlink", kind: "claude", mode: "plan", checkout: replacedCheckout, reason: "directory_unavailable"},
 		{name: "missing checkout", kind: "codex", reason: workerspawn.ProjectCheckoutMissing},
 	} {
@@ -69,13 +70,13 @@ func TestWorkerLaunchHostDelivery(t *testing.T) {
 				Effort: "high", Name: "Worker", Message: "First message",
 			}}
 			starts := 0
-			err := deliverWorkerLaunch(t.Context(), f, "workstation", "launch", "project-a", tc.checkout, func(_ context.Context, req launchRequest) (string, error) {
+			err := deliverWorkerLaunch(t.Context(), f, "workstation", "launch", "project-a", tc.checkout, func(_ context.Context, req launchRequest) (launchedChat, error) {
 				starts++
 				if req.Kind != tc.kind || req.Permission != tc.mode || req.Directory != tc.checkout || req.Model != f.launch.Model ||
 					req.Effort != f.launch.Effort || req.Name != f.launch.Name || req.Message != f.launch.Message {
 					t.Fatal(req)
 				}
-				return tc.id, tc.err
+				return launchedChat{ID: tc.id, Model: "reported-model", Effort: "low"}, tc.err
 			})
 			if err != nil || len(f.claims) != 2 || f.claims[0] != f.claims[1] || len(f.finishes) != 2 || f.finishes[0] != f.finishes[1] ||
 				f.result.Claim != f.claims[0] || f.result.ChatID != tc.id || f.result.Reason != tc.reason || !f.result.Valid() {
@@ -84,6 +85,9 @@ func TestWorkerLaunchHostDelivery(t *testing.T) {
 			wantStarts := 0
 			if tc.id != "" {
 				wantStarts = 1
+			}
+			if (f.result.StartedModel == "reported-model" && f.result.StartedEffort == "low") != (wantStarts == 1) {
+				t.Fatalf("started settings not recorded: %+v", f.result)
 			}
 			if starts != wantStarts {
 				t.Fatalf("unexpected number of launcher calls: %d", starts)

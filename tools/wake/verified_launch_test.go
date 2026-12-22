@@ -63,7 +63,7 @@ func TestVerifiedLaunchOrdersRegistrationBeforeTask(t *testing.T) {
 			if mode == "wrong-assignment" {
 				f.launchKind = "wrong-assignment"
 			}
-			_, err := launchRegisteredCodex(t.Context(), f, "project-one", "host-2", "launch-5", "/synthetic", "gpt-new-sol", "high", workerspawn.Assignment{WorkerID: "worker-1", JobID: "job-9", Revision: 7}, func(_ context.Context, req launchRequest) (string, error) {
+			_, err := launchRegisteredCodex(t.Context(), f, "project-one", "host-2", "launch-5", "/synthetic", "gpt-new-sol", "high", workerspawn.Assignment{WorkerID: "worker-1", JobID: "job-9", Revision: 7}, func(_ context.Context, req launchRequest) (launchedChat, error) {
 				f.steps = append(f.steps, "create")
 				for _, need := range []string{"wake target: registered", "no local profile", "project-one", "worker-1", "job-9", "gpt-new-sol", "high", "revision 7", "if that is refused, stop"} {
 					if !strings.Contains(strings.ToLower(req.Message), need) {
@@ -74,10 +74,10 @@ func TestVerifiedLaunchOrdersRegistrationBeforeTask(t *testing.T) {
 					t.Fatal("the worker was asked to claim wakes")
 				}
 				if err := req.Register("chat-4"); err != nil {
-					return "chat-4", err
+					return launchedChat{ID: "chat-4"}, err
 				}
 				f.steps = append(f.steps, "handoff")
-				return "chat-4", nil
+				return launchedChat{ID: "chat-4"}, nil
 			})
 			want := []string{"claim", "create", "register", "handoff", "finish"}
 			if mode == "refusal" {
@@ -164,8 +164,8 @@ func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
 			if e := <-done; e != nil {
 				t.Fatal(e)
 			}
-			if got != "fresh-chat" || (err == nil) != (strings.Contains(raw, "real-turn")) {
-				t.Fatalf("%q %v", got, err)
+			if got != (launchedChat{ID: "fresh-chat", Model: "gpt-current-sol", Effort: "high"}) || (err == nil) != (strings.Contains(raw, "real-turn")) {
+				t.Fatalf("%+v %v", got, err)
 			}
 		})
 	}
@@ -215,6 +215,79 @@ func TestVerifiedCatalogRejectsStaleOrUnsupportedConfiguredModel(t *testing.T) {
 			}
 			if (err == nil) != c.want {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLaunchRefusesMissingSettings(t *testing.T) {
+	for _, kind := range []string{"codex", "claude"} {
+		req := launchRequest{Kind: kind, Permission: "plan", Directory: t.TempDir(), Name: "Worker", Message: "First message"}
+		if _, err := startWorkerChat(t.Context(), req); err == nil || err.Error() != workerspawn.ModelRequired {
+			t.Fatalf("%s launch without a model: %v", kind, err)
+		}
+		req.Model = "fixture-model"
+		if _, err := startWorkerChat(t.Context(), req); err == nil || err.Error() != workerspawn.EffortRequired {
+			t.Fatalf("%s launch without an effort: %v", kind, err)
+		}
+	}
+}
+
+// The runtime's reply decides whether the first turn is sent: a chat opened with
+// other settings gets no task.
+func TestCodexLaunchStopsOnOtherSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, effort, reply string
+		sent                bool
+	}{
+		{"match", "low", `"model":"asked","reasoningEffort":"low"`, true},
+		{"other model", "low", `"model":"host-default","reasoningEffort":"low"`, false},
+		{"other effort", "low", `"model":"asked","reasoningEffort":"high"`, false},
+		{"no effort levels", workerspawn.EffortNotApplicable, `"model":"asked","reasoningEffort":null`, true},
+		{"unrequested effort", workerspawn.EffortNotApplicable, `"model":"asked","reasoningEffort":"high"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, remote := net.Pipe()
+			_ = local.SetDeadline(time.Now().Add(3 * time.Second))
+			var params map[string]any
+			sent := false
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				rpc := &appServerRPC{conn: remote, reader: bufio.NewReader(remote)}
+				for {
+					data, err := rpc.read()
+					if err != nil {
+						return
+					}
+					var req struct {
+						ID     int            `json:"id"`
+						Method string         `json:"method"`
+						Params map[string]any `json:"params"`
+					}
+					if json.Unmarshal(data, &req) != nil {
+						return
+					}
+					result := "{}"
+					switch req.Method {
+					case "thread/start":
+						params, result = req.Params, `{"thread":{"id":"chat"},`+tc.reply+`}`
+					case "turn/start":
+						sent, result = true, `{"turn":{"id":"turn"}}`
+					}
+					p := []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, req.ID, result))
+					if _, err = remote.Write(append([]byte{0x81, byte(len(p))}, p...)); err != nil {
+						return
+					}
+				}
+			}()
+			chat, err := launchCodexRPC(&appServerRPC{conn: local, reader: bufio.NewReader(local)}, launchRequest{Name: "Test", Message: "Task", Model: "asked", Effort: tc.effort})
+			local.Close()
+			<-done
+			_, configured := params["config"]
+			if sent != tc.sent || errors.Is(err, errLaunchSettings) == tc.sent || chat.ID != "chat" || params["model"] != "asked" ||
+				configured != (tc.effort != workerspawn.EffortNotApplicable) {
+				t.Fatalf("sent %v, chat %+v, params %v, err %v", sent, chat, params, err)
 			}
 		})
 	}

@@ -31,6 +31,22 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	}
 	reader := a.grant(project, "spawn-reader", "read")
 	progressOK(t, a.callWorker("POST", base+"/workers/spawn", reader, dispatcher, "no-permission", req), 403)
+	for _, kind := range []string{"codex", "claude"} {
+		for _, missing := range []string{"model", "effort"} {
+			incomplete, want := req, workerspawn.ModelRequired
+			incomplete.Kind = kind
+			if missing == "model" {
+				incomplete.Model = ""
+			} else {
+				incomplete.Effort, want = "", workerspawn.EffortRequired
+			}
+			refused := a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "no-"+missing+"-"+kind, incomplete)
+			progressOK(t, refused, 400)
+			if !strings.Contains(refused.Body.String(), want) {
+				t.Fatalf("%s refusal does not ask for the %s", kind, missing)
+			}
+		}
+	}
 	before := spawn("spawn", 200)
 	if before.State != "pending" || before.Kind != "claude" || before.Host != "devhost" || before.JobID == "" || before.WorkerID == "" {
 		t.Fatal(before)
@@ -152,7 +168,7 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 		"expected_revision": 1, "title": "Changed by another worker",
 	}), 200)
 	req := workerspawn.Request{Name: "New Codex worker", RoleBrief: "Handle this job.",
-		JobID: jobID, ExpectedRevision: 1, Kind: "codex", Host: "fixture"}
+		JobID: jobID, ExpectedRevision: 1, Kind: "codex", Host: "fixture", Model: "fixture-model", Effort: "high"}
 	progressOK(t, a.call("POST", base+"/workers/spawn", a.admin, "stale", req), 409)
 	req.ExpectedRevision = 2
 	original := a.call("POST", base+"/workers/spawn", a.admin, "existing", req)
@@ -180,7 +196,7 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 func TestFreshLaunchWakeRegistrationBindsClaimAndAssignment(t *testing.T) {
 	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
 	base := "/api/v1/projects/" + project
-	req := workerspawn.Request{Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private", Host: "devhost", Kind: "codex"}
+	req := workerspawn.Request{Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private", Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}
 	var spawned workerspawn.Receipt
 	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "fresh-wake-spawn", req), &spawned)
 	path := base + "/wake/launches/" + spawned.LaunchID
@@ -249,7 +265,7 @@ func TestFreshLaunchWakeReplayRechecksChangedAssignment(t *testing.T) {
 	base := "/api/v1/projects/" + project
 	var spawned workerspawn.Receipt
 	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "spawn-stale-registration", workerspawn.Request{
-		Name: "Change worker", RoleBrief: "Read exact brief.", Title: "Valid fixture", Brief: "Only the test.", Host: "devhost", Kind: "codex"}), &spawned)
+		Name: "Change worker", RoleBrief: "Read exact brief.", Title: "Valid fixture", Brief: "Only the test.", Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}), &spawned)
 	path := base + "/wake/launches/" + spawned.LaunchID
 	var claim workerspawn.Claim
 	decodeResponse(t, a.call("POST", path+"/claim-verified", a.admin, "claim-stale", map[string]string{"host": "devhost"}), &claim)
@@ -304,4 +320,26 @@ func TestExistingWorkerLaunchNeverQueuesAndStaleWorkerStartupRefuses(t *testing.
 	progressOK(t, a.callWorker("POST", startup, writer, dispatcher, "one-worker-startup", struct{}{}), 409)
 	progressOK(t, a.call("POST", path+"/finish", a.admin, "stale-finish", workerspawn.Finish{Host: "devhost", Claim: "manual-claim", ChatID: "created-chat-1"}), 409)
 	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "manual-register", reg), 409)
+}
+
+func TestWorkerLaunchReportsStartedSettings(t *testing.T) {
+	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
+	base := "/api/v1/projects/" + project
+	for _, tc := range []struct{ name, model, reason, state string }{
+		{"matching", "asked-model", "", "started"},
+		{"mismatched", "host-default", workerspawn.SettingsMismatch, "failed"},
+	} {
+		req := workerspawn.Request{Name: tc.name, RoleBrief: "Follow the brief.", Title: tc.name, Brief: "Only the test.",
+			Host: "devhost", Kind: "codex", Model: "asked-model", Effort: "low"}
+		var spawned workerspawn.Receipt
+		decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, tc.name, req), &spawned)
+		path := base + "/wake/launches/" + spawned.LaunchID
+		progressOK(t, a.call("POST", path+"/claim", a.admin, "claim-"+tc.name, map[string]string{"host": "devhost"}), 200)
+		progressOK(t, a.call("POST", path+"/finish", a.admin, "finish-"+tc.name, workerspawn.Finish{Host: "devhost", Claim: "claim-" + tc.name,
+			ChatID: "chat-" + tc.name, Reason: tc.reason, StartedModel: tc.model, StartedEffort: "low"}), 200)
+		decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, tc.name, req), &spawned)
+		if spawned.State != tc.state || spawned.Reason != tc.reason || spawned.StartedModel != tc.model || spawned.StartedEffort != "low" || spawned.ChatID != "chat-"+tc.name {
+			t.Fatalf("%s: %+v", tc.name, spawned)
+		}
+	}
 }

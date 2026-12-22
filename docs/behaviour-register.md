@@ -372,3 +372,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
 - **Origin.** The user, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
 - **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesLeadEveryStackWithoutPriority`.
+
+### Spawning a worker always names its model and effort
+
+- **Rule.** Every request that starts a new worker chat names the model and the effort, for Codex and Claude Code alike: the API, MCP `worker_spawn`, `workers spawn` and the wake helper's manual launch. A request without either is refused with a message asking for it. There is no default, and both go to the runtime as given; `not_applicable` is the explicit effort for a model without effort levels. When Codex opens the chat with other settings, no task is sent and the launch fails.
+- **Origin.** Ben, 22 Dec 2026 (a worker meant for a cheap model opened on the host's more expensive default).
+- **Pinned by.** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerLaunchReportsStartedSettings`; `internal/mcpadapter/multiproject_remote_http_test.go`: `TestRemoteWorkerSpawnAdvertisedFields`; `internal/cli/project_owner_test.go`: `TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash`; `tools/wake/verified_launch_test.go`: `TestLaunchRefusesMissingSettings`, `TestCodexLaunchStopsOnOtherSettings`.

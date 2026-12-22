@@ -43,6 +43,11 @@ const (
 	pageQuestionsConversationIndexSQL = `CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id)`
 )
 
+const (
+	workerLaunchStartedModelColumn  = `started_model TEXT NOT NULL DEFAULT ''`
+	workerLaunchStartedEffortColumn = `started_effort TEXT NOT NULL DEFAULT ''`
+)
+
 const InboxContactActiveBranchIndexSQL = `CREATE INDEX inbox_contact_active_branch ON inbox_contact_notices(project_id,branch) WHERE kind='branch_red' AND inactive=0`
 
 const (
@@ -317,7 +322,7 @@ var baselineSchema = []string{
  launch_json TEXT NOT NULL,
  claim_key TEXT NOT NULL DEFAULT '',
  created_unix INTEGER NOT NULL,
- claimed_unix INTEGER NOT NULL DEFAULT 0,
+ claimed_unix INTEGER NOT NULL DEFAULT 0, ` + workerLaunchStartedModelColumn + `, ` + workerLaunchStartedEffortColumn + `,
  PRIMARY KEY(project_id,id),
  UNIQUE(project_id,worker_id),
  FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
@@ -1320,7 +1325,7 @@ var baselineDomainVersions = map[string]int{
 	"inbox_attention":                   4,
 	"instance_health":                   9,
 	"job_progress_retention":            1,
-	"jobs":                              16,
+	"jobs":                              17,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1452,6 +1457,13 @@ var InboxMessageKindStep = []string{
 	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxCloseReasonColumn,
 	`DROP INDEX inbox_sender_unacknowledged_page`,
 	InboxSenderUnacknowledgedIndexSQL,
+}
+
+// WorkerLaunchStartedStep upgrades jobs v16 to v17: a launch keeps the model
+// and effort its runtime reported. Remove it after it is live.
+var WorkerLaunchStartedStep = []string{
+	`ALTER TABLE worker_launches ADD COLUMN ` + workerLaunchStartedModelColumn,
+	`ALTER TABLE worker_launches ADD COLUMN ` + workerLaunchStartedEffortColumn,
 }
 
 // InboxPageQuestionsStep upgrades inbox v9 to v10. Remove it after it is live.

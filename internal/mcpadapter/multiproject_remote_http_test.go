@@ -259,7 +259,7 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 	created := map[string]any{
 		"project": f.project, "as_worker": f.sender, "idempotency_key": "spawn-new-job",
 		"name": "Codex launch", "role_brief": "Work on the new job.", "host": "fixture-host", "kind": "codex",
-		"title": "New synthetic job", "brief": "Keep this new brief.",
+		"model": "fixture-model", "effort": "not_applicable", "title": "New synthetic job", "brief": "Keep this new brief.",
 	}
 	covered := maps.Clone(existing)
 	maps.Copy(covered, created)
@@ -277,6 +277,15 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 		t.Fatalf("stale checkout argument produced an unexpected diagnostic: %v", errorBody)
 	}
 	for _, args := range []map[string]any{existing, created} {
+		for field, want := range map[string]string{"model": workerspawn.ModelRequired, "effort": workerspawn.EffortRequired} {
+			incomplete := maps.Clone(args)
+			delete(incomplete, field)
+			refusal := call(t, session, "worker_spawn", incomplete)
+			errorResult(t, refusal, "invalid_arguments")
+			if refusal.StructuredContent.(map[string]any)["error"].(map[string]any)["message"] != want {
+				t.Fatalf("missing-%s refusal does not ask for it", field)
+			}
+		}
 		var receipt workerspawn.Receipt
 		decodeResult(t, call(t, session, "worker_spawn", args), &receipt)
 		if receipt.State != "pending" || receipt.Kind != args["kind"] || receipt.Host != args["host"] ||

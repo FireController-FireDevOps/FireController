@@ -206,7 +206,17 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 				Details: map[string]any{"field": "cwd", "reason": "undeclared_field"},
 			}
 		}
-		valid = ownerDecode(body, &in.spawn, "name", "role_brief", "host", "kind") && in.spawn.Valid()
+		var settings workerspawn.Request
+		_ = json.Unmarshal(body, &settings)
+		if field, missing := settings.MissingSettings(); missing != "" {
+			return args, &Diagnostic{
+				Code:    "invalid_arguments",
+				Message: missing,
+				Action:  "Add " + field + " and call again. No request was sent.",
+				Details: map[string]any{"field": field, "reason": "missing_field"},
+			}
+		}
+		valid = ownerDecode(body, &in.spawn, "name", "role_brief", "host", "kind", "model", "effort") && in.spawn.Valid()
 	case "worker_create":
 		valid = ownerDecode(body, &in.worker, "name") && client.ValidateCreateWorker(in.worker) == nil
 	case "project_credential_grant":
@@ -345,12 +355,18 @@ func ownerManagementDefinitions() []definition {
 	add("worker_retirement_read", "Read a worker retirement preview: unfinished jobs and pending notes block retirement. Unacknowledged messages will be forwarded. Returns exact counts and up to 20 IDs per group.", map[string]any{"worker_id": text(128)}, "worker_id")
 	add("worker_retire", "Project writer: retire a worker after atomic unfinished-job and pending-note checks. Pending messages move to the acting worker or project contact. Use retirement preview first and retain the exact key after an uncertain outcome.", map[string]any{"worker_id": text(128), "idempotency_key": key}, "worker_id", "idempotency_key")
 	add("worker_startup_receipt", "Confirm that your spawned worker started after claiming its wake location on the launch host. Use the launch ID and an explicit idempotency key.", map[string]any{"launch_id": text(128), "idempotency_key": key}, "launch_id", "idempotency_key")
-	add("worker_spawn", "Project writer: create a worker, set its role, assign an active job and queue its first Codex or Claude Code chat in the project checkout configured on the host. Supply job_id with expected_revision, or title with brief. Replay the exact request and key for the latest launch state and chat ID.", map[string]any{
+	spawnModel := text(128)
+	spawnModel["minLength"] = 1
+	spawnModel["description"] = "Required: the model the new chat runs on, passed to the runtime exactly as given. There is no default. Use the model the requester asked for."
+	spawnEffort := text(32)
+	spawnEffort["minLength"] = 1
+	spawnEffort["description"] = "Required: the reasoning effort for the new chat, passed to the runtime exactly as given. There is no default. Send not_applicable only for a model without effort levels."
+	add("worker_spawn", "Project writer: create a worker, set its role, assign an active job and queue its first Codex or Claude Code chat in the project checkout configured on the host. Always name the model and effort. Supply job_id with expected_revision, or title with brief. Replay the exact request and key for the latest launch state, chat ID and the started_model and started_effort the runtime reported.", map[string]any{
 		"idempotency_key": key, "name": text(200), "role_brief": text(workerspawn.MaxRoleBrief),
 		"job_id": text(128), "expected_revision": integer(1, math.MaxInt64-1), "title": text(240), "brief": text(workerspawn.MaxJobBrief),
-		"host": text(253), "kind": strEnum("codex", "claude"), "model": text(128), "effort": text(32),
+		"host": text(253), "kind": strEnum("codex", "claude"), "model": spawnModel, "effort": spawnEffort,
 		"permission_mode": strEnum("default", "acceptEdits", "plan", "dontAsk", "auto"), "extra_instructions": text(workerspawn.MaxExtraInstructions),
-	}, "idempotency_key", "name", "role_brief", "host", "kind")
+	}, "idempotency_key", "name", "role_brief", "host", "kind", "model", "effort")
 
 	add("worker_create", "Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent.", map[string]any{"idempotency_key": key, "name": text(200)}, "idempotency_key", "name")
 	add("project_credential_grant", "Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. Select connector_worker_id to bind one active worker immutably. Explicit key; no other-project or instance authority.", map[string]any{"idempotency_key": key, "token_sha256": digest, "permissions": permissions, "connector_worker_id": text(128)}, "idempotency_key", "token_sha256", "permissions")

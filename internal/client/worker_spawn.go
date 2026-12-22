@@ -13,6 +13,9 @@ import (
 
 func (c *Client) SpawnWorker(ctx context.Context, key string, request workerspawn.Request) (workerspawn.Receipt, error) {
 	var result workerspawn.Receipt
+	if field, missing := request.MissingSettings(); missing != "" {
+		return result, fail("validation_failed", missing, "Add "+field+" and send the request again. No request was sent.", http.StatusBadRequest)
+	}
 	if !validMutationKey(key) || !request.Valid() {
 		return result, mutationValidation()
 	}
@@ -34,7 +37,8 @@ func validWorkerSpawnReceipt(request workerspawn.Request, result workerspawn.Rec
 	if !validID(result.LaunchID) || !validID(result.WorkerID) || !validID(result.JobID) ||
 		request.JobID != "" && result.JobID != request.JobID ||
 		result.Host != strings.ToLower(request.Host) || result.Kind != request.Kind ||
-		result.ChatID != "" && !workerspawn.Token(result.ChatID, 128) {
+		result.ChatID != "" && !workerspawn.Token(result.ChatID, 128) ||
+		!workerspawn.StartedSettings(result.StartedModel, result.StartedEffort) {
 		return false
 	}
 	switch result.State {
@@ -46,6 +50,8 @@ func validWorkerSpawnReceipt(request workerspawn.Request, result workerspawn.Rec
 		switch result.Reason {
 		case "directory_unavailable", workerspawn.ProjectCheckoutMissing, "worker_or_job_unavailable", "instance_changed", "host_unavailable":
 			return result.ChatID == ""
+		case workerspawn.SettingsMismatch:
+			return true
 		}
 	case "unknown":
 		return result.Reason == "launch_unconfirmed" || result.Reason == "result_unreported" && result.ChatID == ""

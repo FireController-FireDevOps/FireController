@@ -25,6 +25,7 @@ type ownerManagementInvocation struct {
 	unreadRelease                            client.ReleaseUnreadHostedRequest
 	worker                                   client.CreateWorkerRequest
 	spawn                                    workerspawn.Request
+	argumentDiagnostic                       *diagnostic
 	grant                                    client.GrantProjectCredentialRequest
 	update                                   client.UpdateProjectCredentialRequest
 	control                                  client.ReviewOperationControl

@@ -19,6 +19,14 @@ func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManag
 	if !ok || !validMutationKey(values["--key"]) {
 		return nil, false
 	}
+	settings := workerspawn.Request{Model: values["--model"], Effort: values["--effort"]}
+	if field, missing := settings.MissingSettings(); missing != "" {
+		in.argumentDiagnostic = &diagnostic{
+			Code: "invalid_arguments", Message: missing,
+			Action: "Add --" + field + " and run the command again. No request was sent.",
+		}
+		return in, false
+	}
 	for flag := range files {
 		if values[flag] != "" && values[flag+"-file"] != "" {
 			return nil, false
