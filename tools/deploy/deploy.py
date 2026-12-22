@@ -783,11 +783,12 @@ def _refresh_local_clients(source, clients, root, current, archive):
     release = root / source
     checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
     if not release.exists():
-        staging = Path(tempfile.mkdtemp(prefix="." + source + ".", dir=root))
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(staging, filter="data")
-        staging.chmod(0o700)
-        os.replace(staging, release)
+        with tempfile.TemporaryDirectory(prefix="." + source + ".", dir=root) as work:
+            staging = Path(work)
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(staging, filter="data")
+            staging.chmod(0o700)
+            os.replace(staging, release)
     link = root / (".current." + source)
     if link.is_symlink():
         link.unlink()
