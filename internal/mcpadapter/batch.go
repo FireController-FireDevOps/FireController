@@ -14,8 +14,9 @@ const batchTool = "batch"
 // maxBatchCalls bounds one batch.
 const maxBatchCalls = 25
 
-// batchExcluded are tools that wait or would nest; they stay single calls.
-var batchExcluded = map[string]bool{batchTool: true, "wait_for_ci": true, "wait_for_messages": true, "wait_for_reviews": true}
+// batchExcluded are tools that wait, would nest or return an image; they stay
+// single calls.
+var batchExcluded = map[string]bool{batchTool: true, "wait_for_ci": true, "wait_for_messages": true, "wait_for_reviews": true, pagePictureTool: true}
 
 type batchCall struct {
 	Tool      string          `json:"tool"`

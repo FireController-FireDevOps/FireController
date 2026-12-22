@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,8 @@ type fixture struct {
 	// asked receives each capture request; reply answers it.
 	asked chan map[string]string
 	reply chan int
+	// stop ends the daemon's lifetime.
+	stop context.CancelFunc
 }
 
 // setup gives "agent" read access to project-a only, as a connector bound to
@@ -55,6 +58,17 @@ func setup(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 	}
+	// Further keys with the same access, for the line's per-key limit.
+	for i := range 3 {
+		id := fmt.Sprint("agent-", i)
+		sum := sha256.Sum256([]byte(agentToken + id))
+		if _, err := store.DB().Exec(`INSERT INTO credentials VALUES(?,?,?,0,0)`, id, id, hex.EncodeToString(sum[:])); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,'project-a',1,0,0)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f := &fixture{store: store, mux: http.NewServeMux(), asked: make(chan map[string]string, 32), reply: make(chan int, 32)}
 	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
@@ -69,7 +83,10 @@ func setup(t *testing.T) *fixture {
 		}
 	}))
 	t.Cleanup(browser.Close)
-	f.handler = &handler{store: store, config: Config{Service: browser.URL, Origin: site}, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: 5 * time.Second, client: browser.Client()}
+	lifetime, stop := context.WithCancel(t.Context())
+	f.stop = stop
+	t.Cleanup(stop)
+	f.handler = &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: Config{Service: browser.URL, Origin: site}, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: 5 * time.Second, client: browser.Client()}
 	f.handler.register(f.mux)
 	f.set(t, settingsmodel.On)
 	return f
@@ -87,8 +104,12 @@ func (f *fixture) set(t *testing.T, value string) {
 }
 
 func (f *fixture) get(ctx context.Context, project, worker, query string) *httptest.ResponseRecorder {
+	return f.getAs(ctx, agentToken, project, worker, query)
+}
+
+func (f *fixture) getAs(ctx context.Context, token, project, worker, query string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+project+"/page-picture?"+query, nil).WithContext(ctx)
-	r.Header.Set("Authorization", "Bearer "+agentToken)
+	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("X-FC-Worker", worker)
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
@@ -160,9 +181,11 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 		w    *httptest.ResponseRecorder
 	}
 	done := make(chan answer, 32)
-	ask := func(page string) {
+	ask := func(agent int, page string) {
 		held := len(f.handler.waiting)
-		go func() { done <- answer{page, f.get(t.Context(), "project-a", "worker", "page="+page+"&size=desktop")} }()
+		go func() {
+			done <- answer{page, f.getAs(t.Context(), fmt.Sprint(agentToken, "agent-", agent), "project-a", "worker", "page="+page+"&size=desktop")}
+		}()
 		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) == held; {
 			if time.Now().After(deadline) {
 				t.Fatal("request never joined the line")
@@ -172,8 +195,11 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 		time.Sleep(20 * time.Millisecond) // Let it block on its turn before the next.
 	}
 	pages := []string{"delivery", "project", "jobs", "changes", "health", "workers", "notes", "inbox", "reviews"}
-	for _, page := range pages {
-		ask(page)
+	for i, page := range pages {
+		if i == callerLimit { // The first key has its share; others still fit.
+			code(t, f.getAs(t.Context(), agentToken+"agent-0", "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
+		}
+		ask(i/callerLimit, page)
 	}
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
 	for i, page := range pages {
@@ -197,6 +223,51 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
 	if len(f.asked) != 0 {
 		t.Fatal("a request that gave up reached the browser")
+	}
+}
+
+// Turning the setting off, or stopping the daemon, also ends requests that are
+// already waiting; a stop ends the picture being taken too.
+func TestWaitingRequestsEndWithTheSettingAndTheDaemon(t *testing.T) {
+	f := setup(t)
+	done := make(chan *httptest.ResponseRecorder, 2)
+	ask := func() { done <- f.get(t.Context(), "project-a", "worker", jobsPage) }
+	joined := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the line never reached", n)
+			}
+		}
+	}
+	f.handler.turn <- struct{}{}
+	go ask()
+	joined(1)
+	f.set(t, settingsmodel.Off)
+	<-f.handler.turn
+	code(t, <-done, 409, pagepicturemodel.CodeOff)
+	if len(f.asked) != 0 {
+		t.Fatal("the browser was asked after the setting was turned off")
+	}
+
+	f.set(t, settingsmodel.On)
+	go ask()
+	<-f.asked
+	go ask()
+	joined(2)
+	f.stop()
+	for range 2 {
+		select {
+		case w := <-done:
+			if w.Code == 200 {
+				t.Fatal("a stopped daemon returned a picture")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a picture outlived the daemon")
+		}
+	}
+	if len(f.asked) != 0 {
+		t.Fatal("the browser was asked after the daemon stopped")
 	}
 }
 

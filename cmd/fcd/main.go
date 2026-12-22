@@ -756,7 +756,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	presentation.Register(mux, store)
 	opvars.Register(mux, store, append(execution.SettingStores(), instancehealth.SettingStores()...)...)
 	inbox.Register(mux, store)
-	pagepicture.Register(mux, store, pagePictures)
+	pagepicture.Register(mux, store, pagePictures, ctx)
 	coordimport.Register(mux, store)
 	index.Register(mux)
 	instancehealth.Register(mux, store, monitor)

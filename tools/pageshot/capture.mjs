@@ -16,7 +16,7 @@ export const stop = (message) => {
   throw new Stop(message);
 };
 
-export async function launch(args = []) {
+export async function launch(args = [], timeout = 30000) {
   let chromium;
   try {
     ({ chromium } = await import(new URL('@playwright/test/index.mjs', modules)));
@@ -26,6 +26,7 @@ export async function launch(args = []) {
   try {
     return await chromium.launch({
       args: ['--font-render-hinting=none', ...args],
+      timeout,
       executablePath: process.env.FC_BROWSER_EXECUTABLE || undefined,
     });
   } catch {

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
@@ -25,8 +26,13 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-// waitingLimit bounds the line behind the picture being taken.
-const waitingLimit = 8
+const (
+	// waitingLimit bounds the line behind the picture being taken.
+	waitingLimit = 8
+	// callerLimit keeps one credential from filling the line, or the wait
+	// slots that hosted connections share.
+	callerLimit = 3
+)
 
 // Config names the browser service and the site it opens. The zero value
 // leaves page pictures unavailable whatever the setting says.
@@ -51,18 +57,22 @@ func (c Config) Validate() error {
 }
 
 type handler struct {
-	store  *core.Store
-	config Config
-	client *http.Client
+	// lifetime ends with the daemon, so pictures never delay its shutdown.
+	lifetime context.Context
+	store    *core.Store
+	config   Config
+	client   *http.Client
 	// turn is held by the picture being taken; Go serves blocked senders in
 	// arrival order. waiting also counts the holder.
 	turn    chan struct{}
 	waiting chan struct{}
 	wait    time.Duration
+	mu      sync.Mutex
+	callers map[string]int
 }
 
-func Register(mux apiroutes.Registrar, store *core.Store, config Config) {
-	h := &handler{store: store, config: config, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: pagepicturemodel.WaitBudget,
+func Register(mux apiroutes.Registrar, store *core.Store, config Config, lifetime context.Context) {
+	h := &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: config, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: pagepicturemodel.WaitBudget,
 		client: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.register(mux)
 }
@@ -94,7 +104,7 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !Enabled(r.Context(), h.store) {
-		core.WriteError(w, core.Fail(pagepicturemodel.CodeOff, "Page pictures are turned off on this instance.", 409))
+		core.WriteError(w, turnedOff())
 		return
 	}
 	if h.config.Service == "" {
@@ -116,8 +126,37 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, picture)
 }
 
+func turnedOff() error {
+	return core.Fail(pagepicturemodel.CodeOff, "Page pictures are turned off on this instance.", 409)
+}
+
+func (h *handler) join(caller string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.callers[caller] >= callerLimit {
+		return false
+	}
+	h.callers[caller]++
+	return true
+}
+
+func (h *handler) leave(caller string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.callers[caller]--; h.callers[caller] == 0 {
+		delete(h.callers, caller)
+	}
+}
+
 func (h *handler) take(ctx context.Context, scope core.Scope, request pagepicturemodel.Request, path string) (pagepicturemodel.Picture, error) {
 	busy := core.Fail(pagepicturemodel.CodeBusy, "Too many page pictures are waiting. Try again shortly.", 429)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(h.lifetime, cancel)()
+	if !h.join(scope.PrincipalID) {
+		return pagepicturemodel.Picture{}, busy
+	}
+	defer h.leave(scope.PrincipalID)
 	select {
 	case h.waiting <- struct{}{}:
 		defer func() { <-h.waiting }()
@@ -134,7 +173,14 @@ func (h *handler) take(ctx context.Context, scope core.Scope, request pagepictur
 	case <-ctx.Done():
 		return pagepicturemodel.Picture{}, busy
 	}
-	ctx, cancel := context.WithTimeout(ctx, pagepicturemodel.CaptureBudget)
+	// The setting may have been turned off, or the caller gone, during the wait.
+	if ctx.Err() != nil {
+		return pagepicturemodel.Picture{}, busy
+	}
+	if !Enabled(ctx, h.store) {
+		return pagepicturemodel.Picture{}, turnedOff()
+	}
+	ctx, cancel = context.WithTimeout(ctx, pagepicturemodel.CaptureBudget)
 	defer cancel()
 	return h.capture(ctx, scope, request, path)
 }

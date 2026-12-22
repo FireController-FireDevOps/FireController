@@ -42,8 +42,13 @@ async function closeBrowser() {
   clearTimeout(closing);
   const old = browser;
   browser = null;
-  await old?.close().catch(() => undefined);
+  await soon(old?.close());
 }
+
+// Cleaning up after a stuck browser may not hold up the next picture; the
+// driver kills a browser that ignores the request to close.
+const soon = (work) =>
+  Promise.race([Promise.resolve(work).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3000))]);
 
 async function take(request, response) {
   if (response.destroyed) return;
@@ -56,8 +61,14 @@ async function take(request, response) {
   });
   abandoned.catch(() => undefined);
   const work = async () => {
-    if (!browser?.isConnected()) browser = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage']);
-    if (over) throw new Error('late');
+    if (!browser?.isConnected()) {
+      const started = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage'], limit / 2);
+      if (over) {
+        void started.close().catch(() => undefined);
+        throw new Error('late');
+      }
+      browser = started;
+    }
     // Phone text is unreadable at one pixel per point; desktop is not.
     return capture(browser, {
       origin: site.origin,
@@ -85,12 +96,10 @@ async function take(request, response) {
     });
   } catch {
     over = true;
-    // Start the next picture with a fresh browser: this one may be stuck. A
-    // launch still under way settles first, so no browser is left behind.
-    await closeBrowser();
-    await running.catch(() => undefined);
-    await closeBrowser();
+    // Start the next picture with a fresh browser: this one may be stuck.
     answer(response, 502, { error: 'capture_failed' });
+    await closeBrowser();
+    await soon(running);
   } finally {
     clearTimeout(timer);
   }

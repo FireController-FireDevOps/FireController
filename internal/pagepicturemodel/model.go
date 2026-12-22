@@ -18,8 +18,8 @@ const (
 	// WaitBudget is the longest a request waits for its turn, CaptureBudget
 	// the longest one picture may take. RequestBudget covers both and transport.
 	WaitBudget    = 25 * time.Second
-	CaptureBudget = 35 * time.Second
-	RequestBudget = 70 * time.Second
+	CaptureBudget = 45 * time.Second
+	RequestBudget = 80 * time.Second
 
 	MaxImageBytes = 2 << 20
 	MaxTextBytes  = 64 << 10

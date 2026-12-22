@@ -29,7 +29,7 @@ func TestPagePictureToolFollowsTheSettingAndReturnsAnImage(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "page_height": 900, "text": "Queue words", "image": base64.StdEncoding.EncodeToString(image)})
 	}))
 	t.Cleanup(browser.Close)
-	pagepicture.Register(f.handler.(*http.ServeMux), f.store, pagepicture.Config{Service: browser.URL, Origin: service.URL})
+	pagepicture.Register(f.handler.(*http.ServeMux), f.store, pagepicture.Config{Service: browser.URL, Origin: service.URL}, t.Context())
 	bearer := core.NewID("synthetic")
 	connectorGrant(t, f, bearer, f.sender, "grant-pictures", []string{"read"}, 200)
 	other := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "other-pictures",
