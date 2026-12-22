@@ -53,8 +53,16 @@ func TestOffsiteDestinationStaysBusyUntilRcloneExits(t *testing.T) {
 		s.transport.get(t.Context(), "cloud:fixture/archive", filepath.Join(s.work, "archive"))
 	}()
 	pid := rclonePID(t, started)
-	// What a hard kill does to the helper's own descriptor.
-	s.lockFile.Close()
+	// What a hard kill does to the helper's own descriptor. Close would race
+	// with the command that was handed this file.
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	if err := syscall.Dup3(int(null.Fd()), int(s.lockFile.Fd()), syscall.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
 	_, err = lockSession(f.c)
 	wantCode(t, err, "offsite_busy")
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
