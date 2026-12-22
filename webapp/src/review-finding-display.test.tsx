@@ -244,6 +244,28 @@ describe('compact review finding', () => {
 });
 
 describe('retained run finding receiver', () => {
+  it('displays retained source and receiver timestamps with Go-compatible offsets and spelling', () => {
+    const session = { project: { repository: 'example/project' } } as Session;
+    const value: ReviewFinding = { ...finding, disposition: 'routed',
+      decided_at: '2026-11-02T01:00:00+24:00',
+      route: {
+        id: 'route', target_pull_number: 37, revision: 1, state: 'active',
+        disposition: 'accepted', reason: 'Fixed', actor: 'receiver',
+        decided_at: '2026-11-02T2:00:00,125-24:00', fix_sha: 'b'.repeat(40),
+        proof_note: 'Proof', fixed_at: '2026-11-04T03:00:00Z',
+      },
+    };
+    const html = renderToStaticMarkup(
+      <WorkspaceContext.Provider value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}>
+        <FindingView finding={value} />
+      </WorkspaceContext.Provider>,
+    );
+    for (const iso of ['2026-11-01T01:00:00Z', '2026-11-03T02:00:00.125Z', '2026-11-04T03:00:00Z']) {
+      expect(html).toContain(new Date(iso).toLocaleString());
+    }
+    expect(html).not.toContain('Invalid Date');
+  });
+
   it.each([0, 37])('renders receiver %d without inventing a target', (target) => {
     const session = { project: { repository: 'example/project' } } as Session;
     const value: ReviewFinding = {

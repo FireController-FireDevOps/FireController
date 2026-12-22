@@ -40,23 +40,6 @@ def git_repository_env():
     return env
 
 
-def artifact_lease_options():
-    """Preserve an optional local managed-runner lease; never infer remote custody."""
-    raw = os.environ.get("FC_ARTIFACT_LEASE_FD")
-    if raw is None:
-        return {}
-    if os.name != "posix" or not re.fullmatch(r"[0-9]{1,10}", raw):
-        raise ValueError("invalid inherited artifact lease")
-    fd = int(raw)
-    if fd < 3:
-        raise ValueError("invalid inherited artifact lease")
-    try:
-        os.fstat(fd)
-    except (OSError, OverflowError):
-        raise ValueError("unavailable inherited artifact lease") from None
-    return {"pass_fds": (fd,)}
-
-
 def installed_skill_guidance(files, revision, *, published_source=None):
     """Generate portable skill-local docs from this archive's canonical docs."""
     link_revision = published_source or revision
@@ -206,7 +189,7 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
             body = (Path(binary_dir) / filename).read_bytes()
             snapshot = Path(temporary) / filename
             snapshot.write_bytes(body)
-            metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True, **artifact_lease_options())
+            metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True)
             if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
                 raise ValueError("binary does not identify a clean build of the selected revision: " + name)
             if build_target(metadata) != expected_target:
@@ -217,19 +200,18 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
 
 
 def package(binary_dir, platform, destination, revision):
-    artifact_lease_options()  # Refuse invalid enrollment before packaging writes.
     root = Path(__file__).resolve().parents[2]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("revision must be a full Git commit")
     if not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64)", platform):
         raise ValueError("unsupported platform")
-    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=git_repository_env(), **artifact_lease_options()).strip()
+    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=git_repository_env()).strip()
     if actual != revision:
         raise ValueError("package revision does not match this checkout")
     expected_target = tuple(platform.split("-"))
     suffix = ".exe" if expected_target[0] == "windows" else ""
     binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target)
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / ("firecontroller-" + platform + ".tar.gz")
@@ -402,19 +384,108 @@ def existing_managed_link(entry, current):
     )
 
 
-def installed_manifest_matches(text, skill):
-    header = re.match(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|$)", text, re.M | re.S)
-    if header is None:
-        return False
-    # Read only the single top-level identity field. The operational names are
-    # plain ASCII slugs, so their literal YAML scalar forms need no dependency
-    # or evaluation of tags, aliases, or the rest of the manifest.
-    values = re.findall(r"""(?m)^(?:name|'name'|"name")[ \t]*:([^\r\n]*)$""", header[1])
-    if len(values) != 1:
-        return False
-    spellings = "|".join(re.escape(value) for value in (skill, f'"{skill}"', f"'{skill}'"))
-    return re.fullmatch(r"[ \t]+(?:" + spellings + r")(?:[ \t]+#.*)?[ \t]*", values[0]) is not None
+def require_owned_copy_path(path, info, file_type):
+    if not file_type(info.st_mode):
+        raise ValueError("destination has an unsupported type: " + str(path))
+    if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError("destination is not exclusively writable by the selected owner: " + str(path))
 
+
+def check_copy_directories(root, relative, *, create=False):
+    """Check the selected root and installed ancestors before examining a candidate."""
+    require_owned_copy_path(root, root.lstat(), stat.S_ISDIR)
+    directory = root
+    for component in relative.parts:
+        directory /= component
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            if not create:
+                return
+            directory.mkdir(mode=0o700, exist_ok=True)
+            info = directory.lstat()
+        require_owned_copy_path(directory, info, stat.S_ISDIR)
+
+
+def copy_destination_matches(path, body):
+    """Return False for a missing destination, never for an unverified occupant."""
+    try:
+        expected = path.lstat()
+    except FileNotFoundError:
+        return False
+    require_owned_copy_path(path, expected, stat.S_ISREG)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        require_owned_copy_path(path, opened, stat.S_ISREG)
+        if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+            raise ValueError("destination changed during verification: " + str(path))
+        if stream.read(len(body) + 1) != body:
+            raise ValueError("differing file has no verified predecessor: " + str(path))
+    return True
+
+
+def install_copied_skills(root, layout, files, *, apply):
+    if not sys.platform.startswith("linux") or not hasattr(os, "O_NOFOLLOW"):
+        raise ValueError("copy mode is not supported on this platform yet: destination ACLs "
+                         "have not been verified. Use managed mode with --managed-current.")
+    # There is no verified earlier copy release yet. Preflight every skill before
+    # touching any destination, and never infer file provenance from a manifest name.
+    actions = []
+    blocked = {}
+    for relative, body in sorted(files.items()):
+        target = layout / relative
+        path = root / target
+        try:
+            check_copy_directories(root, target.parent)
+            if not copy_destination_matches(path, body):
+                actions.append((path, body))
+        except (OSError, ValueError) as error:
+            blocked.setdefault(relative.parts[0], []).append(f"{path}: {error}")
+    if blocked:
+        details = "; ".join(f"{skill} not upgraded: " + "; ".join(reasons)
+                            for skill, reasons in sorted(blocked.items()))
+        raise ValueError(details)
+
+    for path, _ in actions:
+        if path.name == "SKILL.md":
+            print(f"copy {path}")
+    if not apply:
+        return len(actions)
+
+    published = []
+    try:
+        # Recheck reused members as well as missing paths before publishing any file.
+        missing = {path for path, _ in actions}
+        for relative, body in sorted(files.items()):
+            target = layout / relative
+            path = root / target
+            check_copy_directories(root, target.parent)
+            matches = copy_destination_matches(path, body)
+            if matches != (path not in missing):
+                raise ValueError("destination changed after planning: " + str(path))
+        for path, body in actions:
+            check_copy_directories(root, path.relative_to(root).parent, create=True)
+            with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
+                replacement = Path(work) / path.name
+                replacement.write_bytes(body)
+                replacement.chmod(0o600)
+                info = replacement.lstat()
+                # Link only to an absent name; never replace even if the scope changed.
+                os.link(replacement, path)
+                published.append((path, info.st_dev, info.st_ino))
+    except (OSError, ValueError):
+        # Leave pre-existing and unrelated files alone if an apply does not finish.
+        for path, device, inode in reversed(published):
+            try:
+                check_copy_directories(root, path.relative_to(root).parent)
+                current = path.lstat()
+                if (current.st_dev, current.st_ino) == (device, inode):
+                    path.unlink()
+            except (OSError, ValueError):
+                # Preserve the original failure and leave any unverified path alone.
+                pass
+        raise
+    return len(actions)
 
 
 def install_skills(archive, checksum, revision, client, scope_root, *, managed_current=None, apply=False):
@@ -424,9 +495,10 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
         raise ValueError("the selected client scope root must be a directory")
     layout = SKILL_ROOTS[client]
     destination = root / layout
-    actions = []
 
-    if managed_current is not None:
+    if managed_current is None:
+        changes = install_copied_skills(root, layout, files, apply=apply)
+    else:
         current = Path(os.path.abspath(managed_current))
         generation = current.resolve(strict=True)
         if not generation_matches(generation, revision):
@@ -438,67 +510,39 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
             if path_kind(installed) != "file" or installed.read_bytes() != body:
                 raise ValueError("managed generation differs from the verified bundle: " + str(relative))
 
-    for skill in OPERATIONAL_SKILLS:
-        entry = destination / skill
-        check_parents(root, layout / skill)
-        kind = path_kind(entry)
-        if managed_current is not None:
+        actions = []
+        for skill in OPERATIONAL_SKILLS:
+            entry = destination / skill
+            check_parents(root, layout / skill)
+            kind = path_kind(entry)
             target = current / "skills" / skill
             if kind == "link" and existing_managed_link(entry, current):
                 if skill_link_target(entry) != target:
-                    actions.append(("link", entry, target))
+                    actions.append((entry, target))
             elif kind == "missing":
-                actions.append(("link", entry, target))
+                actions.append((entry, target))
             else:
                 raise ValueError("managed skill destination is occupied: " + str(entry))
-            continue
-        if kind not in {"missing", "directory"}:
-            raise ValueError("skill destination is occupied: " + str(entry))
-        manifest = entry / "SKILL.md"
-        has_installed_manifest = path_kind(manifest) == "file"
-        if has_installed_manifest:
-            if not installed_manifest_matches(manifest.read_text(encoding="utf-8"), skill):
-                raise ValueError("skill manifest belongs to a different skill: " + str(manifest))
-        for relative, body in files.items():
-            if relative.parts[0] != skill:
-                continue
-            check_parents(root, layout / relative)
-            path = destination / relative
-            kind = path_kind(path)
-            if kind not in {"missing", "file"}:
-                raise ValueError("skill file destination is occupied: " + str(path))
-            if kind == "file":
-                if path.read_bytes() == body:
-                    continue
-                if not has_installed_manifest:
-                    raise ValueError("existing skill file has no matching installed manifest: " + str(path))
-            actions.append(("copy", path, body))
 
-    for action, path, payload in actions:
-        if action == "link" or path.name == "SKILL.md":
-            print(f"{action} {path}")
-        if not apply:
-            continue
-        check_parents(root, path.relative_to(root))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Replace one checked entry atomically. Leave unrelated paths alone.
-        with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
-            replacement = Path(work) / path.name
-            if action == "link":
+        for path, target in actions:
+            print(f"link {path}")
+            if not apply:
+                continue
+            check_parents(root, path.relative_to(root))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
+                replacement = Path(work) / path.name
                 if current.resolve(strict=True) != generation:
                     raise ValueError("managed current generation changed during installation")
                 kind = path_kind(path)
                 if kind != "missing" and not (kind == "link" and existing_managed_link(path, current)):
                     raise ValueError("managed skill destination changed: " + str(path))
-                replacement.symlink_to(payload, target_is_directory=True)
-            else:
-                if path_kind(path) not in {"missing", "file"}:
-                    raise ValueError("skill file destination changed: " + str(path))
-                replacement.write_bytes(payload)
-            os.replace(replacement, path)
-    if managed_current is not None and current.resolve(strict=True) != generation:
-        raise ValueError("managed current generation changed during installation")
-    print(f"{'installed' if apply else 'planned'} {len(actions)} changes for {revision} in {destination}")
+                replacement.symlink_to(target, target_is_directory=True)
+                os.replace(replacement, path)
+        if current.resolve(strict=True) != generation:
+            raise ValueError("managed current generation changed during installation")
+        changes = len(actions)
+    print(f"{'installed' if apply else 'planned'} {changes} changes for {revision} in {destination}")
 
 
 PLUGIN = "firecontroller"
@@ -519,13 +563,13 @@ def plugin_files(revision, *, root=None, published_source=None):
         raise ValueError("revision must be a full Git commit")
     shallow = subprocess.check_output(
         ["git", "rev-parse", "--is-shallow-repository"],
-        cwd=root, text=True, env=git_repository_env(), **artifact_lease_options(),
+        cwd=root, text=True, env=git_repository_env(),
     ).strip()
     if shallow != "false":
         raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env(), **artifact_lease_options())
-    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env(), **artifact_lease_options()).strip()
+    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
+    count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
         for info in source:

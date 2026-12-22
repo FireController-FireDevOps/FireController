@@ -389,7 +389,6 @@ def build(a, source, tmp):
     tag = "localhost/firecontroller:" + source
     print("building", tag, flush=True)
     sys.path.insert(0, str(HERE))
-    from browser_asset_binding import source_binding
     metadata = tmp / "image.json"
     context = tmp / "context.tar"
     config = tmp / "docker-config"
@@ -414,12 +413,7 @@ def build(a, source, tmp):
     fcd_sha = hashlib.sha256((tmp / "fcd").read_bytes()).hexdigest()
     # The browser is built inside the image build, not committed. Export the
     # same (cached) web-assets stage to bind the hashes the host will serve.
-    web_assets = tmp / "web-assets"
-    with context.open("rb") as stream:
-        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--target", "web-assets",
-             "--output", "type=local,dest=" + str(web_assets), "-"],
-            stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
-    (tmp / "assets.json").write_text(json.dumps(source_binding(web_assets, source)))
+    export_browser_assets(source, tmp, context, config)
     rclone_sha = out([sys.executable, "-I", str(INSTALL / "qualified_rclone.py"), str(tmp / "rclone")])
     package = tmp / "generation.tar"
     package_args = ["--source", source, "--image", image]
@@ -733,6 +727,7 @@ def prepare_local_clients(source, tmp, settings):
         go = find_go(settings)
         if go is None:
             raise ValueError("no Go toolchain found")
+        install_local_browser_assets(source, tmp)
         env = {**os.environ, "CGO_ENABLED": "0", "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
         with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-clients-") as work:
             bins, out = Path(work) / "bin", Path(work) / "out"
@@ -743,6 +738,36 @@ def prepare_local_clients(source, tmp, settings):
             out.rename(tmp / "local-clients")
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print("local clients NOT refreshed: %s" % error, flush=True)
+
+
+def export_browser_assets(source, tmp, context, config):
+    from browser_asset_binding import source_binding
+
+    assets = tmp / "web-assets"
+    with context.open("rb") as stream:
+        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--target", "web-assets",
+             "--output", "type=local,dest=" + str(assets), "-"],
+            stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
+    (tmp / "assets.json").write_text(json.dumps(source_binding(assets, source)))
+
+
+def install_local_browser_assets(source, tmp):
+    from browser_asset_binding import source_binding
+
+    receipt = tmp / "assets.json"
+    if not receipt.is_file():
+        # A postflight-only retry starts with a fresh workspace. Build the
+        # same browser target from the exact live source, without a rollout.
+        context = tmp / "context.tar"
+        config = tmp / "docker-config"
+        config.mkdir()
+        run(["git", "--no-replace-objects", "-C", str(REPO), "archive", "--output", str(context), source, *CONTEXT])
+        export_browser_assets(source, tmp, context, config)
+
+    assets = tmp / "web-assets"
+    if json.loads(receipt.read_text()) != source_binding(assets, source):
+        raise ValueError("browser assets do not match the pinned source binding")
+    shutil.copytree(assets, REPO / "internal/webui/assets", dirs_exist_ok=True)
 
 
 class LocalClientRefreshIncomplete(Exception):
