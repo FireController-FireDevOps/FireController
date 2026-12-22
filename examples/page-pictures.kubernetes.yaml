@@ -12,7 +12,8 @@ spec:
   # Only FireController may ask for a picture, and FireController is the only
   # place the browser can reach: no internet, no other service, not even DNS.
   # The rule covers IPv4 between containers. The first step of the Deployment
-  # below covers what a rule cannot: IPv6, and every route out of the server.
+  # below covers what a rule cannot: IPv6, and every route out of the
+  # container network.
   ingress:
     - from:
         - podSelector:
