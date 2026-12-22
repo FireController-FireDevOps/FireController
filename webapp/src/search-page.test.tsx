@@ -24,7 +24,6 @@ const job: SearchItem = {
   snippet: 'The backup took an hour',
   field: 'earlier_progress',
   status: 'completed',
-  worker_id: 'Builder',
   at,
 };
 const finding: SearchItem = {

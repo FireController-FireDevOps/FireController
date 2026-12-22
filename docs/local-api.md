@@ -177,6 +177,10 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Deferred notes](notes.md) own `POST /notes`, `GET /notes`, `GET` and `PATCH /notes/{note_id}`, `GET /notes/{note_id}/history` and `GET /notes/{note_id}/history/{revision}`. Routes use the existing project prefix and authorization. Current/list reads do not load archives; compact history and selected full revisions require explicit reads. Status-only patches do not require resubmitting the body. Notes never consume themselves or change jobs, focus, pause or messages.
 
+## Project search
+
+[Project search](search.md) owns `GET /search`: words in the project's jobs, notes and review findings, with ordinary project read access and no provider work.
+
 ## Default job context
 
 [Job state](job-state.md#default-reads) owns the complete working context returned by the ordinary job-detail route. It includes the current job's brief/progress, unfinished checklist items/counts and one compact pending-note page attached to that job. Required current text is never truncated. Further note pages, full note bodies, worker coordination and inbox reads remain deliberate. There is no separate `/jobs/{job_id}/context` route and no provider work during these reads.

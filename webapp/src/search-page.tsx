@@ -67,7 +67,6 @@ function SearchRow({ item, query }: { item: SearchItem; query: string }) {
           <DetailJoin
             parts={[
               item.pull_number ? `PR #${item.pull_number}` : undefined,
-              item.worker_id,
               item.field === 'earlier_progress' ? 'Earlier progress' : undefined,
               <RelativeTime value={item.at} />,
             ]}
