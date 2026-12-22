@@ -489,7 +489,7 @@ func TestReviewTurnWalksAgainAfterSwapBack(t *testing.T) {
 	if f.check(t) {
 		t.Fatal("walked again at once")
 	}
-	f.now = f.now.Add(automaticSourceRetryDelay + time.Second)
+	f.now = f.now.Add(walkAgainDelay + time.Second)
 	f.claim(t, request)
 	f.e.planNow.Store(true)
 	if !f.check(t) {
@@ -523,7 +523,7 @@ func TestReviewTurnOvertakenWalkIsRetriedWithoutRequest(t *testing.T) {
 		if f.plan(t) {
 			t.Fatal("walked again at once")
 		}
-		f.now = f.now.Add(automaticSourceRetryDelay<<walk - time.Second)
+		f.now = f.now.Add(walkAgainDelay<<walk - time.Second)
 		f.e.planNow.Store(true)
 		if f.plan(t) {
 			t.Fatal("walked again too soon")
@@ -537,6 +537,77 @@ func TestReviewTurnOvertakenWalkIsRetriedWithoutRequest(t *testing.T) {
 	if _, found := f.queued(t, 2); !found {
 		t.Fatal("the front PR filed no request")
 	}
+}
+
+// The same after a GitHub timeout: the retry of that walk is overtaken, which
+// must not leave the timeout's settled basis blocking the next walk.
+func TestReviewTurnOvertakenRetryIsWalkedAgain(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2, 4)
+	live := f.reader.pull
+	f.e.planNow.Store(true)
+	f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+		return reviewprovider.Repository{}, context.DeadlineExceeded
+	}
+	if !f.check(t) {
+		t.Fatal("no walk was planned")
+	}
+	f.reader.repository = nil
+	ageSourceRetry(t, f.attemptFixture, schedulingLatest(t, f.attemptFixture).ID)
+	f.e.planNow.Store(true)
+	f.reader.pull = func(ctx context.Context, repo string, n int64) (reviewprovider.Pull, error) {
+		admissionSQL(t, f.attemptFixture, `INSERT INTO review_queue_priority VALUES(?,1,'[4]') ON CONFLICT(project_id) DO UPDATE SET pulls_json='[4]'`, attemptProject)
+		return live(ctx, repo, n)
+	}
+	if !f.check(t) {
+		t.Fatal("the timeout was not retried")
+	}
+	if r := schedulingLatest(t, f.attemptFixture); r.Reason != "selection_changed" || r.Revision != 6 {
+		t.Fatal("the retry was not overtaken", r)
+	}
+	admissionSQL(t, f.attemptFixture, `DELETE FROM review_queue_priority`)
+	f.reader.pull = live
+	f.now = time.Now().Add(6 * time.Minute)
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("automatic scheduling went idle after an overtaken retry")
+	}
+	if _, found := f.queued(t, 2); !found {
+		t.Fatal("the front PR filed no request")
+	}
+}
+
+// A local hold that lifts outside the planning digest is noticed even when no
+// request waits.
+func TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		f := newTurnFixture(t, channel, 2)
+		limit := func(n int) {
+			admissionSQL(t, f.attemptFixture, `UPDATE review_policy_config SET body_json=json_set(body_json,'$.max_review_files',?) WHERE project_id=?`, n, attemptProject)
+		}
+		f.reader.pull = func(_ context.Context, _ string, n int64) (reviewprovider.Pull, error) {
+			p := f.pull(n)
+			p.ChangedFiles = 500
+			return p, nil
+		}
+		limit(100)
+		f.e.planNow.Store(true)
+		if !f.check(t) {
+			t.Fatal("no walk was planned")
+		}
+		f.now = time.Now().Add(6 * time.Minute)
+		f.e.planNow.Store(true)
+		if f.plan(t) {
+			t.Fatal("a held PR was walked again for nothing")
+		}
+		limit(1000)
+		f.e.planNow.Store(true)
+		if !f.check(t) {
+			t.Fatal("the lifted hold was never noticed")
+		}
+		if _, found := f.queued(t, 2); !found {
+			t.Fatal("the PR filed no request")
+		}
+	})
 }
 
 // A cached read older than what is stored must neither decide the walk nor
@@ -595,7 +666,7 @@ func TestReviewTurnRechecksLocalState(t *testing.T) {
 	if a := f.claim(t, request); a.ID != "" {
 		t.Fatal("a lifted local hold was ignored")
 	}
-	f.now = f.now.Add(automaticSourceRetryDelay + time.Second)
+	f.now = f.now.Add(walkAgainDelay + time.Second)
 	f.e.planNow.Store(true)
 	if !f.check(t) {
 		t.Fatal("the PR was not walked again")

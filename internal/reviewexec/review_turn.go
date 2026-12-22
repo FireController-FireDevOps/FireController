@@ -24,6 +24,10 @@ const (
 	// reviewTurnSampleLimit bounds the time one look can add to that wait, so a
 	// block nobody observed counts for no more than this.
 	reviewTurnSampleLimit = time.Minute
+	// walkAgainDelay is the first pause between walks of the same facts, and
+	// walkAgainDelayLimit the longest.
+	walkAgainDelay      = 30 * time.Second
+	walkAgainDelayLimit = 5 * time.Minute
 )
 
 // reviewTurnBackoff spaces repeated releases in one lane before a review
@@ -130,15 +134,38 @@ func walkContradicted(ctx context.Context, tx *sql.Tx, project string, choice ru
 	}), nil
 }
 
-// judgedRunReason reports whether a held walk ended in a verdict on the PRs or
-// was overtaken by a change, rather than in a provider or local failure.
-func judgedRunReason(reason string) bool {
-	switch reason {
-	case "selection_changed", "source_obligations_pending", "routed_findings_pending", "external_hosted_pending", hostedCaptureAttentionHold,
-		"review_evidence_pending", "pull_scheduling_paused", "project_file_limit", "automatic_intent_retained", "pull_not_open", "predecessor_unfinished":
-		return true
+type walkEnd int
+
+const (
+	walkInterrupted walkEnd = iota // it reached no verdict on these facts
+	walkJudged
+	walkFailed
+)
+
+// walkEnding says what a finished automatic walk means for walking the same
+// facts again. Only known verdicts and failures are listed: any other end counts
+// as interrupted, so that a new reason cannot stop automatic reviews for good.
+// refused says that an earlier try of this walk had already failed.
+func walkEnding(state, reason string, refused bool) walkEnd {
+	if state != "held" || perPullSourceHold(reason) {
+		return walkJudged
 	}
-	return perPullSourceHold(reason)
+	switch reason {
+	case "source_obligations_pending", "routed_findings_pending", "external_hosted_pending", hostedCaptureAttentionHold,
+		"review_evidence_pending", "pull_scheduling_paused", "project_file_limit", "automatic_intent_retained", "pull_not_open", "predecessor_unfinished":
+		return walkJudged
+	case "source_rate_limited", "source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete":
+		return walkFailed
+	case "selection_superseded":
+		if refused {
+			return walkFailed
+		}
+		return walkInterrupted
+	}
+	if globalSourceHold(reason) || slices.Contains(automaticSourceHoldReasons[:], reason) {
+		return walkFailed
+	}
+	return walkInterrupted
 }
 
 // turnPlans pairs the last walk's source with the stored facts. It keeps only
@@ -174,7 +201,8 @@ func turnPlans(f sourceFrame, facts map[int64]turnFacts) map[int64]*SourcePlan {
 // unsettledAhead lists the PRs ahead of o in the current queue that may be ready
 // but have no live request. Their local state is evaluated now, exactly as the
 // planner does; only what GitHub refused is taken from the last walk, while it
-// still matches the stored facts. With first, it stops at one.
+// still matches the stored facts. With first, it stops at one. Without a PR
+// number in o it covers the whole queue.
 func (e *Engine) unsettledAhead(ctx context.Context, tx *sql.Tx, o Operation, first bool) ([]int64, error) {
 	unsettled, err := e.readUnsettledAhead(e.withSchedulingNow(ctx), tx, o, first)
 	var failure *core.Error
@@ -206,6 +234,9 @@ func (e *Engine) readUnsettledAhead(ctx context.Context, tx *sql.Tx, o Operation
 		return nil, err
 	}
 	position := slices.Index(order, o.PullNumber)
+	if o.PullNumber == 0 {
+		position = len(order) // planning asks about the whole queue
+	}
 	if position < 1 {
 		return nil, nil
 	}
@@ -294,7 +325,10 @@ func (e *Engine) readUnsettledAhead(ctx context.Context, tx *sql.Tx, o Operation
 			if err != nil {
 				return nil, err
 			}
-			if globalSourceHold(result.reason) || result.state == "complete" || result.state == "held" && result.blockingReason != "parent_source_unavailable" {
+			if globalSourceHold(result.reason) {
+				break // no walk gets past it
+			}
+			if result.state == "complete" || result.state == "held" && result.blockingReason != "parent_source_unavailable" {
 				continue
 			}
 		}
@@ -331,57 +365,59 @@ func (e *Engine) turnIntentRetained(ctx context.Context, tx *sql.Tx, o Operation
 	return partialCLIComparisonExists(ctx, tx, o.ProjectID, plan.Repository.ID, number, plan.Pull.HeadSHA, plan.Pull.BaseSHA, plan.Pull.BaseRef, plan.ParentSHA, plan.ParentPullNumber)
 }
 
-// walkAgainBasis lets planning walk again although the present facts were
-// already walked. That is needed when the walk of these very facts was overtaken
-// by a change that has since been undone, or when a waiting slot still has an
-// unchecked PR ahead of it because something outside the planning basis was
-// settled. It is empty otherwise, and until the retry delay has passed.
-// Provider and local failures keep their own retry rules.
-func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channel, basis string, settled bool) (string, error) {
-	next := func(last string) string {
+// walkAgainBasis decides whether planning walks facts again that were already
+// walked, and is empty when it does not. The last walk of these facts decides:
+//   - it was interrupted: walk again;
+//   - it judged the PRs or picked one: walk again only while a PR in queue may
+//     be ready but is unchecked, because something outside the planning basis
+//     was settled since;
+//   - it failed: provider and local failures keep their own retry rules.
+//
+// Each walk of the same facts doubles the delay to the next, up to five minutes.
+func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channel, basis string, queue []int64) (string, error) {
+	var last, state, reason, updated string
+	var refused bool
+	walks := 0
+	read := func(where string, args ...any) error {
+		return tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at,a.settled_basis_sha256<>'' FROM review_automatic_selections a JOIN review_selections s ON s.id=a.selection_id WHERE a.project_id=? AND s.channel=? AND `+where, append([]any{project, channel}, args...)...).Scan(&last, &state, &reason, &updated, &refused)
+	}
+	const same = `project_id=? AND (basis_sha256=? OR settled_basis_sha256=?)`
+	if err := tx.QueryRowContext(ctx, `SELECT count(*)-1 FROM review_automatic_selections WHERE `+same, project, basis, basis).Scan(&walks); err != nil || walks < 0 {
+		return "", err
+	}
+	if err := read(`a.rowid=(SELECT max(rowid) FROM review_automatic_selections WHERE `+same+`)`, project, basis, basis); err != nil {
+		return "", err
+	}
+	// An interrupted walk settles nothing, so follow those one by one.
+	next := func() string {
 		sum := sha256.Sum256([]byte("fc.walk-again/v1\x00" + basis + "\x00" + last))
 		return hex.EncodeToString(sum[:])
 	}
-	due := func(updated string, delay time.Duration) bool {
-		at, valid := attemptRecordedTime(updated)
-		return valid && !schedulingNow(ctx).Before(at.Add(delay))
-	}
-	var last, state, reason, updated string
-	if !settled {
-		// Follow the walks of these facts to the latest one. Each overtaken
-		// walk gives the next its own basis, so none is repeated, and doubles
-		// the delay up to five minutes.
-		delay := automaticSourceRetryDelay
-		for walk := basis; ; walk = next(last) {
-			err := tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at FROM review_automatic_selections a JOIN review_selections s ON s.id=a.selection_id WHERE a.project_id=? AND a.basis_sha256=? AND s.channel=?`, project, walk, channel).Scan(&last, &state, &reason, &updated)
-			if errors.Is(err, sql.ErrNoRows) && walk != basis {
-				if !due(updated, delay) {
-					return "", nil
-				}
-				return walk, nil
-			}
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return "", err
-			}
-			if err != nil || state != "held" || reason != "selection_changed" {
-				break
-			}
-			if walk != basis {
-				delay = min(2*delay, 5*time.Minute)
-			}
+	for {
+		err := read(`a.basis_sha256=?`, next())
+		if errors.Is(err, sql.ErrNoRows) {
+			break
 		}
+		if err != nil {
+			return "", err
+		}
+		walks++
 	}
-	needed, err := e.turnWaitUnchecked(ctx, tx, project, channel)
-	if err != nil || !needed {
-		return "", err
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id WHERE s.project_id=? AND s.channel=? ORDER BY s.created_at DESC,s.id DESC LIMIT 1`, project, channel).Scan(&last, &state, &reason, &updated); err != nil {
-		return "", err
-	}
-	if !due(updated, automaticSourceRetryDelay) || state == "held" && !judgedRunReason(reason) {
+	delay := min(walkAgainDelay<<min(walks, 10), walkAgainDelayLimit)
+	at, valid := attemptRecordedTime(updated)
+	if !valid || schedulingNow(ctx).Before(at.Add(delay)) {
 		return "", nil
 	}
-	return next(last), nil
+	switch walkEnding(state, reason, refused) {
+	case walkFailed:
+		return "", nil
+	case walkJudged:
+		unchecked, err := e.unsettledAhead(ctx, tx, Operation{ProjectID: project, Channel: channel}, true)
+		if err != nil || len(unchecked) == 0 || !slices.Contains(queue, unchecked[0]) {
+			return "", err
+		}
+	}
+	return next(), nil
 }
 
 type reviewTurn int
@@ -391,40 +427,6 @@ const (
 	turnWaits            // the slot stays free until the PRs ahead are checked
 	turnSpent            // it waited long enough: go, and say what was skipped
 )
-
-// turnWaitUnchecked reports whether a request that waits now, and could run, has
-// an unchecked PR ahead.
-func (e *Engine) turnWaitUnchecked(ctx context.Context, tx *sql.Tx, project, channel string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT o.id FROM review_operations o WHERE o.project_id=? AND o.channel=? AND o.state='queued' AND o.reason=?
- AND NOT EXISTS(SELECT 1 FROM review_pull_scheduling p WHERE p.project_id=o.project_id AND p.pull_number=o.pull_number AND p.paused=1)
- AND NOT EXISTS(SELECT 1 FROM review_operation_waits w WHERE w.operation_id=o.id AND (w.paused=1 OR w.retry_not_before<>'' AND julianday(w.retry_not_before)>julianday(?4)))
- AND NOT EXISTS(SELECT 1 FROM review_source_retries r WHERE r.operation_id=o.id AND julianday(r.retry_not_before)>julianday(?4))
- ORDER BY o.updated_at DESC,o.id`, project, channel, ReviewOrderChangedReason, schedulingNow(ctx).UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return false, err
-	}
-	var waiting []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return false, errors.Join(err, rows.Close())
-		}
-		waiting = append(waiting, id)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return false, err
-	}
-	for _, id := range waiting {
-		o, err := readOperation(ctx, tx, project, id)
-		if err != nil {
-			return false, err
-		}
-		if unsettled, err := e.unsettledAhead(ctx, tx, o, true); err != nil || len(unsettled) > 0 {
-			return err == nil, err
-		}
-	}
-	return false, nil
-}
 
 // stopBlockedTurnWaits stops the clock of every slot whose waiting request can
 // no longer be claimed, for example because of a cooldown or a pause. The time
