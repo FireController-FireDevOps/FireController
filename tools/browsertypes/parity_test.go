@@ -85,6 +85,50 @@ func TestWebsiteAndAgentFieldsMatch(t *testing.T) {
 	}
 }
 
+// A generated field the website never names is data it receives or could ask
+// for but does not show.
+func TestWebsiteUsesItsFields(t *testing.T) {
+	var source strings.Builder
+	for _, pattern := range []string{"*.ts", "*.tsx"} {
+		paths, err := filepath.Glob(filepath.Join(repoRoot, "webapp/src", pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			if strings.Contains(path, ".test") {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source.Write(data)
+		}
+	}
+	words := map[string]bool{}
+	for _, word := range regexp.MustCompile(`\w+`).FindAllString(source.String(), -1) {
+		words[word] = true
+	}
+	g := &generator{root: repoRoot, packages: map[string]map[string]typeSpec{}}
+	unused := map[string]bool{}
+	for _, r := range roots {
+		for _, field := range jsonFields(t, g, r.Pkg, r.Go) {
+			if words[field] {
+				continue
+			}
+			key := r.TS + "." + field
+			if unused[key] = true; unshownFields[key] == "" {
+				t.Errorf("%s: the website never uses it. %s", key, parityHelp)
+			}
+		}
+	}
+	for key := range unshownFields {
+		if !unused[key] {
+			t.Errorf("exception %q no longer applies; remove it", key)
+		}
+	}
+}
+
 // Routes: each route the website calls against each route the agent client calls.
 func TestWebsiteAndAgentRoutesMatch(t *testing.T) {
 	web, agent := websiteRoutes(t), agentRoutes(t)
@@ -162,7 +206,7 @@ func TestCLIAndMCPOperationsMatch(t *testing.T) {
 
 // Known gaps stay countable, and every other exception says it is on purpose.
 func TestParityExceptionsSayWhy(t *testing.T) {
-	for _, table := range []map[string]string{websiteOnlyTypes, fieldExceptions, websiteOnlyRoutes, agentOnlyRoutes, oneSidedOperations} {
+	for _, table := range []map[string]string{websiteOnlyTypes, fieldExceptions, websiteOnlyRoutes, agentOnlyRoutes, oneSidedOperations, unshownFields} {
 		for key, reason := range table {
 			if kind, why, _ := strings.Cut(reason, ": "); kind != "gap" && kind != "by design" || why == "" {
 				t.Errorf("%q: start the reason with \"gap: \" or \"by design: \"", key)
@@ -249,31 +293,43 @@ func sortedKeys(m map[string]bool) []string {
 const projectPrefix = "/api/v1/projects/{project_id}"
 
 // registered returns the project routes a called path can reach. A "{}" segment
-// is a value; filling a fixed route segment with one is reported as dynamic.
+// is a value: it fills a route parameter, or, only when no route fits that way,
+// a fixed word, which is reported as dynamic because the call does not say which.
 func registered(method, path string) (routes []string, dynamic bool) {
 	want := strings.Split(path, "/")
+	var fills []string
 	for _, pattern := range permissions.HTTPPatterns() {
 		m, full, ok := strings.Cut(pattern, " ")
 		rest, inProject := strings.CutPrefix(full, projectPrefix)
 		if !ok || !inProject || m != method {
 			continue
 		}
-		have := strings.Split(strings.TrimPrefix(rest, "/"), "/")
+		rest = strings.TrimPrefix(rest, "/")
+		have := strings.Split(rest, "/")
 		if len(have) != len(want) {
 			continue
 		}
-		match, fills := true, false
+		match, exact := true, true
 		for i := range have {
-			parameter := strings.HasPrefix(have[i], "{")
-			match = match && (parameter || want[i] == have[i] || want[i] == "{}")
-			fills = fills || !parameter && want[i] == "{}"
+			value := want[i] == "{}"
+			if strings.HasPrefix(have[i], "{") {
+				match = match && value
+				continue
+			}
+			match = match && (value || want[i] == have[i])
+			exact = exact && !value
 		}
-		if match {
-			routes = append(routes, method+" "+strings.TrimPrefix(rest, "/"))
-			dynamic = dynamic || fills
+		switch {
+		case match && exact:
+			routes = append(routes, method+" "+rest)
+		case match:
+			fills = append(fills, method+" "+rest)
 		}
 	}
-	return routes, dynamic
+	if len(routes) == 0 && len(fills) > 0 {
+		return fills, true
+	}
+	return routes, false
 }
 
 var (
@@ -332,9 +388,9 @@ func websiteRoutes(t *testing.T) map[string]bool {
 		}
 		for _, p := range paths {
 			p = webValue.ReplaceAllString(p, "{}")
-			routes, _ := registered(method, p)
-			if len(routes) == 0 && !slices.Contains(websitePrefixes, p) {
-				t.Errorf("website call %s %q matches no registered route", method, p)
+			routes, dynamic := registered(method, p)
+			if (len(routes) == 0 || dynamic) && !slices.Contains(websitePrefixes, p) {
+				t.Errorf("website call %s %q does not name its route; use a plain string or template literal", method, p)
 			}
 			for _, route := range routes {
 				out[route] = true
@@ -405,11 +461,9 @@ func agentRoutes(t *testing.T) map[string]bool {
 			usedDynamic[name] = true
 			for _, route := range fixed {
 				method, path, _ := strings.Cut(route, " ")
-				routes, _ := registered(method, path)
-				// Values fill parameters, so prefer the route with the most of them.
-				slices.SortStableFunc(routes, func(a, b string) int { return strings.Count(b, "{") - strings.Count(a, "{") })
-				if len(routes) == 0 || strings.Count(routes[0], "{") != strings.Count(path, "{") {
-					t.Errorf("dynamicAgentPaths %s: %q is not a registered route", name, route)
+				routes, dynamic := registered(method, path)
+				if len(routes) != 1 || dynamic {
+					t.Errorf("dynamicAgentPaths %s: %q is not one registered route", name, route)
 					continue
 				}
 				out[routes[0]] = true
