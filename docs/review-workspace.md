@@ -100,13 +100,7 @@ An initial installation may populate this boundary through a small explicit impo
 
 ## Validation status
 
-Focused public API tests exercise scoped reads/admin admission, strict input bounds, exact replay, revision and repository conflicts, explicit retirement, stable snapshot pages, immutable source evidence, transactional rollback/retry and revocation. The integrated `make check build` passed Go race tests/vet, TypeScript, thirty-two browser tests, documentation checks and embedded asset generation. Four actual packaged API/integration groups passed, covering administrator-only import, replay/CAS/stale/source conflicts, retained merged history, unknown durations, snapshot-stable cursors and corrected fix details, explicit retirement, failed-key retry and restart retention. Three browser groups passed across empty and populated workspaces, PR/run/finding views and 390px layouts. Seven screenshots were inspected.
-
-The empty and populated browser sessions made eight and twelve GETs respectively, with zero mutations, external requests, page/console/CSP errors, horizontal overflow or credential persistence. Independent read-only database counts showed no browser or rejected-request effects. Setup explicitly verified one public repository; a direct service outbound-provider counter was not instrumented, so provider-free reads are also supported by inspection of their local SQL handlers.
-
-The 98-file Go/browser/module/config/asset manifest stayed unchanged: SHA-256 `b0f440033d41aae6639c6ac9bc0aff267b0afd6a32c3d0755c243fb804ee9d02`. The actual service executable and its private copy retained SHA-256 `3e9c1d45478cd5b48adcdc001f266ea6c62b24da1d0a12282475ee189fbe0bc0`. These identify the exact runtime source tested, excluding documentation-only changes. Disposable state and owned processes were cleaned.
-
-These checks use synthetic observations on Linux/WSL Chromium. They do not establish native execution, a complete migration product, populated multi-project browser coverage, remote deployment, fleet throughput or installed-agent behavior. Existing authentication/revocation and strict-parser tests provide separate focused evidence.
+Historical validation and its limitations are retained in the [review workspace proof records](records/review-workspace.md#validation-status). They describe their named checkpoints, not current contract status.
 
 ## Bounded queue edits
 

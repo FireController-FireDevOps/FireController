@@ -12,7 +12,7 @@ A summary is deliberately authored audience-facing prose alongside the private w
 
 `PUT` at the same route requires project write access, `expected_job_revision`, `expected_revision`, `title`, `body` and an explicit `Idempotency-Key`. Current job and summary revisions are independent guards. A change appends immutable summary history and a compact `job.summary_replaced` project event, without rewriting the job brief or job history. After both revision guards pass, replacing the summary with its current title and body returns `unchanged`, leaves the summary revision as-is, and appends neither history nor an event. Exact-key recovery retains the original result after later writes; another request under that key conflicts. Successful writes return the compact job ID, summary revision, current job revision and outcome.
 
-`GET .../summary/history` provides an explicit cursor page; `GET .../summary/history/{revision}` reads one exact retained revision with its original job binding and attribution. History does not silently expand routine job context. Private delivery cards include a current nonempty summary when present and retain the detailed brief behind the job link.
+`GET .../summary/history` provides an explicit cursor page; `GET .../summary/history/{revision}` reads one exact retained revision with its original job binding and attribution. History does not silently expand routine job context. The default private Delivery response includes a current nonempty summary when present. The `view=cards` projection omits that summary and the brief preview; use the separate summary read or follow the job link for detailed context.
 
 ## Agent commands
 

@@ -38,7 +38,7 @@ This is ephemeral diagnostic availability, not a durable operation or recovery w
 
 The run inventory read shares the liveness diagnostic's single global permit, four existing source workers, same-project source exclusion, twenty-second service budget and current authorization/configuration/repository/restore checks. There is no additional pool, durable operation, recurring request or automatic retry. The provider makes two direct run witnesses around at most eight exact-attempt job pages, bounded to eight hundred jobs and ten GETs in fifteen seconds. It does not rediscover unrelated runs. Changed run/attempt/head/suite/workflow/event identity or status, incomplete pagination, duplicates and malformed facts refuse the entire read; no partial job inventory escapes.
 
-The run inventory response is at most 8 KiB and retains full selected run identity, observation completion time, complete bounded pending/running/completed job counts and compact job/check-run identities, names, states and timestamps. Running jobs sort first, then pending jobs, then completed jobs, with increasing job ID in each group. Count/byte omissions are explicit. The `non_atomic_attempt_jobs` marker is deliberate: independent job pages and run witnesses are not an atomic GitHub snapshot. Provider skipped/cancelled synthetic start timestamps may follow completion; they are preserved, not interpreted as execution duration.
+The run inventory response is at most 8 KiB and retains full selected run identity, observation completion time, complete bounded pending/running/completed job counts and compact job/check-run identities, names, states and timestamps. Running jobs sort first, then pending jobs, then completed jobs with failure-class conclusions, followed by completed jobs with `success`, `skipped` or `neutral` conclusions. Failure-class conclusions include `failure`, `cancelled`, `timed_out`, `action_required`, `stale` and `startup_failure`. Job IDs increase within each group. This ordering is applied before the row and byte limits, so a completed failure with ID 9 precedes a completed success with ID 2 even at a row limit of one. Count/byte omissions are explicit. The `non_atomic_attempt_jobs` marker is deliberate: independent job pages and run witnesses are not an atomic GitHub snapshot. Provider skipped/cancelled synthetic start timestamps may follow completion; they are preserved, not interpreted as execution duration.
 
 A known in-progress job is an observed state, not a process heartbeat or proof that all work is progressing. Equal later observations establish only no observed transition, not a dead process. Empty jobs do not prove runner exhaustion or concurrency-lock ownership. Capacity remains `unknown`; no runner names, CI credit, cancellation, restart, new attempt or recovery authority is supplied. Actual progress comparison, capacity evidence and guarded recovery remain separate incomplete work.
 
@@ -70,28 +70,29 @@ A finished reply alone cannot establish an empty review. Standing zero results r
 
 Focused validation scenarios include bounded HTTP and conditional revalidation, unique parent lookup, explicit history pages, required-check rule decoding and malformed or conflicting Hosted inventories. Qualification results belong to the slice's validation record; this document makes no installed-provider, native-recovery or operational-cutover claim.
 
-### Isolated metadata-pair experiment
+### Historical isolated metadata-pair experiment
 
-The default-off `LifecycleSyncOptions.BatchMetadata` experiment pairs two already-due,
+The historical default-off `LifecycleSyncOptions.BatchMetadata` experiment paired two already-due,
 non-hinted metadata observations under the existing project/account reservation. It
-adds no provider concurrency and leaves one-minute metadata scheduling, CI collection,
-watch admission, and required-CI authority unchanged. A bounded GraphQL query returns
-both complete PR metadata records through the existing normalization path. This is
+added no provider concurrency and left one-minute metadata scheduling, CI collection,
+watch admission, and required-CI authority unchanged. A bounded GraphQL query returned
+both complete PR metadata records through the existing normalization path. This was
 not an atomic snapshot. The normal per-target configuration/comparison guards still
-control publication; late hints remain outstanding.
+controlled publication; late hints remained outstanding.
 
-The transport shares the credential's read gate, GraphQL quota floor, HTTP client,
-and request budget. It performs one request with a 64-KiB response bound, fixed aliases,
-strict integer identities, and no REST fallback. Shared or member errors discard the
-unpublished pair conservatively. Invalid inventory records ordinary failed-observation
-retry cadence without source success; account failures preserve per-target state and
-use normal account backoff. Later hints remain outstanding. Cancellation releases
-reservations. Malformed data cannot become a successful source observation. The paired
-implementation is described here as a separately qualified seam: this revision does not
-register the `--lifecycle-metadata-batching` daemon flag or activate that seam. No production
+The experimental transport shared the credential's read gate, GraphQL quota floor, HTTP client,
+and request budget. It performed one request with a 64-KiB response bound, fixed aliases,
+strict integer identities, and no REST fallback. Shared or member errors discarded the
+unpublished pair conservatively. Invalid inventory recorded ordinary failed-observation
+retry cadence without source success; account failures preserved per-target state and
+used normal account backoff. Later hints remained outstanding. Cancellation released
+reservations. Malformed data could not become a successful source observation.
+This revision does not include the `LifecycleSyncOptions.BatchMetadata` field, the paired
+implementation seam, or the `--lifecycle-metadata-batching` daemon flag. These are historical
+experiment facts, not an available option or a production activation procedure. No production
 activation or daemon-credential qualification is implied.
 
-The controlled two-target path uses one physical request instead of two source reads.
+The controlled two-target path used one physical request instead of two source reads.
 Real PC-credential differential samples matched all 21 selected normalized fields,
 including one stale cached PR base that differed from the live branch tip. Those samples
 are not daemon-credential, moving-source, or universal permissions qualification.
