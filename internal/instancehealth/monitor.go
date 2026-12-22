@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"io"
 	"os"
 	"path/filepath"
@@ -157,7 +158,7 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.config.Now().UTC()
 	limits := readThresholds(ctx, m.store)
-	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now)}
+	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now), githubLimit(now, reviewprovider.GitHubCoreLimit)}
 	if m.config.RestoreProofFile != "" {
 		findings = append(findings, m.restoreProof(now, limits))
 	}

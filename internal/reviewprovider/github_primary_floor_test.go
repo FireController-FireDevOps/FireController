@@ -35,6 +35,9 @@ func TestPrimaryFloorSharedAcrossCallersWithoutHTTP(t *testing.T) {
 	if err != nil || status != 403 {
 		t.Fatal("initial refusal not observed", status, err)
 	}
+	if _, until, ok := GitHubCoreLimit(time.Now()); !ok || !until.After(now) {
+		t.Fatal("instance health cannot see the proven core limit", until, ok)
+	}
 	for _, caller := range []string{"review_selection", "cli_preparation", "hosted_preparation", "hosted_recovery", "source_refresh", "ci_watch", "lifecycle_metadata"} {
 		_, _, _, err = selection.requestBytes(WithGitHubCaller(t.Context(), caller), http.MethodGet, "/repositories/1", nil, nil)
 		var failure *Error
