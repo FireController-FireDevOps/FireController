@@ -1,5 +1,5 @@
 // The demo's own words on the page: a short notice after something that cannot
-// work here, and on the public copy a line that says the data is made up.
+// work here, and a line on every page that says the data is made up.
 import './notice.css';
 
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -14,13 +14,13 @@ export function showNotice(text: string): void {
   timer = setTimeout(() => notice.remove(), 5000);
 }
 
-export function showPublicStrip(): void {
+export function showStrip(): void {
   const strip = document.createElement('p');
   strip.id = 'demo-strip';
-  strip.append('This is a demo with made-up data. ');
+  strip.append('Demo with made-up data. ');
   const link = document.createElement('a');
   link.href = '/demo.html';
-  link.textContent = 'See every page and state';
+  link.textContent = 'All pages and states';
   strip.append(link);
   document.body.prepend(strip);
 }

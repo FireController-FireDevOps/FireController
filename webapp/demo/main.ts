@@ -1,5 +1,7 @@
 import './install';
-import { showPublicStrip } from './notice';
+import { showStrip } from './notice';
 
-if (import.meta.env.VITE_DEMO_PUBLIC) showPublicStrip();
+// The address on its own would ask for a sign-in, so it opens the busy project.
+if (location.pathname === '/') history.replaceState(null, '', '/projects/lantern');
+showStrip();
 void import('../src/main');

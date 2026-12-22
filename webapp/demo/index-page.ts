@@ -10,6 +10,8 @@ const add = <K extends keyof HTMLElementTagNameMap>(parent: Element, tag: K, tex
   return node;
 };
 add(page, 'h1', 'FireController demo');
+const home = add(add(page, 'p'), 'a', 'Back to the demo');
+home.setAttribute('href', '/');
 add(page, 'p', 'Every project, name and number here is made up, and nothing moves. Pick a page to open it.');
 for (const { title, note, links } of demoPages()) {
   const section = add(page, 'section');

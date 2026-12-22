@@ -9,7 +9,7 @@ npm --prefix webapp ci --ignore-scripts --no-audit --no-fund   # once
 make demo
 ```
 
-Then open <http://127.0.0.1:4173/demo.html>, which links to every page. It needs no service, sign-in or database. `npm --prefix webapp run demo:edit` does the same and reloads as you edit.
+Then open <http://127.0.0.1:4173>. The line at the top of every page links to a list of all pages and states. It needs no service, sign-in or database. `npm --prefix webapp run demo:edit` does the same and reloads as you edit.
 
 - **Lantern** is a made-up project that looks like a busy one.
 - **State gallery** has one item for each state, named after what it shows.
@@ -36,10 +36,9 @@ With `make demo` running, `make demo-walk` opens every page at desktop and phone
 
 ## A public copy
 
-The output in `dist/demo` is plain files, so any static host can serve it. It has no connection to a real FireController instance: there is no key or address in it, and its `_headers` file tells the browser to refuse every connection.
+`make demo-build` writes the demo to `dist/demo` as plain files, so any static host can serve it as a view-only site. It has no connection to a FireController instance: there is no key or address in it, and its `_headers` file asks the browser to refuse every connection and search engines not to list it.
 
-```sh
-VITE_DEMO_PUBLIC=1 make demo-build
-```
+The host needs to do two things:
 
-`VITE_DEMO_PUBLIC` adds a strip saying that the data is made up. On Cloudflare Pages, upload `dist/demo` to a project of its own. Pages reads `_headers` from there, and serves the website for every address that is not a file because there is no `404.html`. Don't add a catch-all `_redirects` file: Pages would apply it to the scripts and styles too. No public copy is hosted today. Search engines are asked not to list it.
+- Serve `index.html` for an address that is not a file, as single-page sites need.
+- Send the headers in `_headers`. Cloudflare and Netlify read that file themselves; on another host, copy them into its settings.

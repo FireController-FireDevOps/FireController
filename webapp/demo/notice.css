@@ -28,6 +28,7 @@
   text-align: center;
 }
 #demo-strip a {
+  white-space: nowrap;
   color: inherit;
   text-decoration: underline;
 }
