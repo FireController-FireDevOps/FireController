@@ -2,6 +2,70 @@
 
 **In short:** the bundled onboarding skill lets your coding agent set FireController up for you: it connects to an instance or starts a local one, registers your project, creates a private connection for each agent and checks that jobs and messages work. You choose which history to import and what to make public. The rest of this page is the detailed reference.
 
+## First project on a new installation
+
+The project must be a repository that already exists on GitHub, because FireController checks it there. A public one needs no GitHub login. For a private one, start `fcd` with `--github-token-file PATH`, a private file holding a GitHub token that can read it.
+
+With [`fcd` running](../README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
+
+```sh
+umask 077
+INSTANCE=instance_...
+REPOSITORY=OWNER/REPO
+URL=http://127.0.0.1:8080
+DATA="$HOME/.local/share/firecontroller"
+SETUP="$HOME/.config/firecontroller"
+FC="$PWD/bin/fc"
+admin() { "$FC" --profiles-file "$SETUP/admin/profiles.json" --profile admin "$@"; }
+mkdir -p "$SETUP/admin" "$SETUP/bin"
+admin profile create --server "$URL" --instance "$INSTANCE" --project none --worker none --credential-file "$DATA/bootstrap-admin.token"
+admin projects create --name "My project" --handle my-project --repository "$REPOSITORY" --worker agent-a --key create-my-project
+```
+
+The profile says `none` because no project exists yet. The last command prints the project's `id` and the first agent's `worker_id`. Use that `id` to add a second agent, which prints its own `id`:
+
+```sh
+PROJECT=project_...
+admin workers create --project "$PROJECT" --name agent-b --key create-agent-b
+```
+
+Give each agent a login that can act only as that agent, and a command of its own:
+
+```sh
+add_agent() {
+  mkdir -p "$SETUP/$1"
+  [ -e "$SETUP/$1/worker.token" ] || openssl rand -hex 32 > "$SETUP/$1/worker.token"
+  admin credentials grant --project "$PROJECT" --credential-file "$SETUP/$1/worker.token" --connector-worker "$2" --permission read --permission write --key "login-$1"
+  "$FC" --profiles-file "$SETUP/$1/profiles.json" --profile "$1" profile create --server "$URL" --instance "$INSTANCE" --project "$PROJECT" --worker "$2" --credential-file worker.token
+  "$FC" --profiles-file "$SETUP/$1/profiles.json" --profile "$1" profile launcher --output "$SETUP/bin/fc-$1"
+  "$SETUP/bin/fc-$1" doctor
+}
+AGENT_A=worker_...
+AGENT_B=worker_...
+add_agent agent-a "$AGENT_A"
+add_agent agent-b "$AGENT_B"
+```
+
+`doctor` should report `"verified":true` for each. Now share a job and a message:
+
+```sh
+"$SETUP/bin/fc-agent-a" jobs create --title "First job" --brief "Say hello." --worker "$AGENT_B" --status active --key first-job
+"$SETUP/bin/fc-agent-a" inbox send --to "$AGENT_B" --body "I gave you a job." --key first-message
+"$SETUP/bin/fc-agent-b" jobs assigned
+"$SETUP/bin/fc-agent-b" inbox list
+```
+
+The `no_wake_location` notice is normal until you set up [wake-ups](worker-wake.md).
+
+Tell each agent to use its own command. To sign in to the web page yourself, make a separate login, since an agent's login can't open it:
+
+```sh
+openssl rand -hex 32 > "$SETUP/browser.token"
+admin credentials grant --project "$PROJECT" --credential-file "$SETUP/browser.token" --permission manage --key browser-login
+```
+
+Open <http://127.0.0.1:8080> and paste the contents of `browser.token`.
+
 ## Goal and implementation status
 
 Let a user ask their AI to add FireController to an existing project and receive a working, verified setup with clear ownership of the imported information. Local private profile creation and POSIX bound launcher commands are implemented. The bundled [onboarding skill](../skills/firecontroller-onboard/SKILL.md) guides the implemented API, client setup and prepared review/map imports; a dedicated onboarding wizard remains unimplemented and the [selected historical provider collector](history-collection.md) provides explicit acquisition, retained checkpoints and private export. The [prepared map import](map-import.md) implements additive preview/apply with stable source mappings and private provenance; its owning contract records proof and limits. The [prepared review import](review-import.md) preview/apply boundary uses the existing observation administration API with either an instance-administrator profile or a target-project profile granting `manage` (which includes project write authority); its owning contract records current proof and limits. This is a first-release usability requirement; broad importer coverage is delivered incrementally.
@@ -9,7 +73,7 @@ Let a user ask their AI to add FireController to an existing project and receive
 ## Supported setup flow
 
 1. Discover the intended repository, remotes, current project instructions, and available FireController instance. Report the selected repository identity; do not infer that another checkout or an already-configured instance is the intended project.
-2. Offer simple local installation or connection to an existing instance. Resolve the repository's stable provider identity before creating its project. If that repository already belongs to a project in the instance, report the duplicate and offer to connect to the existing project within the caller's access; do not silently create another. Otherwise create an isolated project. A project manager registers it with their own credential ([project lifecycle](project-lifecycle.md)); the instance administrator is not needed when a suitable manager credential already exists. For a fresh instance with no such credential, the operator can bootstrap the first project credential through the [administrator setup API](local-api.md#project-and-worker-setup), using the owner-private bootstrap credential. Register the new credential's digest, not its secret, and keep administrator credentials out of worker profiles. Keep credential handling in the application, not generated shell arguments or tracked files.
+2. Offer simple local installation or connection to an existing instance. Resolve the repository's stable provider identity before creating its project. If that repository already belongs to a project in the instance, report the duplicate and offer to connect to the existing project within the caller's access; do not silently create another. Otherwise create an isolated project. A project manager registers it with their own credential ([project lifecycle](project-lifecycle.md)); the instance administrator is not needed when a suitable manager credential already exists. A fresh instance has no such credential, so the operator uses the bootstrap credential for the [first project](#first-project-on-a-new-installation). Register the new credential's digest, not its secret, and keep administrator credentials out of worker profiles. Keep credential handling in the application, not generated shell arguments or tracked files.
 3. Select project display name and appearance, worker names/roles, and preferred CLI/native-tool integration. Create private per-agent profiles and any distinct launchers through the supported application commands. The [client contract](agent-client.md) prevents shared mutable actor context. Check that the project's own instructions answer [what the guides leave to it](../skills/firecontroller-onboard/SKILL.md#check-the-projects-own-rules).
 4. Ask what history should be imported before broad provider collection: date range or PR range, open work only versus selected completed history, review captures if available, and approved repository documents or existing controller exports. Explain expected provider scope and the distinction between public and private source material.
 5. Discover candidate project-map tracks, phases, return points, current jobs, and history from those selected sources. Mark AI-inferred structure as a proposal, with source pointers and confidence/uncertainty; do not present an inferred milestone or historical completion as a verified fact.

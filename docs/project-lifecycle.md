@@ -96,7 +96,7 @@ Then choose one credential path:
 - **Create a new connector credential** for this project:
 
   ```sh
-  fc credentials grant --project PROJECT_ID --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
+  fc credentials grant --project PROJECT_ID --credential-file /private/agent/credentials/worker.token --connector-worker WORKER_ID --permission read --permission write --key KEY
   ```
 
 - **Reuse an existing connector credential** from another project you manage. Find its ID in that project, then add it to the new project only if it does not already have access there:

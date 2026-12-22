@@ -74,7 +74,7 @@ You need Linux, macOS or WSL with Go 1.27, Node.js 22.22 or newer, Make, `openss
    npm --prefix webapp run dev
    ```
 
-   Sign in with project `demo` and the contents of `designer.token` as the credential. Each idempotency key belongs to one request, so use new keys if you change a request.
+   Sign in with the contents of `designer.token` as the credential. Each idempotency key belongs to one request, so use new keys if you change a request.
 
 To see the app exactly as it ships, stop `fcd`, run `make build` (it builds the web app into the service), start `./bin/fcd` again with the same flags and open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
