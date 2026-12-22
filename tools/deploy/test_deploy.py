@@ -1373,18 +1373,30 @@ class DeployQueue(unittest.TestCase):
 
     def test_ssh_queue_keeps_target_lock_until_session_closes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            a = SimpleNamespace(remote_root=tmp, host="fixture", ssh=["ssh", "fixture"])
+            a = SimpleNamespace(remote_root=tmp, data_root=tmp + "/data", host="fixture", ssh=["ssh", "fixture"])
+            record = Path(a.data_root) / "operator-offsite-v1/helper-generation.json"
             popen = subprocess.Popen
             with patch.object(deploy.subprocess, "Popen",
                               side_effect=lambda args, **kw: popen(["sh", "-c", args[-1]], **kw)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 with deploy.deploy_queue(a) as ensure_queued:
                     ensure_queued()
+                    h.require_rollout_record(record, a.rollout_record)
                     with (Path(tmp) / "deploy-queue.lock").open() as check:
                         with self.assertRaises(BlockingIOError):
                             fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with (Path(tmp) / "deploy-queue.lock").open() as check:
                     fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Another deploy that finishes after the queue was joined wins.
+                record.parent.mkdir(parents=True)
+                record.write_text("first")
+                with self.assertRaisesRegex(h.DeployError, "another deploy finished"):
+                    h.require_rollout_record(record, a.rollout_record)
+                with deploy.deploy_queue(a):
+                    h.require_rollout_record(record, a.rollout_record)
+                record.write_text("second")
+                with self.assertRaisesRegex(h.DeployError, "another deploy finished"):
+                    h.require_rollout_record(record, a.rollout_record)
 
     def test_skip_requires_equal_or_ancestor_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1463,6 +1475,7 @@ class DeployQueue(unittest.TestCase):
         lock_script = deploy.REPO / "tools/ci/machine_lock.py"
         machine_lock = deploy.local_machine_lock()
         phases = []
+        a.rollout_record = "c" * 64
         queued = Mock()
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -1484,6 +1497,7 @@ class DeployQueue(unittest.TestCase):
                 self.assertEqual(status.startswith("held: "), name == "build")
                 if name == "host":
                     queued.assert_called_once()
+                    self.assertEqual(pinned_env[deploy.ROLLOUT_RECORD_ENV], a.rollout_record)
                 phases.append(name)
                 return 0
 

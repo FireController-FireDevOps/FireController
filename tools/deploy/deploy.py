@@ -157,15 +157,22 @@ def main(argv=None):
 PINNED_ENV = "FIRECONTROLLER_DEPLOY_PINNED"
 WORK_ENV = "FIRECONTROLLER_DEPLOY_WORK"
 PHASE_ENV = "FIRECONTROLLER_DEPLOY_PHASE"
+ROLLOUT_RECORD_ENV = "FIRECONTROLLER_DEPLOY_ROLLOUT_RECORD"
 
 
 @contextlib.contextmanager
 def deploy_queue(a):
-    """Queue on the target host without holding the workstation lock."""
+    """Queue on the target host without holding the workstation lock.
+
+    The queue also reports the host's rollout record as it stands under the
+    lock. The host compares it again under its own locks: if this session drops
+    and another deploy finishes first, this one no longer replaces it."""
     remote_lock = a.remote_root + "/deploy-queue.lock"
     command = shlex.join(["install", "-d", "-m", "0700", a.remote_root])
     # The remote lock is held while this SSH session has open stdin.
-    command += " && " + shlex.join(["flock", remote_lock, "sh", "-c", "echo queued; cat >/dev/null"])
+    command += " && " + shlex.join(["flock", remote_lock, "sh", "-c",
+                                     'echo "queued $(cat -- "$1" 2>/dev/null | sha256sum | cut -c 1-64)"; cat >/dev/null',
+                                     "sh", a.data_root + "/operator-offsite-v1/helper-generation.json"])
     started = time.monotonic()
     keepalive = ["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
     with subprocess.Popen(a.ssh[:-1] + keepalive + [a.host, command],
@@ -173,8 +180,10 @@ def deploy_queue(a):
         try:
             while not select.select([queue.stdout], [], [], 60)[0]:
                 print("still waiting for the host deploy queue", flush=True)
-            if queue.stdout.readline() != b"queued\n":
+            queued = re.fullmatch(rb"queued ([0-9a-f]{64})\n", queue.stdout.readline())
+            if queued is None:
                 raise SystemExit("could not acquire the host deploy queue")
+            a.rollout_record = queued[1].decode()
             log_phase("deploy_queue", started)
 
             def ensure_queued():
@@ -384,7 +393,7 @@ def run_pinned(a, head, args, ensure_queued):
             if code or a.dry_run:
                 return code
             ensure_queued()
-            return run_phase(command, pinned_env, "host")
+            return run_phase(command, {**pinned_env, ROLLOUT_RECORD_ENV: a.rollout_record}, "host")
         finally:
             if added:
                 subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)], stdout=subprocess.DEVNULL)
@@ -503,6 +512,8 @@ def deploy(a, source, tmp):
                 "--package-bytes", str(files[0].stat().st_size), "--assets-bytes", str(files[1].stat().st_size),
                 "--image-bytes", str(files[2].stat().st_size),
                 "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
+    if ROLLOUT_RECORD_ENV in os.environ:
+        host_cmd.extend(["--expect-rollout-record", os.environ[ROLLOUT_RECORD_ENV]])
     if a.host_settings:
         host_cmd.extend(["--settings", remote + "/settings.json"])
     if a.retention_mode is not None:

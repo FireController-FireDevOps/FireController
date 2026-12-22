@@ -1005,6 +1005,15 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
     return outcome
 
 
+def require_rollout_record(selector, expected):
+    """Refuse a release selected before another deploy changed what is live."""
+    if expected is None:
+        return
+    record = selector.read_bytes() if selector.exists() else b""
+    if hashlib.sha256(record).hexdigest() != expected:
+        raise DeployError("another deploy finished after this one chose its release; live service unchanged. Run the deploy again")
+
+
 def _fail_rollout_locked(event, **fields):
     """Report a failed rollout after settling it, so that offsite backups can
     continue unless the live controller itself needs attention."""
@@ -1345,6 +1354,7 @@ def main(argv=None):
     p.add_argument("--image-bytes", type=int)
     p.add_argument("--drain-seconds", type=int, default=600)
     p.add_argument("--recover-crashloop", action="store_true")
+    p.add_argument("--expect-rollout-record", help="SHA-256 of the rollout record when deploy.py joined the queue; refuse if another deploy changed it")
     p.add_argument("--settings", type=Path, help="host settings JSON from deploy.py; omitted keys keep the reference setup")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with the image")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"])
@@ -1406,6 +1416,7 @@ def main(argv=None):
         payload = HERE
         if INSTANCE_FILE is None or URL is None:
             raise DeployError("deploy settings must give url and instance_file")
+        require_rollout_record(HELPER_SELECTOR, a.expect_rollout_record)
         # Before the upload, so a drain left by the last run ends as soon as possible.
         _settle_pending_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, a.recover_crashloop)
         if receive:

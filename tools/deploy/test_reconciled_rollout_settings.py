@@ -70,3 +70,9 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         self.assertEqual(self.run_rollout.call_args.kwargs["pass_fds"], (10, 11, 12))
         host.verify.assert_called_once_with(self.source, self.image)
         host._select_verified_helper_generation_locked.assert_called_once()
+
+    def test_a_release_chosen_before_another_deploy_finished_is_refused_untouched(self):
+        with self.assertRaisesRegex(host.DeployError, "another deploy finished"):
+            host.main([*self.args, "--expect-rollout-record", "0" * 64])
+        host._settle_pending_rollout_locked.assert_not_called()
+        self.run_rollout.assert_not_called()
