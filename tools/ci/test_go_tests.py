@@ -1,5 +1,6 @@
 import contextlib
 import importlib.util
+import inspect
 import io
 import shutil
 import sys
@@ -126,6 +127,36 @@ class PlanTests(unittest.TestCase):
             loaded = GO.load_durations(path)[P + "internal/x"]
             self.assertEqual(loaded["tests"], {"TestOne": 1.5, "TestTwo": 2.0})
             self.assertEqual(loaded["seconds"], 4.0)
+
+    def test_record_takes_the_median_of_several_runs_and_drops_stale_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "durations.json"
+            path.write_text(json.dumps({"packages": {"internal/x": {"seconds": 9.0, "tests": {"TestOld": 9.0, "TestOne": 9.0}}}}))
+            runs = []
+            for index, (one, two, whole) in enumerate([(1.0, 2.0, 3.0), (3.0, 4.0, 7.0), (9.0, 6.0, 15.0)]):
+                run = root / f"run{index}" / "go-test-durations-0-abc"
+                run.mkdir(parents=True)
+                events = [
+                    {"Action": "pass", "Package": P + "internal/x", "Test": "TestOne", "Elapsed": one},
+                    {"Action": "pass", "Package": P + "internal/x", "Test": "TestTwo", "Elapsed": two},
+                    {"Action": "pass", "Package": P + "internal/x", "Elapsed": whole},
+                ]
+                (run / "shard-0.json").write_text("\n".join(map(json.dumps, events)) + "\n")
+                runs.append(run.parent)
+            GO.record(runs, path, replace=True)
+            loaded = GO.load_durations(path)[P + "internal/x"]
+            self.assertEqual(loaded["tests"], {"TestOne": 3.0, "TestTwo": 4.0})
+            self.assertEqual(loaded["seconds"], 7.0)
+            # A local run merges: names it did not run keep their record.
+            path.write_text(json.dumps({"packages": {"internal/x": {"seconds": 9.0, "tests": {"TestOld": 9.0}}}}))
+            GO.record(runs[0], path)
+            self.assertEqual(GO.load_durations(path)[P + "internal/x"]["tests"], {"TestOld": 9.0, "TestOne": 1.0, "TestTwo": 2.0})
+
+    def test_refresh_expects_ci_shard_count(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        shards = inspect.signature(GO.refresh).parameters["shards"].default
+        self.assertIn("shard: [" + ", ".join(map(str, range(shards))) + "]", workflow)
 
     def test_remainder_calls_run_first_in_their_worker(self):
         for workers in plan(self.packages, durations(), 1, 4):
