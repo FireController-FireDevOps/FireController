@@ -90,6 +90,18 @@ class GenerationPackageTests(unittest.TestCase):
         receipt = generation_package.verify(self.output, digest(self.output), SOURCE, IMAGE)
         self.assert_receipt(receipt, self.output)
 
+    def test_host_import_closure_rejects_unmaterialized_module(self):
+        for importer, dependency in (("deploy_host", "deploy"), ("kubernetes", "deploy")):
+            with self.subTest(importer=importer):
+                sources = dict(self.sources)
+                sources["deploy_host"] = b"import kubernetes\n"
+                sources[importer] += f"import {dependency}\n".encode("ascii")
+                with patch.object(deploy_helper_package, 'source_at', return_value=sources):
+                    self.helpers = deploy_helper_package.assemble(self.root, SOURCE)
+                with self.assertRaisesRegex(generation_package.Invalid, "host import closure"):
+                    self.assemble()
+                self.assertFalse(self.output.exists())
+
     def test_wrong_external_hash_or_generation_is_rejected(self):
         self.assemble()
         cases = (
