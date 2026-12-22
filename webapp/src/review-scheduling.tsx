@@ -908,7 +908,7 @@ export function githubMergeableNow(status: ReviewPullSummary['merge_status']): b
 export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
 
 type PullMergeControl = {
-  pull: Pick<ReviewPullSummary, 'number' | 'state' | 'head_sha' | 'base_ref' | 'merge_status'>;
+  pull: Pick<ReviewPullSummary, 'number' | 'state' | 'is_draft' | 'head_sha' | 'base_ref' | 'merge_status'>;
   reviewClosed: boolean;
 };
 
@@ -939,11 +939,14 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
           merge: 'GitHub does not allow the configured credential to merge this PR.',
         }[intent]
       : undefined;
-  const reason = !reviewClosed
-    ? reviewsOpenMergeHold
-    : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
-      ? 'The current PR head or base is unavailable.'
-      : unavailableReason;
+  const reason =
+    pull.is_draft && intent === 'enable'
+      ? 'Draft PRs can’t auto-merge.'
+      : !reviewClosed
+        ? reviewsOpenMergeHold
+        : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
+          ? 'The current PR head or base is unavailable.'
+          : unavailableReason;
   const label = armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
   const helpID = useId();
   const help = {

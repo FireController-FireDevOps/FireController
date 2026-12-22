@@ -217,6 +217,8 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		return "disarmed", nil
 	case action == "enable" && pull.AutoMerge != nil:
 		return "armed", nil
+	case action == "enable" && pull.IsDraft != nil && *pull.IsDraft:
+		return "", core.Fail("github_merge_draft", "Draft PRs can’t auto-merge. Mark the PR ready for review first.", http.StatusConflict)
 	case !first:
 		return "", core.Fail("github_merge_unconfirmed", "GitHub’s current state leaves the earlier action unconfirmed. Check this PR before starting a new action.", http.StatusConflict)
 	case action == "merge" && (pull.AutoMerge != nil || !pullMergeClean(pull)):

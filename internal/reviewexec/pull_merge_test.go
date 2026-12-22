@@ -141,6 +141,10 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	}
 	action("enable", "enable", "armed", 200)
 	action("disable", "disable", "disarmed", 200)
+	draft := true
+	provider.target.Pull.IsDraft = &draft
+	action("enable", "draft", "github_merge_draft", 409)
+	draft = false
 	action("enable", "enable", "github_merge_unconfirmed", 409)
 	provider.refusal = &reviewprovider.Error{Code: "provider_unauthorized"}
 	action("enable", "forbidden", "github_merge_permission", 403)

@@ -231,6 +231,19 @@ describe('per-card Scheduling block', () => {
     expect(pending).toContain('title="Let GitHub merge this PR when its requirements are met."');
     expect(pending).not.toContain('review-merge-help-anchor');
     expect(pending).toMatch(/Priority<\/button>[\s\S]*Resume reviews<\/summary>[\s\S]*>Auto-merge<\/button>/);
+    for (const closed of [true, false]) {
+      const draft = render(closed, { ...pull, is_draft: true });
+      expect(draft).toContain('title="Draft PRs can’t auto-merge."');
+      expect(draft).toContain('disabled="">Auto-merge</button>');
+    }
+    // Until GitHub confirms it turned auto-merge off, it can still be turned off here.
+    expect(
+      render(true, {
+        ...pull,
+        is_draft: true,
+        merge_status: { state: 'pending', reason: 'fixture', auto_merge: { method: 'merge', enabled_by: 'fixture' } },
+      }),
+    ).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-merge on</button>');
     expect(render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean' } })).toContain(
       '>Merge</button>',
     );
