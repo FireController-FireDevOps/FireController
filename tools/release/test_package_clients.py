@@ -549,6 +549,8 @@ else:
                 "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
                 "review": {"test_cases": {"positive": [{"description": "synthetic"}]}},
                 "publication": {"release_notes": "synthetic update"},
+                "hooks": [],
+                "requires_local_executor": True,
                 "unrecognized": {"fixture": "legacy only"},
             }
             existing = {
@@ -569,7 +571,7 @@ else:
                 legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
                 self.assertEqual(root["extensions"]["com.openai"], {
                     "apps": existing["apps"], "interface": existing["interface"],
-                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication")},
+                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "hooks", "requires_local_executor")},
                 })
                 self.assertEqual(legacy["extensions"], existing["extensions"])
                 self.assertEqual(
@@ -579,6 +581,28 @@ else:
                 )
                 self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
                 self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
+
+    def test_account_overlay_rejects_conflicting_hook_or_executor_declarations(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            output = Path(tmp) / "overlay.tar.gz"
+            for key, top, nested in (
+                ("hooks", ["./hooks/existing.json"], []),
+                ("requires_local_executor", False, True),
+                ("requires_local_executor", True, False),
+            ):
+                with self.subTest(key=key, top=top, nested=nested):
+                    base.write_text(json.dumps({
+                        "name": "synthetic", "version": "1.2.3", key: top,
+                        "extensions": {"com.openai": {key: nested}},
+                    }))
+                    with patch.object(clients, "plugin_files", return_value=payload):
+                        with self.assertRaisesRegex(ValueError, key + " conflicts between manifest layouts"):
+                            clients.account_plugin_archive("a" * 40, base, output)
+                    self.assertFalse(output.exists())
 
     def test_account_overlay_retains_supplied_nested_app_and_refuses_ambiguity(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
