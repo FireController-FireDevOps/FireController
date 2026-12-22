@@ -358,7 +358,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
-	managerOptions := []backup.ManagerOption{backup.WithStartupGrace(3 * time.Minute)}
+	// Three minutes of an hourly schedule; a shorter schedule waits less.
+	managerOptions := []backup.ManagerOption{backup.WithStartupGrace(min(3*time.Minute, schedule.Interval/20))}
 	if sourceValidated || validateAfterServing {
 		managerOptions = append(managerOptions, backup.WithSourceValidated())
 	}
