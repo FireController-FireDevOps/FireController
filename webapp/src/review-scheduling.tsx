@@ -18,6 +18,7 @@ import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePr
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
 import type { ReviewPullSummary } from './types';
 import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
+import { refreshEvery, retryOverloaded } from './read-retry';
 import './review-scheduling.css';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
@@ -218,8 +219,8 @@ export function useReviewScheduling(enabled: boolean) {
     queryFn: ({ signal }) => session.api.reviewScheduling(signalFor(session, signal)),
     enabled,
     staleTime: 30_000,
-    refetchInterval: 60_000,
-    retry: false,
+    refetchInterval: refreshEvery(60_000),
+    retry: retryOverloaded,
   });
 }
 
@@ -231,8 +232,8 @@ export function ReviewSchedulingBar() {
     queryFn: ({ signal }) => session.api.reviewQueuePriority(signalFor(session, signal)),
     enabled: session.api.browserCapabilities?.allow_writes === true,
     staleTime: 30_000,
-    refetchInterval: 60_000,
-    retry: false,
+    refetchInterval: refreshEvery(60_000),
+    retry: retryOverloaded,
   });
   const priorityNotice = priority.error ? (
     <span className="review-scheduling-status" role="status">
@@ -303,7 +304,7 @@ function ProjectSchedulingEditor({
       session.api.workers({ limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     enabled: choose && !selected,
     staleTime: 30_000,
-    retry: false,
+    retry: retryOverloaded,
   });
   const choices = [...loaded, ...(workers.data?.items ?? [])].filter(
     (item, index, items) => !item.retired && items.findIndex((other) => other.id === item.id) === index,

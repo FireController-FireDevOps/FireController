@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { signalFor, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
 
 export type HostedAttemptDiagnostic = {
   attempt_id: string;
@@ -58,7 +59,7 @@ export function hostedAttemptReadOptions(
     enabled,
     gcTime: 0,
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
     retryOnMount: false,
     refetchOnMount: false,
     refetchOnReconnect: false,

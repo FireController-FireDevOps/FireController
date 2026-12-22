@@ -18,6 +18,7 @@ import {
 } from './health-banner';
 import { RelativeTime } from './relative-time';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { refreshEvery, retryOverloaded } from './read-retry';
 
 function handoff(issue: HealthIssue): string {
   return [
@@ -244,8 +245,8 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
     queryKey: [...healthQueryKey(session), 'recent'],
     queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id, true),
     staleTime: 60000,
-    refetchInterval: 120000,
-    retry: false,
+    refetchInterval: refreshEvery(120000),
+    retry: retryOverloaded,
   });
 }
 
@@ -266,7 +267,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    retry: false,
+    retry: retryOverloaded,
   });
   const list = healthVisible(query.data) ? query.data : undefined;
   const issues = (list?.issues ?? []).filter((issue) => isIndependentHealthIssue(issue, related));
@@ -418,7 +419,7 @@ export function HealthPage() {
     queryKey: [...healthQueryKey(session), 'base'],
     queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id, false, false),
     staleTime: 60000,
-    retry: false,
+    retry: retryOverloaded,
   });
   const decoration = useHealthBannerIssues(session);
   const visible = healthVisible(visibility.data);

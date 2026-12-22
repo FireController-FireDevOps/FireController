@@ -325,7 +325,7 @@ func (e *Engine) enqueueRequestTx(ctx context.Context, tx *sql.Tx, scope core.Sc
 		return Receipt{}, conflict()
 	}
 	var pending string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM review_operations WHERE project_id=? AND pull_number=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain') ORDER BY created_at,id LIMIT 1`, scope.ProjectID, r.PullNumber, r.Channel).Scan(&pending)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM review_operations INDEXED BY review_round_operations_scope WHERE project_id=? AND pull_number=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain') ORDER BY created_at,id LIMIT 1`, scope.ProjectID, r.PullNumber, r.Channel).Scan(&pending)
 	if err == nil {
 		channelName := "CLI"
 		if r.Channel == "hosted" {

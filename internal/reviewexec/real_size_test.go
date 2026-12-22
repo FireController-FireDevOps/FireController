@@ -10,6 +10,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // The live database on 21 Dec 2026, rounded up: about 360k events, 24k review
@@ -23,12 +24,19 @@ const (
 	realSizeSelections = 25_000
 	realSizeAttempts   = 10_000
 	realSizeSnapshots  = 50_000
+	realSizeFindings   = 20_000
+	realSizeMerged     = 1_000
 )
 
 // fillRealSizeHistory adds finished history around a live fixture. None of it
 // is current work, so no read below may cost more because it exists.
 func fillRealSizeHistory(t *testing.T, f *attemptFixture, r Run) {
 	t.Helper()
+	// Replaced finding versions are kept without the runs around them.
+	f.store.DB().SetMaxOpenConns(1)
+	if _, err := f.store.DB().Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := f.store.DB().Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +66,19 @@ SELECT 'past_attempt_'||i,s.value+1,CASE s.value WHEN 0 THEN 'preparing' WHEN 1 
 		{realSizeSnapshots - 1, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
 SELECT ?1,1000+i%200,1000000+i,'Past PR','merged',printf('%040x',i),'main',printf('%040x',i),'success','mergeable',1,0,0,'[]','[]' FROM n`, []any{r.ProjectID}},
 		{realSizeSnapshots - 1, `INSERT INTO review_pull_memberships SELECT ?1,1000+i%200,1000000+i,1000001+i,1000000+i,i FROM n`, []any{r.ProjectID}},
+		// One run's findings, observed again and again: only its last version counts.
+		{realSizeFindings, `INSERT INTO review_finding_versions(project_id,run_id,run_version_revision,pull_number,position,source_finding_id,text_revision,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at)
+SELECT ?1,'past_run',1+i/10,1000,i%10,'finding_'||(i%10),1,'deferred',printf('%.*c',400,'x'),'past-actor','2026-12-01T00:00:00Z','','','' FROM n`, []any{r.ProjectID}},
+		{1, `INSERT INTO review_run_versions VALUES(?1,'past_run',1,1000,'native','past-source','cli',printf('%040x',1),'','','completed',1,1,'','',9,0,0,1,0,'[]')`, []any{r.ProjectID}},
+		{10, `INSERT INTO review_finding_texts(project_id,run_id,source_finding_id,text_revision,title,detail,severity) SELECT ?1,'past_run','finding_'||(i%10),1,'Past finding','','low' FROM n`, []any{r.ProjectID}},
+		{1, `INSERT INTO review_run_memberships VALUES(?1,'past_run',1,NULL,1,1000,0)`, []any{r.ProjectID}},
+		{1, `INSERT INTO review_current_runs VALUES(?1,'past_run',1,1000,0)`, []any{r.ProjectID}},
+		// Merged pull requests stay current members; the one route names the open one.
+		{1, `INSERT INTO review_route_entries VALUES('review_route_past',?1,0,2,1,1,'2026-12-01T00:00:00Z','{}')`, []any{r.ProjectID}},
+		{realSizeMerged, `INSERT INTO review_pull_memberships SELECT ?1,2000+i,1000000+i,NULL,1000000+i,10+i FROM n`, []any{r.ProjectID}},
+		{realSizeMerged, `INSERT INTO review_current_pulls SELECT ?1,2000+i,1000000+i,10+i FROM n`, []any{r.ProjectID}},
+		{realSizeMerged, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
+SELECT ?1,2000+i,1000000+i,'Merged PR','merged',printf('%040x',i),'main',printf('%040x',i),'success','mergeable',1,0,0,'[]','[]' FROM n`, []any{r.ProjectID}},
 		// The queued pull request itself: one open membership among them.
 		{1, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
 SELECT ?1,2,1050000,'Queued PR','open',printf('%.*c',40,'a'),'main',printf('%.*c',40,'b'),'success','mergeable',1,0,0,'[]','[]'`, []any{r.ProjectID}},
@@ -70,6 +91,9 @@ SELECT ?1,2,1050000,'Queued PR','open',printf('%.*c',40,'a'),'main',printf('%.*c
 		}
 	}
 	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`PRAGMA foreign_keys=ON`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -120,6 +144,18 @@ func TestRepeatedReviewReadsStaySmallAtRealSize(t *testing.T) {
 		{"round progress page", 3000, func() {
 			_, err := f.e.readRoundProgress(t.Context(), scope, []int64{2}, roundProgressView{})
 			must(err)
+		}},
+		{"round progress with lane status", 3000, func() {
+			_, err := f.e.readRoundProgress(t.Context(), scope, []int64{2}, roundProgressView{stages: true, queueDetails: true, activity: true, sourceRetry: true, replyWait: true, queuedSince: true, fixes: true, incomingRoutes: true})
+			must(err)
+		}},
+		{"routed findings", 500, func() { _, err := f.e.ReadRoutedFindings(t.Context(), scope, 0, 20, ""); must(err) }},
+		{"deferred findings", 1000, func() {
+			page, err := reviews.ReadDeferredFindings(t.Context(), f.store, scope, 0, 1, "")
+			must(err)
+			if page.Total != 9 {
+				t.Fatalf("deferred findings counted %d, not the current run version's 9", page.Total)
+			}
 		}},
 		{"account chat cooldown", 100, func() {
 			must(f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {

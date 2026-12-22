@@ -9,6 +9,7 @@ import { findingAnchor, severityLabels } from './review-finding-display';
 import { highlightParts, searchTerms } from './search-words';
 import type { SearchItem, SearchResults } from './types';
 import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
 import './search-page.css';
 
 export type SearchKind = SearchItem['kind'];
@@ -115,7 +116,7 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
         signalFor(session, signal),
       ),
     staleTime: 30_000,
-    retry: false,
+    retry: retryOverloaded,
   });
   const results = read.data;
   if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))

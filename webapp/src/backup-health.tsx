@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Session } from './workspace';
 import { backupHeadline, type BackupHealth, type BackupHealthRow } from './backup-health-model';
 import { RelativeTime } from './relative-time';
+import { refreshEvery, retryOverloaded } from './read-retry';
 
 const stateLabels = {
   healthy: 'Current',
@@ -103,8 +104,8 @@ export function BackupHealthIndicator({ session }: { session: Session }) {
     queryKey: ['fc', session.nonce, session.instanceId, session.project.id, 'backup-health'],
     queryFn: ({ signal }) => session.api.backupHealth(signal),
     staleTime: 30000,
-    refetchInterval: 60000,
-    retry: false,
+    refetchInterval: refreshEvery(60000),
+    retry: retryOverloaded,
   });
   const { refetch } = query;
   // A woken phone has a stale clock and paused polling: check again at once.

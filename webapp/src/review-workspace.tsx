@@ -119,6 +119,7 @@ import type {
   ReviewAutoMerge,
 } from './types';
 import { acceptedSeverityForDisplay, ReviewScoreGraphs } from './review-score-graphs';
+import { refreshEvery, retryOverloaded } from './read-retry';
 
 const pageSize = 20;
 // GUI times stay relative to now, never a clock time.
@@ -639,8 +640,18 @@ export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): 
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
  * is known to be false, a PR GitHub could merge now shows **After reviews**
  * rather than Ready, because FireController's merge control is still off.
+ * While that fact is still loading, or failed to load, the pill says so
+ * instead of showing the merge as Ready.
  */
-export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSummary; reviewClosed?: boolean }) {
+export function ReviewMergeStatus({
+  pull,
+  reviewClosed,
+  reviewsMissing,
+}: {
+  pull: ReviewPullSummary;
+  reviewClosed?: boolean;
+  reviewsMissing?: 'loading' | 'failed';
+}) {
   if (pull.state === 'merged' || pull.state === 'closed') return null;
   const status = pull.merge_status ?? { state: 'unknown' as const, reason: 'merge_state_unknown' };
   // Merge now is the same test the queue merge control uses to offer Merge.
@@ -677,6 +688,20 @@ export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSumm
         {prefix}: After reviews
       </span>
     );
+  if (reviewClosed === undefined && reviewsMissing && mergeableNow)
+    return (
+      <span
+        title={
+          reviewsMissing === 'loading'
+            ? `${prefix}: Loading. GitHub allows the merge. Loading whether this PR’s reviews are finished.`
+            : `${prefix}: Didn’t load. GitHub allows the merge, but this PR’s review progress didn’t load. This page keeps trying.`
+        }
+        data-tone="none"
+        className="badge review-fact-pill review-mergeability review-fact-unknown"
+      >
+        {prefix}: {reviewsMissing === 'loading' ? 'Loading' : 'Didn’t load'}
+      </span>
+    );
   // Optional checks and Hooks still let GitHub merge now: the pill reads Ready
   // like the control, and the tooltip keeps GitHub's reason.
   const shown = mergeableNow ? 'ready' : status.state;
@@ -686,6 +711,7 @@ export function ReviewMergeStatus({ pull, reviewClosed }: { pull: ReviewPullSumm
     github_behind: 'This PR needs changes from its base branch.',
     github_unstable: 'GitHub allows the merge. A check that isn’t required is pending or failing.',
     github_has_hooks: 'GitHub allows the merge. Its merge hooks are still running.',
+    merge_state_unknown: 'GitHub hasn’t reported whether this PR can merge yet.',
   };
   return (
     <span
@@ -771,11 +797,13 @@ export function ReviewPullFacts({
   pull,
   status,
   reviewClosed = status && status.kind === 'closed',
+  reviewsMissing,
 }: {
   pull: ReviewPullSummary;
   status?: ReviewQueueBadge;
   /** False for a PR known to be in the review queue; undefined while that is not known. */
   reviewClosed?: boolean;
+  reviewsMissing?: 'loading' | 'failed';
 }) {
   const missing = missingPullFacts(pull);
   const ci = reviewCIDisplay(pull);
@@ -900,7 +928,7 @@ export function ReviewPullFacts({
           )}
         </span>
       )}
-      <ReviewMergeStatus pull={pull} reviewClosed={reviewClosed} />
+      <ReviewMergeStatus pull={pull} reviewClosed={reviewClosed} reviewsMissing={reviewsMissing} />
       <ReviewObservationBadge value={pull.observation} />
       {missing.length > 0 && (
         <details className="review-missing-facts">
@@ -1080,7 +1108,14 @@ export function ReviewQueueRow({
         url={external}
         className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
         priority={pull.priority === true}
-        facts={<ReviewPullFacts pull={pull} status={badge} reviewClosed={reviewClosed} />}
+        facts={
+          <ReviewPullFacts
+            pull={pull}
+            status={badge}
+            reviewClosed={reviewClosed}
+            reviewsMissing={awaitProgress && !progress ? (progressFailed ? 'failed' : 'loading') : undefined}
+          />
+        }
         footer={
           <div className="review-row-footer-controls">
             {incoming !== undefined && incoming > 0 && (
@@ -1132,7 +1167,7 @@ export function reviewQueueQuery(
     staleTime: Infinity,
     // Live events refresh the queue and restart this timer, and it pauses in
     // background tabs. It only keeps time-based observation health current.
-    refetchInterval: 300_000,
+    refetchInterval: refreshEvery(300_000),
     ...(fresh ? { refetchOnMount: 'always' as const } : {}),
   };
 }
@@ -1378,7 +1413,9 @@ function ReviewQueueWindow({
           )}
           {!history && (
             <>
-              <ReviewRoutedFindings />
+              <ReviewRoutedFindings
+                ready={!!query.error || (!!page && (!page.items.length || !!progress.data || !!progress.error))}
+              />
             </>
           )}
           <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!page}>
@@ -2800,7 +2837,10 @@ function ReviewLane({
       title={title}
       status={
         updateFailed && (
-          <span className="badge review-lane-update-failed" title="Refresh to retry loading review history.">
+          <span
+            className="badge review-lane-update-failed"
+            title="The latest review history didn’t load. This page keeps trying."
+          >
             Update failed
           </span>
         )
@@ -3122,7 +3162,7 @@ export function InlineReviewFindings({
     },
     staleTime: Infinity,
     gcTime: 5 * 60_000,
-    retry: false,
+    retry: retryOverloaded,
   });
   const value = query.data;
   return (
@@ -3419,7 +3459,7 @@ export function ReviewGitHubThreads({
     queryFn: ({ signal }) => session.api.reviewSourceReadiness(pull.number, signalFor(session, signal)),
     enabled,
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
     refetchOnWindowFocus: false,
   });
   useEffect(() => {

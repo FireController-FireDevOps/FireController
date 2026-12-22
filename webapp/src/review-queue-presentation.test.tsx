@@ -873,6 +873,9 @@ describe('truthful stored review presentation', () => {
       merge_status: { state: 'pending' as const, reason: 'github_unstable' },
     };
     expect(markup(<ReviewPullFacts pull={optional} reviewClosed={false} />)).toContain('>Merge: After reviews</span>');
+    // Unknown because the progress read is pending or was refused, not a fact about the PR.
+    expect(markup(<ReviewPullFacts pull={optional} reviewsMissing="loading" />)).toContain('>Merge: Loading</span>');
+    expect(markup(<ReviewPullFacts pull={optional} reviewsMissing="failed" />)).toContain('>Merge: Didn’t load</span>');
     const closedLanes = { kind: 'closed' as const, text: 'Review closed', description: '' };
     expect(
       markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={closedLanes} />),

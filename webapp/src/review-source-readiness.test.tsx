@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { MemoryRouter } from 'react-router';
 import { Api } from './api';
 import { refreshProjectMetadata } from './project-metadata';
+import { retryOverloaded } from './read-retry';
 import { githubThreadContext, type ReviewSourceReadiness } from './review-source-readiness';
 import { ReviewGitHubThreads } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
@@ -290,7 +291,7 @@ describe('retained all-provider GitHub thread context', () => {
       refetchInterval?: unknown;
       refetchOnWindowFocus?: unknown;
     };
-    expect(options.retry).toBe(false);
+    expect(options.retry).toBe(retryOverloaded);
     expect(options.refetchInterval).toBeUndefined();
     expect(options.refetchOnWindowFocus).toBe(false);
     const fetch = vi.fn(async () => json(fixture()));

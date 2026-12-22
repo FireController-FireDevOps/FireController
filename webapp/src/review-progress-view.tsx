@@ -13,6 +13,7 @@ import {
 import { ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { DetailParts } from './detail-separator';
 import type { ReviewPullSummary } from './types';
+import { recoverOverloaded } from './read-retry';
 
 type ReviewProgressPull = Pick<ReviewPullSummary, 'number' | 'head_sha' | 'base_sha' | 'base_ref'>;
 
@@ -30,7 +31,8 @@ export function reviewProgressQuery(session: Session, key: readonly string[], pu
     staleTime: Infinity,
     // Live events refresh this read. After a failed one nothing else may, so
     // keep trying; the last known status stays on screen meanwhile.
-    refetchInterval: (query: { state: { status: string } }) => (query.state.status === 'error' ? 30_000 : false),
+    refetchInterval: (query: { state: { status: string; error?: unknown } }) =>
+      recoverOverloaded(query) || (query.state.status === 'error' ? 30_000 : false),
   };
 }
 

@@ -1,6 +1,7 @@
 import type { QueryClient, QueryFunction, QueryKey } from '@tanstack/react-query';
 import type { ProjectMetadataPage } from './types';
 import { refreshEventQueries, throwEventQueryFailures } from './queries';
+import { retryOverloaded } from './read-retry';
 
 export function isCurrentProjectView(
   project: string,
@@ -66,7 +67,7 @@ export async function refreshMetadataEditorial(client: QueryClient, key: QueryKe
       initialPageParam: undefined,
       getNextPageParam: () => undefined,
       pages: 1,
-      retry: false,
+      retry: retryOverloaded,
       staleTime: 0,
       structuralSharing: query.options.structuralSharing,
     });

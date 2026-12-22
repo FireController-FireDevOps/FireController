@@ -255,7 +255,7 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 		}
 		if action == "remove" {
 			var operation string
-			err := tx.QueryRowContext(ctx, `SELECT id FROM review_operations WHERE project_id=? AND pull_number=? AND state NOT IN ('completed','held','failed','cancelled','rate_limited') ORDER BY created_at,id LIMIT 1`, scope.ProjectID, r.PullNumber).Scan(&operation)
+			err := tx.QueryRowContext(ctx, `SELECT id FROM review_operations INDEXED BY review_round_operations_scope WHERE project_id=? AND pull_number=? AND state NOT IN ('completed','held','failed','cancelled','rate_limited') ORDER BY created_at,id LIMIT 1`, scope.ProjectID, r.PullNumber).Scan(&operation)
 			if err == nil {
 				return nil, queueOperationPending(operation)
 			}

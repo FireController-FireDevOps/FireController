@@ -45,25 +45,31 @@ type DeferredFindings struct {
 
 // The current run pointer selects each run's latest finding versions, so a
 // finding later re-decided (accepted, rejected) leaves this list at once.
-const deferredFindingsSQL = `WITH found AS (
- SELECT c.pull_number,c.id AS run_id,v.source AS source,v.source_run_id AS source_run_id,v.channel AS channel,f.position AS position,f.source_finding_id AS source_finding_id,t.title AS title,t.severity AS severity,
+// Most deferred and routed versions belong to replaced run versions, so the
+// indexes alone match the kept versions (listed) with the current runs'
+// findings (x), and only the matches are read: 28 MB per read otherwise
+// (22 Dec 2026). The run and text rows are left to the page query.
+const deferredFindingsSQL = `WITH listed AS MATERIALIZED (
+ SELECT rowid AS version,pull_number FROM review_finding_versions INDEXED BY review_finding_versions_deferred WHERE project_id=?1 AND disposition IN ('deferred','routed')
+), found AS (
+ SELECT c.pull_number,c.id AS run_id,m.version_revision AS run_version,f.position AS position,f.source_finding_id AS source_finding_id,f.text_revision AS text_revision,'' AS title,
   CASE WHEN f.disposition='deferred' THEN f.decision_reason ELSE coalesce(json_extract(f.route_json,'$.reason'),'') END AS reason,
   CASE WHEN f.disposition='deferred' THEN f.actor ELSE coalesce(json_extract(f.route_json,'$.actor'),'') END AS actor,
   CASE WHEN f.disposition='deferred' THEN f.decided_at ELSE coalesce(json_extract(f.route_json,'$.decided_at'),'') END AS decided_at,
   CASE WHEN f.disposition='routed' THEN coalesce(json_extract(f.route_json,'$.id'),'') ELSE '' END AS route_id,
   CASE WHEN f.disposition='routed' THEN coalesce(json_extract(f.route_json,'$.target_pull_number'),0) ELSE 0 END AS target
- FROM review_current_runs c
- JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
- JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision AND v.pull_number=m.pull_number
- JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision AND f.pull_number=m.pull_number
- JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
- WHERE c.project_id=?1 AND f.disposition IN ('deferred','routed') AND (f.disposition='deferred' OR f.disposition='routed' AND json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred')%s)
+ FROM (SELECT DISTINCT pull_number FROM listed) p
+ CROSS JOIN review_current_runs c ON c.project_id=?1 AND c.pull_number=p.pull_number
+ CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
+ CROSS JOIN review_finding_versions x ON x.project_id=m.project_id AND x.run_id=m.id AND x.run_version_revision=m.version_revision AND x.rowid IN (SELECT version FROM listed)
+ CROSS JOIN review_finding_versions f ON f.rowid=x.rowid
+ WHERE f.disposition='deferred' OR json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred'%s)
 SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
 
 // deferredRouteEntriesSQL adds deferred route entries when their table exists.
 const deferredRouteEntriesSQL = `
  UNION ALL
- SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,'route_entry','','',0,'',json_extract(e.body_json,'$.title'),'',
+ SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,0,0,'',0,json_extract(e.body_json,'$.title'),
   json_extract(e.body_json,'$.reason'),json_extract(e.body_json,'$.actor_id'),json_extract(e.body_json,'$.decided_at'),e.id,e.target_pull_number
  FROM review_route_entries e
  WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred' AND (e.origin_pull_number>0 OR e.target_pull_number>0)`
@@ -80,17 +86,20 @@ const deferredEpochSQL = `coalesce(unixepoch(substr(sort_at,1,19)||'Z') -
 const deferredFractionSQL = `cast(substr(substr(sort_at,21,max(0,length(sort_at)-20-` + deferredTimeZoneLengthSQL + `))||'000000000',1,9) AS INTEGER)`
 
 // deferredPageSQL reads the decisions once for both the page and the total,
-// which each of its rows carries.
+// which each of its rows carries, then the run and text of that page's rows.
 func deferredPageSQL(source string) string {
 	return `WITH decisions AS MATERIALIZED (` + source + `
 ), padded AS (
  SELECT decisions.*, CASE WHEN substr(decided_at,13,1)=':' THEN substr(decided_at,1,11)||'0'||substr(decided_at,12) ELSE decided_at END AS sort_at
  FROM decisions
 ), normalized AS (SELECT padded.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM padded
-)
-SELECT (SELECT count(*) FROM decisions),pull_number,run_id,source,source_run_id,channel,position,source_finding_id,title,severity,reason,actor,decided_at,route_id,target
-FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4,?5) AND (run_id,position)>(?6,?7)
-ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8`
+), page AS MATERIALIZED (SELECT * FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4,?5) AND (run_id,position)>(?6,?7)
+ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8)
+SELECT (SELECT count(*) FROM decisions),p.pull_number,p.run_id,coalesce(v.source,'route_entry'),coalesce(v.source_run_id,''),coalesce(v.channel,''),p.position,p.source_finding_id,coalesce(t.title,p.title),coalesce(t.severity,''),p.reason,p.actor,p.decided_at,p.route_id,p.target
+FROM page p
+LEFT JOIN review_run_versions v ON v.project_id=?1 AND v.id=p.run_id AND v.version_revision=p.run_version
+LEFT JOIN review_finding_texts t ON t.project_id=?1 AND t.run_id=p.run_id AND t.source_finding_id=p.source_finding_id AND t.text_revision=p.text_revision
+ORDER BY p.epoch DESC,p.fraction DESC,p.run_id,p.position`
 }
 
 // validRetainedDeferredDecisionTime reads the bounded Go timestamp format

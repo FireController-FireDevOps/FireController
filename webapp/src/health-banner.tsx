@@ -5,6 +5,7 @@ import type { Session } from './workspace';
 import type { HealthIssue, HealthIssueList, HealthTriage, StuckWork } from './api';
 import { projectHome } from './project-address';
 import { RelativeTime } from './relative-time';
+import { retryOverloaded } from './read-retry';
 
 const healthLabels: Record<string, string> = {
   backup_local: 'Local backup',
@@ -356,7 +357,7 @@ export function useHealthIssue(session: Session, id: string) {
     queryKey: [...healthQueryKey(session), 'issue', id],
     queryFn: ({ signal }) => session.api.healthIssue(id, signal, session.worker?.id),
     staleTime: 60000,
-    retry: false,
+    retry: retryOverloaded,
   });
 }
 
@@ -424,7 +425,7 @@ export function useHealthBannerIssues(session: Session, poll = false) {
     queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id),
     staleTime: 60000,
     refetchInterval: poll ? 120000 : false,
-    retry: false,
+    retry: retryOverloaded,
   });
 }
 

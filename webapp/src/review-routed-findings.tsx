@@ -9,6 +9,7 @@ import { CarriedObligationContent } from './review-obligations';
 import { ReviewDeferredFindings, useDeferredTotal } from './review-deferred-findings';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 import type { ReviewFinding } from './types';
+import { retryOverloaded } from './read-retry';
 import './review-routed-findings.css';
 
 export type ReviewRoutedFindingsOptions = { pullNumber?: number; cursor?: string; limit?: number };
@@ -293,7 +294,7 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
     },
     staleTime: Infinity,
     gcTime: 5 * 60 * 1000,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);
@@ -423,7 +424,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
   );
 }
 
-function RoutedFindingsList({ number }: { number?: number }) {
+function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging(JSON.stringify([key, number ?? 'attention']));
   const [hasNavigated, setHasNavigated] = useState(false);
@@ -449,8 +450,9 @@ function RoutedFindingsList({ number }: { number?: number }) {
         },
         signalFor(session, signal),
       ),
+    enabled: ready,
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);
@@ -461,7 +463,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
     next: (cursor: string) => movePage(() => paging.next(cursor)),
   };
   const page = query.data;
-  const deferredTotal = useDeferredTotal(number);
+  const deferredTotal = useDeferredTotal(number, ready && !query.isPending);
   const [showDeferred, setShowDeferred] = useState(false);
   // Refresh drops every other cached page of this view, so Previous loads a
   // fresh page instead of showing the old snapshot; the current cursor
@@ -573,6 +575,7 @@ function RoutedFindingsList({ number }: { number?: number }) {
   );
 }
 
-export function ReviewRoutedFindings({ number }: { number?: number }) {
-  return <RoutedFindingsList key={number ?? 'attention'} number={number} />;
+// ready holds this secondary list back until the page's own rows are loaded.
+export function ReviewRoutedFindings({ number, ready = true }: { number?: number; ready?: boolean }) {
+  return <RoutedFindingsList key={number ?? 'attention'} number={number} ready={ready} />;
 }

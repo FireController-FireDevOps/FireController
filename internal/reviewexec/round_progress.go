@@ -318,10 +318,12 @@ func readChannelSourceRetry(ctx context.Context, tx *sql.Tx, project string, num
 	return o.Wait.SourceRetry, nil
 }
 
+const channelWaitSQL = `SELECT o.id FROM review_operations o INDEXED BY review_round_operations_scope JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state='queued' AND o.attempt_id='' ORDER BY o.created_at,o.id LIMIT 1`
+
 // Project only a current queued intent, never infer a timer from a held run.
 func (e *Engine) readChannelWait(ctx context.Context, tx *sql.Tx, project string, number int64, channel string, queuePriority bool) (*OperationWait, error) {
 	var id string
-	err := tx.QueryRowContext(ctx, `SELECT o.id FROM review_operations o JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state='queued' AND o.attempt_id='' ORDER BY o.created_at,o.id LIMIT 1`, project, number, channel).Scan(&id)
+	err := tx.QueryRowContext(ctx, channelWaitSQL, project, number, channel).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

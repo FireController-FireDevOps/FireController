@@ -6,6 +6,7 @@ import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { RelativeTime } from './relative-time';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
 import './review-deferred-findings.css';
 
 export type ReviewDeferredOptions = { pullNumber?: number; cursor?: string; limit?: number };
@@ -76,7 +77,7 @@ function deferredQueryKey(key: readonly unknown[], number: number | undefined) {
 
 // The Deferred count in the routed findings heading. One row is enough: the
 // page carries the total.
-export function useDeferredTotal(number?: number) {
+export function useDeferredTotal(number?: number, enabled = true) {
   const { session, key } = useWorkspace();
   const query = useQuery({
     queryKey: [...deferredQueryKey(key, number), 'total'],
@@ -85,8 +86,9 @@ export function useDeferredTotal(number?: number) {
         { ...(number === undefined ? {} : { pullNumber: number }), limit: 1 },
         signalFor(session, signal),
       ),
+    enabled,
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
   });
   return query.error ? undefined : query.data?.total;
 }
@@ -108,7 +110,7 @@ function DeferredList({ number }: { number?: number }) {
         signalFor(session, signal),
       ),
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);

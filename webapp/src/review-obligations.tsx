@@ -6,6 +6,7 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { PageSkeleton } from './loading';
 import { reviewMarkdownNeedsLiteral } from './review-provider-text';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
 export type AdoptionObligationItem = {
@@ -218,7 +219,7 @@ export function CarriedObligationDetail({
     },
     staleTime: Infinity,
     gcTime: 0,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);
@@ -299,7 +300,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
         signalFor(session, signal),
       ),
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);

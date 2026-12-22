@@ -197,7 +197,7 @@ describe('merge-head recent review rounds', () => {
       false,
       counts,
       <ul className="review-queue">
-        <ReviewQueueRow pull={pull} snapshot="snapshot" order={{ index: 0, distance: 1 }} />
+        <ReviewQueueRow pull={pull} snapshot="snapshot" order={{ index: 0, distance: 1 }} awaitProgress />
       </ul>,
     );
     const hero = markup(false, [], false, counts, <MergeHeadContent queue={queue} home="/projects/project" />);
@@ -233,7 +233,7 @@ describe('merge-head recent review rounds', () => {
     for (const value of [normal, hero]) {
       expect(value).toContain('class="badge review-fact-pill review-diff"');
       expect(value).toContain('class="badge review-fact-pill review-ci review-fact-success"');
-      expect(value).toContain('class="badge review-fact-pill review-mergeability review-fact-mergeable"');
+      expect(value).toContain('>Merge: Loading</span>');
       expect(value).toContain('review-additions">+20');
       expect(value).toContain('review-deletions">−4');
     }

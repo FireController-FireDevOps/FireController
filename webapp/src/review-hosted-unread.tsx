@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { errorText, signalFor, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
 
 export type HostedUnreadComment = {
   kind: string;
@@ -43,7 +44,7 @@ function UnreadComments({ attemptID }: { attemptID: string }) {
     queryKey: [...key, 'reviews', 'hosted-unread', attemptID],
     queryFn: ({ signal }) => session.api.hostedUnreadComments(attemptID, signalFor(session, signal)),
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);

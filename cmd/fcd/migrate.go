@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,7 +40,7 @@ func ensureDaemonSchemas(ctx context.Context, store *core.Store) error {
 		opvars.EnsureSchema, inbox.EnsureSchema, coordimport.EnsureSchema, reviews.EnsureSchema,
 		publicsite.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema,
 		reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema,
-		reviews.EnsureActiveQueueProjectionSchema, inbox.RetireTerminalPullNotices, backup.EnsureManagedSchema, historycollect.EnsureSchema, instancehealth.EnsureSchema,
+		reviews.EnsureActiveQueueProjectionSchema, retireTerminalPullNotices, backup.EnsureManagedSchema, historycollect.EnsureSchema, instancehealth.EnsureSchema,
 		func(ctx context.Context, store *core.Store) error { return store.EnsureOAuthSchema(ctx) },
 		func(ctx context.Context, store *core.Store) error { return store.EnsureConnectorEventsSchema(ctx) },
 	}
@@ -49,6 +50,19 @@ func ensureDaemonSchemas(ctx context.Context, store *core.Store) error {
 		}
 	}
 	return store.CheckBackfills(ctx, daemonBackfills())
+}
+
+// retireTerminalPullNotices clears notices a closed PR left behind. It has the
+// two seconds of any live write, which a cold cache on a busy disk can use up;
+// the next start repeats it, so that must not stop this one (22 Dec 2026).
+func retireTerminalPullNotices(ctx context.Context, store *core.Store) error {
+	err := inbox.RetireTerminalPullNotices(ctx, store)
+	var failure *core.Error
+	if ctx.Err() == nil && errors.As(err, &failure) && failure.Code == "overloaded" {
+		slog.Warn("startup notice cleanup ran out of time; the next start repeats it")
+		return nil
+	}
+	return err
 }
 
 // daemonBackfills lists the online backfills this binary runs after it starts
