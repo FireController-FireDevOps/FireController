@@ -3,6 +3,8 @@ package reviewexec
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -73,20 +75,12 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		out.ResumeOffset = &resume
 	}
 	if request.offset >= 0 {
-		out.Page = joinJobLog(facts.Page)
-		if out.Page == nil {
-			out.Page = &ActionsJobLogText{Offset: request.offset}
-		}
-		if facts.NextOffset >= 0 {
-			next := facts.NextOffset
-			out.NextOffset = &next
-		}
-	} else {
-		for _, window := range facts.Excerpts {
-			out.Excerpts = append(out.Excerpts, *joinJobLog(window))
-		}
-		out.Tail = joinJobLog(facts.Tail)
+		return fitActionsJobLogPage(out, facts.Page, request.offset, facts.NextOffset)
 	}
+	for _, window := range facts.Excerpts {
+		out.Excerpts = append(out.Excerpts, *joinJobLog(window))
+	}
+	out.Tail = joinJobLog(facts.Tail)
 	// Trim the earliest excerpts first: the latest failures and the tail are
 	// usually the cause. Their offsets stay listed for paging.
 	for {
@@ -100,7 +94,42 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		if len(out.Excerpts) == 0 {
 			return ActionsJobLog{}, actionsDiagnosticUnavailable()
 		}
-		out.MoreFailures = append([]int64{out.Excerpts[0].Offset}, out.MoreFailures...)
+		out.MoreFailures = append(slices.Clone(out.MoreFailures), reviewprovider.FirstJobLogFailure(facts.Excerpts[out.OmittedText]))
+		slices.Sort(out.MoreFailures)
 		out.Excerpts, out.OmittedText = out.Excerpts[1:], out.OmittedText+1
 	}
+}
+
+// fitActionsJobLogPage keeps as many whole lines as fit the encoded answer.
+// Colour codes, quotes and HTML escapes can make a page's JSON several times
+// longer than its text, so the text limit alone cannot keep it in bounds.
+func fitActionsJobLogPage(out ActionsJobLog, lines []reviewprovider.ActionsJobLogLine, requested, providerNext int64) (ActionsJobLog, error) {
+	page := func(n int) ActionsJobLog {
+		out := out
+		out.Page = joinJobLog(lines[:n])
+		if out.Page == nil {
+			out.Page = &ActionsJobLogText{Offset: requested}
+		}
+		next := providerNext
+		if n < len(lines) {
+			next = lines[n].Offset
+		}
+		if next >= 0 {
+			out.NextOffset = &next
+		}
+		return out
+	}
+	fits := func(n int) bool {
+		raw, err := json.Marshal(page(n))
+		return err == nil && len(raw)+1 <= ActionsJobLogBytes
+	}
+	if fits(len(lines)) {
+		return page(len(lines)), nil
+	}
+	// The first count that no longer fits; one line always must.
+	n := sort.Search(len(lines)-1, func(i int) bool { return !fits(i + 1) })
+	if n < 1 {
+		return ActionsJobLog{}, actionsDiagnosticUnavailable()
+	}
+	return page(n), nil
 }

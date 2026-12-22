@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -265,5 +266,400 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 		if row.ID != int64(9223372036854775788+i) {
 			t.Fatal("equal-time rows did not use stable identity ordering", got.Runs)
 		}
+	}
+}
+
+func diagnosticBindingMutation(t *testing.T, f *attemptFixture, change, capability string) (func() error, <-chan error) {
+	t.Helper()
+	admin := f.scope(t, attemptProject, f.admin, true)
+	result := make(chan error, 1)
+	return func() (err error) {
+		defer func() {
+			select {
+			case result <- err:
+			default:
+			}
+		}()
+		var sql string
+		var args []any
+		switch change {
+		case "configuration":
+			previous := int64(1)
+			_, err = f.e.Configure(context.Background(), admin, "config-"+attemptProject+"-1", Configuration{
+				ExpectedRevision: &previous, CapabilityID: capability, Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}, Paused: true,
+			})
+			return err
+		case "repository":
+			sql, args = `UPDATE projects SET github_repository_id=999 WHERE id=?`, []any{attemptProject}
+		case "revoked":
+			sql = `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`
+		case "read_grant", "read_removed":
+			sql = `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`
+		case "restore_hold":
+			sql = `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`
+		default:
+			return errors.New("unrecognized diagnostic fixture mutation")
+		}
+		_, err = f.store.DB().Exec(sql, args...)
+		return err
+	}, result
+}
+
+func requireDiagnosticMutation(t *testing.T, result <-chan error) {
+	t.Helper()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("diagnostic fixture mutation: %v", err)
+		}
+	default:
+		t.Fatal("diagnostic fixture mutation was not attempted")
+	}
+}
+
+func TestActionsDiagnosticProviderErrorRequiresCurrentBinding(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	mutate, mutationResult := diagnosticBindingMutation(t, f, "configuration", "other-account")
+	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
+		if err := mutate(); err != nil {
+			return reviewprovider.ActionsLiveness{}, err
+		}
+		return reviewprovider.ActionsLiveness{}, &reviewprovider.Error{Code: "provider_rate_limited"}
+	}
+	cancel, done := refreshStart(t, f, reader)
+	got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
+	refreshStop(t, cancel, done)
+	requireDiagnosticMutation(t, mutationResult)
+	var stale, want *core.Error
+	if !errors.As(err, &stale) || !errors.As(actionsDiagnosticUnavailable(), &want) ||
+		stale.Code != want.Code || !reflect.DeepEqual(stale.Details, want.Details) || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
+		t.Fatalf("stale diagnostic result: %+v, %v", got, err)
+	}
+}
+
+func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
+	for _, tc := range []struct{ code, want string }{
+		{"provider_response_too_large", "provider_response_too_large"},
+		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
+		{"provider_observation_changed", "provider_observation_changed"},
+		{"provider_unauthorized", "provider_unauthorized"},
+		{"provider_internal_detail", "provider_unavailable"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			err := actionsDiagnosticProviderFailure(&reviewprovider.Error{Code: tc.code, Status: 429, Message: "PRIVATE_PROVIDER_MESSAGE", RetryAfterSeconds: 3600})
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_unavailable" || failure.Status != 503 ||
+				!reflect.DeepEqual(failure.Details, map[string]string{"reason": tc.want}) ||
+				strings.Contains(failure.Message, "PRIVATE_PROVIDER_MESSAGE") {
+				t.Fatalf("unexpected provider diagnostic mapping: %#v", failure)
+			}
+		})
+	}
+}
+
+func TestActionsDiagnosticAgeUsesReportedObservationInstant(t *testing.T) {
+	facts := diagnosticFacts("owner/repo", 801, 3)
+	request := &actionsDiagnosticRequest{started: facts.ObservedAt.Add(-2 * time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, age: 1, limit: 1}
+	// The first two runs cross the one-hour boundary during the scan;
+	// their upstream flags therefore still reflect the younger start.
+	facts.Runs[0].UpdatedAt, facts.Runs[0].Aged = facts.ObservedAt.Add(-time.Hour-time.Second), false
+	facts.Runs[1].UpdatedAt, facts.Runs[1].Aged = facts.ObservedAt.Add(-time.Hour), false
+	facts.Runs[2].UpdatedAt, facts.Runs[2].Aged = facts.ObservedAt.Add(-time.Hour+time.Nanosecond), false
+	got, err := projectActionsDiagnostic(request, facts)
+	if err != nil || got.ObservedAt != facts.ObservedAt.Format(time.RFC3339Nano) || got.Scanned != 3 || got.Aged != 2 || got.Omitted != 1 || len(got.Runs) != 1 || got.Runs[0].ID != facts.Runs[0].ID {
+		t.Fatalf("rows and counts must use the observation cutoff: %+v %v", got, err)
+	}
+	facts.Runs[2].Aged = true
+	if got, err := projectActionsDiagnostic(request, facts); err == nil || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
+		t.Fatalf("an impossible early-positive flag must still be rejected: %+v %v", got, err)
+	}
+}
+
+func TestActionsDiagnosticCancelsUndequeuedPermit(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	// Activate admission without starting workers so the queue cannot drain.
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.e.ObserveActionsDiagnostic(ctx, scope, 24, 10)
+		result <- err
+	}()
+	deadline := time.After(time.Second)
+	for len(f.e.actionsDiagnosticQueue) == 0 {
+		select {
+		case err := <-result:
+			t.Fatalf("diagnostic did not enter queue: %v", err)
+		case <-deadline:
+			t.Fatal("diagnostic queue did not become ready")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("canceled call credited a result")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued caller did not return")
+	}
+	f.e.actionsDiagnosticMu.Lock()
+	current, pending := f.e.actionsDiagnosticCurrent, len(f.e.actionsDiagnosticQueue)
+	f.e.actionsDiagnosticMu.Unlock()
+	if current != nil || pending != 0 || reader.scans.Load() != 0 {
+		t.Fatal("cancellation stranded a permit or called the provider", pending)
+	}
+}
+
+func TestStoppedActionsDiagnosticCannotReserveProject(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint("restart=", restart), func(t *testing.T) {
+			f, scope, reader := diagnosticSetup(t)
+			e := f.e
+			binding, busy, err := e.actionsBinding(t.Context(), scope)
+			if err != nil || busy {
+				t.Fatalf("fixture binding busy=%t err=%v", busy, err)
+			}
+			e.startActionsDiagnostics()
+			old := &actionsDiagnosticRequest{
+				ctx: t.Context(), scope: scope, binding: binding, age: 24, result: make(chan actionsDiagnosticAnswer, 1),
+			}
+			e.actionsDiagnosticCurrent = old
+			e.stopActionsDiagnostics()
+			var current *actionsDiagnosticRequest
+			if restart {
+				e.startActionsDiagnostics()
+				defer e.stopActionsDiagnostics()
+				current = &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
+				e.actionsDiagnosticCurrent = current
+			}
+			schedule := newSourceRefreshSchedule()
+			// Model shutdown releasing a dequeued request before its worker
+			// reaches reservation. A live context alone cannot prove ownership.
+			e.collectActionsDiagnostic(t.Context(), map[string]TargetReader{binding.capability: reader}, schedule, old)
+			if e.actionsDiagnosticCurrent != current || e.actionsDiagnosticProject != "" ||
+				len(schedule.claim) != 0 || reader.scans.Load() != 0 {
+				t.Fatal("stopped request reserved the project, dispatched the reader, or disrupted the replacement")
+			}
+		})
+	}
+}
+
+func TestActionsDiagnosticYieldsToQueuedSourceRefresh(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	receipt := refreshEnqueue(t, f, "queued-refresh-takes-priority", refreshRequest())
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
+	if _, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10); err == nil {
+		t.Fatal("diagnostic took precedence over queued durable refresh")
+	} else {
+		var failure *core.Error
+		if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_busy" {
+			t.Fatalf("wrong busy classification: %v", err)
+		}
+	}
+	worked, err := f.e.refreshNext(t.Context(), map[string]TargetReader{"test-capability": reader})
+	if err != nil || !worked || refreshRead(t, f, receipt.ID).State != "completed" || reader.scans.Load() != 0 {
+		t.Fatalf("queued refresh did not retain priority: worked=%v error=%v", worked, err)
+	}
+}
+
+func TestActionsDiagnosticYieldsToRefreshQueuedAfterAdmission(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	e := f.e
+	e.startActionsDiagnostics()
+	defer e.stopActionsDiagnostics()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	schedule := newSourceRefreshSchedule()
+	schedule.claim <- struct{}{}
+	result := make(chan error, 1)
+	go func() {
+		_, err := e.ObserveActionsDiagnostic(ctx, scope, 24, 10)
+		result <- err
+	}()
+
+	// Receiving the request proves ObserveActionsDiagnostic already admitted
+	// it. Holding the scheduler claim prevents the reserved worker read.
+	var request *actionsDiagnosticRequest
+	select {
+	case request = <-e.actionsDiagnosticQueue:
+	case err := <-result:
+		t.Fatalf("diagnostic exited before admission: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	readers := map[string]TargetReader{"test-capability": reader}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		e.collectActionsDiagnostic(ctx, readers, schedule, request)
+	}()
+	receipt := refreshEnqueue(t, f, "refresh-queued-after-diagnostic-admission", refreshRequest())
+	<-schedule.claim
+
+	select {
+	case err := <-result:
+		var failure *core.Error
+		if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_busy" {
+			t.Fatalf("wrong busy classification: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	<-workerDone
+	if reader.scans.Load() != 0 {
+		t.Fatal("diagnostic reader ran despite the late refresh")
+	}
+	worked, err := e.refreshNext(ctx, readers)
+	if err != nil || !worked || refreshRead(t, f, receipt.ID).State != "completed" {
+		t.Fatalf("queued refresh did not complete: worked=%v error=%v", worked, err)
+	}
+}
+
+type shutdownDiagnosticReader struct {
+	actionsDiagnosticTestReader
+	dispatches int
+}
+
+func (r *shutdownDiagnosticReader) ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error) {
+	r.dispatches++
+	return reviewprovider.ActionsRunObservation{}, errors.New("unexpected run reader dispatch")
+}
+
+func (r *shutdownDiagnosticReader) ReadActionsJobLog(context.Context, string, int64, int64, int64, int64) (reviewprovider.ActionsJobLog, error) {
+	r.dispatches++
+	return reviewprovider.ActionsJobLog{}, errors.New("unexpected log reader dispatch")
+}
+
+func TestCanceledWorkerDoesNotDispatchQueuedActionsDiagnostics(t *testing.T) {
+	f, scope, _ := diagnosticSetup(t)
+	binding, busy, err := f.e.actionsBinding(t.Context(), scope)
+	if err != nil || busy {
+		t.Fatalf("fixture binding busy=%t err=%v", busy, err)
+	}
+	reader := &shutdownDiagnosticReader{}
+	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
+		reader.dispatches++
+		return reviewprovider.ActionsLiveness{}, errors.New("unexpected liveness reader dispatch")
+	}
+	f.e.startActionsDiagnostics()
+	defer f.e.stopActionsDiagnostics()
+	readers := map[string]TargetReader{binding.capability: reader}
+	for _, tc := range []struct {
+		name     string
+		run, job int64
+	}{{"liveness", 0, 0}, {"attempt", 101, 0}, {"log", 0, 102}} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &actionsDiagnosticRequest{started: time.Now(), limit: 10, offset: -1, scanFrom: -1, ctx: t.Context(), scope: scope, binding: binding, age: 24,
+				runID: tc.run, attempt: 1, jobID: tc.job, result: make(chan actionsDiagnosticAnswer, 1)}
+			f.e.actionsDiagnosticCurrent = request
+			schedule := newSourceRefreshSchedule()
+			worker, stop := context.WithCancel(t.Context())
+			stop()
+			before := reader.dispatches
+			// Directly model the queue case winning the select after stop.
+			f.e.collectActionsDiagnostic(worker, readers, schedule, request)
+			got := readImmediateActionsDiagnosticAnswer(t, request.result)
+			var failure *core.Error
+			if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
+				f.e.actionsDiagnosticCurrent != nil || len(schedule.claim) != 0 || reader.dispatches != before {
+				t.Fatalf("shutdown leaked dispatch or reservation: result=%v dispatches=%d", got.err, reader.dispatches)
+			}
+			// Repeat with the identical setup and a live worker to prove each fake is reachable.
+			request.result = make(chan actionsDiagnosticAnswer, 1)
+			f.e.actionsDiagnosticCurrent = request
+			f.e.collectActionsDiagnostic(t.Context(), readers, schedule, request)
+			readImmediateActionsDiagnosticAnswer(t, request.result)
+			if reader.dispatches != before+1 {
+				t.Fatalf("live worker did not reach reader: dispatches=%d want=%d", reader.dispatches, before+1)
+			}
+
+		})
+	}
+}
+
+type cancelOnReturnDiagnosticReader struct {
+	*actionsDiagnosticTestReader
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (r *cancelOnReturnDiagnosticReader) ObserveActionsRunAttempt(_ context.Context, repo string, id, run, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+	r.calls++
+	r.cancel()
+	return diagnosticRunFacts(repo, id, run, attempt), nil
+}
+
+func (r *cancelOnReturnDiagnosticReader) ReadActionsJobLog(_ context.Context, _ string, _, job, _, _ int64) (reviewprovider.ActionsJobLog, error) {
+	r.calls++
+	r.cancel()
+	return reviewprovider.ActionsJobLog{JobID: job, TotalBytes: 48, NextOffset: -1, ResumeOffset: -1,
+		Tail: []reviewprovider.ActionsJobLogLine{{Offset: 24, Text: "ordinary last line"}}}, nil
+}
+
+func TestActionsDiagnosticDoesNotPublishSuccessAfterProviderCancellation(t *testing.T) {
+	for _, source := range []string{"worker", "caller"} {
+		for _, mode := range []string{"liveness", "attempt", "log"} {
+			t.Run(source+"/"+mode, func(t *testing.T) {
+				f, scope, base := diagnosticSetup(t)
+				binding, busy, err := f.e.actionsBinding(t.Context(), scope)
+				if err != nil || busy {
+					t.Fatalf("fixture binding busy=%t err=%v", busy, err)
+				}
+				worker, stopWorker := context.WithCancel(t.Context())
+				defer stopWorker()
+				caller, stopCaller := context.WithCancel(t.Context())
+				defer stopCaller()
+				cancel := stopWorker
+				if source == "caller" {
+					cancel = stopCaller
+				}
+				r := &cancelOnReturnDiagnosticReader{actionsDiagnosticTestReader: base, cancel: cancel}
+				base.observe = func(_ context.Context, repo string, id int64, _ time.Duration) (reviewprovider.ActionsLiveness, error) {
+					r.calls++
+					r.cancel()
+					return diagnosticFacts(repo, id, 2), nil
+				}
+				request := &actionsDiagnosticRequest{started: time.Now(), ctx: caller, scope: scope, binding: binding, age: 24, limit: 10,
+					result: make(chan actionsDiagnosticAnswer, 1)}
+				switch mode {
+				case "attempt":
+					request.runID, request.attempt = 50, 2
+				case "log":
+					request.jobID, request.offset, request.scanFrom = 51, -1, -1
+				}
+				f.e.startActionsDiagnostics()
+				defer f.e.stopActionsDiagnostics()
+				f.e.actionsDiagnosticCurrent = request
+				schedule := newSourceRefreshSchedule()
+				f.e.collectActionsDiagnostic(worker, map[string]TargetReader{binding.capability: r}, schedule, request)
+				got := readImmediateActionsDiagnosticAnswer(t, request.result)
+				var failure *core.Error
+				if !errors.As(got.err, &failure) || failure.Code != "actions_diagnostic_unavailable" ||
+					got.facts.RepositoryID != 0 || got.run.Run.ID != 0 || got.log.JobID != 0 ||
+					r.calls != 1 || f.e.actionsDiagnosticCurrent != nil || f.e.actionsDiagnosticProject != "" || len(schedule.claim) != 0 {
+					t.Fatalf("canceled request leaked results or reservations: %+v; calls=%d", got, r.calls)
+				}
+			})
+		}
+	}
+}
+
+func readImmediateActionsDiagnosticAnswer(t *testing.T, result <-chan actionsDiagnosticAnswer) actionsDiagnosticAnswer {
+	t.Helper()
+	select {
+	case answer, ok := <-result:
+		if !ok {
+			t.Fatal("collector closed result without an answer")
+		}
+		return answer
+	default:
+		t.Fatal("collector returned without an answer")
+		return actionsDiagnosticAnswer{}
 	}
 }

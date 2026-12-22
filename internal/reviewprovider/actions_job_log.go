@@ -41,8 +41,9 @@ var ErrJobLogLineExceedsPageWindow = errors.New("job log line exceeds the page r
 
 // ActionsJobLogLine is one log line and the byte offset where it starts.
 type ActionsJobLogLine struct {
-	Offset int64
-	Text   string
+	Offset  int64
+	Text    string
+	Failure bool // a failure marker anywhere in the line, even past the shown text
 }
 
 // ActionsJobLog is a bounded, read-only view of one job log. An excerpt read
@@ -79,6 +80,8 @@ type jobLogBoundaryContext struct {
 }
 
 var jobLogMarkers = [][]byte{[]byte("##[error]"), []byte("FAILURE:"), []byte("* What went wrong:"), []byte(" FAILED"), []byte("Error: "), []byte("error: ")}
+
+const jobLogMarkerMax = 32 // longer than every marker
 
 func jobLogFailure(line []byte) bool {
 	for _, marker := range jobLogMarkers {
@@ -130,7 +133,7 @@ func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, 
 		// Page scans still count bytes and whole lines before the cursor
 		// and after the page fills, but never use any of their text.
 		keepPrefix := offset < 0 || position >= offset && out.NextOffset < 0
-		line, size, err := readJobLogLine(reader, linePrefix[:0], keepPrefix)
+		line, size, failed, err := readJobLogLine(reader, linePrefix[:0], keepPrefix, offset < 0)
 		whole := err == nil || err == io.EOF && !cutLast
 		if size > 0 && skipFirst {
 			skipFirst = false
@@ -156,17 +159,16 @@ func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, 
 					if pageBytes > 0 && pageBytes+len(text) > JobLogPageBytes {
 						out.NextOffset = start
 					} else {
-						out.Page = append(out.Page, ActionsJobLogLine{start, text})
+						out.Page = append(out.Page, ActionsJobLogLine{Offset: start, Text: text})
 						pageBytes += len(text) + 1
 					}
 				}
 			} else {
-				entry := ActionsJobLogLine{start, jobLogText(line)}
-				failure := jobLogFailure(line)
+				entry := ActionsJobLogLine{Offset: start, Text: jobLogText(line), Failure: failed}
 				if len(out.boundary.leading) < JobLogContextBefore {
 					out.boundary.leading = append(out.boundary.leading, entry)
 				}
-				if failure {
+				if failed {
 					if out.Failures == 0 {
 						out.boundary.firstFailure = start
 					}
@@ -175,12 +177,12 @@ func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, 
 				switch {
 				case current != nil:
 					current = append(current, entry)
-					if failure {
+					if failed {
 						after = JobLogContextAfter
 					} else {
 						after--
 					}
-				case failure:
+				case failed:
 					current = append(append([]ActionsJobLogLine{}, before...), entry)
 					after = JobLogContextAfter
 				}
@@ -228,31 +230,36 @@ func (out *ActionsJobLog) keepExcerpt(window []ActionsJobLogLine) {
 		return
 	}
 	dropped := out.Excerpts[JobLogFirstExcerpts]
-	for _, line := range dropped {
-		if jobLogFailure([]byte(line.Text)) {
-			if len(out.MoreMarks) < JobLogMaxMarks {
-				out.MoreMarks = append(out.MoreMarks, line.Offset)
-			}
-			break
-		}
+	if len(out.MoreMarks) < JobLogMaxMarks {
+		out.MoreMarks = append(out.MoreMarks, FirstJobLogFailure(dropped))
 	}
 	out.Excerpts = append(out.Excerpts[:JobLogFirstExcerpts], out.Excerpts[JobLogFirstExcerpts+1:]...)
 }
 
 // readJobLogLine returns one line's kept prefix and its full length. The rest
 // of an over-long line is discarded but still counted, so offsets stay exact.
-func readJobLogLine(r *bufio.Reader, line []byte, keepPrefix bool) ([]byte, int64, error) {
+// With detect it also finds a failure marker anywhere in the line, including
+// one split between two buffered chunks.
+func readJobLogLine(r *bufio.Reader, line []byte, keepPrefix, detect bool) ([]byte, int64, bool, error) {
 	var size int64
+	var seam []byte // the end of the previous chunk
+	failed := false
 	for {
 		chunk, err := r.ReadSlice('\n')
 		size += int64(len(chunk))
 		if keep := cap(line) - len(line); keepPrefix && keep > 0 {
 			line = append(line, chunk[:min(keep, len(chunk))]...)
 		}
+		if detect && !failed {
+			failed = jobLogFailure(chunk) || len(seam) > 0 && jobLogFailure(append(seam, chunk[:min(len(chunk), jobLogMarkerMax)]...))
+			if err == bufio.ErrBufferFull && !failed {
+				seam = append(seam[:0], chunk[max(0, len(chunk)-jobLogMarkerMax):]...)
+			}
+		}
 		if err == bufio.ErrBufferFull {
 			continue
 		}
-		return line, size, err
+		return line, size, failed, err
 	}
 }
 
@@ -468,11 +475,11 @@ func readJobLogExcerptWithRange(ctx context.Context, location *url.URL, readRang
 	stitchJobLogBoundary(first, &head, headEnd, &tail)
 	marks := append([]int64{}, head.MoreMarks...)
 	for _, window := range head.Excerpts[len(first):] {
-		marks = append(marks, firstFailure(window))
+		marks = append(marks, FirstJobLogFailure(window))
 	}
 	last := tail.Excerpts
 	for len(first)+len(last) > JobLogFirstExcerpts+JobLogLastExcerpts {
-		marks = append(marks, firstFailure(last[0]))
+		marks = append(marks, FirstJobLogFailure(last[0]))
 		last = last[1:]
 	}
 	out.Excerpts = append(append([][]ActionsJobLogLine{}, first...), last...)
@@ -578,9 +585,10 @@ func scanTerminalJobLogExcerpt(body io.Reader, frame string, requestedStart int6
 	return out, nil
 }
 
-func firstFailure(window []ActionsJobLogLine) int64 {
+// FirstJobLogFailure is the offset of a window's first failure line.
+func FirstJobLogFailure(window []ActionsJobLogLine) int64 {
 	for _, line := range window {
-		if jobLogFailure([]byte(line.Text)) {
+		if line.Failure {
 			return line.Offset
 		}
 	}

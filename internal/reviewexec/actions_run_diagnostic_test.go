@@ -194,7 +194,7 @@ func TestActionsRunDiagnosticRefusesForgedFactsWithoutPartialRows(t *testing.T) 
 				case "job_state":
 					v.Jobs[0].Status = "unknown"
 				case "job_name":
-					v.Jobs[0].Name = "bad\nname"
+					v.Jobs[0].Name = "bad\x00name"
 				case "job_time":
 					v.Jobs[2].StartedAt = time.Time{}
 				case "stale_result":
@@ -272,5 +272,48 @@ func TestActionsRunDiagnosticHTTPReadScopeAndStrictInputs(t *testing.T) {
 	var got ActionsRunDiagnostic
 	if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&got) != nil || got.ProjectID != attemptProject || reader.runCalls.Load() != 1 {
 		t.Fatal("bound read grant failed", response.StatusCode, got, reader.runCalls.Load())
+	}
+}
+
+func TestActionsRunDiagnosticKeepsFailedJobsAtBoundedCut(t *testing.T) {
+	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
+	facts.Run.Status, facts.Run.Conclusion = "completed", "failure"
+	facts.Jobs = []reviewprovider.ActionsJob{}
+	for _, row := range []struct {
+		id         int64
+		conclusion string
+	}{{50, "failure"}, {2, "neutral"}, {3, "skipped"}, {40, "timed_out"}, {1, "success"}, {4, "success"}} {
+		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{
+			ID: row.id, CheckRunID: row.id + 100, HeadSHA: facts.Run.HeadSHA,
+			Name: "matrix", Status: "completed", Conclusion: row.conclusion,
+			StartedAt: facts.ObservedAt.Add(-time.Minute), CompletedAt: facts.ObservedAt,
+		})
+	}
+	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 2}
+	got, err := projectActionsRunDiagnostic(request, facts)
+	if err != nil || got.Run.RunAttempt != 2 || got.Completed != len(facts.Jobs) || got.Omitted != 4 || len(got.Jobs) != 2 ||
+		got.Jobs[0].ID != 40 || got.Jobs[0].CheckRunID != 140 || got.Jobs[1].ID != 50 || got.Jobs[1].CheckRunID != 150 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestActionsRunDiagnosticPreservesPaddedJobName(t *testing.T) {
+	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
+	request := &actionsDiagnosticRequest{started: facts.ObservedAt.Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 10}
+	facts.Jobs[0].Name = " build "
+	got, err := projectActionsRunDiagnostic(request, facts)
+	if err != nil || got.Total != 3 || got.Pending != 1 || got.Running != 1 || got.Completed != 1 || len(got.Jobs) != 3 || got.Jobs[2].Name != " build " {
+		t.Fatalf("provider job text and counts must be retained: %+v %v", got, err)
+	}
+	facts.Jobs[0].Name = "build\tlinux\r\nstep\u2028next\u0085finish"
+	got, err = projectActionsRunDiagnostic(request, facts)
+	if err != nil || len(got.Jobs) != 3 || got.Jobs[2].Name != "build linux step next finish" || got.Jobs[2].ID != facts.Jobs[0].ID {
+		t.Fatalf("display normalization changed identity or leaked line controls: %+v %v", got, err)
+	}
+	for _, name := range []string{"", "   ", "\t\r\n", "bad\x1bname", "bad\u0086name", strings.Repeat("x", 256), string([]byte{0xff})} {
+		facts.Jobs[0].Name = name
+		if _, err := projectActionsRunDiagnostic(request, facts); err == nil {
+			t.Fatalf("unsafe or empty job name accepted: %q", name)
+		}
 	}
 }

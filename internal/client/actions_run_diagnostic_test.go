@@ -133,3 +133,70 @@ func TestActionsRunDiagnosticClientNeverRetriesRefusalOrMalformedBody(t *testing
 		})
 	}
 }
+
+func TestActionsRunDiagnosticClientPreservesPaddedJobName(t *testing.T) {
+	sample := actionsRunSample()
+	sample.Jobs[0].Name = " build "
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		write(w, 200, sample)
+	}))
+	defer server.Close()
+	got, err := newClient(t, server).ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2})
+	if err != nil || !reflect.DeepEqual(got, sample) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestActionsRunDiagnosticClientOrdersCompletedJobsByConclusionClass(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		summaryFirst bool
+		sameClass    bool
+		valid        bool
+	}{
+		{name: "failure before lower-ID success", valid: true},
+		{name: "success before failure", summaryFirst: true},
+		{name: "descending IDs in same class", sameClass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sample := actionsRunSample()
+			sample.Pending, sample.Running, sample.Completed, sample.Omitted = 0, 0, 3, 1
+			failed := client.ActionsRunDiagnosticJob{
+				ID: 9, CheckRunID: 109, Name: "failed", Status: "completed", Conclusion: "failure",
+				CompletedAt: "2026-11-17T10:30:00Z",
+			}
+			finished := client.ActionsRunDiagnosticJob{
+				ID: 2, CheckRunID: 102, Name: "finished", Status: "completed", Conclusion: "success",
+				CompletedAt: "2026-11-17T10:30:00Z",
+			}
+			if tc.sameClass {
+				finished.Conclusion = "timed_out"
+			}
+			sample.Jobs = []client.ActionsRunDiagnosticJob{failed, finished}
+			if tc.summaryFirst {
+				sample.Jobs[0], sample.Jobs[1] = sample.Jobs[1], sample.Jobs[0]
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				write(w, 200, sample)
+			}))
+			defer server.Close()
+			got, err := newClient(t, server).ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2})
+			if !tc.valid {
+				checkError(t, err, "invalid_response")
+				if !reflect.DeepEqual(got, client.ActionsRunDiagnostic{}) {
+					t.Fatal("partial result", got)
+				}
+			} else if err != nil || !reflect.DeepEqual(got, sample) {
+				t.Fatal("engine ordering rejected", got, err)
+			}
+		})
+	}
+}

@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -82,15 +80,17 @@ func actionsRunState(status, conclusion string) bool {
 	}
 	return false
 }
-func actionsRunJobName(name string) bool {
-	return name != "" && len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) == name && strings.IndexFunc(name, unicode.IsControl) < 0
-}
-func actionsRunPriority(status string) int {
+func actionsRunPriority(status, conclusion string) int {
 	if status == "in_progress" {
 		return 0
 	}
 	if status == "completed" {
-		return 2
+		switch conclusion {
+		case "success", "skipped", "neutral":
+			return 3
+		default:
+			return 2
+		}
 	}
 	return 1
 }
@@ -99,13 +99,15 @@ func actionsRunJobTimes(status, conclusion string, start, end time.Time) bool {
 }
 func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts reviewprovider.ActionsRunObservation) (ActionsRunDiagnostic, error) {
 	b, run := request.binding, facts.Run
-	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(facts.ObservedAt.Add(5*time.Second)) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
+	latestObservedTime := facts.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew)
+	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(latestObservedTime) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
 		return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 	}
 	out := ActionsRunDiagnostic{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: actionsRunTime(facts.ObservedAt), Run: ActionsRunDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.Conclusion, actionsRunTime(run.CreatedAt), actionsRunTime(run.UpdatedAt)}, Limit: request.limit, Total: len(facts.Jobs), Capacity: "unknown", Completeness: "non_atomic_attempt_jobs", Jobs: []ActionsRunDiagnosticJob{}}
 	ids, checks := map[int64]bool{}, map[int64]bool{}
 	for _, job := range facts.Jobs {
-		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !actionsRunJobName(job.Name) || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.CompletedAt.After(facts.ObservedAt.Add(5*time.Second)) {
+		label, validLabel := reviewprovider.NormalizeActionsDiagnosticJobLabel(job.Name)
+		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.CompletedAt.After(latestObservedTime) {
 			return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 		}
 		ids[job.ID], checks[job.CheckRunID] = true, true
@@ -117,10 +119,10 @@ func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts review
 		default:
 			out.Pending++
 		}
-		out.Jobs = append(out.Jobs, ActionsRunDiagnosticJob{job.ID, job.CheckRunID, job.Name, job.Status, job.Conclusion, actionsRunTime(job.StartedAt), actionsRunTime(job.CompletedAt)})
+		out.Jobs = append(out.Jobs, ActionsRunDiagnosticJob{job.ID, job.CheckRunID, label, job.Status, job.Conclusion, actionsRunTime(job.StartedAt), actionsRunTime(job.CompletedAt)})
 	}
 	sort.Slice(out.Jobs, func(i, j int) bool {
-		a, b := actionsRunPriority(out.Jobs[i].Status), actionsRunPriority(out.Jobs[j].Status)
+		a, b := actionsRunPriority(out.Jobs[i].Status, out.Jobs[i].Conclusion), actionsRunPriority(out.Jobs[j].Status, out.Jobs[j].Conclusion)
 		if a != b {
 			return a < b
 		}

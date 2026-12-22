@@ -16,6 +16,10 @@ type ActionsRunObservation struct {
 	Jobs       []ActionsJob
 }
 
+// ActionsDiagnosticClockSkew is the shared allowance for an upstream run or
+// job timestamp relative to the local completed-observation time.
+const ActionsDiagnosticClockSkew = 5 * time.Second
+
 // ObserveActionsRunAttempt brackets at most eight exact-attempt job pages with
 // direct run reads. No discovery list, retry, mutation or automatic scan occurs.
 // All errors discard the entire observation. The aggregate limit is fifteen
@@ -38,7 +42,7 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 	if !validActionsRun(first, repository, first.HeadSHA, first.CheckSuiteID) || first.Repository.ID != repositoryID || first.ID != runID || first.RunAttempt != expectedAttempt {
 		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
 	}
-	jobs, err := g.actionsJobsBounded(ctx, path+"/attempts/"+strconv.FormatInt(expectedAttempt, 10)+"/jobs", first.Repository.FullName, first, budget, 8, 800)
+	jobs, err := g.actionsJobsBounded(ctx, path+"/attempts/"+strconv.FormatInt(expectedAttempt, 10)+"/jobs", first.Repository.FullName, first, budget, 8, 800, true)
 	if err != nil {
 		return ActionsRunObservation{}, err
 	}
@@ -48,13 +52,26 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 	}
 	created, _ := actionsTime(first.CreatedAt)
 	finalCreated, _ := actionsTime(final.CreatedAt)
-	if !validActionsRun(final, repository, first.HeadSHA, first.CheckSuiteID) || final.ID != first.ID || final.Repository.ID != first.Repository.ID || !strings.EqualFold(final.Repository.FullName, first.Repository.FullName) || final.WorkflowID != first.WorkflowID || final.RunNumber != first.RunNumber || final.RunAttempt != first.RunAttempt || final.Event != first.Event || !created.Equal(finalCreated) || final.Status != first.Status || !sameActionsConclusion(final.Conclusion, first.Conclusion) {
+	if !validActionsRun(final, repository, first.HeadSHA, first.CheckSuiteID) || final.ID != first.ID || final.Repository.ID != first.Repository.ID || !strings.EqualFold(final.Repository.FullName, first.Repository.FullName) || final.WorkflowID != first.WorkflowID || final.RunNumber != first.RunNumber || final.RunAttempt != first.RunAttempt || final.Event != first.Event || !created.Equal(finalCreated) {
 		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
 	}
 	if ctx.Err() != nil {
 		return ActionsRunObservation{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
+	if final.Status != first.Status || !sameActionsConclusion(final.Conclusion, first.Conclusion) {
+		return ActionsRunObservation{}, providerError("provider_observation_changed", "Actions run state changed during observation.", http.StatusOK, 0, false)
+	}
+	observedAt := time.Now().UTC()
 	updated, _ := actionsTime(final.UpdatedAt)
+	latestObservedTime := observedAt.Add(ActionsDiagnosticClockSkew)
+	if updated.After(latestObservedTime) {
+		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
+	}
+	for _, job := range jobs {
+		if job.CompletedAt.After(latestObservedTime) {
+			return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
+		}
+	}
 	conclusion, _ := actionsState(final.Status, final.Conclusion)
-	return ActionsRunObservation{Run: ActionsHeadRun{ID: final.ID, CheckSuiteID: final.CheckSuiteID, WorkflowID: final.WorkflowID, RunNumber: final.RunNumber, RunAttempt: final.RunAttempt, RepositoryID: final.Repository.ID, Repository: final.Repository.FullName, HeadSHA: final.HeadSHA, Event: final.Event, Status: final.Status, Conclusion: conclusion, CreatedAt: finalCreated, UpdatedAt: updated}, Jobs: jobs, ObservedAt: time.Now().UTC()}, nil
+	return ActionsRunObservation{Run: ActionsHeadRun{ID: final.ID, CheckSuiteID: final.CheckSuiteID, WorkflowID: final.WorkflowID, RunNumber: final.RunNumber, RunAttempt: final.RunAttempt, RepositoryID: final.Repository.ID, Repository: final.Repository.FullName, HeadSHA: final.HeadSHA, Event: final.Event, Status: final.Status, Conclusion: conclusion, CreatedAt: finalCreated, UpdatedAt: updated}, Jobs: jobs, ObservedAt: observedAt}, nil
 }

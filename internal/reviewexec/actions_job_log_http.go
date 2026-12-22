@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -30,31 +31,33 @@ func (e *Engine) actionsJobLogHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		JobID    *int64 `json:"job_id"`
-		Offset   *int64 `json:"offset"`
-		ScanFrom *int64 `json:"scan_from"`
+		JobID    *int64          `json:"job_id"`
+		Offset   json.RawMessage `json:"offset,omitempty"`
+		ScanFrom json.RawMessage `json:"scan_from,omitempty"`
 	}
-	finished := make(chan struct{})
-	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
-	err = core.ReadJSONLimitWithTimeout(w, r, &input, 4096)
-	if !stop() {
-		<-finished
-	}
+	err = readActionsDiagnosticJSON(w, r, &input)
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	offset := int64(-1)
-	if input.Offset != nil {
-		offset = *input.Offset
-	}
-	scanFrom := int64(-1)
-	if input.ScanFrom != nil {
-		scanFrom = *input.ScanFrom
-	}
-	if input.JobID == nil || input.Offset != nil && offset < 0 || input.ScanFrom != nil && (scanFrom < 0 || input.Offset != nil) {
+	if input.JobID == nil || input.Offset != nil && input.ScanFrom != nil {
 		core.WriteError(w, invalid())
 		return
+	}
+	offset, scanFrom := int64(-1), int64(-1)
+	for _, field := range []struct {
+		raw    json.RawMessage
+		target *int64
+	}{{input.Offset, &offset}, {input.ScanFrom, &scanFrom}} {
+		if field.raw == nil {
+			continue
+		}
+		var value *int64
+		if json.Unmarshal(field.raw, &value) != nil || value == nil || *value < 0 {
+			core.WriteError(w, invalid())
+			return
+		}
+		*field.target = *value
 	}
 	result, err := e.ObserveActionsJobLog(r.Context(), scope, *input.JobID, offset, scanFrom)
 	if err != nil {

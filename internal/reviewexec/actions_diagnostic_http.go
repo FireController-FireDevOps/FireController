@@ -33,12 +33,7 @@ func (e *Engine) actionsDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
 		AgeHours *int `json:"age_hours"`
 		Limit    *int `json:"limit"`
 	}
-	finished := make(chan struct{})
-	stop := context.AfterFunc(r.Context(), func() { defer close(finished); _ = http.NewResponseController(w).SetReadDeadline(time.Now()) })
-	err = core.ReadJSONLimitWithTimeout(w, r, &input, 4096)
-	if !stop() {
-		<-finished
-	}
+	err = readActionsDiagnosticJSON(w, r, &input)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -53,4 +48,22 @@ func (e *Engine) actionsDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, result)
+}
+
+// readActionsDiagnosticJSON fences the body read and joins its deadline
+// callback before the handler can return. A canceled read is not malformed JSON.
+func readActionsDiagnosticJSON(w http.ResponseWriter, r *http.Request, input any) error {
+	finished := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() {
+		defer close(finished)
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+	})
+	err := core.ReadJSONLimitWithTimeout(w, r, input, 4096)
+	if !stop() {
+		<-finished
+	}
+	if r.Context().Err() != nil {
+		return actionsDiagnosticUnavailable()
+	}
+	return err
 }

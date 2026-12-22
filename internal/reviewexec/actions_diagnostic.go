@@ -76,6 +76,10 @@ func actionsDiagnosticUnavailable() error {
 func actionsDiagnosticBusy() error {
 	return core.Fail("actions_diagnostic_busy", "The bounded source workers or this project's source read are busy; no extra provider work was started.", 503)
 }
+
+// A durable refresh waiting for this project takes precedence over an optional read.
+const actionsDiagnosticRefreshPending = `SELECT EXISTS(SELECT 1 FROM review_source_refreshes WHERE project_id=? AND state IN ('queued','running'))`
+
 func (e *Engine) actionsBinding(ctx context.Context, scope core.Scope) (actionsDiagnosticBinding, bool, error) {
 	var b actionsDiagnosticBinding
 	var busy bool
@@ -99,7 +103,7 @@ func (e *Engine) actionsBinding(ctx context.Context, scope core.Scope) (actionsD
 		if err = tx.QueryRowContext(ctx, `SELECT github_repository_id,repository FROM projects WHERE id=?`, scope.ProjectID).Scan(&b.repositoryID, &b.repository); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, sourceRefreshProjectBusy, scope.ProjectID).Scan(&busy)
+		return tx.QueryRowContext(ctx, actionsDiagnosticRefreshPending, scope.ProjectID).Scan(&busy)
 	})
 	if err == nil && (b.repositoryID <= 0 || !repository.MatchString(b.repository)) {
 		err = actionsDiagnosticUnavailable()
@@ -123,9 +127,15 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 	started := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(ctx, actionsDiagnosticBudget)
 	defer cancel()
-	binding, _, err := e.actionsBinding(ctx, scope)
+	binding, busy, err := e.actionsBinding(ctx, scope)
 	if err != nil {
+		if ctx.Err() != nil {
+			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
+		}
 		return actionsDiagnosticAnswer{}, err
+	}
+	if busy {
+		return actionsDiagnosticAnswer{}, actionsDiagnosticBusy()
 	}
 	request.started, request.ctx, request.scope, request.binding, request.result = started, ctx, scope, binding, make(chan actionsDiagnosticAnswer, 1)
 	e.actionsDiagnosticMu.Lock()
@@ -142,21 +152,44 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 	e.actionsDiagnosticMu.Unlock()
 	select {
 	case <-ctx.Done():
+		e.cancelQueuedActionsDiagnostic(request)
 		return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 	case answer := <-request.result:
-		if answer.err != nil {
-			return actionsDiagnosticAnswer{}, answer.err
+		if ctx.Err() != nil {
+			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 		}
 		current, _, err := e.actionsBinding(ctx, scope)
+		if ctx.Err() != nil {
+			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
+		}
 		if err != nil {
 			return actionsDiagnosticAnswer{}, err
 		}
 		if current != binding {
 			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 		}
+		if answer.err != nil {
+			return actionsDiagnosticAnswer{}, answer.err
+		}
 		return answer, nil
 	}
 }
+
+// Receiving the sole pending item transfers ownership. If a worker already
+// received it, the caller must not release that worker's permit.
+func (e *Engine) cancelQueuedActionsDiagnostic(request *actionsDiagnosticRequest) {
+	e.actionsDiagnosticMu.Lock()
+	defer e.actionsDiagnosticMu.Unlock()
+	if e.actionsDiagnosticCurrent != request {
+		return
+	}
+	select {
+	case <-e.actionsDiagnosticQueue:
+		e.actionsDiagnosticCurrent = nil
+	default:
+	}
+}
+
 func (e *Engine) startActionsDiagnostics() {
 	e.actionsDiagnosticMu.Lock()
 	defer e.actionsDiagnosticMu.Unlock()
@@ -179,20 +212,60 @@ func (e *Engine) stopActionsDiagnostics() {
 	}
 }
 func (e *Engine) finishActionsDiagnostic(request *actionsDiagnosticRequest, answer actionsDiagnosticAnswer) {
+	e.finishActionsDiagnosticWithWake(request, answer, func() {
+		select {
+		case e.sourceWake <- struct{}{}:
+		default:
+		}
+	})
+}
+
+func (e *Engine) finishActionsDiagnosticWithWake(request *actionsDiagnosticRequest, answer actionsDiagnosticAnswer, wake func()) {
 	e.actionsDiagnosticMu.Lock()
+	releasedProject := false
 	if e.actionsDiagnosticCurrent == request {
+		releasedProject = e.actionsDiagnosticProject != ""
 		e.actionsDiagnosticCurrent = nil
 		e.actionsDiagnosticProject = ""
 	}
 	e.actionsDiagnosticMu.Unlock()
+	if releasedProject {
+		// Reconsider durable work that a worker may have skipped while this
+		// project was reserved. Signal only after clearing the reservation.
+		wake()
+	}
 	select {
 	case request.result <- answer:
 	default:
 	}
 }
+
+// A worker may reach reservation after stop has already released its request.
+// Check and write under the same lock used by stop and finish.
+func (e *Engine) reserveActionsDiagnosticProject(ctx, worker context.Context, request *actionsDiagnosticRequest, project string) bool {
+	e.actionsDiagnosticMu.Lock()
+	defer e.actionsDiagnosticMu.Unlock()
+	if !e.actionsDiagnosticActive || e.actionsDiagnosticCurrent != request || ctx.Err() != nil || worker.Err() != nil {
+		return false
+	}
+	e.actionsDiagnosticProject = project
+	return true
+}
+
 func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[string]TargetReader, schedule *sourceRefreshSchedule, request *actionsDiagnosticRequest) {
 	answer := actionsDiagnosticAnswer{err: actionsDiagnosticUnavailable()}
-	defer func() { e.finishActionsDiagnostic(request, answer) }()
+	defer func() {
+		// The child context is also canceled by our own deferred cleanup.
+		// Use the original lifetimes to fence a completed projection.
+		if answer.err == nil && (worker.Err() != nil || request.ctx.Err() != nil) {
+			answer = actionsDiagnosticAnswer{err: actionsDiagnosticUnavailable()}
+		}
+		e.finishActionsDiagnostic(request, answer)
+	}()
+	// The queue can win the worker's select even after shutdown.
+	if worker.Err() != nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(request.ctx)
 	defer cancel()
 	stop := context.AfterFunc(worker, cancel)
@@ -205,13 +278,22 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 	case <-ctx.Done():
 		return
 	}
-	binding, busy, err := e.actionsBinding(ctx, request.scope)
-	if err == nil && binding == request.binding && !busy && ctx.Err() == nil {
-		e.actionsDiagnosticMu.Lock()
-		e.actionsDiagnosticProject = binding.project
-		e.actionsDiagnosticMu.Unlock()
+	// Claim the project before taking its scoped snapshot. Durable enqueue
+	// does not use this scheduler token; any refresh committed before the
+	// reservation must be visible to the snapshot that decides priority.
+	if !e.reserveActionsDiagnosticProject(ctx, worker, request, request.binding.project) {
+		<-schedule.claim
+		return
 	}
+	// The reservation excludes this project, so the shared claim token is
+	// no longer needed while the scoped SQL reader acquires a connection.
 	<-schedule.claim
+	binding, busy, err := e.actionsBinding(ctx, request.scope)
+	// AfterFunc is asynchronous. Fence all provider reads synchronously
+	// following the source binding/claim wait as well as on entry.
+	if worker.Err() != nil {
+		return
+	}
 	if err != nil {
 		answer.err = err
 		return
@@ -233,7 +315,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 			answer.err = actionsDiagnosticProviderFailure(readErr)
 			return
 		}
-		if ctx.Err() != nil {
+		if worker.Err() != nil || ctx.Err() != nil {
 			return
 		}
 		answer.log, answer.err = projectActionsJobLog(request, facts)
@@ -249,7 +331,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 			answer.err = actionsDiagnosticProviderFailure(readErr)
 			return
 		}
-		if ctx.Err() != nil {
+		if worker.Err() != nil || ctx.Err() != nil {
 			return
 		}
 		answer.run, answer.err = projectActionsRunDiagnostic(request, facts)
@@ -264,7 +346,7 @@ func (e *Engine) collectActionsDiagnostic(worker context.Context, readers map[st
 		answer.err = actionsDiagnosticProviderFailure(err)
 		return
 	}
-	if ctx.Err() != nil {
+	if worker.Err() != nil || ctx.Err() != nil {
 		return
 	}
 	answer.facts, answer.err = projectActionsDiagnostic(request, facts)
@@ -288,10 +370,13 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 		}
 		seen[run.ID] = true
 		numbers[[2]int64{run.WorkflowID, run.RunNumber}] = true
-		if run.Aged && facts.ObservedAt.Sub(run.UpdatedAt) < time.Duration(request.age)*time.Hour {
+		// Independently assess the diagnostic threshold against the provider's
+		// completion observation, not the request start.
+		aged := facts.ObservedAt.Sub(run.UpdatedAt) >= time.Duration(request.age)*time.Hour
+		if run.Aged && !aged {
 			return ActionsDiagnostic{}, actionsDiagnosticUnavailable()
 		}
-		if run.Aged {
+		if aged {
 			out.Aged++
 			out.Runs = append(out.Runs, ActionsDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.CreatedAt.UTC().Format(time.RFC3339Nano), run.UpdatedAt.UTC().Format(time.RFC3339Nano)})
 		}
@@ -343,7 +428,8 @@ func actionsDiagnosticProviderFailure(err error) error {
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) {
 		switch failure.Code {
-		case "provider_rate_limited", "provider_forbidden", "provider_not_found", "provider_invalid_response":
+		case "provider_rate_limited", "provider_unauthorized", "provider_not_found", "provider_invalid_response",
+			"provider_response_too_large", "provider_inventory_incomplete", "provider_observation_changed":
 			reason = failure.Code
 		}
 	}

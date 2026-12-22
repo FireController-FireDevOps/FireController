@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type ActionsJob struct {
@@ -329,7 +331,7 @@ func (g *GitHub) actionsRuns(ctx context.Context, path, repository, head string,
 }
 
 func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget) ([]ActionsJob, error) {
-	return g.actionsJobsBounded(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems)
+	return g.actionsJobsBounded(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems, false)
 }
 
 // A numbered attempt stops changing once its run completes: a rerun gets a new
@@ -338,20 +340,20 @@ func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run g
 // without a request. The caller's direct final run read still runs.
 const actionsSettledAttemptMargin = time.Minute
 
-func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int) ([]ActionsJob, error) {
+func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool) ([]ActionsJob, error) {
 	if updated, ok := actionsTime(run.UpdatedAt); ok && run.Status == "completed" {
 		retained := *budget
-		if rows, err := g.actionsJobPages(ctx, path, repository, run, &retained, maxPages, maxItems, updated.Add(actionsSettledAttemptMargin)); err == nil {
+		if rows, err := g.actionsJobPages(ctx, path, repository, run, &retained, maxPages, maxItems, diagnostic, updated.Add(actionsSettledAttemptMargin)); err == nil {
 			*budget = retained
 			return rows, nil
 		}
 	}
-	return g.actionsJobPages(ctx, path, repository, run, budget, maxPages, maxItems, time.Time{})
+	return g.actionsJobPages(ctx, path, repository, run, budget, maxPages, maxItems, diagnostic, time.Time{})
 }
 
 // A non-zero settledAfter reads only retained pages and fails unless every
 // page is retained and every job is completed.
-func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, settledAfter time.Time) ([]ActionsJob, error) {
+func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool, settledAfter time.Time) ([]ActionsJob, error) {
 	// GitHub's attempt jobs endpoint can take longer for large partial reruns.
 	// Keep the caller's aggregate attempt deadline and all inventory bounds.
 	client := *g.httpClient
@@ -387,7 +389,7 @@ func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, r
 		}
 		total = envelope.TotalCount
 		for _, raw := range envelope.Jobs {
-			job, valid := normalizeActionsJob(raw, repository, run)
+			job, valid := normalizeActionsJob(raw, repository, run, diagnostic)
 			if !valid || seen[job.ID] || checks[job.CheckRunID] || !settledAfter.IsZero() && job.Status != "completed" {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
@@ -408,13 +410,18 @@ func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, r
 	return nil, invalidResponse(false, http.StatusOK)
 }
 
-func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun) (ActionsJob, bool) {
+func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
 	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
 	conclusion, valid := actionsState(raw.Status, raw.Conclusion)
 	if !valid || raw.ID <= 0 || raw.RunID != run.ID || raw.RunAttempt != nil && *raw.RunAttempt != run.RunAttempt || raw.HeadSHA != run.HeadSHA || !validPlainText(raw.Name, 255) || strings.TrimSpace(raw.Name) == "" {
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
+	if diagnostic {
+		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
+			return ActionsJob{}, false
+		}
+	}
 	prefix := githubAPIURL + "/repos/" + repository + "/check-runs/"
 	if !strings.HasPrefix(raw.CheckRunURL, prefix) {
 		return ActionsJob{}, false
@@ -446,4 +453,27 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		job.StackComparison = scopedStackCIMarker(raw.Steps)
 	}
 	return job, true
+}
+
+// NormalizeActionsDiagnosticJobLabel converts line formatting to spaces for
+// diagnostic display only. Exact provider job identity remains the numeric ID.
+func NormalizeActionsDiagnosticJobLabel(name string) (string, bool) {
+	if len(name) > 255 || !utf8.ValidString(name) {
+		return "", false
+	}
+	name = actionsDiagnosticLabelSpacing.Replace(name)
+	if !ValidActionsDiagnosticJobLabel(name) {
+		return "", false
+	}
+	return name, true
+}
+
+var actionsDiagnosticLabelSpacing = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ", "\u0085", " ", "\u2028", " ", "\u2029", " ")
+
+// ValidActionsDiagnosticJobLabel enforces the single-line wire format.
+func ValidActionsDiagnosticJobLabel(name string) bool {
+	return len(name) <= 255 && utf8.ValidString(name) && strings.TrimSpace(name) != "" &&
+		strings.IndexFunc(name, func(r rune) bool {
+			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		}) < 0
 }

@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ import (
 )
 
 func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
-	var calls, metadata atomic.Int64
+	var calls, metadata, finalUpdated atomic.Int64
 	var origin string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -29,7 +30,9 @@ func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
 			}
 			run := actionsRunFixture()
 			if metadata.Add(1) == 2 {
-				run["updated_at"] = "2026-01-01T00:02:00Z"
+				updated := time.Now().UTC().Add(2 * time.Second)
+				finalUpdated.Store(updated.UnixNano())
+				run["updated_at"] = updated.Format(time.RFC3339Nano)
 			}
 			_ = json.NewEncoder(w).Encode(run)
 		case actionsJobsPath:
@@ -54,7 +57,7 @@ func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
 	origin = server.URL
 	before := time.Now()
 	got, err := testGitHub(server, "synthetic-secret").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
-	if err != nil || calls.Load() != 10 || metadata.Load() != 2 || len(got.Jobs) != 800 || got.Run.ID != 50 || got.Run.RepositoryID != 20 || got.Run.RunAttempt != 2 || got.Run.RunNumber != 7 || got.Run.WorkflowID != 30 || got.Run.CheckSuiteID != 40 || got.Run.HeadSHA != actionsHead || got.Run.UpdatedAt.Format(time.RFC3339) != "2026-01-01T00:02:00Z" || got.ObservedAt.Before(before) || got.ObservedAt.After(time.Now()) {
+	if err != nil || calls.Load() != 10 || metadata.Load() != 2 || len(got.Jobs) != 800 || got.Run.ID != 50 || got.Run.RepositoryID != 20 || got.Run.RunAttempt != 2 || got.Run.RunNumber != 7 || got.Run.WorkflowID != 30 || got.Run.CheckSuiteID != 40 || got.Run.HeadSHA != actionsHead || got.Run.UpdatedAt.UnixNano() != finalUpdated.Load() || got.ObservedAt.Before(before) || got.ObservedAt.After(time.Now()) {
 		t.Fatal(got, err, calls.Load())
 	}
 	raw, _ := json.Marshal(got)
@@ -66,19 +69,19 @@ func TestObserveActionsRunAttemptExactTenGETBoundaryAndSafeFacts(t *testing.T) {
 }
 
 func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
-	for _, phase := range []int64{1, 2} {
+	for _, phase := range []int64{0, 1, 2} {
 		for name, change := range map[string]func(map[string]any){
 			"run": func(r map[string]any) { r["id"] = 51 }, "repository ID": func(r map[string]any) { r["repository"] = map[string]any{"id": 21, "full_name": "owner/repo"} }, "repository name": func(r map[string]any) { r["repository"] = map[string]any{"id": 20, "full_name": "other/repo"} }, "attempt": func(r map[string]any) { r["run_attempt"] = 3 }, "workflow": func(r map[string]any) { r["workflow_id"] = 31 }, "run number": func(r map[string]any) { r["run_number"] = 8 }, "suite": func(r map[string]any) { r["check_suite_id"] = 41 }, "head": func(r map[string]any) { r["head_sha"] = strings.Repeat("b", 40) }, "event": func(r map[string]any) { r["event"] = "push" }, "created": func(r map[string]any) { r["created_at"] = "2025-12-31T23:59:00Z" }, "status": func(r map[string]any) { r["status"] = "in_progress"; r["conclusion"] = nil }, "conclusion": func(r map[string]any) { r["conclusion"] = "failure" }, "invalid state": func(r map[string]any) { r["status"] = "unknown" }, "missing field": func(r map[string]any) { delete(r, "run_number") },
 		} {
-			if phase == 1 && name != "run" && name != "repository ID" && name != "repository name" && name != "attempt" && name != "invalid state" && name != "missing field" {
+			if phase != 2 && name != "run" && name != "repository ID" && name != "repository name" && name != "attempt" && name != "invalid state" && name != "missing field" {
 				continue
 			}
 			t.Run(fmt.Sprintf("%d/%s", phase, name), func(t *testing.T) {
-				var metadata atomic.Int64
+				var metadata, jobs atomic.Int64
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == actionsCurrentPath {
 						run := actionsRunFixture()
-						if metadata.Add(1) == phase {
+						if count := metadata.Add(1); phase == 0 || count == phase {
 							change(run)
 						}
 						_ = json.NewEncoder(w).Encode(run)
@@ -87,15 +90,64 @@ func TestObserveActionsRunAttemptRefusesChangedOrInvalidIdentity(t *testing.T) {
 					if r.URL.Path != actionsJobsPath {
 						t.Error("unexpected path", r.URL.Path)
 					}
+					jobs.Add(1)
 					_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{}, 0))
 				}))
 				defer server.Close()
 				got, err := testGitHub(server, "").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
-				if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) {
+				want := "provider_invalid_response"
+				if name == "status" || name == "conclusion" {
+					want = "provider_observation_changed"
+				}
+				if !hasCode(err, want) || !reflect.DeepEqual(got, ActionsRunObservation{}) {
 					t.Fatal("mismatch credited", got, err)
+				}
+				if phase != 2 && (jobs.Load() != 0 || metadata.Load() != 1) {
+					t.Fatalf("unvalidated initial identity reached further reads, jobs=%d metadata=%d", jobs.Load(), metadata.Load())
 				}
 			})
 		}
+	}
+}
+
+func TestObserveActionsRunAttemptChecksJobCompletionAgainstObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start, end time.Duration
+		want       bool
+	}{
+		{"job within allowance", 1 * time.Second, 2 * time.Second, true},
+		{"completion outside allowance", time.Second, time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case actionsCurrentPath:
+					_ = json.NewEncoder(w).Encode(actionsRunFixture())
+				case actionsJobsPath:
+					row := actionsJobFixture(70)
+					now := time.Now().UTC()
+					row["started_at"] = now.Add(tc.start).Format(time.RFC3339Nano)
+					row["completed_at"] = now.Add(tc.end).Format(time.RFC3339Nano)
+					_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{row}, 1))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			got, err := testGitHub(server, "synthetic-secret").ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2)
+			if tc.want {
+				if err != nil || len(got.Jobs) != 1 || got.Jobs[0].ID != 70 {
+					t.Fatal(got, err)
+				}
+				return
+			}
+			var failure *Error
+			if !errors.As(err, &failure) || failure.Code != "provider_invalid_response" || got.Jobs != nil {
+				t.Fatal(got, err)
+			}
+		})
 	}
 }
 
@@ -119,6 +171,7 @@ func TestObserveActionsRunAttemptJobBoundsAndMalformedRows(t *testing.T) {
 				switch mode {
 				case "801 total":
 					total = 801
+					w.Header().Set("Link", originLink(origin, page+1))
 				case "ninth page":
 					total = 9
 					w.Header().Set("Link", fmt.Sprintf("<%s%s?page=%d&per_page=100>; rel=next", origin, actionsJobsPath, page+1))
@@ -128,11 +181,12 @@ func TestObserveActionsRunAttemptJobBoundsAndMalformedRows(t *testing.T) {
 				case "partial":
 					total = 2
 				case "moving total":
+					// The two returned jobs match the final count, so only
+					// the inconsistent first-page total rejects this fixture.
 					total = 2
 					if page == 1 {
-						w.Header().Set("Link", originLink(origin, 2))
-					} else {
 						total = 3
+						w.Header().Set("Link", originLink(origin, 2))
 					}
 				case "duplicate jobs":
 					rows = append(rows, actionsJobFixture(int64(page)))
@@ -160,6 +214,9 @@ func TestObserveActionsRunAttemptJobBoundsAndMalformedRows(t *testing.T) {
 			if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) || calls.Load() > 9 {
 				t.Fatal("partial inventory credited or bound exceeded", got, err, calls.Load())
 			}
+			if mode == "801 total" && calls.Load() != 2 {
+				t.Fatal("oversize inventory did not stop after initial metadata and jobs", calls.Load())
+			}
 			if mode == "ninth page" && calls.Load() != 9 {
 				t.Fatal("did not exercise eight page refusal", calls.Load())
 			}
@@ -172,11 +229,21 @@ func originLink(origin string, page int) string {
 
 func TestObserveActionsRunAttemptCancellationAndSelectorRefusal(t *testing.T) {
 	var calls atomic.Int64
+	jobsStarted := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path == actionsCurrentPath {
 			_ = json.NewEncoder(w).Encode(actionsRunFixture())
 			return
+		}
+		if r.URL.Path != actionsJobsPath {
+			t.Error("unexpected request before cancellation")
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case jobsStarted <- struct{}{}:
+		default:
 		}
 		<-r.Context().Done()
 	}))
@@ -201,16 +268,39 @@ func TestObserveActionsRunAttemptCancellationAndSelectorRefusal(t *testing.T) {
 	if _, err := absent.ObserveActionsRunAttempt(t.Context(), "owner/repo", 20, 50, 2); err == nil {
 		t.Fatal("nil adapter accepted")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	// Keep the synchronization timeout independent of the cancellation being tested.
+	watchdog, stopWatchdog := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWatchdog()
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := time.Now()
-	got, err := g.ObserveActionsRunAttempt(ctx, "owner/repo", 20, 50, 2)
-	if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) || time.Since(start) > time.Second || calls.Load() != 2 {
-		t.Fatal("deadline did not bound exact read", got, err, calls.Load())
+	type callResult struct {
+		observation ActionsRunObservation
+		err         error
+	}
+	result := make(chan callResult, 1)
+	go func() {
+		got, err := g.ObserveActionsRunAttempt(ctx, "owner/repo", 20, 50, 2)
+		result <- callResult{got, err}
+	}()
+	select {
+	case <-jobsStarted:
+		cancel()
+	case completed := <-result:
+		t.Fatal("read returned before the jobs request", completed)
+	case <-watchdog.Done():
+		t.Fatal("jobs request did not start", watchdog.Err())
+	}
+	select {
+	case completed := <-result:
+		if completed.err == nil || !reflect.DeepEqual(completed.observation, ActionsRunObservation{}) || calls.Load() != 2 {
+			t.Fatal("cancellation did not stop the exact read", completed, calls.Load())
+		}
+	case <-watchdog.Done():
+		t.Fatal("read did not return after cancellation", watchdog.Err())
 	}
 	ctx2, stop := context.WithCancel(t.Context())
 	stop()
-	got, err = g.ObserveActionsRunAttempt(ctx2, "owner/repo", 20, 50, 2)
+	got, err := g.ObserveActionsRunAttempt(ctx2, "owner/repo", 20, 50, 2)
 	if err == nil || !reflect.DeepEqual(got, ActionsRunObservation{}) || calls.Load() != 2 {
 		t.Fatal("cancelled call reached provider", got, err, calls.Load())
 	}

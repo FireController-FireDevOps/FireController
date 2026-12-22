@@ -128,8 +128,8 @@ func TestScanActionsJobLogUnrangedPagePrefixKeepsExactCoverage(t *testing.T) {
 			got, err := scanJobLogPage(t.Context(), strings.NewReader(log), 0, int64(len(log)), offset, false)
 			if err != nil || got.NextOffset != -1 || got.TotalLines != int64(lines)+2 ||
 				got.TotalBytes != int64(len(log)) || got.ScannedBytes != int64(len(log)) ||
-				len(got.Page) != 2 || got.Page[0] != (ActionsJobLogLine{offset, "show this"}) ||
-				got.Page[1] != (ActionsJobLogLine{offset + int64(len(visible)), trailing}) {
+				len(got.Page) != 2 || got.Page[0] != (ActionsJobLogLine{offset, "show this", false}) ||
+				got.Page[1] != (ActionsJobLogLine{offset + int64(len(visible)), trailing, false}) {
 				t.Fatalf("unranged page with %d preceding lines: %+v, %v", lines, got, err)
 			}
 		})
@@ -335,5 +335,17 @@ func TestReadActionsJobLogDoesNotDoubleCountTailWhenPrefixRangeIsIgnored(t *test
 				t.Fatalf("invalid disjoint summary: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestScanActionsJobLogDetectsMarkersBeyondPreviewAndAcrossChunks(t *testing.T) {
+	for _, prefix := range []int{900, (64 << 10) - 3} {
+		log := "before\n" + strings.Repeat("x", prefix) + "##[error] task failed\nafter\n"
+		got, err := ScanActionsJobLog(strings.NewReader(log), -1)
+		if err != nil || got.Failures != 1 || len(got.Excerpts) != 1 ||
+			len(got.Excerpts[0]) != 3 || got.Excerpts[0][1].Offset != 7 ||
+			got.Excerpts[0][1].Text != strings.Repeat("x", JobLogLineBytes)+"…" {
+			t.Fatalf("prefix=%d excerpts=%+v failures=%d err=%v", prefix, got.Excerpts, got.Failures, err)
+		}
 	}
 }
