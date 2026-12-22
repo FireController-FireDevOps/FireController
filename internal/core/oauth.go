@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
@@ -389,20 +391,31 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 
 var errOAuthGrant = Fail("invalid_grant", "The refresh token is invalid, expired or revoked.", 400)
 
-// RefreshOAuthGrant rotates a refresh token. Its immediate predecessor stays
-// usable for a short grace period after rotation so a lost response can be
-// retried; any later reuse is treated as theft and revokes the whole grant.
+// oauthRefreshSuccessor derives the pair that replaces predecessor in the
+// rotation stamped rotated. Only hashes are stored, so deriving it from the
+// instance key is what lets a retry receive the same pair again.
+func (s *Store) oauthRefreshSuccessor(grant, predecessor, rotated string) OAuthTokens {
+	derive := func(label string) string {
+		mac := hmac.New(sha256.New, s.signingKey)
+		fields, _ := json.Marshal([]string{"oauth-refresh/v1", label, grant, predecessor, rotated})
+		_, _ = mac.Write(fields)
+		return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+	return OAuthTokens{Access: OAuthAccessPrefix + derive("access"), Refresh: OAuthRefreshPrefix + derive("refresh"), ExpiresIn: int(OAuthAccessTTL.Seconds())}
+}
+
+// RefreshOAuthGrant rotates a refresh token. For a short grace period after
+// rotation its immediate predecessor returns the same new pair, so a lost
+// response can be retried and two refreshes at once both keep a live token.
+// Any later reuse is treated as theft and revokes the whole grant.
 func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string) (OAuthTokens, error) {
 	if !strings.HasPrefix(refresh, OAuthRefreshPrefix) || len(refresh) > 128 {
 		return OAuthTokens{}, errOAuthGrant
 	}
-	tokens, err := oauthTokenPair()
-	if err != nil {
-		return OAuthTokens{}, err
-	}
+	var tokens OAuthTokens
 	digest, now := tokenHash(refresh), time.Now()
 	reused := false
-	err = s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var grant, client, credential, current, rotated, expires string
 		var revoked bool
 		err := tx.QueryRowContext(ctx, `SELECT g.id,g.client_id,g.credential_id,g.refresh_sha256,g.rotated_at,g.refresh_expires_at,g.revoked OR c.revoked
@@ -421,7 +434,21 @@ func (s *Store) RefreshOAuthGrant(ctx context.Context, clientID, refresh string)
 			reused = true
 			return s.revokeOAuthGrant(ctx, tx, grant, credential)
 		}
+		if current != digest {
+			next := s.oauthRefreshSuccessor(grant, refresh, rotated)
+			var expiry string
+			err := tx.QueryRowContext(ctx, `SELECT expires_at FROM oauth_access_tokens WHERE token_sha256=? AND grant_id=?`, tokenHash(next.Access), grant).Scan(&expiry)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if at, parseErr := time.Parse(time.RFC3339Nano, expiry); err == nil && parseErr == nil && tokenHash(next.Refresh) == current {
+				next.ExpiresIn = int(at.Sub(now) / time.Second)
+				tokens = next
+				return nil
+			}
+		}
 		stamp := ReceiptTimestamp(now)
+		tokens = s.oauthRefreshSuccessor(grant, refresh, stamp)
 		if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET refresh_sha256=?,previous_refresh_sha256=?,rotated_at=?,refresh_expires_at=?,last_used_at=? WHERE id=?`,
 			tokenHash(tokens.Refresh), current, stamp, ReceiptTimestamp(now.Add(OAuthRefreshTTL)), stamp, grant); err != nil {
 			return err

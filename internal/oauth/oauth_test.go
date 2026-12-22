@@ -246,6 +246,12 @@ func TestAuthorizationCodeFlowIssuesAWorkerBoundConnector(t *testing.T) {
 	if next["refresh_token"] == refresh {
 		t.Fatal("refresh token was not rotated")
 	}
+	// A lost response or a second refresh at the same moment gets the same pair,
+	// so neither caller ends up holding a token that later revokes the grant.
+	retry := decode(t, f.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {client}}))
+	if retry["refresh_token"] != next["refresh_token"] || retry["access_token"] != next["access_token"] {
+		t.Fatalf("a repeated refresh issued another pair")
+	}
 	if _, err := connector(f, next["access_token"].(string), "managed", "agent"); err != nil {
 		t.Fatalf("refreshed access: %v", err)
 	}
