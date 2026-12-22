@@ -19,6 +19,10 @@ var (
 	alertCode       = regexp.MustCompile("`([^`]+)`")
 )
 
+// Text shaped like a message key that is not one: the "job:" and "role:"
+// message addresses, and the request keys of automatic queue changes.
+var alertNotKeys = map[string]bool{"job": true, "role": true, "auto-enroll": true, "auto-enroll-closed": true}
+
 // Shared delivery helpers that take their key from the caller.
 var alertHelpers = map[string]bool{
 	"internal/inbox/attention.go":               true,
@@ -52,8 +56,7 @@ func TestAlertRegister(t *testing.T) {
 			add := func(pattern *regexp.Regexp) int {
 				found := pattern.FindAllStringSubmatch(source, -1)
 				for _, match := range found {
-					// roles.go also spells the "job:" and "role:" message addresses.
-					if match[1] != "job" && match[1] != "role" {
+					if !alertNotKeys[match[1]] {
 						sent[match[1]] = name
 					}
 				}
