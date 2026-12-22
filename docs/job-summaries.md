@@ -4,7 +4,7 @@
 
 ## Purpose and authority
 
-A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until an administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal belongs to the administrator controls.
+A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until a project manager or instance administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal requires a project manager or instance administrator.
 
 ## API
 
@@ -23,7 +23,7 @@ fc jobs summary JOB_ID
 fc jobs summary-set JOB_ID --expect-revision JOB_REVISION --expect-summary-revision SUMMARY_REVISION --title 'Shareable title' --body-file /private/summary.md --key RETAINED_KEY
 ```
 
-`--body` is the alternative to `--body-file`; supply exactly one. Body files follow the [note input rules](notes.md#agent-interfaces), including owner-only permissions on POSIX (for example, mode `0600`). MCP exposes `job_summary_read` and `job_summary_set` with the same guards. These calls neither publish content nor perform provider work. Keep the exact request and key for uncertain recovery, as with other guarded mutations.
+`--body` is the alternative to `--body-file`; supply exactly one. Body files follow the [note input rules](notes.md#agent-interfaces), including owner-only permissions on POSIX (for example, mode `0600`). This checkout supports the API and bound CLI commands above; the later integrated `develop` donor also exposes MCP summary read and replacement tools. These calls neither publish content nor perform provider work. Keep the exact request and key for uncertain recovery, as with other guarded mutations.
 
 ## What changed
 
