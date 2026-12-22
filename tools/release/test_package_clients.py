@@ -591,7 +591,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
             source = root / "source"
             shallow = root / "shallow"
             env = temporary_git_env()
-            subprocess.run(["git", "init", "-q", "--template=", source], check=True, env=env)
+            subprocess.run(["git", "init", "-q", "--object-format=sha1", "--template=", source], check=True, env=env)
             for message in ("first", "second"):
                 subprocess.run(
                     ["git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -616,7 +616,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
             fixture.mkdir()
             with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
                 archive.extractall(fixture, filter="data")
-            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True, env=git_env)
+            subprocess.run(["git", "init", "-q", "--object-format=sha1", "--template=", fixture], check=True, env=git_env)
             subprocess.run(["git", "add", "-f", "--", *tracked], cwd=fixture, check=True, env=git_env)
             subprocess.run(
                 ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -654,7 +654,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
                 archive.extractall(fixture, filter="data")
             env = temporary_git_env()
-            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True, env=env)
+            subprocess.run(["git", "init", "-q", "--object-format=sha1", "--template=", fixture], check=True, env=env)
             git = ["git", "-C", str(fixture), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                    "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(Path(tmp) / "no-hooks")]
             subprocess.run(git + ["add", "-f", "--", *tracked], check=True, env=env)
