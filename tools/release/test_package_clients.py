@@ -258,9 +258,10 @@ class InstalledGuidanceTests(unittest.TestCase):
             for name, body in qualified.items():
                 self.assertEqual((package / "bin" / name).read_bytes(), body)
                 self.assertEqual(source["binary_sha256"][name], hashlib.sha256(body).hexdigest())
-            for client, layout in clients.SKILL_ROOTS.items():
-                with self.subTest(client=client):
-                    self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
+            if sys.platform.startswith("linux"):
+                for client, layout in clients.SKILL_ROOTS.items():
+                    with self.subTest(client=client):
+                        self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
 
     def verify_installed_guidance(self, package, bundle, checksum, revision, client, scope, layout):
         installed = scope / layout
@@ -271,11 +272,11 @@ class InstalledGuidanceTests(unittest.TestCase):
         metadata.parent.mkdir()
         metadata.write_text("custom: preserve\n")
         existing_skill = installed / "firecontroller-reviews/SKILL.md"
-        existing_skill.write_text("---\nname: firecontroller-reviews\n---\nPrior release.\n")
+        existing_skill.write_bytes((package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
         with contextlib.redirect_stdout(io.StringIO()) as plan:
             clients.install_skills(bundle, checksum, revision, client, scope)
         self.assertIn("planned", plan.getvalue())
-        self.assertIn("Prior release.", existing_skill.read_text())
+        self.assertEqual(existing_skill.read_bytes(), (package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
         self.assertFalse((installed / "firecontroller-use").exists())
         with contextlib.redirect_stdout(io.StringIO()):
             clients.install_skills(bundle, checksum, revision, client, scope, apply=True)
@@ -787,22 +788,44 @@ class InstallSkillBoundaryTests(unittest.TestCase):
                                    options.pop("revision", self.revision), "claude-code",
                                    self.root, **options)
 
-    def test_equivalent_literal_yaml_names_can_be_upgraded(self):
-        existing = self.installed / "firecontroller-use/SKILL.md"
-        existing.parent.mkdir(parents=True)
-        for key in ("name", '"name"', "'name'"):
-            for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
-                with self.subTest(key=key, name=name):
-                    existing.write_text(f"---\n{key}: {name}\n---\nOld content.\n")
-                    self.install(apply=True)
-                    self.assertIn("Current.", existing.read_text())
+    def test_copy_is_unavailable_without_platform_permission_verification(self):
+        with patch.object(clients.sys, "platform", "win32"):
+            with self.assertRaisesRegex(ValueError, "platform ACL enforcement is not yet supported"):
+                self.install(apply=True)
+        self.assertFalse(self.installed.exists())
 
-    def test_repeated_literal_identity_keys_are_ambiguous(self):
-        for key in ('"name"', "'name'"):
-            with self.subTest(key=key):
-                text = f"---\nname: firecontroller-use\n{key}: firecontroller-use\n---\n"
-                self.assertFalse(clients.installed_manifest_matches(text, "firecontroller-use"))
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
+    def test_differing_local_files_preserve_entire_scope_and_report_all_paths(self):
+        manifest_name = "firecontroller-use/SKILL.md"
+        local_name = "firecontroller-use/references/operations.md"
+        carry_name = "firecontroller-use/references/recovery.md"
+        added_name = "firecontroller-use/references/new.md"
+        self.files["skills/" + local_name] = b"Original guidance.\n"
+        self.files["skills/" + carry_name] = b"Unchanged guidance.\n"
+        self.write_bundle()
+        self.install(apply=True)
+        local_note = self.installed / "firecontroller-use/references/local.txt"
+        local_note.write_bytes(b"Local note.\n")
 
+        def snapshot():
+            return {p.relative_to(self.installed): p.read_bytes()
+                    for p in self.installed.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        self.files["skills/" + manifest_name] += b"New release guidance.\n"
+        self.files["skills/" + local_name] = b"New release operations.\n"
+        self.files["skills/" + added_name] = b"New companion.\n"
+        self.write_bundle()
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                with self.assertRaisesRegex(ValueError, "firecontroller-use not upgraded") as refused:
+                    self.install(apply=apply)
+                for name in (manifest_name, local_name):
+                    self.assertIn(str(self.installed / name), str(refused.exception))
+                self.assertEqual(snapshot(), before)
+                self.assertFalse((self.installed / added_name).exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
         existing.parent.mkdir(parents=True)
@@ -810,7 +833,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             with self.subTest(name=name):
                 original = f"---\nname: {name}\n---\nKeep this.\n"
                 existing.write_text(original)
-                with self.assertRaisesRegex(ValueError, "different skill"):
+                with self.assertRaisesRegex(ValueError, "not upgraded"):
                     self.install(apply=True)
                 self.assertEqual(existing.read_text(), original)
 
@@ -829,15 +852,17 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             self.install(apply=True)
         self.assertFalse(self.installed.exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unrelated_skill_collision_and_first_skill(self):
         review = self.installed / "firecontroller-reviews/SKILL.md"
         review.parent.mkdir(parents=True)
         review.write_text("---\nname: other-skill\n---\nLocal.\n")
-        with self.assertRaisesRegex(ValueError, "belongs to a different skill"):
+        with self.assertRaisesRegex(ValueError, "not upgraded"):
             self.install(apply=True)
         self.assertIn("Local.", review.read_text())
         self.assertFalse((self.installed / "firecontroller-use").exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unowned_file_at_a_package_path(self):
         relative = "firecontroller-reviews/references/operations.md"
         self.files["skills/" + relative] = b"Packaged instructions."
@@ -845,7 +870,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         local = self.installed / relative
         local.parent.mkdir(parents=True)
         local.write_bytes(b"Local instructions.")
-        with self.assertRaisesRegex(ValueError, "no matching installed manifest"):
+        with self.assertRaisesRegex(ValueError, "no verified predecessor"):
             self.install(apply=True)
         self.assertEqual(local.read_bytes(), b"Local instructions.")
         self.assertFalse((self.installed / "firecontroller-use").exists())
