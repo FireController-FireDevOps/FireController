@@ -438,9 +438,29 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=env).strip()
-        label = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=root, text=True, env=env).strip()
-        files = clients.plugin_files(revision, root=root, published_source=label)
+        tracked = ("LICENSE", "NOTICE", "docs", "skills")
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=env)
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "source"
+            fixture.mkdir()
+            with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
+                archive.extractall(fixture, filter="data")
+            env = temporary_git_env()
+            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True, env=env)
+            git = ["git", "-C", str(fixture), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                   "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(Path(tmp) / "no-hooks")]
+            subprocess.run(git + ["add", "-f", "--", *tracked], check=True, env=env)
+            subprocess.run(git + ["commit", "-qm", "published fixture"], check=True, env=env)
+            label = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            notice = fixture / "NOTICE"
+            candidate_notice = notice.read_bytes() + b"\nCandidate fixture.\n"
+            notice.write_bytes(candidate_notice)
+            subprocess.run(git + ["add", "-f", "--", "NOTICE"], check=True, env=env)
+            subprocess.run(git + ["commit", "-qm", "candidate fixture"], check=True, env=env)
+            revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            files = clients.plugin_files(revision, root=fixture, published_source=label)
+        self.assertNotEqual(revision, label)
+        self.assertEqual(files["plugins/firecontroller/NOTICE"], candidate_notice)
         marker = json.loads(files["source.json"])
         self.assertEqual(marker["source_revision"], revision)
         self.assertEqual(marker["comparison_label_revision"], label)
@@ -449,6 +469,23 @@ class OfflinePluginOutputTests(unittest.TestCase):
         self.assertIn("Generated from FireController " + revision, readme)
         self.assertIn("/blob/" + label + "/docs/plugin.md", readme)
         self.assertIn("Comparison only", readme)
+
+    def test_tree_comparison_requires_exact_file_names_content_and_modes(self):
+        revision = "a" * 40
+        label = "b" * 40
+        tree = "c" * 40
+        oid = b"d" * 40
+        with patch.object(clients, "plugin_files", return_value={"README.md": b"payload"}), \
+                patch.object(clients.subprocess, "check_output") as command:
+            command.side_effect = [b"100644 blob " + oid + b"\tREADME.md\0", oid + b"\n"]
+            self.assertTrue(clients.plugin_tree_matches(revision, label, tree))
+            for entry in (b"100755 blob " + oid + b"\tREADME.md\0",
+                          b"100644 blob " + oid + b"\tother.md\0",
+                          b"040000 tree " + oid + b"\tempty\0", b""):
+                command.side_effect = [entry]
+                self.assertFalse(clients.plugin_tree_matches(revision, label, tree))
+            command.side_effect = [b"100644 blob " + oid + b"\tREADME.md\0", b"e" * 40 + b"\n"]
+            self.assertFalse(clients.plugin_tree_matches(revision, label, tree))
 
     @unittest.skipUnless(os.name == "posix", "POSIX C locale required")
     def test_account_overlay_reads_utf8_manifest_under_c_locale(self):
@@ -724,6 +761,39 @@ else:
                         self.assertNotIn(".app.json", archive.getnames())
 
 
+    def test_account_overlay_preserves_assigned_id_and_refuses_ambiguity(self):
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}'}
+        assigned = "assigned-plugin-id"
+        cases = (
+            ({"extensions": {"com.openai": {"id": assigned}}}, True),
+            ({"id": assigned, "extensions": {"com.openai": {"id": assigned}}}, True),
+            ({"id": assigned}, True),
+            ({"id": "different", "extensions": {"com.openai": {"id": assigned}}}, False),
+            ({"id": None, "extensions": {"com.openai": {"id": assigned}}}, False),
+        )
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            base = Path(tmp) / "base.json"
+            for index, (identity, valid) in enumerate(cases):
+                with self.subTest(identity=identity):
+                    supplied = {"name": "synthetic", **identity}
+                    base.write_text(json.dumps(supplied))
+                    output = Path(tmp) / f"overlay-{index}.tar.gz"
+                    with patch.object(clients, "plugin_files", return_value=payload):
+                        if not valid:
+                            with self.assertRaisesRegex(ValueError, "account plugin id conflicts"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    with tarfile.open(output) as archive:
+                        root = json.load(archive.extractfile("plugin.json"))
+                        legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                    self.assertEqual(root["extensions"]["com.openai"]["id"], assigned)
+                    self.assertEqual(legacy.get("id"), supplied.get("id"))
+                    self.assertEqual(legacy.get("extensions"), supplied.get("extensions"))
+
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
@@ -755,6 +825,27 @@ else:
                 )
                 self.assertEqual(archive.extractfile("licenses/firecontroller/LICENSE").read(), b"fixture license")
                 self.assertEqual(archive.extractfile("licenses/firecontroller/NOTICE").read(), b"fixture attribution")
+
+    def test_account_compare_only_retains_archive_inventory_without_writing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            base.write_text(json.dumps({"name": "synthetic"}))
+            output = Path(tmp) / "archive.tar.gz"
+            synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
+                                "plugins/firecontroller/NOTICE": b"fixture attribution",
+                                "source.json": b'{"version":"0.1.42","comparison_only":true}'}
+            with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
+                clients.account_plugin_archive("a" * 40, base, output)
+                digest = hashlib.sha256(output.read_bytes()).hexdigest()
+                files = set(Path(tmp).iterdir())
+                self.assertTrue(clients.account_plugin_archive("b" * 40, base, None, published_source="a" * 40,
+                                                               compare_sha256=digest))
+                self.assertFalse(clients.account_plugin_archive("b" * 40, base, None, published_source="a" * 40,
+                                                                compare_sha256="0" * 64))
+                self.assertEqual(set(Path(tmp).iterdir()), files)
+                with self.assertRaisesRegex(ValueError, "with no output"):
+                    clients.account_plugin_archive("b" * 40, base, output, published_source="a" * 40,
+                                                   compare_sha256=digest)
 
     def test_account_overlay_preserves_labels_and_refuses_version_regression(self):
         with tempfile.TemporaryDirectory() as tmp:

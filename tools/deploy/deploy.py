@@ -193,8 +193,8 @@ def may_skip_rollout(a):
                 or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
 
 
-def read_live_source(a):
-    """Require a ready deployment and its matching postflight helper selection."""
+def read_live_source(a, *, require_requested_memory=True):
+    """Verify the ready source and helper selection; compare memory only for rollout skipping."""
     settings = a.host_settings
     kubectl = settings.get("kubectl", ["k3s", "kubectl"])
     namespace = settings.get("namespace", "firecontroller")
@@ -211,7 +211,8 @@ def read_live_source(a):
         controller = next(c for c in template["spec"]["containers"] if c["name"] == "controller")
         if (status["observedGeneration"] == deployment["metadata"]["generation"]
                 and status["readyReplicas"] == status["updatedReplicas"] == status["replicas"] == 1
-                and controller["resources"]["limits"]["memory"] == a.memory_limit
+                and (not require_requested_memory
+                     or controller["resources"]["limits"]["memory"] == a.memory_limit)
                 and re.fullmatch(r"[0-9a-f]{40}", source)
                 and record["version"] == 1 and record["pending"] is None
                 and record["current"]["source"] == source):
@@ -293,7 +294,7 @@ def require_develop_ci(source):
 
 def require_forward_ci_fallback(a, source):
     """Never roll out an older green fallback without an exact live baseline."""
-    live = read_live_source(a)
+    live = read_live_source(a, require_requested_memory=False)
     if not isinstance(live, str) or not re.fullmatch(r"[0-9a-f]{40}", live):
         raise SystemExit("refusing CI fallback: the exact live release could not be verified")
     if source == live:
@@ -937,14 +938,15 @@ def publish_account_plugin(source, plugin_id):
         if isinstance(previous, dict):
             published_source = previous.get("source")
             release_id = previous.get("release_id")
+            expected_digest = previous.get("sha256")
             if (isinstance(published_source, str) and RELEASE_DIR.fullmatch(published_source)
-                    and isinstance(release_id, str) and release_id):
-                comparison_archive = Path(work) / "comparison.tar.gz"
+                    and isinstance(release_id, str) and release_id
+                    and isinstance(expected_digest, str) and re.fullmatch(r"[0-9a-f]{64}", expected_digest)):
                 comparison = subprocess.run(
-                    command + ["--output", str(comparison_archive), "--published-source", published_source],
+                    command + ["--compare-sha256", expected_digest, "--published-source", published_source],
                     cwd=REPO, capture_output=True,
                 )
-                if comparison.returncode == 0 and hashlib.sha256(comparison_archive.read_bytes()).hexdigest() == previous.get("sha256"):
+                if comparison.returncode == 0:
                     print("account plugin unchanged", flush=True)
                     return
         subprocess.run(command + ["--output", str(archive)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
@@ -1016,12 +1018,12 @@ def _publish_plugin(source, branch, remote):
         if parent:
             published_source = plugin_branch_source(git, parent)
             if published_source:
-                comparison_dir = root / "comparison"
+                published_tree = out(git + ["rev-parse", parent + "^{tree}"])
                 comparison = subprocess.run(
-                    command + ["--output", str(comparison_dir), "--published-source", published_source],
+                    command + ["--compare-tree", published_tree, "--published-source", published_source],
                     cwd=REPO, capture_output=True,
                 )
-                if comparison.returncode == 0 and built_tree(comparison_dir, root / "comparison-index") == out(git + ["rev-parse", parent + "^{tree}"]):
+                if comparison.returncode == 0:
                     return None
         tree_dir = root / "tree"
         subprocess.run(command + ["--output", str(tree_dir)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
