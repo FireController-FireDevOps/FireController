@@ -775,6 +775,48 @@ class MergeGateMode(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
+    def test_snapshot_callback_deadline_preserves_previous_completion(self):
+        for expires in (False, True):
+            with self.subTest(expires=expires), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                previous = root / "20261118T000000Z-aaaaaaaa"
+                previous.mkdir()
+                (previous / "firecontroller.sqlite").write_bytes(b"prior fixture")
+                (previous / ".snapshot-complete").touch()
+                source, destination = Mock(), Mock()
+                deadline = 10 + h.SNAPSHOT_COPY_TIMEOUT_SECONDS
+
+                def backup(dst, *, pages, progress, sleep):
+                    self.assertIs(dst, destination)
+                    self.assertGreater(pages, 0)
+                    self.assertGreater(sleep, 0)
+                    progress(sqlite3.SQLITE_OK, 1, 2)
+                    progress(sqlite3.SQLITE_DONE, 0, 2)
+
+                source.backup.side_effect = backup
+
+                def connect(path, **options):
+                    if options.get("uri"):
+                        return source
+                    Path(path).write_bytes(b"completed fixture")
+                    return destination
+
+                clock = [10, deadline - 1, deadline if expires else deadline - 1]
+                label = "20261118T010000Z-bbbbbbbb"
+                with (patch.object(h.sqlite3, "connect", side_effect=connect),
+                      patch.object(h.time, "monotonic", side_effect=clock)):
+                    if expires:
+                        with self.assertRaisesRegex(h.DeployError, "snapshot copy exceeded"):
+                            h.snapshot(root / "source.sqlite", root, label, keep=1)
+                        self.assertEqual(set(root.iterdir()), {previous})
+                        self.assertEqual((previous / "firecontroller.sqlite").read_bytes(), b"prior fixture")
+                    else:
+                        target = h.snapshot(root / "source.sqlite", root, label, keep=2)
+                        self.assertEqual(target.read_bytes(), b"completed fixture")
+                        self.assertTrue((target.parent / ".snapshot-complete").is_file())
+                source.close.assert_called_once()
+                destination.close.assert_called_once()
+
     def test_snapshot_pruning_keeps_new_completion_after_clock_steps_back(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

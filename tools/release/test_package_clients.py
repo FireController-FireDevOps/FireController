@@ -964,13 +964,66 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.assertEqual((usage / "SKILL.md").read_text(), "Local modification.\n")
 
 
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink fixture")
+    def test_managed_install_creates_then_updates_verified_predecessor(self):
+        generation = self.root / "releases" / self.revision
+        for name, body in self.files.items():
+            path = generation / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        current = generation.parent / "current"
+        current.symlink_to(generation, target_is_directory=True)
+
+        self.install(managed_current=current)
+        self.assertFalse(self.installed.exists())
+        self.install(apply=True, managed_current=current)
+        usage = self.installed / "firecontroller-use"
+        review = self.installed / "firecontroller-reviews"
+        self.assertEqual(usage.readlink(), current / "skills/firecontroller-use")
+        self.assertEqual(review.readlink(), current / "skills/firecontroller-reviews")
+        review_stat = review.lstat()
+
+        previous = generation.parent / self.predecessor
+        old_usage = previous / "skills/firecontroller-use"
+        old_usage.mkdir(parents=True)
+        (previous / "source.json").write_text(
+            json.dumps({"source_revision": self.predecessor}), encoding="utf-8",
+        )
+        (old_usage / "SKILL.md").write_text("Prior release.\n", encoding="utf-8")
+        usage.unlink()
+        usage.symlink_to(old_usage, target_is_directory=True)
+        self.install(apply=True, managed_current=current)
+        self.assertEqual(usage.readlink(), current / "skills/firecontroller-use")
+        self.assertEqual((usage / "SKILL.md").read_bytes(),
+                         self.files["skills/firecontroller-use/SKILL.md"])
+        self.assertEqual((old_usage / "SKILL.md").read_text(encoding="utf-8"), "Prior release.\n")
+        after = review.lstat()
+        self.assertEqual((after.st_dev, after.st_ino), (review_stat.st_dev, review_stat.st_ino))
+        self.assertEqual(review.readlink(), current / "skills/firecontroller-reviews")
+
+
 class GitEnvironmentTests(unittest.TestCase):
+    def test_plugin_git_subprocesses_disable_object_replacement(self):
+        revision = "a" * 40
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w"):
+            pass
+        with (
+            patch.dict(os.environ, {"GIT_NO_REPLACE_OBJECTS": "0"}),
+            patch.object(subprocess, "check_output", side_effect=["false", archive.getvalue(), "1"]) as git,
+            patch.object(clients, "installed_skill_guidance", side_effect=ValueError("fixture boundary")),
+        ):
+            with self.assertRaisesRegex(ValueError, "fixture boundary"):
+                clients.plugin_files(revision, root=Path("."))
+        self.assertEqual([call.args[0][1] for call in git.call_args_list], ["rev-parse", "archive", "rev-list"])
+        self.assertTrue(all(call.kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1" for call in git.call_args_list))
+
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):
         keys = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE",
                 "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE")
         environment = dict.fromkeys(keys, "synthetic")
-        environment.update(PATH="/inert/bin", GIT_CONFIG_COUNT="1",
+        environment.update(PATH="/inert/bin", GIT_CONFIG_COUNT="1", GIT_NO_REPLACE_OBJECTS="0",
                            GIT_CONFIG_KEY_0="core.test", GIT_CONFIG_VALUE_0="inert")
         with patch.dict(os.environ, environment, clear=True):
             regular = clients.git_repository_env()
@@ -979,6 +1032,7 @@ class GitEnvironmentTests(unittest.TestCase):
         for result in (regular, temporary):
             self.assertTrue(result.keys().isdisjoint(keys))
             self.assertEqual(result["PATH"], "/inert/bin")
+            self.assertEqual(result["GIT_NO_REPLACE_OBJECTS"], "1")
         self.assertEqual(regular["GIT_CONFIG_COUNT"], "1")
         self.assertNotIn("GIT_CONFIG_COUNT", temporary)
         self.assertNotIn("GIT_CONFIG_KEY_0", temporary)

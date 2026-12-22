@@ -87,6 +87,23 @@ def mirror_timestamp_key(value):
     return second, (fraction or "").ljust(9, "0")
 
 
+def ordered_observation(observed, *floors):
+    """Keep a mirror's timestamps ordered despite a backwards wall-clock step."""
+    valid = (value for value in (observed, *floors) if mirror_timestamp_key(value) is not None)
+    return stamp(max(valid, key=mirror_timestamp_key))
+
+
+def previous_success_floor(previous, instance):
+    if previous.get("instance_id") != instance:
+        return None
+    success = previous.get("last_success_at")
+    success_key = mirror_timestamp_key(success)
+    observation_key = mirror_timestamp_key(previous.get("observed_at"))
+    if success_key is not None and observation_key is not None and success_key <= observation_key:
+        return success
+    return None
+
+
 def retain_mirror_metadata(previous, mirror):
     if previous.get("instance_id") != mirror["instance_id"]:
         return
@@ -226,7 +243,8 @@ def main(argv=None):
     deadline = stamp(a.attempt_deadline_at.isoformat().removesuffix("+00:00"))
     mirror = {"version": 2, "instance_id": instance, "attempt_id": invocation,
               "custody_acquired_at": custody, "attempt_deadline_at": deadline,
-              "observed_at": stamp(now()), "state": "running", "last_attempt_at": custody}
+              "observed_at": ordered_observation(now(), custody, previous_success_floor(previous, instance)),
+              "state": "running", "last_attempt_at": custody}
     retain_mirror_metadata(previous, mirror)
     report = {"state": "failed"}
     scratch = None
@@ -285,7 +303,7 @@ def main(argv=None):
             except Failure as failure:
                 mirror["state"], mirror["reason"] = "failed", failure.reason
                 report = {"state": "failed", "reason": failure.reason}
-        ended = stamp(now())
+        ended = ordered_observation(now(), mirror["observed_at"])
         mirror["observed_at"] = mirror["completed_at"] = ended
         if mirror["state"] == "succeeded":
             mirror["last_success_at"] = ended

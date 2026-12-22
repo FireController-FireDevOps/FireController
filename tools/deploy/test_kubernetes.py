@@ -16,6 +16,40 @@ deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)
 
 
+class ProjectEnumerationTests(unittest.TestCase):
+    def test_checks_every_page_with_opaque_cursor(self):
+        first, second = "project_" + "a" * 32, "project_" + "b" * 32
+        api = mock.Mock(side_effect=[
+            {"items": [{"id": first}], "has_more": True, "cursor": "a+b=="},
+            {"items": [{"id": second}], "has_more": False},
+            {"project_id": first, "items": [], "has_more": False},
+            {"project_id": second, "items": [], "has_more": False},
+        ])
+        deployment.require_no_pending_reviews(api)
+        base = "/api/v1/projects?limit=32&include_archived=true"
+        self.assertEqual(api.call_args_list, [
+            mock.call("GET", base),
+            mock.call("GET", base + "&cursor=a%2Bb%3D%3D"),
+            mock.call("GET", f"/api/v1/projects/{first}/reviews/operations?status=pending&limit=1"),
+            mock.call("GET", f"/api/v1/projects/{second}/reviews/operations?status=pending&limit=1"),
+        ])
+
+    def test_empty_complete_project_set_needs_no_operation_read(self):
+        api = mock.Mock(return_value={"items": [], "has_more": False})
+        deployment.require_no_pending_reviews(api)
+        api.assert_called_once_with("GET", "/api/v1/projects?limit=32&include_archived=true")
+
+    def test_invalid_continuation_stops_before_operation_reads(self):
+        first = "project_" + "a" * 32
+        api = mock.Mock(side_effect=[
+            {"items": [{"id": first}], "has_more": True, "cursor": "next"},
+            {"items": [], "has_more": True},
+        ])
+        with self.assertRaisesRegex(RuntimeError, "project continuation"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(api.call_count, 2)
+
+
 class CrashLoopRecoveryTests(unittest.TestCase):
     def test_only_confirmed_crashloop_with_unavailable_api_can_replace(self):
         pod = {"metadata": {"ownerReferences": [{"kind": "ReplicaSet", "controller": True, "uid": "fixture-rs"}]},

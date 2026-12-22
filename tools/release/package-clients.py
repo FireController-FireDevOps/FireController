@@ -37,6 +37,8 @@ def git_repository_env():
         "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
     ):
         env.pop(key, None)
+    # Exact revision reads must use the stored Git objects, not local replacements.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 
@@ -367,9 +369,10 @@ def skill_link_target(entry):
     return Path(target)
 
 
-def existing_managed_link(entry, current):
+def existing_managed_link(entry, current, *, target=None):
     """Accept only the selected current link or its positively identified predecessor."""
-    target = skill_link_target(entry)
+    if target is None:
+        target = skill_link_target(entry)
     if target == current / "skills" / entry.name:
         return True
     generation = target.parent.parent
@@ -516,28 +519,37 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
             check_parents(root, layout / skill)
             kind = path_kind(entry)
             target = current / "skills" / skill
-            if kind == "link" and existing_managed_link(entry, current):
-                if skill_link_target(entry) != target:
-                    actions.append((entry, target))
+            if kind == "link":
+                previous_target = skill_link_target(entry)
+                if not existing_managed_link(entry, current, target=previous_target):
+                    raise ValueError("managed skill destination is occupied: " + str(entry))
+                if previous_target != target:
+                    actions.append((entry, target, previous_target))
             elif kind == "missing":
-                actions.append((entry, target))
+                actions.append((entry, target, None))
             else:
                 raise ValueError("managed skill destination is occupied: " + str(entry))
 
-        for path, target in actions:
+        for path, target, previous_target in actions:
             print(f"link {path}")
             if not apply:
                 continue
             check_parents(root, path.relative_to(root))
             path.parent.mkdir(parents=True, exist_ok=True)
+            if current.resolve(strict=True) != generation:
+                raise ValueError("managed current generation changed during installation")
+            if previous_target is None:
+                path.symlink_to(target, target_is_directory=True)
+                continue
             with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
                 replacement = Path(work) / path.name
+                replacement.symlink_to(target, target_is_directory=True)
                 if current.resolve(strict=True) != generation:
                     raise ValueError("managed current generation changed during installation")
-                kind = path_kind(path)
-                if kind != "missing" and not (kind == "link" and existing_managed_link(path, current)):
+                if (path_kind(path) != "link"
+                        or skill_link_target(path) != previous_target
+                        or not existing_managed_link(path, current, target=previous_target)):
                     raise ValueError("managed skill destination changed: " + str(path))
-                replacement.symlink_to(target, target_is_directory=True)
                 os.replace(replacement, path)
         if current.resolve(strict=True) != generation:
             raise ValueError("managed current generation changed during installation")

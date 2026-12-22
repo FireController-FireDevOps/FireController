@@ -8,7 +8,7 @@ This is a lighter cousin of FireMUD's ADRs: one short entry per decided behaviou
 
 ## How to add an entry
 
-Add an entry when Ben decides how something should behave. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. When retiring an entry through the applicable review process, say which commit replaced it.
+Record behaviour approved through the applicable pull-request review, including decisions Ben has made that the approved change records. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. When retiring an entry through the applicable review process, say which commit replaced it.
 
 ## Entries
 
@@ -90,12 +90,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin:** pinning 61e982b4 and e3e52656 (1-2 Nov 2026); retire and notice added 12 Dec 2026.
 - **Pinned by:** `internal/reviewexec/moved_head_retire_test.go`: `TestMovedHeadRetiresOnlyQueuedAutomaticRequests`; `internal/instancehealth/instancehealth_test.go`: `TestStaleExplicitRequestTellsItsRequesterOnce`.
 
-### B12 Wakes are on for every worker, with no manager step
+### B12 Wake enrollment without a manager step (historical donor)
 
-- **Rule:** a worker's own Codex wake claim is served to the machine's host wake helper with no manager opt-in, and one manager login on a machine covers every project it manages. A location claimed for a worker by another worker is never served. Worker rename needs the same write access as worker creation.
-- **Why:** worker identity under a shared plugin login is honour-based, so a gate that only stops a dishonest worker adds onboarding friction and no safety. Gates stay where an honest mistake does real damage (credentials, paid reviews, project delete, health settings).
-- **Origin:** manager opt-in added in 26f35964 (10 Dec 2026); removed 12 Dec 2026.
-- **Pinned by:** `internal/jobs/host_wake_test.go`: `TestHostWakeAttention` (self-claim enrolled without host_wake, claim made for another worker excluded); `internal/server/worker_rename_test.go`: `TestWorkerRenamePreservesIdentityAndRequiresProjectWrite`. Gap: the helper following every managed project is proven live with `fc-wake -check`, not by a test.
+- **Current release:** an instance administrator approves the worker's exact self-claim. Run one helper for each selected project and host. Follow the [current wake enrollment procedure](worker-wake.md).
+- **Historical donor rule:** a worker's own Codex wake claim did not need manager opt-in, and one manager login covered every managed project on that machine. A location claimed for a worker by another worker was not served. Worker rename needed the same write access as worker creation.
+- **Origin:** manager opt-in added in 26f35964 (10 Dec 2026); the donor removed it on 12 Dec 2026.
 
 ### B13 Watched branches are picked at project setup, never derived
 
@@ -240,9 +239,9 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### Typed job waits and missing work
 
-- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
-- **Origin.** Ben, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
-- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.
+- **Current release:** [typed blockers](job-state.md#typed-blockers) clear by identity. When the last wait clears and a blocked job returns to active, FireController emits `job.ready` for its current assignee, if it has one. This is not an inbox message and does not wake a native incoming-message wait.
+- **Historical donor behavior:** the ready transition sent an inbox notice, and overdue launch receipts and quiet jobs used owned notices and a separate stuck-work display. This release does not run a quiet-work monitor or send quiet-work notices; see [quiet work](job-state.md#quiet-work).
+- **Origin:** Ben, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
 
 ### B32 The contact feed covers watched-branch CI and verified queued merges
 
