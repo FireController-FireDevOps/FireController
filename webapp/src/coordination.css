@@ -68,7 +68,7 @@
 
 .worker-list .worker-detail-link {
   display: inline-block;
-  margin: 0 12px 12px;
+  margin: 0 16px 12px;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -165,4 +165,20 @@
   box-sizing: border-box;
   min-height: 10em;
   font: inherit;
+}
+.coordination .panel code {
+  overflow-wrap: anywhere;
+}
+.coordination .item-meta + button {
+  margin-top: 12px;
+}
+.project-role-list > li + li {
+  margin-top: 16px;
+}
+.project-role-list button {
+  display: block;
+  margin-top: 8px;
+}
+.coordination .action-buttons {
+  margin-top: 12px;
 }

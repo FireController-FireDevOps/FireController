@@ -337,11 +337,14 @@ const unread: Record<string, string> = {
   'QuestionReceipt.state': 'The demo saves nothing, so an answer never gets its receipt.',
   'MessageEvent.type': 'Nothing happens in the demo, so its event streams stay empty.',
 };
-const unshown: Record<string, string> = Object.fromEntries(
-  ['ReviewAttemptSummary', 'ReviewAttemptItem', 'ReviewPullStackWait'].flatMap((shape) =>
-    ['manual', 'subagent'].map((channel) => [
-      `${shape}.channel=${channel}`,
-      'Only Hosted and CLI reviews are queued and attempted; the others are recorded once done.',
-    ]),
+const unshown: Record<string, string> = {
+  'DeliveryJob.status=completed': 'The server sends Delivery open jobs only.',
+  ...Object.fromEntries(
+    ['ReviewAttemptSummary', 'ReviewAttemptItem', 'ReviewPullStackWait'].flatMap((shape) =>
+      ['manual', 'subagent'].map((channel) => [
+        `${shape}.channel=${channel}`,
+        'Only Hosted and CLI reviews are queued and attempted; the others are recorded once done.',
+      ]),
+    ),
   ),
-);
+};

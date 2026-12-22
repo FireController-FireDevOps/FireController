@@ -40,7 +40,7 @@ describe('read-only project map components', () => {
         <MapSummaryRows rows={[entry]} home={home} />
       </MemoryRouter>,
     );
-    expect(html).toContain('Workstream · Archived');
+    expect(html).toContain('Workstream<span class="review-detail-gap">, </span>Archived');
     expect(html).toContain('Revision 4');
     expect(html).toContain('&lt;script&gt;Literal title&lt;/script&gt;');
     expect(html).toContain('href="/projects/project_one/project/entries/entry_one"');
@@ -108,7 +108,7 @@ describe('read-only project map components', () => {
         }}
       />,
     );
-    expect(html).toContain('Return point · Archived');
+    expect(html).toContain('Return point<span class="review-detail-gap">, </span>Archived');
     expect(html).toContain('Reconsider when');
     expect(html).toContain('When prerequisite &lt;lands&gt;');
     expect(html).not.toMatch(/Next milestone|<h3>Phases|merge.ready|Completed/u);

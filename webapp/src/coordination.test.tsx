@@ -53,7 +53,7 @@ describe('read-only coordination rendering', () => {
     const html = render(
       <NoteSummaryRows rows={[summary, { ...summary, id: 'note_two', body_truncated: false }]} home={home} />,
     );
-    expect(html).toContain('source · dismissed');
+    expect(html).toContain('source<span class="review-detail-gap">, </span>dismissed');
     expect(html).toContain('Revision 7');
     expect(html).toContain('Truncated preview.');
     expect(html).toContain('Preview.');

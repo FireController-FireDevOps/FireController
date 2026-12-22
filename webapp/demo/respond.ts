@@ -144,6 +144,8 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     ...(job.instructionsBy ? { instructions_by: job.instructionsBy } : {}),
   };
 }
+// Delivery lists open jobs only, in this order.
+const openOrder = ['active', 'blocked', 'parked'];
 const deliveryJob = (at: DemoProject, job: DemoJob, cards: boolean) => {
   const items = itemsOf(job);
   const name = at.workers.find((item) => item.key === job.worker)?.name ?? '';
@@ -1145,7 +1147,10 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
           pause_reason: item.paused ?? '',
           pause_reason_truncated: false,
         }));
-      const jobs = [...at.jobs].sort((a, b) => a.updated - b.updated).map((job) => deliveryJob(at, job, cards));
+      const jobs = at.jobs
+        .filter((job) => job.status !== 'completed')
+        .sort((a, b) => openOrder.indexOf(a.status) - openOrder.indexOf(b.status) || a.updated - b.updated)
+        .map((job) => deliveryJob(at, job, cards));
       return ok({ workers: paged(rows, query, 50, 'worker_'), jobs: paged(jobs, query, 50, 'job_') });
     }
     case 'jobs':

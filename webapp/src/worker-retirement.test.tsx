@@ -58,7 +58,7 @@ describe('worker retirement views', () => {
     f.client.setQueryData([...key, 'worker-retirement', worker.id], blocked);
     try {
       const html = f.render(<WorkerRetirementPanel worker={worker} />);
-      expect(html).toContain('1 unfinished jobs');
+      expect(html).toContain('1 unfinished job<');
       expect(html).toContain('2 pending notes');
       expect(html).toContain('1 message to forward');
       expect(html).toContain(`href="${home}/jobs/job_one"`);
@@ -110,7 +110,7 @@ describe('worker retirement views', () => {
         archive = f.render(<WorkerList includeRetired />);
       expect(active).not.toContain('Old worker');
       expect(active).toContain('Select worker Builder');
-      expect(archive).toContain('Old worker · Retired');
+      expect(archive).toContain('Old worker<span class="review-detail-gap">, </span>Retired');
       expect(archive).toContain(`href="${home}/workers/worker_retired"`);
       expect(archive).not.toContain('Open Old worker inbox');
       expect(archive).not.toContain('Review retirement for Old worker');

@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { ApiError, type ProjectCredential } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
+import { DetailParts } from './detail-separator';
+import { RelativeTime } from './relative-time';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
 // Manager controls for the project itself, its workers and who can reach it.
@@ -31,7 +33,7 @@ function WorkerCreatePanel() {
   );
   const trimmed = name.trim();
   return (
-    <section className="panel" aria-label="Add a worker">
+    <section className="panel panel-padded" aria-label="Add a worker">
       <h3>Add a worker</h3>
       <p>A worker is an agent identity with its own inbox and jobs. Give its agent a credential separately.</p>
       <form
@@ -62,7 +64,7 @@ function CredentialsPanel() {
     staleTime: 0,
   });
   return (
-    <section className="panel" aria-label="Access">
+    <section className="panel panel-padded" aria-label="Access">
       <h3>Access</h3>
       <p>
         Logins and connectors that can reach this project. Revoking removes access here only; their other projects keep
@@ -104,7 +106,10 @@ function CredentialRow({ item }: { item: ProjectCredential }) {
   );
   return (
     <li>
-      {item.label && <strong>{item.label}</strong>} <code>{item.id}</code> <span>{describe(item)}</span>{' '}
+      {item.label && <strong>{item.label}</strong>} <code>{item.id}</code>{' '}
+      <span>
+        <DetailParts text={describe(item)} />
+      </span>{' '}
       <CredentialLabelEditor item={item} /> {!item.yours && <CredentialAccessEditor item={item} />}{' '}
       {!item.yours &&
         (confirming ? (
@@ -287,6 +292,7 @@ function AddCredentialForm() {
     .filter(Boolean);
   return (
     <form
+      className="credential-add"
       onSubmit={(event) => {
         event.preventDefault();
         void action.run({
@@ -305,7 +311,7 @@ function AddCredentialForm() {
       <label>
         Credential ID <input value={credential} onChange={(event) => setCredential(event.target.value)} />
       </label>
-      <label>
+      <label className="checkbox-label">
         <input type="checkbox" checked={write} onChange={(event) => setWrite(event.target.checked)} /> Can write
       </label>
       <label>
@@ -344,15 +350,20 @@ function ProjectLifecyclePanel() {
   );
   const archived = Boolean(project.data?.archived_at);
   return (
-    <section className="panel danger-zone" aria-label="Archive or delete this project">
+    <section className="panel panel-padded danger-zone" aria-label="Archive or delete this project">
       <h3>Archive or delete</h3>
       <ReadState error={project.error} loading={project.isPending} empty={false}>
         {project.data && !remove.done && (
           <>
             <p>
-              {archived
-                ? `Archived ${project.data.archived_at}. It is hidden from project lists and read-only until restored.`
-                : 'Archiving hides the project and makes it read-only. Everything is kept, including its repository, and it can be restored.'}
+              {project.data.archived_at ? (
+                <>
+                  Archived <RelativeTime value={project.data.archived_at} />. It is hidden from project lists and
+                  read-only until restored.
+                </>
+              ) : (
+                'Archiving hides the project and makes it read-only. Everything is kept, including its repository, and it can be restored.'
+              )}
             </p>
             <button
               type="button"

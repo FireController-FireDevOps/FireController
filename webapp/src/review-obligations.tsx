@@ -1,3 +1,4 @@
+import { DetailGap } from './detail-separator';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -98,8 +99,9 @@ export function CarriedObligationContent({
   return (
     <div className="review-history-findings">
       <p className="item-meta">
-        {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'} · originally{' '}
-        {value.original.original_status}
+        {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'}
+        <DetailGap />
+        originally {value.original.original_status}
       </p>
       <CarriedObligationMarkdown value={value.original.summary} passiveLinks={receiverSnapshot} />
       {value.retarget && (
@@ -264,7 +266,9 @@ function CarriedObligationRow({
     <li className="review-history-row" ref={row}>
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
-          <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
+          <strong>{kindLabel[item.kind]}</strong>
+          <DetailGap />
+          <code>{item.source_key}</code>
         </summary>
         {open && <CarriedObligationDetail item={item} receiver={receiver} onRetireFocus={onRetireFocus} />}
       </details>

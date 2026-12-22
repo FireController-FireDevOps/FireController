@@ -2746,3 +2746,127 @@ select {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Panels that hold plain text and controls. Lists and tables set their own padding. */
+.panel-padded {
+  padding: 20px;
+}
+.panel-padded > :first-child {
+  margin-top: 0;
+}
+.panel-padded > :last-child {
+  margin-bottom: 0;
+}
+.health-browse {
+  margin-top: 14px;
+}
+.review-findings > ul,
+.review-findings > .empty {
+  padding: 16px 18px;
+}
+.credential-add .checkbox-label {
+  white-space: nowrap;
+}
+:is(.credential-add, .tab-heading) .checkbox-label input {
+  margin-right: 8px;
+}
+.credential-add > label {
+  display: block;
+  margin: 10px 0;
+}
+.credential-list > li + li {
+  margin-top: 12px;
+}
+.review-detail-page .review-queue > .review-queue-schedule {
+  padding: 12px;
+}
+.credential-list code,
+.credential-list span {
+  overflow-wrap: anywhere;
+}
+.credential-list .inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+.health-note,
+.health-browse-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.health-note {
+  margin: 8px 0;
+}
+/* The browse panel follows its button. */
+.health-browse + .panel {
+  margin-top: 12px;
+}
+.health-note textarea {
+  padding: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  font: inherit;
+}
+.health-browse-status {
+  padding: 14px 16px 0;
+}
+.worker-list .retirement-panel {
+  margin: 0 16px 16px;
+  padding: 16px;
+}
+.worker-list .retirement-panel > h3 {
+  margin-top: 0;
+}
+.worker-list .retirement-panel li {
+  border: 0;
+}
+.worker-list .retirement-panel :is(li, code) {
+  overflow-wrap: anywhere;
+}
+.job-detail-panel .brief {
+  padding: 0;
+}
+.job-detail-panel > button {
+  margin-top: 16px;
+}
+.job-detail-panel .brief .brief {
+  margin-top: 20px;
+}
+.job-detail-panel ol {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.worker-list .retirement-panel .action-buttons button {
+  display: block;
+  width: auto;
+  padding: 9px 13px;
+  text-align: center;
+  border: 1px solid var(--fc-canvas_border, #c8c7c4);
+  border-radius: 6px;
+  background: var(--fc-surface_background, #fff);
+}
+.job-detail-panel .empty {
+  margin: 0;
+  padding: 6px 0 0;
+}
+.worker-panel > .notice {
+  margin: 14px;
+}
+@media (max-width: 650px) {
+  .job-page-heading h2 {
+    font-size: 1.5rem;
+    line-height: 1.2;
+  }
+}
+.job-detail-panel .pager {
+  margin-top: 16px;
+}
+.job-detail-panel ol + button {
+  margin-top: 16px;
+}

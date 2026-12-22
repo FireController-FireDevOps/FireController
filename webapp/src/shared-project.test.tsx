@@ -304,7 +304,7 @@ describe('signed-in Project publication routes', () => {
       expect(html).toContain('Approved project narrative');
       expect(html).not.toContain('No published overview');
       expect(html).not.toContain('Published page unavailable');
-      if (path.includes('/history/')) expect(html).toContain('Revision 2 · frozen');
+      if (path.includes('/history/')) expect(html).toContain('Revision 2, frozen');
     },
   );
   it('uses the historical empty state for an invalid revision without resolving a publication', () => {

@@ -254,6 +254,7 @@ add('Partial review with findings to decide', (n) => {
     undecided: true,
     outcome: 'failed',
     complete: false,
+    retained_undecided: 2,
     coverage_limits: ['files_skipped'],
   });
   return {

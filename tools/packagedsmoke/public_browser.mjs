@@ -182,7 +182,7 @@ try {
   await expect.poll(() => historyReads, { timeout: 5000 }).toBe(historyBeforeRefresh + 1);
   phase = 'frozen-history';
   await page.getByRole('link', { name: 'Revision 1', exact: true }).click();
-  await page.getByText('Revision 1 · frozen', { exact: true }).waitFor();
+  await page.getByText('Revision 1, frozen', { exact: true }).waitFor();
   await verify(page, 1);
   phase = 'phone';
   const phone = await context.newPage(); pages.push(phone); phone.setDefaultTimeout(5000); phone.setDefaultNavigationTimeout(5000); phone.on('pageerror', () => pageErrors++);
@@ -220,7 +220,7 @@ try {
   await hostedLane.getByRole('link', { name: 'Browse retained published revisions', exact: true }).click();
   await expect.poll(() => historyReads, { timeout: 5000 }).toBe(historyBeforeWindow + 1);
   await phone.getByRole('link', { name: 'Revision 1', exact: true }).click();
-  await phone.getByText('Revision 1 · frozen', { exact: true }).waitFor();
+  await phone.getByText('Revision 1, frozen', { exact: true }).waitFor();
   await verify(phone, 1);
   need(JSON.stringify(await publicRead(`${publicPath}/history/1?generation=${first.generation}`)) === JSON.stringify(first));
   await phone.getByRole('link', { name: 'View the current publication', exact: true }).click();

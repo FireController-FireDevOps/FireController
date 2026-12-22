@@ -915,7 +915,7 @@ try {
   checkpoint = 'job-read';
   await pendingPanel.getByRole('link', {name:'Read note', exact:true}).click();
   checkpoint = 'job-pending-detail';
-  await page.getByText('reminder · pending', {exact:true}).waitFor();
+  await page.getByText('reminder, pending', {exact:true}).waitFor();
   checkpoint = 'job-open-history';
   await page.getByRole('button', {name:'Show note history', exact:true}).click();
   checkpoint = 'job-history-loaded';
@@ -928,11 +928,11 @@ try {
   await expect(pendingPanel).toHaveCount(0);
   checkpoint = 'consumed-history-return';
   await page.goBack();
-  await page.getByText('reminder · consumed', {exact:true}).waitFor();
+  await page.getByText('reminder, consumed', {exact:true}).waitFor();
   await page.getByRole('button', {name:'Show note history', exact:true}).click();
   await page.getByRole('link', {name:'Read revision 1', exact:true}).click();
   await page.getByRole('heading', {name:'Captured note revision 1', exact:true}).waitFor();
-  await page.getByText('reminder · pending', {exact:true}).waitFor();
+  await page.getByText('reminder, pending', {exact:true}).waitFor();
   await openBuilderInbox();
   await page.getByRole('heading', {name:'Builder inbox', exact:true}).waitFor();
   need(await selectedWorker() === config.worker);
@@ -953,12 +953,12 @@ try {
   need(forbiddenWrites === 0 && actionWrites === 0);
   await pendingPanel.getByRole('link', {name:'View all notes and history', exact:true}).click();
   await page.getByRole('link', {name:'Read note ' + workerNote.id, exact:true}).click();
-  await page.getByText('source · dismissed', {exact:true}).waitFor();
+  await page.getByText('source, dismissed', {exact:true}).waitFor();
   await page.getByText('Synthetic dismissal proof', {exact:true}).waitFor();
   await page.getByRole('button', {name:'Show note history', exact:true}).click();
   await page.getByRole('link', {name:'Read revision 1', exact:true}).click();
   await page.getByRole('heading', {name:'Captured note revision 1', exact:true}).waitFor();
-  await page.getByText('source · pending', {exact:true}).waitFor();
+  await page.getByText('source, pending', {exact:true}).waitFor();
 
   beginPhase('live-reviews');
   checkpoint = 'reviews-open';
@@ -1433,7 +1433,7 @@ try {
   await partialDetails.click();
   await expect(page.getByRole('heading',{name:'Review findings',exact:true})).toBeVisible();
   await expect(page.getByText('Partial finding undecided',{exact:true})).toBeVisible();
-  await expect(page.locator('.review-run-summary')).toContainText('Accepted: ? · Routed: ?');
+  await expect(page.locator('.review-run-summary')).toContainText('Accepted: ?, Routed: ?');
   checkpoint = 'reviews-return';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
   checkpoint = 'reviews-heading';
@@ -1461,7 +1461,7 @@ try {
   await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Finished');
   // One of three captured acceptances was later rejected: the run shows the
   // current count and keeps the capture-time count in its details.
-  await expect(page.locator('.review-run-summary')).toContainText('Accepted: 2 (was 3) · Routed: 0 · 2 fixed');
+  await expect(page.locator('.review-run-summary')).toContainText('Accepted: 2 (was 3), Routed: 0, 2 fixed');
   await expect(page.locator('.review-run-summary [title="3 accepted when this run was captured; 2 still accepted after later decisions"]').first()).toBeVisible();
   // Pinned old detail must retain its genuine pending obligation.
   // Follow real browser history to the earlier detail without renewing the

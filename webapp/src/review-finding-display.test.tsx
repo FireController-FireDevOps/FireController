@@ -136,7 +136,7 @@ describe('compact review finding', () => {
     expect(initial(html)).toContain('…');
     expect(initial(html)).not.toContain('RATIONALE_END');
     expect(initial(html)).not.toContain('DECISION_END');
-    expect(html).toContain('Full finding detail · continued');
+    expect(html).toContain('Full finding detail (continued)');
     expect(html).toContain('RATIONALE_END');
     expect(html).toContain('DECISION_END');
   });

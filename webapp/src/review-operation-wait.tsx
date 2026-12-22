@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { sessionExpiry } from './browser-session';
-import { relativeAge } from './relative-time';
+import { exactTime, relativeMoment } from './relative-time';
 import { listenForReviewDetailsEscape, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { DetailParts } from './detail-separator';
 
@@ -240,11 +240,6 @@ export function ReviewOperationWaitBadge({
     );
   }
   const retry = Date.parse(wait.retry_not_before);
-  const relative = (stamp: number) => {
-    if (stamp <= now) return relativeAge(new Date(stamp).toISOString(), now);
-    const minutes = Math.ceil((stamp - now) / 60000);
-    return `in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`}`;
-  };
   return (
     <span
       ref={wrapper}
@@ -322,13 +317,17 @@ export function ReviewOperationWaitBadge({
           {estimate !== undefined && (
             <span>
               Provider full-capacity estimate:{' '}
-              <time dateTime={new Date(estimate).toISOString()}>{relative(estimate)}</time>
+              <time dateTime={new Date(estimate).toISOString()} title={exactTime(estimate)}>
+                {relativeMoment(estimate, now)}
+              </time>
               {estimate <= now ? ' (past estimate)' : ''}.
             </span>
           )}
           <span>
             {wait.paused ? 'Retained recheck' : 'Next quota recheck'}:{' '}
-            <time dateTime={wait.retry_not_before}>{relative(retry)}</time>
+            <time dateTime={wait.retry_not_before} title={exactTime(retry)}>
+              {relativeMoment(retry, now)}
+            </time>
             {retry <= now ? ' (awaiting recheck)' : ''}.
           </span>
           <span>Review starts depend on quota at the recheck.</span>

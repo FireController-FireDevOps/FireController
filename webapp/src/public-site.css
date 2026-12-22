@@ -72,6 +72,9 @@
   margin-top: 32px;
   scroll-margin-top: 20px;
 }
+.public-section > .section-heading {
+  padding-inline: 0;
+}
 .public-section h2 {
   font-size: 1.25rem;
   margin-bottom: 15px;

@@ -316,7 +316,7 @@ describe('current round progress', () => {
       expect(html).toContain('Clean streak target met');
       // The streak detail opens on hover, focus or tap.
       expect(html).toContain(
-        `${dry} reviews in a row with no accepted findings. This can end reviews once the minimum is met.`,
+        `${dry} ${dry === 1 ? 'review' : 'reviews'} in a row with no accepted findings. This can end reviews once the minimum is met.`,
       );
       expect(html).not.toMatch(/Clean streak [12]\/1|No reviews remaining|Clean streak met/u);
     }

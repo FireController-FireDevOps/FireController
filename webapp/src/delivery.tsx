@@ -192,7 +192,7 @@ export function DeliveryLanes({
           }
           details={
             <>
-              {lane.id && !lane.worker && <p className="delivery-page-note">Owner outside this worker page</p>}
+              {lane.id && !lane.worker && <p className="delivery-page-note">This worker’s details are not loaded.</p>}
               {lane.worker?.primary_job_id && !lane.jobs.some((job) => job.id === lane.worker!.primary_job_id) && (
                 <Link
                   className="delivery-primary-link"

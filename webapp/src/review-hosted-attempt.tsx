@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { signalFor, useWorkspace } from './workspace';
 import { retryOverloaded } from './read-retry';
+import { RelativeTime } from './relative-time';
 
 export type HostedAttemptDiagnostic = {
   attempt_id: string;
@@ -36,8 +37,8 @@ export function HostedAttemptObservation({ value }: { value: HostedAttemptDiagno
       </p>
       {value.state === 'check_observed' ? (
         <p>
-          Provider activity was observed for this attempt at{' '}
-          <time dateTime={value.observed_at}>{value.observed_at}</time>. This does not confirm a review result.
+          Provider activity was observed for this attempt <RelativeTime value={value.observed_at} />. This does not
+          confirm a review result.
         </p>
       ) : (
         <p>{copy[value.state]}</p>

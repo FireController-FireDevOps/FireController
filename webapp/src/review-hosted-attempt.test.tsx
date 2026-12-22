@@ -48,7 +48,7 @@ describe('selected Hosted attempt', () => {
       <HostedAttemptObservation value={{ ...identity, state: 'check_observed', observed_at }} />,
     );
     expect(html).toContain('Provider activity was observed');
-    expect(html).toContain(`<time dateTime="${observed_at}">${observed_at}</time>`);
+    expect(html).toContain(`<time dateTime="${observed_at}" title="${new Date(observed_at).toLocaleString()}">`);
     expect(html).toContain('This does not confirm a review result');
   });
 

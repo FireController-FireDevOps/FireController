@@ -214,7 +214,7 @@ describe('bounded Delivery board', () => {
       );
       expect(html).toContain('Manage jobs');
       expect(html).toContain('Load more work');
-      expect(html).toContain('Owner outside this worker page');
+      expect(html).toContain('This worker’s details are not loaded.');
       expect(html).toContain('Primary focus');
       expect(html).toContain('No jobs in loaded slice.');
       expect(html).not.toContain('review-queue-title');
@@ -286,7 +286,7 @@ describe('bounded Delivery board', () => {
     expect(html).toContain('Edited');
     expect(html).toContain('Primary focus');
     expect(html).toContain('Outside builder');
-    expect(html).toContain('Owner outside this worker page');
+    expect(html).toContain('This worker’s details are not loaded.');
     expect(html).toContain(`href="${home}/jobs/job_active"`);
     expect(html).not.toContain('Checklist');
   });
@@ -832,7 +832,7 @@ describe('stored merge head and review summaries', () => {
       expect(html).toContain('aria-label="Review queue head"');
       expect(html).toContain(`href="${home}/reviews#review-queue-head"`);
       expect(html).not.toContain('review-queue-title');
-      expect(html).toContain('Owner outside this worker page');
+      expect(html).toContain('This worker’s details are not loaded.');
       expect(html).toContain('Manage jobs');
       expect(html).toContain('href="/projects/project_one/jobs"');
       expect(api.delivery).not.toHaveBeenCalled();

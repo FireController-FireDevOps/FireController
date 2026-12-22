@@ -156,10 +156,12 @@ describe('per-PR inline retained review history', () => {
     const value = { ...run('status-row'), finalized, current_accepted: 1, current_pending_fixes: pending, files: 16 };
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
     const age = html.slice(html.indexOf('class="review-history-age"'), html.indexOf('class="review-history-counts"'));
-    expect(age).toContain(`>${status}</span> · <time`);
+    expect(age).toContain(`>${status}</span><span class="review-detail-gap">, </span><time`);
     expect(age).toContain('dateTime="2026-10-18T00:00:00Z"');
-    expect(age).toContain('</time> <span class="review-history-duration">· 1m 0s');
-    expect(age).toContain('>· 16 files</span>');
+    expect(age).toContain(
+      '</time><span class="review-detail-gap">, </span><span class="review-history-duration">1m 0s',
+    );
+    expect(age).toContain('>16 files</span>');
     expect(
       markup(<ReviewHistoryRow number={27} run={{ ...value, files: undefined }} snapshot={snapshot} head="head" />),
     ).not.toContain('review-history-files');
@@ -191,12 +193,12 @@ describe('per-PR inline retained review history', () => {
     );
     const age = many.slice(many.indexOf('class="review-history-age"'), many.indexOf('class="review-history-counts"'));
     expect(age).toMatch(
-      /review-history-duration">· 1m 0s<\/span> <span class="review-history-files"[^>]*>· 42 files<\/span><\/span>/u,
+      /review-history-duration">1m 0s<\/span><span class="review-detail-gap">, <\/span><span class="review-history-files"[^>]*>42 files<\/span><\/span>/u,
     );
     const one = markup(
       <ReviewHistoryRow number={27} run={{ ...run('file'), files: 1 }} snapshot={snapshot} head="head" />,
     );
-    expect(one).toContain('>· 1 file</span>');
+    expect(one).toContain('>1 file</span>');
     expect(markup(<ReviewHistoryRow number={27} run={run('none')} snapshot={snapshot} head="head" />)).not.toContain(
       'review-history-files',
     );
@@ -297,7 +299,7 @@ describe('per-PR inline retained review history', () => {
     expect(row).toContain('(was 3)');
     expect(row).toContain('Routed: <strong>1</strong>');
     expect(markup(<ReviewRunView />, { value: detail(routedLater), runView: true })).toContain(
-      'Accepted: 2 (was 3) · Routed: 1',
+      'Accepted: 2 (was 3)<span class="review-detail-gap">, </span>Routed: 1',
     );
   });
   it('uses complete current accepted severities without a count-change annotation', () => {
@@ -334,7 +336,7 @@ describe('per-PR inline retained review history', () => {
     for (const html of [counts, row]) expect(html).toContain('Accepted: <strong>?</strong>');
     expect(row).toContain('Found: <strong>7</strong>');
     expect(row).toContain('Routed: <strong>?</strong>');
-    expect(page).toContain('Accepted: ? · Routed: ?');
+    expect(page).toContain('Accepted: ?<span class="review-detail-gap">, </span>Routed: ?');
     expect(page).toContain('>7<small>found</small>');
     for (const html of [counts, row, page]) {
       expect(html).not.toContain('Counts not finalized');
@@ -351,7 +353,7 @@ describe('per-PR inline retained review history', () => {
     const finalPage = markup(<ReviewRunView />, { value: detail(finalized), runView: true });
     expect(finalRow).toContain('Accepted: <strong>1/1/0</strong>');
     expect(finalRow).toContain('Routed: <strong>3</strong>');
-    expect(finalPage).toContain('Accepted: 4 · Routed: 3');
+    expect(finalPage).toContain('Accepted: 4<span class="review-detail-gap">, </span>Routed: 3');
     for (const changes of [{ complete: false }, { attributable: false }]) {
       const qualified = markup(<ReviewRunView />, { value: detail({ ...value, ...changes }), runView: true });
       expect(qualified).toContain('This run has incomplete or unattributed source evidence.');
@@ -377,7 +379,7 @@ describe('per-PR inline retained review history', () => {
     const pending = render(value);
     expect(pending).toContain('Accepted: <strong>?</strong>');
     expect(pending).toContain('Routed: <strong>?</strong>');
-    expect(pending).toContain('Partial review · 1 undecided');
+    expect(pending).toContain('Partial review<span class="review-detail-gap">, </span>1 undecided');
     const settled = { ...value, finalized: true, retained_undecided: 0 };
     const html = render(settled);
     expect(html).toContain('Accepted: <strong>1/1/1</strong>');
@@ -543,7 +545,9 @@ describe('per-PR inline retained review history', () => {
       };
       const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
       expect(html).toContain('Found: <strong>3</strong>');
-      expect(html).toContain('Partial review · 3 undecided · Needs adjudication');
+      expect(html).toContain(
+        'Partial review<span class="review-detail-gap">, </span>3 undecided<span class="review-detail-gap">, </span>Needs adjudication',
+      );
       const unknown = markup(
         <ReviewHistoryRow
           number={27}

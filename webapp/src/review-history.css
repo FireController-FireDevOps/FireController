@@ -237,6 +237,10 @@
 .review-finding-compact .editorial-content p {
   margin: 6px 0;
 }
+.review-finding-compact-decision .editorial-markdown,
+.review-finding-disclosure .editorial-markdown {
+  font-size: inherit;
+}
 .review-finding-disclosure {
   font-size: 0.8rem;
   margin-top: 8px;

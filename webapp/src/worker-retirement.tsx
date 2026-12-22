@@ -30,9 +30,13 @@ export function RetirementBlockers({ value, home }: { value: WorkerRetirement; h
               <Link to={href}>
                 {group.count}{' '}
                 {kind === 'jobs'
-                  ? 'unfinished jobs'
+                  ? group.count === 1
+                    ? 'unfinished job'
+                    : 'unfinished jobs'
                   : kind === 'notes'
-                    ? 'pending notes'
+                    ? group.count === 1
+                      ? 'pending note'
+                      : 'pending notes'
                     : group.count === 1
                       ? 'message to forward'
                       : 'messages to forward'}
@@ -103,7 +107,7 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
   );
   const canWrite = session.api.browserCapabilities.allow_writes;
   return (
-    <section className="panel" aria-label={`Retirement for ${worker.name}`}>
+    <section className="panel retirement-panel" aria-label={`Retirement for ${worker.name}`}>
       <h3>Worker retirement</h3>
       <ReadState error={preview.error} loading={preview.isPending} empty={false}>
         {preview.data && (
@@ -117,18 +121,20 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
               </p>
             )}
             {canWrite && preview.data.retired && <WorkerRestoreButton worker={worker} />}
-            {canWrite && (action.locked || !preview.data.retired) && (
-              <button
-                type="button"
-                disabled={action.busy || (!action.locked && !preview.data.can_retire)}
-                onClick={() => void action.run({ worker: worker.id, actor: session.worker?.id ?? '' })}
-              >
-                {action.busy ? 'Retiring…' : action.locked ? 'Retry exact retirement' : `Retire ${worker.name}`}
+            <div className="action-buttons">
+              {canWrite && (action.locked || !preview.data.retired) && (
+                <button
+                  type="button"
+                  disabled={action.busy || (!action.locked && !preview.data.can_retire)}
+                  onClick={() => void action.run({ worker: worker.id, actor: session.worker?.id ?? '' })}
+                >
+                  {action.busy ? 'Retiring…' : action.locked ? 'Retry exact retirement' : `Retire ${worker.name}`}
+                </button>
+              )}
+              <button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
+                Refresh retirement checks
               </button>
-            )}
-            <button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
-              Refresh retirement checks
-            </button>
+            </div>
           </>
         )}
       </ReadState>

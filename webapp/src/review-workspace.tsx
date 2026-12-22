@@ -66,7 +66,7 @@ import {
   useReviewQueuePaginationScroll,
 } from './review-queue-navigation';
 export { reviewQueueHashTarget } from './review-queue-navigation';
-import { RelativeTime, formatDurationMinutes, relativeAge, useMinuteRefresh } from './relative-time';
+import { RelativeTime, UpcomingTime, formatDurationMinutes, relativeAge, useMinuteRefresh } from './relative-time';
 import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoundCountText } from './review-display';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
@@ -200,6 +200,8 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
             The last attempt’s stop reason is in the lane detail; the label shows the current state. See Attempts in
             Review history.
           </dd>
+        </div>
+        <div>
           <dt>Check attempt</dt>
           <dd>FireController could not confirm the outcome or has no recorded reason.</dd>
         </div>
@@ -244,7 +246,9 @@ function ReviewProvenance({ value }: { value: ReviewSnapshot }) {
           <div>
             <dt>Snapshot</dt>
             <dd>
-              <code>{value.snapshot_id}</code> · revision {value.revision}
+              <code>{value.snapshot_id}</code>
+              <DetailGap />
+              revision {value.revision}
             </dd>
           </div>
         </dl>
@@ -312,7 +316,9 @@ function ReviewQueueTechnicalDetails({ value }: { value: ReviewSnapshot }) {
         <div>
           <dt>Snapshot</dt>
           <dd>
-            <code>{value.snapshot_id}</code> · revision {value.revision}
+            <code>{value.snapshot_id}</code>
+            <DetailGap />
+            revision {value.revision}
           </dd>
         </div>
       </dl>
@@ -436,17 +442,27 @@ function acceptedChangedText(run: ReviewRunSummary): string | undefined {
   if (run.current_accepted === undefined || run.current_accepted === run.accepted) return undefined;
   return `${run.accepted} accepted when this run was captured; ${run.current_accepted} still accepted after later decisions`;
 }
+function PartialPending({ count }: { count?: number }) {
+  if (count === 0) return null;
+  return (
+    <>
+      <DetailGap />
+      {count === undefined ? (
+        'Adjudication status unknown'
+      ) : (
+        <>
+          {count} undecided
+          <DetailGap />
+          Needs adjudication
+        </>
+      )}
+    </>
+  );
+}
 function currentFixInventoryText(run: ReviewRunSummary): string {
   return run.current_pending_fixes === undefined || run.current_accepted === undefined
     ? 'Current fix inventory unavailable'
     : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending`;
-}
-function partialPendingText(count?: number): string {
-  return count === undefined
-    ? ' · Adjudication status unknown'
-    : count > 0
-      ? ' · ' + count + ' undecided · Needs adjudication'
-      : '';
 }
 function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: string; head: string }) {
   const { home } = useWorkspace();
@@ -470,8 +486,12 @@ function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: str
       </span>
       <small title={acceptedChangedText(run)}>
         Accepted: {accepted}
-        {acceptedChangedText(run) && ` (was ${run.accepted})`} · Routed: {routed} · {run.fixed} fixed
-        {partial && partialPendingText(run.retained_undecided)}
+        {acceptedChangedText(run) && ` (was ${run.accepted})`}
+        <DetailGap />
+        Routed: {routed}
+        <DetailGap />
+        {run.fixed}&nbsp;fixed
+        {partial && <PartialPending count={run.retained_undecided} />}
       </small>
       {!run.complete && !partial && <span className="review-warning">Incomplete record</span>}
       {!run.attributable && <span className="review-warning">Attribution unconfirmed</span>}
@@ -1744,8 +1764,8 @@ export function ReviewAttempts({
                     )}
                     {retry && (
                       <>
-                        <small>Retry at or after</small>
-                        <time dateTime={retry.retry_not_before}>{time(retry.retry_not_before)}</time>
+                        <small>Next retry</small>
+                        <UpcomingTime value={retry.retry_not_before} />
                       </>
                     )}
                   </div>
@@ -1925,7 +1945,9 @@ export function ReviewPullView() {
                   <div>
                     <dt>Snapshot</dt>
                     <dd>
-                      <code>{value.snapshot_id}</code> · revision {value.revision}
+                      <code>{value.snapshot_id}</code>
+                      <DetailGap />
+                      revision {value.revision}
                     </dd>
                   </div>
                 </dl>
@@ -3275,8 +3297,18 @@ function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
       <strong>
         {counts.major}/{counts.minor}/{counts.trivial}
       </strong>
-      {counts.critical > 0 && <> · {counts.critical} Critical</>}
-      {counts.unknown > 0 && <> · {counts.unknown} severity unknown</>}
+      {counts.critical > 0 && (
+        <>
+          <DetailGap />
+          {counts.critical} Critical
+        </>
+      )}
+      {counts.unknown > 0 && (
+        <>
+          <DetailGap />
+          {counts.unknown} severity unknown
+        </>
+      )}
     </>
   );
 }
@@ -3325,19 +3357,20 @@ export function ReviewHistoryRow({
           </span>
           <span className={`review-history-kind review-history-kind-${run.channel}`}>{round}</span>
           <span className="review-history-age" id={`${findingsID}-summary`}>
-            <span title={currentFixInventoryText(run)}>{reviewRunPillStatus(run)}</span> ·{' '}
+            <span title={currentFixInventoryText(run)}>{reviewRunPillStatus(run)}</span>
+            <DetailGap />
             {age ? <RelativeTime value={age.value} label={age.label} /> : <span title="Start time unknown">—</span>}
             {duration && (
               <>
-                {' '}
-                <span className="review-history-duration">· {duration}</span>
+                <DetailGap />
+                <span className="review-history-duration">{duration}</span>
               </>
             )}
             {run.files !== undefined && (
               <>
-                {' '}
+                <DetailGap />
                 <span className="review-history-files" title="File count retained for this exact review round">
-                  · {run.files} {run.files === 1 ? 'file' : 'files'}
+                  {run.files} {run.files === 1 ? 'file' : 'files'}
                 </span>
               </>
             )}
@@ -3362,7 +3395,10 @@ export function ReviewHistoryRow({
       </div>
       <div className="review-history-flags">
         {partial ? (
-          <span className="review-warning">Partial review{partialPendingText(run.retained_undecided)}</span>
+          <span className="review-warning">
+            Partial review
+            <PartialPending count={run.retained_undecided} />
+          </span>
         ) : (
           <>
             {run.outcome !== 'completed' && <span>{reviewLabel(run.outcome)}</span>}
@@ -3670,7 +3706,9 @@ export function CapturedComparisonResult({ evidenceId }: { evidenceId: string })
             </div>
             <div>
               <dt>Captured source observed</dt>
-              <dd>{time(value.anchor.observed_at)}</dd>
+              <dd>
+                <RelativeTime value={value.anchor.observed_at} />
+              </dd>
             </div>
             <div>
               <dt>Captured comparison base</dt>
@@ -3680,7 +3718,9 @@ export function CapturedComparisonResult({ evidenceId }: { evidenceId: string })
             </div>
             <div>
               <dt>Policy evaluated</dt>
-              <dd>{time(value.evaluated_at)}</dd>
+              <dd>
+                <RelativeTime value={value.evaluated_at} />
+              </dd>
             </div>
           </dl>
           {value.incoming_routes_capacity && (
@@ -3771,11 +3811,15 @@ export function ReviewRunView() {
           <>
             <div className="page-heading">
               <p className="eyebrow">
-                PR #{value.pull_number} · {value.run.channel} run
+                PR #{value.pull_number}
+                <DetailGap />
+                {value.run.channel} run
               </p>
               <h2>Review findings</h2>
               <p>
-                {value.run.reviewer || 'Reviewer unknown'} · {value.run.scope}
+                {value.run.reviewer || 'Reviewer unknown'}
+                <DetailGap />
+                {value.run.scope}
               </p>
             </div>
             <ReviewProvenance value={value} />
