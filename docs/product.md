@@ -12,6 +12,7 @@ The product is built equally for people and AI workers. Agents need accurate, co
 
 ## Requirements
 
+- Anything a person can see or set on the website, an agent can read or set through both MCP and the CLI, unless the owning design doc says why not. Anything an agent can read, the website shows, with the same exception. Both sides ship in the same change. Merging stays with the user, and agents' own work, such as deciding a finding, needs no website form. [The parity tests](../tools/browsertypes/parity_test.go) fail on a difference that isn't listed with its reason in [the exception list](../tools/browsertypes/parity_exceptions_test.go); entries marked `gap:` are still to be closed.
 - One installation supports multiple projects. Worker names, assignments, inboxes and other resources are scoped to the selected project.
 - Initially each project binds one GitHub repository. Within an instance, duplicate repository binding is rejected using stable provider identity, including renamed repositories and concurrent creation. Onboarding can connect authorized callers to the existing project.
 - The CLI is a thin client to the service. The browser and native agent tools use the same application contracts. Ordinary job and message operations do not call GitHub or inspect unrelated review state.
