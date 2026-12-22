@@ -385,3 +385,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Every request that starts a new worker chat names the model and the effort, for Codex and Claude Code alike: the API, MCP `worker_spawn`, `workers spawn` and the wake helper's manual launch. A request without either is refused with a message asking for it. There is no default, and both go to the runtime as given; `not_applicable` is the explicit effort for a model without effort levels. When Codex opens the chat with other settings, no task is sent and the launch fails.
 - **Origin.** The user, 22 Dec 2026 (a worker meant for a cheap model opened on the host's more expensive default).
 - **Pinned by.** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerLaunchReportsStartedSettings`; `internal/mcpadapter/multiproject_remote_http_test.go`: `TestRemoteWorkerSpawnAdvertisedFields`; `internal/cli/project_owner_test.go`: `TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash`; `tools/wake/verified_launch_test.go`: `TestLaunchRefusesMissingSettings`, `TestCodexLaunchStopsOnOtherSettings`.
+
+### Findings are listed by severity, then decision
+
+- **Rule.** An expanded review on a PR's page, and the single review page, list findings Critical, Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
+- **Origin.** The user, 22 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
+- **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.

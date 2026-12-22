@@ -29,7 +29,7 @@ import {
   useReviewWaitNow,
   type ReviewQueueDetails,
 } from './review-operation-wait';
-import { CompactReviewFinding, findingAnchor } from './review-finding-display';
+import { CompactReviewFinding, findingAnchor, findingsInReadingOrder } from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import {
@@ -3196,7 +3196,7 @@ export function InlineReviewFindings({
             <ReviewCoverageLimits limits={value.run.coverage_limits} />
             {value.findings.length ? (
               <ul>
-                {value.findings.map((finding) => (
+                {findingsInReadingOrder(value.findings).map(({ finding }) => (
                   <ReviewFindingView key={finding.source_finding_id} finding={finding} />
                 ))}
               </ul>
@@ -3864,8 +3864,8 @@ export function ReviewRunView() {
               </div>
               {value.findings.length ? (
                 <ul>
-                  {value.findings.map((finding, index) => (
-                    <ReviewFindingView key={finding.source_finding_id} finding={finding} id={findingAnchor(index)} />
+                  {findingsInReadingOrder(value.findings).map(({ finding, position }) => (
+                    <ReviewFindingView key={finding.source_finding_id} finding={finding} id={findingAnchor(position)} />
                   ))}
                 </ul>
               ) : (

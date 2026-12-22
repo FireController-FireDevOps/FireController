@@ -443,6 +443,41 @@ describe('per-PR inline retained review history', () => {
     expect(html).not.toContain('<img');
     expect(html).not.toContain('href="javascript:');
   });
+  it('lists findings by severity, then decision, and keeps each link on its own finding', () => {
+    const value = { ...run('ordered'), found: 11, accepted: 7, routed: 1 };
+    const base = detail(value);
+    const findings = (
+      [
+        ['unknown', 'accepted'],
+        ['info', 'accepted'],
+        ['low', 'accepted'],
+        ['medium', 'accepted'],
+        ['high', 'rejected'],
+        ['high', 'deferred'],
+        ['high', 'accepted'],
+        ['high', 'routed'],
+        ['high', 'unadjudicated'],
+        ['critical', 'rejected'],
+        ['unknown', 'accepted', 'critical'],
+      ] as const
+    ).map(([severity, disposition, display_severity], index) => ({
+      ...base.findings[0],
+      source_finding_id: `finding-id-${index}`,
+      title: `Title ${index}.`,
+      detail: '',
+      severity,
+      disposition,
+      ...(display_severity && { display_severity }),
+    }));
+    const seed = { value: { ...base, findings } };
+    const order = [10, 9, 8, 7, 6, 5, 4, 2, 3, 1, 0];
+    const titles = (html: string) => [...html.matchAll(/<h4[^>]*>Title (\d+)\./gu)].map((match) => Number(match[1]));
+    expect(titles(markup(<InlineReviewFindings number={27} run={value} snapshot={snapshot} />, seed))).toEqual(order);
+    const page = markup(<ReviewRunView />, { ...seed, runView: true });
+    expect(titles(page)).toEqual(order);
+    for (const position of order)
+      expect(page).toMatch(new RegExp(`id="finding-${position}"><div[^>]*><h4[^>]*>Title ${position}\\.`, 'u'));
+  });
   it('distinguishes zero findings from an incomplete snapshot with missing finding text', () => {
     const zero = { ...run('zero'), found: 0, accepted: 0, routed: 0 };
     expect(

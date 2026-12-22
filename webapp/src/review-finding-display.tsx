@@ -20,8 +20,23 @@ export const severityLabels = {
   unknown: 'Severity unknown',
 };
 
-/** The id of a finding on its review page, by its place in the run. */
+/** The id of a finding on its review page, by its recorded place in the run, not the place it is shown in. */
 export const findingAnchor = (position: number) => `finding-${position}`;
+
+// Medium and low both show as Minor, so they share a rank.
+const severityRank = { critical: 0, high: 1, medium: 2, low: 2, info: 3, unknown: 4 };
+const dispositionRank = { unadjudicated: 0, routed: 1, accepted: 2, deferred: 3, rejected: 4 };
+
+/** A run's findings in the order people read them: by severity, then by decision, then as recorded. */
+export function findingsInReadingOrder(findings: ReviewFinding[]): { finding: ReviewFinding; position: number }[] {
+  return findings
+    .map((finding, position) => ({ finding, position }))
+    .sort(
+      ({ finding: a }, { finding: b }) =>
+        severityRank[a.display_severity ?? a.severity] - severityRank[b.display_severity ?? b.severity] ||
+        dispositionRank[a.disposition] - dispositionRank[b.disposition],
+    );
+}
 
 function FindingMarkdown({ children, literal, className }: { children: string; literal?: true; className?: string }) {
   if (literal || reviewMarkdownNeedsLiteral(children)) {
