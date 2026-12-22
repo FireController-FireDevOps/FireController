@@ -140,10 +140,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B19 A person-facing job blocker alerts the job creator
 
-- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
+- **Historical donor rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
+- **Current checkout:** person and text blockers create no automatic notice or reminder. Send an explicit inbox message to the responsible person; see [blocker notices](job-state.md#blocker-notices).
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
 - **Origin:** Ben, 12 Dec 2026.
-- **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
+- **Pinned by (historical donor):** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
 
 ### B20 Health has its own tab
 
@@ -154,10 +155,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
-- **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
+- **Historical donor rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
+- **Current checkout.** Unacknowledged incoming messages block retirement and must be handled explicitly before retrying. See [the current retirement procedure](worker-retirement.md#clear-unfinished-work-first).
 - **Why.** Pending coordination needs a new owner when a worker retires.
 - **Origin.** Ben selected option B on 12 Dec 2026.
-- **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
+- **Pinned by (historical donor).** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
 
 ### B22 Restore proof and offsite batch wait for each other
 
@@ -264,9 +266,10 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
 
-### B33 Big data backfills run online after startup, never in the startup migration
+### B33 Derived-data backfills run online after startup
 
 - **Rule:** a schema step adds schema and a pending marker only. Filling derived data for existing rows runs after the daemon serves, in short resumable batches that share the writer with live traffic, and readers fall back to the source rows for keys not yet covered. Startup refuses a pending backfill the binary does not know.
+- **Separate comparison-schema contract:** installing or repairing the comparison ledger runs its backfill in one exclusive startup transaction under the [per-domain migration budget](hosting.md#startup-schema-migrations). A failed retry starts the domain from the beginning; it cannot resume a partial result. See [the comparison ledger contract](reviews.md).
 - **Why:** a migration that walked all review history took ~9 minutes on 4 Dec 2026, overran the pod's 30 s per-domain startup deadline and caused an outage that rollback could not fix.
 - **Origin:** this change (19 Dec 2026), job_771d4e59.
 - **Pinned by (historical donor):** [`internal/core/backfill_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/core/backfill_test.go): `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; [`cmd/fcd/migrate_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/migrate_test.go): `TestMigrateRefusesUnknownPendingBackfill`.
