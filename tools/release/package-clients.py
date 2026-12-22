@@ -37,6 +37,8 @@ def git_repository_env():
         "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
     ):
         env.pop(key, None)
+    # Exact revision reads must use the stored Git objects, not local replacements.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 
