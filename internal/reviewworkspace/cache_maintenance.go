@@ -24,11 +24,12 @@ const (
 var errCachesBusy = errors.New("review caches are in use")
 
 // MaintainCaches repacks each idle bare cache with more than
-// cacheMaintenancePacks packs. A cache is idle when no attempt workspace
-// exists (workspaces borrow cache objects through --shared) and its pins
-// have not moved for cacheIdle. The fetch gate is held throughout, so no fetch
-// or new pin can interleave. It returns the caches repacked, and errCachesBusy
-// when live work kept it from looking or a cache is due but not yet idle.
+// cacheMaintenancePacks packs. A cache is idle when its pins have not moved for
+// cacheIdle. Workspaces borrow cache objects through --shared, so while any
+// exists the repack keeps unreachable objects too; one review left in doubt
+// would otherwise stop every repack. The fetch gate is held throughout, so no
+// fetch or new pin can interleave. It returns the caches repacked, and
+// errCachesBusy when a fetch is running or a due cache is not yet idle.
 func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error) {
 	if m == nil || ctx == nil || m.layout() != nil {
 		return 0, errConfiguration
@@ -39,12 +40,9 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 	default:
 		return 0, errCachesBusy // A fetch is running; the cache is not idle.
 	}
-	busy, err := m.workspacesPresent()
+	borrowed, err := m.workspacesPresent()
 	if err != nil {
 		return 0, err
-	}
-	if busy {
-		return 0, errCachesBusy
 	}
 	entries, err := os.ReadDir(filepath.Join(m.root, "repositories"))
 	if err != nil {
@@ -76,14 +74,22 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 		}
 		// -A loosens recently unreachable objects instead of dropping them, and
 		// prune then removes only loose unreachable objects past the expiry.
+		// With -k it keeps them all in the new pack. A Git process reading from a
+		// replaced pack looks its object up again.
 		// One pack thread: delta reuse makes extra threads no faster (live
 		// FireMUD cache, ~12 s, ~300 MB peak either way), and Git would
 		// otherwise start one per host CPU against the pod's CPU limit.
-		if _, err := m.output(ctx, cache, "--git-dir="+cache, "-c", "pack.threads=1", "repack", "-A", "-d", "-q", "--unpack-unreachable="+cacheUnreachableExpiry); err != nil {
+		unreachable := []string{"-A", "--unpack-unreachable=" + cacheUnreachableExpiry}
+		if borrowed {
+			unreachable = []string{"-a", "-k"}
+		}
+		if _, err := m.output(ctx, cache, append([]string{"--git-dir=" + cache, "-c", "pack.threads=1", "repack", "-d", "-q"}, unreachable...)...); err != nil {
 			return repacked, err
 		}
-		if _, err := m.output(ctx, cache, "--git-dir="+cache, "prune", "--expire="+cacheUnreachableExpiry); err != nil {
-			return repacked, err
+		if !borrowed {
+			if _, err := m.output(ctx, cache, "--git-dir="+cache, "prune", "--expire="+cacheUnreachableExpiry); err != nil {
+				return repacked, err
+			}
 		}
 		repacked++
 	}
