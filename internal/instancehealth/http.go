@@ -91,7 +91,37 @@ type ReportResult struct {
 	Issue   *Issue `json:"issue,omitempty"`
 }
 
-var secretLike = regexp.MustCompile(`(?i)https?://\S+|[A-Za-z0-9_\-]{24,}`)
+// bootstrapCredentialPrefix marks the admin credential, which is otherwise shaped
+// like an ordinary FireController ID.
+const bootstrapCredentialPrefix = "fc_admin_"
+
+// Explicit credential fields are scrubbed even when their values are short or
+// look like diagnostic codes. Delimiters keep the neighboring diagnosis intact.
+// In quoted fields, a backslash and the following character are one unit.
+// Embedded newlines belong to the same field until its closing quote. A clipped
+// quoted value consumes the remaining input, including an incomplete escape.
+const quotedCredentialValue = `(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$))`
+const credentialFieldValue = `(?:` + quotedCredentialValue + `|[^\s,;\]})"']+)`
+
+const authorizationFieldPrefix = `\b(?:Proxy-)?Authorization\b["']?[ \t]*[:=][ \t]*["']?`
+
+// Keep Basic and Bearer handling intact. For other explicit schemes redact
+// a single credential field on the same line, not neighboring diagnostics.
+const sameLineAuthorizationValue = `(?:"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?\r?$)|'(?:[^'\\\r\n]|\\[^\r\n])*(?:'|\\?\r?$)|[^\s,;\]})"']+)`
+
+var authorizationField = regexp.MustCompile(`(?i)(?:(` + authorizationFieldPrefix +
+	`(?:Basic|Bearer)[ \t]+)` + credentialFieldValue + `|(` + authorizationFieldPrefix +
+	`[a-z][a-z0-9_.+-]*[ \t]+)` + `(?m:` + sameLineAuthorizationValue + `))`)
+
+const credentialFieldPrefix = `(?i)(\b(?:token|auth[_-]?token|access[_-]token|refresh[_-]token|id[_-]token|api[_-]key|x-api-key|password|client[ _-]secret)\b["']?[ \t]*[:=]`
+
+// Across a line break, only an explicit opening quote identifies a value.
+// Leave unrelated bare text on the next line alone.
+var credentialField = regexp.MustCompile(`(?:` + credentialFieldPrefix + `[ \t]*[\r\n][ \t\r\n]*)` +
+	quotedCredentialValue + `|` + credentialFieldPrefix + `[ \t]*)` + credentialFieldValue + `)`)
+
+// secretLike are URIs and long token-like strings.
+var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[A-Za-z0-9_\-]{24,}`)
 
 // identifierLike are FireController IDs, lowercase commit or capture digests
 // and snake_case error or reason codes (letters only, such as
@@ -99,10 +129,12 @@ var secretLike = regexp.MustCompile(`(?i)https?://\S+|[A-Za-z0-9_\-]{24,}`)
 // are not credentials.
 var identifierLike = regexp.MustCompile(`^([a-z]+(_[a-z]+)*_[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[a-z]+(_[a-z]+)+)$`)
 
-// redact bounds reported text and drops URLs and token-like strings.
+// redact bounds reported text and drops credential values, URLs and token-like strings.
 func redact(value string) string {
-	return short(secretLike.ReplaceAllStringFunc(short(value, 600), func(match string) string {
-		if identifierLike.MatchString(match) {
+	value = authorizationField.ReplaceAllString(value, "${1}${2}[redacted]")
+	value = credentialField.ReplaceAllString(value, "${1}${2}[redacted]")
+	return short(secretLike.ReplaceAllStringFunc(value, func(match string) string {
+		if identifierLike.MatchString(match) && !strings.HasPrefix(match, bootstrapCredentialPrefix) {
 			return match
 		}
 		return "[redacted]"
