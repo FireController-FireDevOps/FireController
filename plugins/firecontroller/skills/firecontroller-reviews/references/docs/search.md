@@ -36,7 +36,7 @@ Read the full record with the job, note or review run tools.
 
 ## How it stays fast and private
 
-The service keeps a word index in its own file, `<data-dir>/search-index/words.sqlite`. It holds which words are in which record and never the text. It is not backed up and can be deleted while the service is stopped: a missing, damaged or outdated index is rebuilt from the database, which took about 8 seconds for a 1.4 GB database.
+The service keeps a word index in its own file, `<data-dir>/search-index/words.sqlite`. It holds which words are in which record and never the text. It is not backed up and can be deleted while the service is stopped: a missing, damaged or outdated index is rebuilt from the database, which took about 4 minutes on the live server for a 1.4 GB database. Searches work meanwhile, with `indexing` set.
 
 One background reader keeps it current. It follows the event log every few seconds, so a change is searchable within about 5 seconds, and compares everything at start and every 6 hours. It never uses the database writer.
 

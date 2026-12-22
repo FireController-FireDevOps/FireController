@@ -79,7 +79,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_revision_read` | Required job_id and positive revision; one retained full-state snapshot including its original brief, with no paging/current context/provider work. Missing history returns not_found. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
-| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker or quiet_timeout_seconds field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
+| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds or what_changed field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
 | `job_primary_history` | Optional same-project worker_id/limit/cursor; one page of the selected worker’s focus history, without switching actor identity. |
 | `job_checklist_read` | Required job_id; current ordered checklist, its independent checklist revision and current job revision. |

@@ -21,8 +21,8 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.cli_slots` | 1–16 | 4 | instance | CLI reviews the instance runs at once across all logins. Per-login limits and allowance still apply. |
 | `settings.retention.capture_days` | 1–3650 days | 30 | instance | Age at which finished review captures are released. |
 | `settings.retention.decision_days` | 1–3650 days | 7 | instance | Maximum last-seen age of selection decisions on reads and during write pruning. Writes also cap each project and channel at 256 records; old rows are not kept to meet that cap. |
-| `settings.health.disk_warn_percent` | 1–50 percent | 15 | instance | Free data-volume share below which health warns. |
-| `settings.health.disk_critical_percent` | 1–50 percent | 5 | instance | Free data-volume share below which health is critical. |
+| `settings.health.disk_warn_percent` | 1–50 percent | 25 | instance | Free data-volume share below which health warns. |
+| `settings.health.disk_critical_percent` | 1–50 percent | 15 | instance | Free data-volume share below which health is critical. |
 | `settings.health.memory_warn_percent` | 50–99 percent | 85 | instance | Memory share of the limit that warns after three checks. |
 | `settings.health.stuck_work_seconds` | 600–604800 seconds | 7200 | instance | Age of queued review work with no progress that is reported as stuck. |
 | `settings.health.hosted_stuck_seconds` | 600–604800 seconds | 3600 | instance | Age of a running Hosted review with no progress that is reported as stuck. |

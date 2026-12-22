@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/24047d769f85817253c3b85ac1ed813af558b693/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/8d1307d8e808ac665a41ac148783735e7f7dd1e9/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -38,6 +38,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/backup-health` | client | read | |
 | `GET /api/v1/projects/{project_id}/browser-session` | private | read | Requires the selected current browser session. |
+| `GET /api/v1/projects/{project_id}/changes` | client | read | |
 | `GET /api/v1/projects/{project_id}/conversations/{conversation_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/coordination/imports` | private | manager | |
 | `GET /api/v1/projects/{project_id}/credentials` | private | manager | |
@@ -84,6 +85,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/outbox/{worker_id}` | client | read | |
+| `GET /api/v1/projects/{project_id}/page-questions` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history/{revision}` | client | read | |
@@ -205,6 +207,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/ack` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/seen` | client | write | |
 | `POST /api/v1/projects/{project_id}/notes` | client | write | |
+| `POST /api/v1/projects/{project_id}/page-questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/publication/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/publication/unpublish` | private | manager | |
 | `POST /api/v1/projects/{project_id}/repository` | private | manager | May act on an archived project. |
