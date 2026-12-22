@@ -22,7 +22,20 @@ Onboarding should use a few meaningful questions, not a long setup checklist or 
 
 These steps are optional and separate from registration. Each owner document has the exact commands.
 
-- **Installed clients and skills.** Use a published bundle for the exact revision, or build locally from a clean checkout of that revision: run `npm --prefix webapp ci --ignore-scripts --no-audit --no-fund` to install the browser dependencies, then `make build`, then `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the matching platform (for example `linux-amd64`). The packager verifies the build revision and target and writes the archive and checksum. Install its agent skills with the [client bundle tool](releases.md#install-local-skills). Point launchers at a stable path, that you control, and update the installed client it points to when changing releases.
+- **Installed clients and skills.** Use a published bundle for the exact revision, or build locally from a clean checkout of that revision: run `npm --prefix webapp ci --ignore-scripts --no-audit --no-fund` to install the browser dependencies, then follow the build and packaging steps below. The packager verifies the build revision and target and writes the archive and checksum. Install its agent skills with the [client bundle tool](releases.md#install-local-skills). Point launchers at a stable path that you control, and update the installed client it points to when changing releases.
+
+  For non-Windows builds, run `make build` in the matching target environment. To build a Windows amd64 bundle from a POSIX shell, use explicit `.exe` output names:
+
+  ```sh
+  make browser-build
+  mkdir -p bin
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/fc.exe ./cmd/fc
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/fcd.exe ./cmd/fcd
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/fcmcp.exe ./cmd/fcmcp
+  ```
+
+  Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
+
 - **Wake-ups.** Configure only the wake integration supported by the connected instance and host. The [worker wake guide](worker-wake.md) covers the current binding. The [wake-helper installation guide (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/tools/wake/README.md) is reference material; this release does not ship that installer.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
