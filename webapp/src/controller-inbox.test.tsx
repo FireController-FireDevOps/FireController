@@ -138,7 +138,9 @@ describe('Controller notifications in existing message views', () => {
     for (const inbox of [true, false]) {
       const open = state === 'open';
       const { html } = render(question, inbox, true, { seen: !open, acknowledged: !open });
-      expect(html).toContain(`Question · ${state[0].toUpperCase()}${state.slice(1)}`);
+      expect(html).toContain(
+        `Question<span class="review-detail-gap">, </span>${state[0].toUpperCase()}${state.slice(1)}`,
+      );
       expect(html).not.toContain('>Acknowledge</button>');
       if (state === 'closed' && !inbox) expect(html).toContain('Superseded by &lt;later work&gt;');
       if (!inbox) expect(html).toContain('>Reply</button>');

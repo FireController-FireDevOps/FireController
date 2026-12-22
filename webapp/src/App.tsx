@@ -1,3 +1,4 @@
+import { RelativeTime } from './relative-time';
 import { DetailGap } from './detail-separator';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -106,9 +107,6 @@ function nonce(): string {
 }
 function terminal(error: unknown): boolean {
   return error instanceof ApiError && terminalBrowserSession(error);
-}
-function time(value: string): string {
-  return new Date(value).toLocaleString();
 }
 const discardActionWarning =
   'An action is still pending or its result is unknown. Keep this connection open to retry its original key and content. Leave this connection and discard that local recovery context?';
@@ -1655,7 +1653,7 @@ export function Workspace({
                 <section className="feed-card" aria-label="Inbox connection">
                   <span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} />
                   <strong role="status">{liveLabel}</strong>
-                  <p>{session.worker ? session.worker.name : 'Select a worker to follow incoming messages.'}</p>
+                  {session.worker && <p>{session.worker.name}</p>}
                   {Boolean(feedError) && (
                     <>
                       <p className="error-copy">{errorText(feedError)}</p>
@@ -2091,7 +2089,7 @@ export function JobDetail() {
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {job && (
           <>
-            <div className="page-heading">
+            <div className="page-heading job-page-heading">
               <h2>{job.title}</h2>
               <p className="job-standing">
                 <JobStanding job={job} />
@@ -2123,11 +2121,15 @@ export function JobDetail() {
                 </div>
                 <div>
                   <dt>Created</dt>
-                  <dd>{time(job.created_at)}</dd>
+                  <dd>
+                    <RelativeTime value={job.created_at} />
+                  </dd>
                 </div>
                 <div>
                   <dt>Updated</dt>
-                  <dd>{time(job.updated_at)}</dd>
+                  <dd>
+                    <RelativeTime value={job.updated_at} />
+                  </dd>
                 </div>
               </dl>
             </section>
@@ -2199,10 +2201,14 @@ function JobChecklistPanel({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <section className="panel" aria-label="Current job checklist">
+    <section className="panel panel-padded job-detail-panel" aria-label="Current job checklist">
       <h3>Checklist</h3>
       <p className="item-meta">
-        {summary.completed}/{summary.total} completed · Checklist revision {summary.revision}
+        <span>
+          {summary.completed}/{summary.total} completed
+          <DetailGap />
+          Checklist revision {summary.revision}
+        </span>
       </p>
       <ChecklistItems items={summary.remaining} />
       <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -2272,7 +2278,11 @@ function JobChecklistHistory({
         {query.data?.items.map((entry) => (
           <article className="brief" key={entry.revision}>
             <p className="item-meta">
-              Checklist revision {entry.revision} · Recorded against job revision {entry.job_revision}
+              <span>
+                Checklist revision {entry.revision}
+                <DetailGap />
+                Recorded against job revision {entry.job_revision}
+              </span>
             </p>
             {(entry.job_revision > jobRevision || entry.revision > checklistRevision) && (
               <p className="notice" role="status">
@@ -2287,12 +2297,12 @@ function JobChecklistHistory({
               </div>
               <div>
                 <dt>Worker</dt>
-                <dd>{entry.worker_id || 'No worker attribution'}</dd>
+                <dd>{entry.worker_id ? <JobWorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
               </div>
               <div>
                 <dt>Recorded</dt>
                 <dd>
-                  <time dateTime={entry.created_at}>{time(entry.created_at)}</time>
+                  <RelativeTime value={entry.created_at} />
                 </dd>
               </div>
             </dl>
@@ -2301,6 +2311,24 @@ function JobChecklistHistory({
       </ReadState>
       <Pager paging={paging} page={query.data} label="checklist history" busy={query.isFetching} />
     </div>
+  );
+}
+/** Names the job or worker a blocker points at; the ID shows until the name is read. */
+function BlockingJob({ id }: { id: string }) {
+  const { session, key, home } = useWorkspace();
+  const query = useQuery({
+    queryKey: [...key, 'job', id],
+    queryFn: ({ signal }) => session.api.job(id, signalFor(session, signal)),
+    staleTime: Infinity,
+  });
+  return <Link to={`${home}/jobs/${encodeURIComponent(id)}`}>{query.data?.title ?? id}</Link>;
+}
+function BlockingWorker({ id }: { id: string }) {
+  const { home } = useWorkspace();
+  return (
+    <Link to={`${home}/workers/${encodeURIComponent(id)}`}>
+      <JobWorkerName id={id} />
+    </Link>
   );
 }
 export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
@@ -2313,14 +2341,14 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
           <li key={blocker.id}>
             {blocker.kind === 'job' && (
               <>
-                Job <code>{blocker.job_id}</code> must complete
+                Job <BlockingJob id={blocker.job_id ?? ''} /> must complete
               </>
             )}
             {blocker.kind === 'pr_merged' && <>PR #{blocker.pull_number} must merge</>}
             {blocker.kind === 'ci' && <>Required CI for PR #{blocker.pull_number}</>}
             {blocker.kind === 'person' && (
               <>
-                Waiting for <code>{blocker.worker_id}</code> to answer
+                Waiting for <BlockingWorker id={blocker.worker_id ?? ''} /> to answer
               </>
             )}
             {blocker.text && <EditorialMarkdown>{blocker.text}</EditorialMarkdown>}
@@ -2376,7 +2404,7 @@ function JobProgressPanel({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <section className="panel" aria-label="Job progress">
+    <section className="panel panel-padded job-detail-panel" aria-label="Job progress">
       <h3>Progress</h3>
       <JobProgressContent progress={progress} status={status} />
       <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -2425,7 +2453,11 @@ function JobProgressHistoryEntry({ entry, jobRevision }: { entry: JobProgressEnt
   return (
     <article className="brief">
       <p className="item-meta">
-        Progress {entry.sequence} · Recorded against job revision {entry.job_revision}
+        <span>
+          Progress {entry.sequence}
+          <DetailGap />
+          Recorded against job revision {entry.job_revision}
+        </span>
       </p>
       {entry.job_revision > jobRevision && (
         <p className="notice" role="status">
@@ -2440,12 +2472,12 @@ function JobProgressHistoryEntry({ entry, jobRevision }: { entry: JobProgressEnt
         </div>
         <div>
           <dt>Worker</dt>
-          <dd>{entry.worker_id || 'No worker attribution'}</dd>
+          <dd>{entry.worker_id ? <JobWorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
         </div>
         <div>
           <dt>Recorded</dt>
           <dd>
-            <time dateTime={entry.created_at}>{time(entry.created_at)}</time>
+            <RelativeTime value={entry.created_at} />
           </dd>
         </div>
       </dl>
@@ -2527,7 +2559,19 @@ function InboxHeading({ worker: forWorker }: { worker: boolean }) {
     );
   return (
     <div className="page-heading tab-heading">
-      <h2>{worker ? (presentation?.headings.inbox ? `${worker.name} · ${label}` : `${worker.name} inbox`) : label}</h2>
+      <h2>
+        {!worker ? (
+          label
+        ) : presentation?.headings.inbox ? (
+          <>
+            {worker.name}
+            <DetailGap />
+            {label}
+          </>
+        ) : (
+          `${worker.name} inbox`
+        )}
+      </h2>
       <p>Read incoming messages without changing their seen or acknowledged state.</p>
     </div>
   );
@@ -2635,7 +2679,13 @@ function MessageKindLabel({ message }: { message: Pick<InboxItem, 'kind' | 'ques
   if (message.kind !== 'question') return <span>Report</span>;
   const state =
     message.question_state === 'answered' ? 'Answered' : message.question_state === 'closed' ? 'Closed' : 'Open';
-  return <span className={`badge ${state === 'Open' ? 'status-active' : 'neutral'}`}>Question · {state}</span>;
+  return (
+    <span className={`badge ${state === 'Open' ? 'status-active' : 'neutral'}`}>
+      Question
+      <DetailGap />
+      {state}
+    </span>
+  );
 }
 function InboxRow({ item, home, labels }: { item: InboxItem; home: string; labels: ReadonlyMap<string, string> }) {
   const name = labels.get(item.sender_worker_id);
@@ -2655,7 +2705,7 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
             <MessageWorkerLabel id={item.sender_worker_id} labels={labels} />
           )}
         </strong>
-        <time dateTime={item.created_at}>{time(item.created_at)}</time>
+        <RelativeTime value={item.created_at} />
       </div>
       <Link
         className="message-preview"
@@ -2728,7 +2778,7 @@ export function ConversationMessages({ id }: { id: string }) {
                     to <MessageWorkerLabel id={message.recipient_worker_id} labels={labels} />
                   </span>
                 </strong>
-                <time dateTime={message.created_at}>{time(message.created_at)}</time>
+                <RelativeTime value={message.created_at} />
               </div>
               <p className="item-meta">
                 <MessageKindLabel message={message} />

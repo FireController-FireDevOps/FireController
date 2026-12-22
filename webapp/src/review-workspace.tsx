@@ -442,12 +442,22 @@ function acceptedChangedText(run: ReviewRunSummary): string | undefined {
   if (run.current_accepted === undefined || run.current_accepted === run.accepted) return undefined;
   return `${run.accepted} accepted when this run was captured; ${run.current_accepted} still accepted after later decisions`;
 }
-function partialPendingText(count?: number): string {
-  return count === undefined
-    ? ' · Adjudication status unknown'
-    : count > 0
-      ? ' · ' + count + ' undecided · Needs adjudication'
-      : '';
+function PartialPending({ count }: { count?: number }) {
+  if (count === 0) return null;
+  return (
+    <>
+      <DetailGap />
+      {count === undefined ? (
+        'Adjudication status unknown'
+      ) : (
+        <>
+          {count} undecided
+          <DetailGap />
+          Needs adjudication
+        </>
+      )}
+    </>
+  );
 }
 function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: string; head: string }) {
   const { home } = useWorkspace();
@@ -483,7 +493,7 @@ function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: str
         Routed: {routed}
         <DetailGap />
         {run.fixed}&nbsp;fixed
-        {partial && partialPendingText(run.retained_undecided)}
+        {partial && <PartialPending count={run.retained_undecided} />}
       </small>
       {!run.complete && !partial && <span className="review-warning">Incomplete record</span>}
       {!run.attributable && <span className="review-warning">Attribution unconfirmed</span>}
@@ -3289,8 +3299,18 @@ function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
       <strong>
         {counts.major}/{counts.minor}/{counts.trivial}
       </strong>
-      {counts.critical > 0 && <> · {counts.critical} Critical</>}
-      {counts.unknown > 0 && <> · {counts.unknown} severity unknown</>}
+      {counts.critical > 0 && (
+        <>
+          <DetailGap />
+          {counts.critical} Critical
+        </>
+      )}
+      {counts.unknown > 0 && (
+        <>
+          <DetailGap />
+          {counts.unknown} severity unknown
+        </>
+      )}
     </>
   );
 }
@@ -3347,19 +3367,20 @@ export function ReviewHistoryRow({
               }
             >
               {reviewRunPillStatus(run)}
-            </span>{' '}
-            · {age ? <RelativeTime value={age.value} label={age.label} /> : <span title="Start time unknown">—</span>}
+            </span>
+            <DetailGap />
+            {age ? <RelativeTime value={age.value} label={age.label} /> : <span title="Start time unknown">—</span>}
             {duration && (
               <>
-                {' '}
-                <span className="review-history-duration">· {duration}</span>
+                <DetailGap />
+                <span className="review-history-duration">{duration}</span>
               </>
             )}
             {run.files !== undefined && (
               <>
-                {' '}
+                <DetailGap />
                 <span className="review-history-files" title="File count retained for this exact review round">
-                  · {run.files} {run.files === 1 ? 'file' : 'files'}
+                  {run.files} {run.files === 1 ? 'file' : 'files'}
                 </span>
               </>
             )}
@@ -3384,7 +3405,10 @@ export function ReviewHistoryRow({
       </div>
       <div className="review-history-flags">
         {partial ? (
-          <span className="review-warning">Partial review{partialPendingText(run.retained_undecided)}</span>
+          <span className="review-warning">
+            Partial review
+            <PartialPending count={run.retained_undecided} />
+          </span>
         ) : (
           <>
             {run.outcome !== 'completed' && <span>{reviewLabel(run.outcome)}</span>}

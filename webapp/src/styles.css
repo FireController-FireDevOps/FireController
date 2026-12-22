@@ -333,7 +333,7 @@ ol {
 .worker-list li + li {
   border-top: 1px solid var(--fc-surface_border, #ddd9d3);
 }
-.worker-list > li > button {
+.worker-list button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -935,7 +935,7 @@ select {
     max-height: 200px;
     overflow: auto;
   }
-  .worker-list > li > button {
+  .worker-list button {
     padding: 11px 15px;
   }
   .worker-panel .pager {
@@ -2825,4 +2825,48 @@ select {
 }
 .worker-list .retirement-panel :is(li, code) {
   overflow-wrap: anywhere;
+}
+.job-detail-panel .brief {
+  padding: 0;
+}
+.job-detail-panel > button {
+  margin-top: 16px;
+}
+.job-detail-panel .brief .brief {
+  margin-top: 20px;
+}
+.job-detail-panel ol {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.worker-list .retirement-panel .action-buttons button {
+  display: block;
+  width: auto;
+  padding: 9px 13px;
+  text-align: center;
+  border: 1px solid var(--fc-canvas_border, #c8c7c4);
+  border-radius: 6px;
+  background: var(--fc-surface_background, #fff);
+}
+.job-detail-panel .empty {
+  margin: 0;
+  padding: 6px 0 0;
+}
+.worker-panel > .notice {
+  margin: 14px;
+}
+@media (max-width: 650px) {
+  .job-page-heading h2 {
+    font-size: 1.5rem;
+    line-height: 1.2;
+  }
+}
+.job-detail-panel .pager {
+  margin-top: 16px;
+}
+.job-detail-panel ol + button {
+  margin-top: 16px;
 }
