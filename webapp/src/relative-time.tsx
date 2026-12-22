@@ -40,7 +40,9 @@ export function RelativeTime({ value, label }: { value: string; label?: string }
   }, []);
   const stamp = retainedTimestampMillis(value);
   const age = relativeAgeFromStamp(stamp, Date.now());
-  const title = label ? `${label}: ${age}` : undefined;
+  // The exact time belongs in the hover text (docs/design-rules/gui.md).
+  const exact = Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : age;
+  const title = label ? `${label}: ${exact}` : Number.isFinite(stamp) ? exact : undefined;
   const dateTime = Number.isFinite(stamp) ? htmlDateTime(value, stamp) : undefined;
   return dateTime ? (
     <time dateTime={dateTime} title={title}>

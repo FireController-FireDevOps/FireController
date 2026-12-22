@@ -1,3 +1,4 @@
+import { RelativeTime } from './relative-time';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
@@ -47,6 +48,7 @@ const labels: Record<string, string> = {
   'settings.review.block_on_incoming_findings': 'Hold on incoming findings',
   'settings.review.round_defaults': 'Fixed round limits',
   'settings.review.round_size_tiers': 'Round size tiers',
+  'settings.review.auto_enroll_authors': 'Queue PRs by author',
   'settings.ci.watched_branches': 'Watched branches',
   'settings.health.operations_home': 'Operations home project',
   'settings.health.operators': 'Health operators',
@@ -210,7 +212,9 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
         Effective{' '}
         <strong>
           {detail.value || 'none'}
-          {detail.descriptor.unit && (detail.descriptor.unit === 'percent' ? '%' : ` ${detail.descriptor.unit}`)}
+          {detail.descriptor.unit &&
+            detail.descriptor.unit !== 'count' &&
+            (detail.descriptor.unit === 'percent' ? '%' : ` ${detail.descriptor.unit}`)}
         </strong>{' '}
         ({detail.scope}).
         {detail.scope !== 'default' && ` Default ${detail.descriptor.default}.`}
@@ -350,7 +354,7 @@ function SettingHistory({ name, title, scopes }: { name: string; title: string; 
           {history.data?.items.map((entry) => (
             <li key={entry.revision}>
               {`Revision ${entry.revision}  ${entry.value ?? 'Reset'}  `}
-              <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time>
+              <RelativeTime value={entry.created_at} />
               {`  ${entry.actor_id}`}
             </li>
           ))}

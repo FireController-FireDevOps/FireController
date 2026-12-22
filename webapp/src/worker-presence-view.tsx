@@ -112,7 +112,7 @@ export function WorkerPresenceView({
         <p>Client contact does not indicate model activity or job progress.</p>
         {value && (
           <p>
-            Contact observations cover the period since {new Date(value.observed_since).toLocaleString()}.
+            Contact observations cover the period since <RelativeTime value={value.observed_since} />.
             {value.complete ? '' : ' Some client contact could not be retained.'}
           </p>
         )}
