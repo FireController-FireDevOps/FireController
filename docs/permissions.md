@@ -132,6 +132,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/watch` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles/{role}/history` | client | read | |
+| `GET /api/v1/projects/{project_id}/search` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}/history` | client | read | |
@@ -400,6 +401,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `project_role_history` | read | |
 | `project_role_set` | write | |
 | `project_roles_list` | read | |
+| `project_search` | read | |
 | `project_watched_branches_read` | read | |
 | `publication_apply` | manager | |
 | `publication_configuration_read` | manager | |

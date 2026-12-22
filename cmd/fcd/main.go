@@ -41,6 +41,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/search"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 	"github.com/FireController-FireDevOps/FireController/internal/webui"
@@ -416,7 +417,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		// Clients keep what they have; the service itself is unaffected.
 		diagnostic(stderr, "client_bundles_unavailable", "The client bundles beside this service could not be used: "+err.Error())
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	index := search.New(store, *dataDir)
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, index, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		handler, closeRemote, err := mcpadapter.NewRemoteHandler(ctx, store, remoteMCP, listener.Addr().String())
 		if err != nil {
@@ -595,6 +597,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	indexDone := index.Run(reviewCtx)
+	defer func() {
+		defer shutdown.phase("search_index")()
+		cancelReviews()
+		select {
+		case <-indexDone:
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "The search index did not settle within the shutdown budget.")
+			exitCode = 3
+		}
+	}()
 	// Online backfills start only once every schema and worker is ready, so a
 	// large retained history never holds startup (docs/hosting.md#online-backfills).
 	backfillsDone := store.RunBackfills(reviewCtx, daemonBackfills(), backfillReporter(stderr))
@@ -703,7 +716,7 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, clientBundles *clientbundle.Catalog, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, clientBundles *clientbundle.Catalog, index *search.Index, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
@@ -714,6 +727,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	opvars.Register(mux, store, append(execution.SettingStores(), instancehealth.SettingStores()...)...)
 	inbox.Register(mux, store)
 	coordimport.Register(mux, store)
+	index.Register(mux)
 	instancehealth.Register(mux, store, monitor)
 	clientbundle.Register(mux, store, clientBundles, ctx)
 	reviews.Register(mux, store, execution.ObservationHealth)

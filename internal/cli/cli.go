@@ -79,6 +79,7 @@ type invocation struct {
 	roles                 *rolesInvocation
 	health                *healthInvocation
 	clients               *clientsInvocation
+	search                *client.SearchOptions
 	publication           *publicationInvocation
 	helpOperation         string
 	argumentDiagnostic    *diagnostic
@@ -439,6 +440,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		}{identity, true, buildinfo.ConnectionInfo(Version), pause, service.DoctorOperatorVariables(requestCtx), service.DoctorRoleBrief(requestCtx)}
 	case call.command == "reviews":
 		value, err = executeReview(requestCtx, service, call)
+	case call.command == "search":
+		value, err = service.Search(requestCtx, *call.search)
 	case call.command == "workers" && call.subcommand == "wake-report":
 		value, err = service.FleetWakeReport(requestCtx, call.fleetWakeReport)
 	case call.command == "workers" && call.subcommand == "pause-state":
@@ -604,7 +607,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -650,6 +653,11 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "roles" {
 		var ok bool
 		call.roles, ok = parseRoles(call.subcommand, operationArgs)
+		return call, ok
+	}
+	if call.command == "search" {
+		var ok bool
+		call.search, ok = parseSearch(call.subcommand, operationArgs)
 		return call, ok
 	}
 	if call.command == "health" {

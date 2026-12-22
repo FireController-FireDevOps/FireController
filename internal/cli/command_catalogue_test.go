@@ -38,6 +38,7 @@ var commandDispatchSelectors = map[string]map[string]string{
 	"parseRoles":                    {"operation": "roles "},
 	"parseHealth":                   {"operation": "health "},
 	"parseClients":                  {"operation": "clients "},
+	"parseSearch":                   {"operation": "search "},
 	"parseReviewRounds":             {"in.operation": "reviews rounds "},
 	"parseReviewScheduling":         {"in.action": "reviews scheduling "},
 	"parseAdoptionObligations":      {"in.operation": "reviews obligations "},

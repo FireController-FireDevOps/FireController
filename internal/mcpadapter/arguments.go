@@ -82,6 +82,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if reviewSchedulingTool(name) {
 		return reviewSchedulingArguments(name, data)
 	}
+	if name == "project_search" {
+		return searchArguments(data)
+	}
 	if name == "review_deferred_list" {
 		return reviewDeferredArguments(data)
 	}

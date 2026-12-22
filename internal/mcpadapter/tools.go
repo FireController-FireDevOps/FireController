@@ -136,6 +136,7 @@ type arguments struct {
 	reviewActivity             client.ReviewActivityOptions
 	fleetWakeReport            client.FleetWakeReportOptions
 	reviewDeferred             client.ReviewDeferredOptions
+	search                     client.SearchOptions
 	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
 	reviewOperations           client.ReviewOperationsOptions
 	reviewWatch                client.ReviewWatchOptions
@@ -181,7 +182,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, trackingDefinitions()...)
 	definitions = append(definitions, messageWaitDefinition())
 	definitions = append(definitions, ciWatchDefinition())
-	definitions = append(definitions, fleetWakeReportDefinition(), reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition())
+	definitions = append(definitions, fleetWakeReportDefinition(), reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition(), searchDefinition())
 	definitions = append(definitions, actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
 	definitions = append(definitions, reviewSchedulingDefinitions()...)
 	definitions = append(definitions, operationListDefinition(), reviewWatchDefinition())
@@ -444,6 +445,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.FleetWakeReport(ctx, args.fleetWakeReport)
 				case "review_activity_read":
 					value, err = service.ReviewActivity(ctx, args.reviewActivity)
+				case "project_search":
+					value, err = service.Search(ctx, args.search)
 				case "review_deferred_list":
 					value, err = service.ReviewDeferred(ctx, args.reviewDeferred)
 				case "review_hosted_unread_read":

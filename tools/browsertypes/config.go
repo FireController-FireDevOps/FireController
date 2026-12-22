@@ -155,6 +155,10 @@ var roots = []root{
 	{TS: "ReviewAnchor", Pkg: "internal/reviewexec", Go: "Anchor"},
 	{TS: "ReviewPolicyAssessmentChannel", Pkg: "internal/reviewexec", Go: "PolicyAssessmentChannel", Fields: map[string]string{"channel": "'cli'|'hosted'"}},
 	{TS: "ReviewPolicyAssessment", Pkg: "internal/reviewexec", Go: "PolicyAssessment", Fields: map[string]string{"source": "'captured_comparison'", "state": "'sufficient'|'held'|'unconfigured'"}},
+	// Search.
+	{TS: "SearchCounts", Pkg: "internal/search", Go: "Counts"},
+	{TS: "SearchItem", Pkg: "internal/search", Go: "Item", Fields: map[string]string{"kind": "'job'|'note'|'finding'"}},
+	{TS: "SearchResults", Pkg: "internal/search", Go: "Results", Fields: map[string]string{"kind": "?'job'|'note'|'finding'"}},
 	// Module-owned views.
 	{TS: "ReviewSize", Pkg: "internal/reviewsize", Go: "Assessment"},
 	{TS: "BackupHealthRow", Pkg: "internal/backuphealth", Go: "Row", Fields: map[string]string{"state": "import('../backup-health-model').BackupState"}},

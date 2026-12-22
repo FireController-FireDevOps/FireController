@@ -1,0 +1,170 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Api, ApiError } from './api';
+import { SearchPage } from './search-page';
+import { highlightParts, searchTerms } from './search-words';
+import type { SearchItem, SearchResults } from './types';
+import { WorkspaceContext } from './workspace';
+
+const fixture = vi.hoisted(() => ({
+  query: { data: undefined as unknown, error: null as unknown, isPending: false, isFetching: false, refetch: vi.fn() },
+}));
+vi.mock('@tanstack/react-query', async (load) => ({
+  ...(await load<typeof import('@tanstack/react-query')>()),
+  useQuery: () => fixture.query,
+}));
+
+const at = '2026-12-20T00:00:00Z';
+const runID = `review_run_${'a'.repeat(32)}`;
+const job: SearchItem = {
+  kind: 'job',
+  id: 'job_one',
+  title: 'Speed up <b>backups</b>',
+  snippet: 'The backup took an hour',
+  field: 'earlier_progress',
+  status: 'completed',
+  worker_id: 'Builder',
+  at,
+};
+const finding: SearchItem = {
+  kind: 'finding',
+  id: runID,
+  finding: 2,
+  title: 'Backup lock is never released',
+  snippet: 'Deferred as unlikely',
+  field: 'decision',
+  status: 'deferred',
+  severity: 'high',
+  pull_number: 203,
+  channel: 'hosted',
+  at,
+};
+const results = (value: Partial<SearchResults> = {}): SearchResults => ({
+  project_id: 'project_one',
+  query: 'backup',
+  counts: { job: 31, note: 0, finding: 1 },
+  items: [job, finding],
+  has_more: false,
+  ...value,
+});
+const page = (path: string) =>
+  renderToStaticMarkup(
+    <MemoryRouter initialEntries={[path]}>
+      <WorkspaceContext.Provider
+        value={{ session: {}, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
+      >
+        <SearchPage />
+      </WorkspaceContext.Provider>
+    </MemoryRouter>,
+  );
+
+describe('search page', () => {
+  beforeEach(() => Object.assign(fixture.query, { data: results(), error: null, isPending: false, isFetching: false }));
+
+  it('groups the best matches by kind, links each record and offers the rest', () => {
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain('href="/projects/project_one/jobs/job_one"');
+    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-2"`);
+    expect(html).toContain('Show all 31');
+    expect(html).toContain('<mark>backups</mark>');
+    expect(html).toContain('&lt;');
+    expect(html).toContain('Major');
+    expect(html).toContain('Earlier progress');
+    expect(html).not.toContain('aria-label="Notes"');
+    expect(html).not.toContain('class="pager"');
+  });
+
+  it('pages one kind', () => {
+    fixture.query.data = results({ kind: 'job', items: [job], has_more: true, cursor: 'next' });
+    const html = page('/projects/project_one/search?q=backup&kind=job');
+    expect(html).toContain('aria-label="Next matches"');
+    expect(html).not.toContain('Show all');
+    expect(html).not.toContain('aria-label="Findings"');
+  });
+
+  it('says when nothing matches, when older records are missing and when the words cannot be searched', () => {
+    fixture.query.data = results({ counts: { job: 0, note: 0, finding: 0 }, items: [], indexing: true });
+    expect(page('/projects/project_one/search?q=backup')).toContain('Nothing matches these words.');
+    expect(page('/projects/project_one/search?q=backup')).toContain('still reading older records');
+    expect(page('/projects/project_one/search?q=%22')).toContain('Search for 1 to 12 words.');
+    expect(page('/projects/project_one/search')).not.toContain('Nothing matches');
+  });
+
+  it('offers a retry while search starts up', () => {
+    fixture.query.error = new ApiError('search_unavailable', 'later', 503);
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain('Search is starting up.');
+    expect(html).toContain('>Retry</button>');
+  });
+});
+
+describe('search words', () => {
+  const marked = (text: string, query: string) =>
+    highlightParts(text, query)
+      .filter((part) => part.match)
+      .map((part) => part.text);
+
+  it('reads words, phrases and an unfinished quote', () => {
+    expect(searchTerms('Deploy "backup lock" #203')).toEqual([
+      { words: ['deploy'], phrase: false },
+      { words: ['backup', 'lock'], phrase: true },
+      { words: ['203'], phrase: false },
+    ]);
+    expect(searchTerms('"backup lo')).toEqual([
+      { words: ['backup'], phrase: false },
+      { words: ['lo'], phrase: false },
+    ]);
+  });
+
+  it('marks whole words, longer words and exact phrases only', () => {
+    expect(marked('Backups lock the backup lock', 'backup')).toEqual(['Backups', 'backup']);
+    expect(marked('Backups lock the backup lock', '"backup lock"')).toEqual(['backup lock']);
+    expect(marked('a plan about A', 'a')).toEqual(['a', 'A']);
+    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job_0dac5f']);
+    expect(
+      highlightParts('one two', 'two')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe('one two');
+  });
+});
+
+describe('search request', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const json = (value: unknown) =>
+    new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+
+  async function searched(value: unknown, kind?: SearchItem['kind']) {
+    vi.stubGlobal('location', { origin: 'https://service.example' });
+    const client = new Api('synthetic-private-token', 'project_one');
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ instance_id: 'instance_one' }))
+      .mockResolvedValueOnce(
+        json({ id: 'project_one', name: 'One', github_repository_id: 1, repository: 'owner/repository' }),
+      )
+      .mockResolvedValueOnce(json(value));
+    vi.stubGlobal('fetch', fetch);
+    await client.connect();
+    const result = await client.search({ query: 'two words', ...(kind ? { kind } : {}) });
+    return { result, url: String(fetch.mock.calls[2][0]) };
+  }
+
+  it('sends the words and kind, and accepts matching results', async () => {
+    const { result, url } = await searched(
+      results({ kind: 'job', items: [job], has_more: true, cursor: 'next' }),
+      'job',
+    );
+    expect(url).toContain('/projects/project_one/search?q=two+words&kind=job');
+    expect(result.items).toHaveLength(1);
+  });
+
+  it.each([
+    results({ project_id: 'project_two' }),
+    results({ items: [{ ...finding, finding: undefined }] }),
+    results({ has_more: true }),
+  ])('refuses results that do not fit the request', async (value) => {
+    await expect(searched(value)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});

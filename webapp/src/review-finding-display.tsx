@@ -11,6 +11,18 @@ function label(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+export const severityLabels = {
+  critical: 'Critical',
+  high: 'Major',
+  medium: 'Minor',
+  low: 'Minor',
+  info: 'Trivial',
+  unknown: 'Severity unknown',
+};
+
+/** The id of a finding on its review page, by its place in the run. */
+export const findingAnchor = (position: number) => `finding-${position}`;
+
 function FindingMarkdown({ children, literal, className }: { children: string; literal?: true; className?: string }) {
   if (literal || reviewMarkdownNeedsLiteral(children)) {
     return (
@@ -26,7 +38,15 @@ function FindingMarkdown({ children, literal, className }: { children: string; l
   );
 }
 
-export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
+export function CompactReviewFinding({
+  finding,
+  originalSource,
+  id,
+}: {
+  finding: ReviewFinding;
+  originalSource?: object;
+  id?: string;
+}) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
@@ -35,21 +55,14 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
   const decisionText = reviewProviderText(finding.decision_reason, '');
   const decision = reviewTextExcerpt(decisionText.rationale, 320);
   const severity = finding.display_severity ?? finding.severity;
-  const severityLabel = {
-    critical: 'Critical',
-    high: 'Major',
-    medium: 'Minor',
-    low: 'Minor',
-    info: 'Trivial',
-    unknown: 'Severity unknown',
-  }[severity];
+  const severityLabel = severityLabels[severity];
   const route = finding.route;
   const operational = finding.operational_proof;
   const commit = route?.fix_sha ?? finding.fix_sha;
   const proof = route?.proof_note ?? finding.proof_note;
   const resolved = route?.fixed_at ?? finding.resolved_at;
   return (
-    <li className="review-finding-compact">
+    <li className="review-finding-compact" id={id}>
       <div className="review-finding-compact-header">
         <h4 className="review-finding-compact-title">{finding.title}</h4>
         <span className="review-finding-badges">

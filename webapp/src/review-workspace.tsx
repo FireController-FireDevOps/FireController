@@ -28,7 +28,7 @@ import {
   useReviewWaitNow,
   type ReviewQueueDetails,
 } from './review-operation-wait';
-import { CompactReviewFinding } from './review-finding-display';
+import { CompactReviewFinding, findingAnchor } from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import {
@@ -54,7 +54,7 @@ import { usePresentation, useProjectHeading } from './presentation-context';
 import { ReviewArchive, type ReviewArchivePage } from './review-archive';
 import { PageSkeleton, ReviewRoundPlaceholders, ReviewRoundsSkeleton } from './loading';
 import { useRetainedRead } from './retained-read';
-import { RestoringReadingPosition } from './reading-position';
+import { RestoringReadingPosition, scrollToReadingTarget } from './reading-position';
 import {
   ReviewFragmentNavigation,
   firstReviewProgressByPull,
@@ -3500,8 +3500,8 @@ export function ReviewRoundHistory({
   );
 }
 
-export function ReviewFindingView({ finding }: { finding: ReviewFinding }) {
-  return <CompactReviewFinding finding={finding} />;
+export function ReviewFindingView({ finding, id }: { finding: ReviewFinding; id?: string }) {
+  return <CompactReviewFinding finding={finding} id={id} />;
 }
 
 function ReviewCoverageLimits({ limits }: { limits: string[] }) {
@@ -3667,6 +3667,13 @@ export function ReviewRunView() {
     staleTime: Infinity,
   });
   const value = query.data;
+  const { hash } = useLocation();
+  const loaded = !!value;
+  useEffect(() => {
+    // A search result links to one finding of the run.
+    const target = loaded && /^#finding-\d+$/u.test(hash) && document.getElementById(hash.slice(1));
+    if (target) scrollToReadingTarget(target);
+  }, [loaded, hash]);
   const start = value && reviewStart(value.run);
   const pull = useQuery({
     queryKey: reviewSnapshotKey(key, value?.snapshot_id ?? snapshot, 'pull', value?.pull_number ?? 'unknown'),
@@ -3764,8 +3771,8 @@ export function ReviewRunView() {
               </div>
               {value.findings.length ? (
                 <ul>
-                  {value.findings.map((finding) => (
-                    <ReviewFindingView key={finding.source_finding_id} finding={finding} />
+                  {value.findings.map((finding, index) => (
+                    <ReviewFindingView key={finding.source_finding_id} finding={finding} id={findingAnchor(index)} />
                   ))}
                 </ul>
               ) : (

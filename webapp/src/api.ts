@@ -90,6 +90,7 @@ import type {
   ReviewRoutedFindingDetail,
   ReviewRouteEntry,
 } from './review-routed-findings';
+import type { SearchItem, SearchResults } from './types';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
 
@@ -128,6 +129,7 @@ const serverErrorCodes = new Set([
   'response_too_large',
   'review_held',
   'review_capacity',
+  'search_unavailable',
   'resync_required',
   'schema_invalid',
   'schema_unsupported',
@@ -3201,6 +3203,29 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned invalid current review fronts.');
     return value as ReviewFronts;
+  }
+  async search(
+    options: PageOptions & { query: string; kind?: SearchItem['kind'] },
+    signal?: AbortSignal,
+  ): Promise<SearchResults> {
+    const query = pageOptions(options);
+    query.set('q', options.query);
+    if (options.kind) query.set('kind', options.kind);
+    const value = await this.finiteGet(withQuery(this.projectRoute('search'), query), signal);
+    if (
+      !conforms(value, 'SearchResults') ||
+      value.project_id !== this.projectId ||
+      value.kind !== options.kind ||
+      (value.has_more ? !cursor(value.cursor) : value.cursor !== undefined) ||
+      !value.items.every(
+        (item) =>
+          (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
+          idPattern.test(item.id) &&
+          (item.kind === 'finding') === nonnegative(item.finding),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid search results.');
+    return value;
   }
   async reviewDeferredFindings(options: ReviewDeferredOptions = {}, signal?: AbortSignal): Promise<ReviewDeferredPage> {
     if (options.pullNumber !== undefined && !pullNumber(options.pullNumber))

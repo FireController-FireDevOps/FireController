@@ -1,0 +1,228 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
+import { DetailJoin } from './detail-separator';
+import { RelativeTime } from './relative-time';
+import { findingAnchor, severityLabels } from './review-finding-display';
+import { highlightParts, searchTerms } from './search-words';
+import type { SearchItem, SearchResults } from './types';
+import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import './search-page.css';
+
+export type SearchKind = SearchItem['kind'];
+const kinds: { kind: SearchKind; label: string }[] = [
+  { kind: 'job', label: 'Jobs' },
+  { kind: 'note', label: 'Notes' },
+  { kind: 'finding', label: 'Findings' },
+];
+const maxWords = 12;
+const maxBytes = 200;
+
+function searchPath(query: string, kind?: SearchKind): string {
+  return `?${new URLSearchParams({ ...(query ? { q: query } : {}), ...(kind ? { kind } : {}) })}`;
+}
+
+function itemPath(home: string, item: SearchItem): string {
+  const id = encodeURIComponent(item.id);
+  if (item.kind === 'job') return `${home}/jobs/${id}`;
+  if (item.kind === 'note') return `${home}/notes/${id}`;
+  return `${home}/reviews/runs/${id}#${findingAnchor(item.finding ?? 0)}`;
+}
+
+function Highlighted({ text, query }: { text: string; query: string }) {
+  return highlightParts(text, query).map((part, index) =>
+    part.match ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>,
+  );
+}
+
+function SearchRow({ item, query }: { item: SearchItem; query: string }) {
+  const { home } = useWorkspace();
+  const severity = item.kind === 'finding' && item.severity ? item.severity : undefined;
+  return (
+    <li>
+      <div>
+        <span className="search-badges">
+          {severity && (
+            <span className={`badge review-severity-${severity}`}>
+              {severityLabels[severity as keyof typeof severityLabels] ?? severity}
+            </span>
+          )}
+          <span
+            className={`badge ${item.kind === 'job' ? `status-${item.status}` : item.status === 'deferred' ? 'review-disposition-deferred' : 'neutral'}`}
+          >
+            {item.status}
+          </span>
+        </span>
+        <Link className="job-title" to={itemPath(home, item)}>
+          <Highlighted text={item.title || item.id} query={query} />
+        </Link>
+        {item.snippet && (
+          <p className="search-snippet">
+            <Highlighted text={item.snippet} query={query} />
+          </p>
+        )}
+        <p className="search-detail">
+          <DetailJoin
+            parts={[
+              item.pull_number ? `PR #${item.pull_number}` : undefined,
+              item.worker_id,
+              item.field === 'earlier_progress' ? 'Earlier progress' : undefined,
+              <RelativeTime value={item.at} />,
+            ]}
+          />
+        </p>
+      </div>
+    </li>
+  );
+}
+
+function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string; results: SearchResults }) {
+  const items = results.items.filter((item) => item.kind === kind);
+  const total = results.counts[kind];
+  if (!total) return null;
+  return (
+    <section className="panel search-group" aria-label={label}>
+      <div className="section-heading">
+        <h3>{label}</h3>
+        {total > items.length && !results.kind && (
+          <Link to={searchPath(results.query, kind)}>
+            Show all {total.toLocaleString('en-US')} <span aria-hidden="true">→</span>
+          </Link>
+        )}
+      </div>
+      <ul className="job-list">
+        {items.map((item) => (
+          <SearchRow
+            key={`${item.id}:${item.finding ?? ''}:${item.field}:${item.at}`}
+            item={item}
+            query={results.query}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }) {
+  const { session, key } = useWorkspace();
+  const paging = usePaging();
+  const read = useQuery({
+    queryKey: [...key, 'search', query, kind ?? '', paging.cursor],
+    queryFn: ({ signal }) =>
+      session.api.search(
+        { query, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        signalFor(session, signal),
+      ),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const results = read.data;
+  if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
+    return (
+      <div className="notice" role="alert">
+        <p>
+          {read.error instanceof ApiError && read.error.code === 'search_unavailable'
+            ? 'Search is starting up. Try again in a minute.'
+            : errorText(read.error)}
+        </p>
+        <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
+          Retry
+        </button>
+      </div>
+    );
+  const found = results ? results.counts.job + results.counts.note + results.counts.finding : 0;
+  return (
+    <ReadState error={read.error} loading={read.isPending} empty={false}>
+      {results && (
+        <>
+          {results.indexing && (
+            <p className="notice" role="status">
+              Search is still reading older records, so some matches may be missing.
+            </p>
+          )}
+          {found > 0 && (
+            <nav className="search-kinds" aria-label="Kinds of record">
+              <Link to={searchPath(query)} replace aria-current={kind ? undefined : 'true'}>
+                All
+              </Link>
+              {kinds.map((entry) => (
+                <Link
+                  key={entry.kind}
+                  to={searchPath(query, entry.kind)}
+                  replace
+                  aria-current={kind === entry.kind ? 'true' : undefined}
+                >
+                  {entry.label} <span>{results.counts[entry.kind].toLocaleString('en-US')}</span>
+                </Link>
+              ))}
+            </nav>
+          )}
+          {kinds
+            .filter((entry) => !kind || entry.kind === kind)
+            .map((entry) => (
+              <SearchGroup key={entry.kind} {...entry} results={results} />
+            ))}
+          {!(kind ? results.counts[kind] : found) && (
+            <section className="panel">
+              <p className="empty">Nothing matches these words.</p>
+            </section>
+          )}
+          {kind && (paging.number > 1 || results.has_more) && (
+            <Pager paging={paging} page={results} label="matches" busy={read.isFetching} />
+          )}
+        </>
+      )}
+    </ReadState>
+  );
+}
+
+export function SearchPage() {
+  const [params, setParams] = useSearchParams();
+  const query = (params.get('q') ?? '').trim();
+  const kind = kinds.find((entry) => entry.kind === params.get('kind'))?.kind;
+  const [draft, setDraft] = useState(query);
+  useEffect(() => setDraft(query), [query]);
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const tooLong = terms.length > maxWords || new TextEncoder().encode(query).length > maxBytes;
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const next = draft.trim();
+    setParams({ ...(next ? { q: next } : {}), ...(kind && next ? { kind } : {}) });
+  };
+  return (
+    <>
+      <div className="page-heading tab-heading">
+        <h2>Search</h2>
+      </div>
+      <form className="search-form" role="search" onSubmit={submit}>
+        <input
+          type="search"
+          name="q"
+          aria-label="Search jobs, notes and findings"
+          placeholder="Search jobs, notes and findings"
+          enterKeyHint="search"
+          autoComplete="off"
+          autoCapitalize="none"
+          maxLength={maxBytes}
+          autoFocus={!query}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <button type="submit" className="primary">
+          Search
+        </button>
+      </form>
+      {query &&
+        (terms.length === 0 || tooLong ? (
+          <p className="notice" role="status">
+            Search for 1 to {maxWords} words.
+          </p>
+        ) : (
+          <SearchResultsView key={`${kind ?? ''}/${query}`} query={query} kind={kind} />
+        ))}
+    </>
+  );
+}

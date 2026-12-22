@@ -23,6 +23,7 @@ var discoveryGroups = map[string]string{
 	"roles":                     "list set history",
 	"health":                    "list read resolve settings test-push report",
 	"clients":                   "status update auto-update",
+	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
 	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release hosted-unread settle-hosted queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
@@ -118,6 +119,15 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		args = "on|off [--root DIR]"
 		semantics = "Choose whether fc-wake and fcmcp on this machine keep the clients matched to the selected profile's service. On lets that service replace these programs."
 		out.Documentation = "docs/client-updates.md"
+	case "search all", "search jobs", "search notes", "search findings":
+		args = "WORDS [--limit N]"
+		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every word must match; a word also matches longer words that start with it, and a \"quoted phrase\" matches exactly. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
+		if operation == "search all" {
+			semantics += " Returns the best 5 of each kind and the counts; page one kind with search jobs, notes or findings."
+		} else {
+			args += " [--cursor CURSOR]"
+		}
+		out.Documentation = "docs/search.md"
 	case "jobs list", "jobs assigned":
 		args = "[--limit N] [--cursor CURSOR] [--status open|active|blocked|parked|completed]"
 		semantics = "Read one compact page; continue has_more explicitly with the returned cursor and the same filters. No full brief, history, provider work or writes."

@@ -1,0 +1,394 @@
+package search
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+)
+
+type fixture struct {
+	t     *testing.T
+	store *core.Store
+	dir   string
+	index *Index
+	mux   *http.ServeMux
+	admin string
+}
+
+// Two projects, each with its own reader; the administrator writes.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "private")
+	store := fixturestore.Open(t, dir, "search", jobs.EnsureSchema, reviews.EnsureSchema)
+	token, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, store: store, dir: dir, mux: http.NewServeMux(), admin: strings.TrimSpace(string(token))}
+	for i, project := range []string{"one", "two"} {
+		sum := sha256.Sum256([]byte(readerToken(project)))
+		for _, statement := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)`, []any{"project_" + project, project, 700 + i, "owner/" + project}},
+			{`INSERT INTO workers(id,project_id,name) VALUES(?,?,'Worker')`, []any{"worker_" + project, "project_" + project}},
+			{`INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,0,0)`, []any{"credential_" + project, "principal_" + project, hex.EncodeToString(sum[:])}},
+			{`INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES(?,?,1,0)`, []any{"credential_" + project, "project_" + project}},
+		} {
+			if _, err := store.DB().Exec(statement.sql, statement.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.index = New(store, dir)
+	jobs.Register(f.mux, store)
+	reviews.Register(f.mux, store)
+	f.index.Register(f.mux)
+	if err := f.index.open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.index.close() })
+	f.must(f.index.compare(t.Context()))
+	return f
+}
+
+func readerToken(project string) string { return "search-reader-token-0000000000-" + project }
+
+func (f *fixture) must(err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) call(method, path, token string, body any) *httptest.ResponseRecorder {
+	raw, _ := json.Marshal(body)
+	r := httptest.NewRequest(method, "/api/v1/projects/"+path, strings.NewReader(string(raw)))
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Idempotency-Key", core.NewID("key"))
+	r.Header.Set("X-FireController-Worker", "worker_"+strings.TrimPrefix(strings.Split(path, "/")[0], "project_"))
+	w := httptest.NewRecorder()
+	f.mux.ServeHTTP(w, r)
+	return w
+}
+
+func (f *fixture) write(method, path string, body any) string {
+	f.t.Helper()
+	w := f.call(method, path, f.admin, body)
+	var out struct {
+		ID string `json:"id"`
+	}
+	if w.Code/100 != 2 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+		f.t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+	}
+	return out.ID
+}
+
+func (f *fixture) search(project, query, rest string) Results {
+	f.t.Helper()
+	w := f.call("GET", "project_"+project+"/search?q="+url.QueryEscape(query)+rest, readerToken(project), nil)
+	var out Results
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+		f.t.Fatalf("search %q: %d %s", query, w.Code, w.Body)
+	}
+	return out
+}
+
+func (f *fixture) job(project, title, brief string) string {
+	return f.write("POST", "project_"+project+"/jobs", map[string]any{"title": title, "brief": brief, "worker_id": "worker_" + project, "status": "active"})
+}
+
+func (f *fixture) note(project, body string) string {
+	return f.write("POST", "project_"+project+"/notes", map[string]any{"worker_id": "worker_" + project, "job_id": "", "phase": "", "kind": "source", "body": body})
+}
+
+func review(revision int64, run string, detail string, more ...reviews.PullInput) reviews.ObservationRequest {
+	pull := reviews.PullInput{Number: 3438, Title: "Reviewed", State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "success", Mergeability: "mergeable",
+		Runs: []reviews.RunInput{{SourceRunID: run, Channel: "cli", HeadSHA: strings.Repeat("a", 40), Reviewer: "Reviewer", Scope: "patch", Outcome: "completed", Attributable: true, Complete: true,
+			StartedAt: "2026-01-01T00:00:00Z", FinishedAt: "2026-01-01T00:01:00Z", Found: 1, CoverageLimits: []string{},
+			Findings: []reviews.Finding{{SourceFindingID: "finding", Title: "Guard the frobnicator", Detail: detail, Severity: "high", Disposition: "rejected", DecisionReason: "Impossible zanzibar data", Actor: "worker", DecidedAt: "2026-01-02T00:00:00Z"}}}}}
+	return reviews.ObservationRequest{ExpectedRevision: &revision, RepositoryID: 700, Source: "test-import", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: append([]reviews.PullInput{pull}, more...)}
+}
+
+func TestSearchFindsEachKindAndFollowsChanges(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "Offsite lease wait", "Deploys wait for the **quokka** lease.")
+	note := f.note("one", "# Lease facts\nThe batch holds the lease for an hour.")
+	f.write("POST", "project_one/reviews/observations", review(0, "run", "A lease can outlive <b>its</b> owner."))
+	f.must(f.index.follow(t.Context()))
+
+	all := f.search("one", "lease", "")
+	if all.Counts != (Counts{1, 1, 1}) || len(all.Items) != 3 || all.Indexing || all.HasMore {
+		t.Fatalf("overview: %+v", all)
+	}
+	if got := all.Items[0]; got.Kind != "job" || got.ID != job || got.Field != "brief" || got.Snippet != "Deploys wait for the quokka lease." || got.Status != "active" {
+		t.Errorf("job: %+v", got)
+	}
+	if got := all.Items[1]; got.Kind != "note" || got.ID != note || got.Title != "Lease facts" || got.Snippet != "The batch holds the lease for an hour." {
+		t.Errorf("note: %+v", got)
+	}
+	if got := all.Items[2]; got.Kind != "finding" || got.Finding == nil || *got.Finding != 0 || got.PullNumber != 3438 || got.Status != "rejected" || got.Snippet != "A lease can outlive its owner." {
+		t.Errorf("finding: %+v", got)
+	}
+	for query, want := range map[string]Counts{
+		job:                           {1, 0, 0},
+		"frob zanz":                   {0, 0, 1}, // Word starts, title with decision.
+		"#3438 " + "guard":            {0, 0, 1},
+		strings.Repeat("a", 12):       {0, 0, 1}, // Start of the head SHA.
+		`"holds the lease"`:           {0, 1, 0},
+		`"the holds lease"`:           {0, 0, 0},
+		`lease" OR job NOT * ( ^ {x}`: {0, 0, 0}, // Never read as syntax.
+	} {
+		if got := f.search("one", query, "").Counts; got != want {
+			t.Errorf("%q: %+v, want %+v", query, got, want)
+		}
+	}
+
+	// Old progress stays findable after it is replaced, and says so.
+	for i, summary := range []string{"Tried the wombat fix.", "Shipped the final fix."} {
+		f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": i + 1, "progress": map[string]any{"summary": summary}})
+	}
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 1, "body": "Rewritten about otters."})
+	f.must(f.index.follow(t.Context()))
+	if got := f.search("one", "offsite wombat", "").Items; len(got) != 1 || got[0].ID != job || got[0].Field != "earlier_progress" || got[0].Snippet != "Tried the wombat fix." {
+		t.Errorf("earlier progress: %+v", got)
+	}
+	if got := f.search("one", "shipped", "").Items; len(got) != 1 || got[0].Field != "progress" {
+		t.Errorf("current progress: %+v", got)
+	}
+	if got := f.search("one", "otter", "").Counts; got != (Counts{0, 1, 0}) {
+		t.Errorf("edited note: %+v", got)
+	}
+	if got := f.search("one", "batch holds", ""); got.Counts != (Counts{}) {
+		t.Errorf("replaced words still match: %+v", got)
+	}
+	// A run whose finding text changes is read again.
+	f.write("POST", "project_one/reviews/observations", review(1, "run", "The capybara outlives its owner."))
+	f.must(f.index.follow(t.Context()))
+	if got := f.search("one", "capybara", "").Counts; got != (Counts{0, 0, 1}) {
+		t.Errorf("changed finding: %+v", got)
+	}
+}
+
+func TestSearchStaysInsideTheProject(t *testing.T) {
+	f := newFixture(t)
+	mine := f.job("one", "Shared word", "Mine")
+	for i := range 30 {
+		f.job("two", fmt.Sprintf("Shared word %d", i), "Theirs")
+	}
+	f.must(f.index.follow(t.Context()))
+	if got := f.search("one", "shared", ""); got.Counts != (Counts{Job: 1}) || len(got.Items) != 1 || got.Items[0].ID != mine {
+		t.Fatalf("one project's search showed another: %+v", got)
+	}
+	path := "project_two/search?q=shared"
+	if w := f.call("GET", path, readerToken("one"), nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Theirs") {
+		t.Fatalf("another project's reader: %d %s", w.Code, w.Body)
+	}
+	// Access is checked again at the read, after the index answers.
+	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id='credential_two'`); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.call("GET", path, readerToken("two"), nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked reader: %d %s", w.Code, w.Body)
+	}
+
+	seen, cursor := map[string]bool{}, ""
+	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=0 WHERE id='credential_two'`); err != nil {
+		t.Fatal(err)
+	}
+	for page := 0; ; page++ {
+		got := f.search("two", "shared", "&kind=job&limit=12&cursor="+url.QueryEscape(cursor))
+		for _, item := range got.Items {
+			seen[item.ID] = true
+		}
+		if cursor = got.Cursor; !got.HasMore {
+			if page != 2 {
+				t.Errorf("stopped on page %d", page)
+			}
+			break
+		}
+	}
+	if len(seen) != 30 {
+		t.Errorf("paging showed %d of 30 jobs", len(seen))
+	}
+	first := f.search("two", "shared", "&kind=job&limit=12")
+	for _, query := range []string{"", "%20", "%2B%2B", strings.Repeat("a%20", 13), "shared&kind=message", "shared&limit=101", "shared&limit=0", "other&kind=job&cursor=" + url.QueryEscape(first.Cursor)} {
+		if w := f.call("GET", "project_two/search?q="+query, readerToken("two"), nil); w.Code != http.StatusBadRequest {
+			t.Errorf("%q: %d %s", query, w.Code, w.Body)
+		}
+	}
+}
+
+func TestIndexNeverShowsRemovedTextAndRepairsItself(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "Kept", "Kept brief")
+	note := f.note("one", "Removed platypus note")
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "Pruned platypus progress"}})
+	f.must(f.index.follow(t.Context()))
+	if got := f.search("one", "platypus", "").Counts; got != (Counts{1, 1, 0}) {
+		t.Fatalf("before removal: %+v", got)
+	}
+	// Retention and project deletion remove rows without an event.
+	for _, statement := range []string{`DELETE FROM job_progress_history WHERE summary LIKE '%platypus%'`, `DELETE FROM note_revisions`, `DELETE FROM notes`} {
+		if _, err := f.store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.search("one", "platypus", ""); len(got.Items) != 0 {
+		t.Errorf("a removed record was shown: %+v", got)
+	}
+	f.must(f.index.compare(t.Context()))
+	if got := f.search("one", "platypus", ""); got.Counts != (Counts{}) {
+		t.Errorf("comparison kept %s: %+v", note, got)
+	}
+
+	// Another instance's file, and a damaged one, are rebuilt.
+	for name, spoil := range map[string]func() error{
+		"other instance": func() error {
+			_, err := f.index.writer.Exec(`UPDATE state SET value='1:instance_other' WHERE key='identity'`)
+			f.index.close()
+			return err
+		},
+		"damaged": func() error {
+			f.index.close()
+			return os.WriteFile(f.index.path, []byte(strings.Repeat("not a database ", 1000)), 0600)
+		},
+	} {
+		f.must(spoil())
+		if w := f.call("GET", "project_one/search?q=kept", readerToken("one"), nil); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s, closed: %d %s", name, w.Code, w.Body)
+		}
+		f.must(f.index.open(t.Context()))
+		if got := f.search("one", "kept", ""); !got.Indexing {
+			t.Errorf("%s: an empty index did not say it is incomplete: %+v", name, got)
+		}
+		f.must(f.index.compare(t.Context()))
+		if got := f.search("one", "kept", ""); got.Counts != (Counts{Job: 1}) || got.Indexing {
+			t.Errorf("%s was not rebuilt: %+v", name, got)
+		}
+	}
+}
+
+func TestRunFollowsCommits(t *testing.T) {
+	f := newFixture(t)
+	f.index.close()
+	done := f.index.Run(t.Context())
+	f.job("one", "Echidna", "Arrives while running")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		w := f.call("GET", "project_one/search?q=echidna", readerToken("one"), nil)
+		if w.Code == http.StatusOK && strings.Contains(w.Body.String(), "Arrives while running") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not indexed: %d %s", w.Code, w.Body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case <-done:
+		t.Fatal("the index stopped")
+	default:
+	}
+}
+
+func TestSnippetShowsTheBestStretch(t *testing.T) {
+	terms, ok := parseQuery(`backup lease`)
+	if !ok {
+		t.Fatal("query refused")
+	}
+	long := strings.Repeat("padding words here. ", 40)
+	got, held := snippetFor("The lease was taken. "+long+"Then Ünïcode the backup kept its leases for an hour. "+long, terms)
+	if held != 2 || !strings.HasPrefix(got, "…") || !strings.HasSuffix(got, "…") || !strings.Contains(got, "the backup kept its leases") || len([]rune(got)) > snippetRunes+2 {
+		t.Fatalf("%d %q", held, got)
+	}
+	if got, held = snippetFor("Nothing here", terms); held != 0 || got != "Nothing here" {
+		t.Fatalf("%d %q", held, got)
+	}
+}
+
+// The live database on 22 Dec 2026, rounded up. The follower runs every few
+// seconds and a search on every request, so neither may read whole tables.
+func TestSearchStaysSmallAtRealSize(t *testing.T) {
+	f := newFixture(t)
+	f.write("POST", "project_one/reviews/observations", review(0, "run", "Seed"))
+	job := f.job("one", "Real job", "Seed")
+	tx, err := f.store.DB().Begin()
+	f.must(err)
+	defer tx.Rollback()
+	const series = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%d) `
+	const words = `'common word'||(i%%997)||' and rare'||i||' text '||printf('%%.*c',400,'x ')`
+	for _, step := range []struct {
+		rows int
+		sql  string
+	}{
+		{400_000, `INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) SELECT 'project_one',CASE i%%3 WHEN 0 THEN 'message.sent' ELSE 'review.capture_observed' END,'past_'||i,1,'actor','{}','2026-01-01T00:00:00Z' FROM n`},
+		{1_500, `INSERT INTO jobs SELECT 'project_one','past_job_'||i,'Past job '||i,` + words + `,'worker_one','completed',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM n`},
+		{15_000, `INSERT INTO job_progress_history(id,project_id,job_id,job_revision,actor_id,worker_id,summary,next,blocker,evidence_json,created_at) SELECT 'past_progress_'||i,'project_one','past_job_'||(1+i%%1500),1+i/1500,'actor','worker_one',` + words + `,'','','[]','2026-01-01T00:00:00Z' FROM n`},
+		{2_000, `INSERT INTO notes SELECT 'project_one','past_note_'||i,'worker_one',NULL,'','source',` + words + `,'pending','',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM n`},
+		{5_000, `INSERT INTO review_run_versions SELECT project_id,'past_run_'||i,version_revision,pull_number,source,'past_source_'||i,channel,head_sha,reviewer,scope,outcome,attributable,complete,started_at,finished_at,found,accepted,routed,finalized,fixed,coverage_limits_json FROM review_run_versions,n WHERE source_run_id='run'`},
+		{5_000, `INSERT INTO review_run_memberships SELECT project_id,'past_run_'||i,start_revision,NULL,version_revision,pull_number,run_order+i FROM review_run_memberships,n WHERE id=(SELECT id FROM review_run_versions WHERE source_run_id='run')`},
+		{5_000, `INSERT INTO review_current_runs SELECT project_id,'past_run_'||i,start_revision,pull_number,run_order+i FROM review_current_runs,n WHERE id=(SELECT id FROM review_run_versions WHERE source_run_id='run')`},
+		{35_000, `INSERT INTO review_finding_texts SELECT 'project_one','past_run_'||(1+i%%5000),'finding_'||i,1,'Past finding '||i,` + words + `,'low' FROM n`},
+		{35_000, `INSERT INTO review_finding_versions(project_id,run_id,run_version_revision,pull_number,position,source_finding_id,text_revision,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at) SELECT 'project_one','past_run_'||(1+i%%5000),1,3438,i/5000,'finding_'||i,1,'rejected','No','actor','','','','' FROM n`},
+	} {
+		if _, err = tx.Exec(fmt.Sprintf(series+step.sql, step.rows)); err != nil {
+			t.Fatal(step.sql[:60], err)
+		}
+	}
+	f.must(tx.Commit())
+	f.store.DB().SetMaxOpenConns(1)
+	f.index.reader.SetMaxOpenConns(1)
+	started := time.Now()
+	f.must(f.index.compare(t.Context()))
+	t.Logf("first pass over the records %s", time.Since(started).Round(time.Millisecond))
+
+	revision := 1
+	searching := func(query, rest string, want Counts) func() {
+		return func() {
+			if got := f.search("one", query, rest); got.Counts != want {
+				t.Errorf("%q: %+v, want %+v", query, got.Counts, want)
+			}
+		}
+	}
+	for _, read := range []struct {
+		name           string
+		records, words int32
+		run            func()
+	}{
+		{"nothing changed", 50, 50, func() { f.must(f.index.follow(t.Context())) }},
+		{"one job changed", 200, 2000, func() {
+			f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": revision, "progress": map[string]any{"summary": "Moved on"}})
+			revision++
+			f.must(f.index.follow(t.Context()))
+		}},
+		{"rare word", 200, 500, searching("rare14999", "", Counts{Job: 1, Finding: 1})},
+		// Ranks every record, so only the side file may be read at length.
+		{"word in every record", 1000, 150_000, searching("common", "&kind=finding&limit=20", Counts{Job: 1_500, Note: 2_000, Finding: 35_000})},
+	} {
+		started := time.Now()
+		var words int32
+		records := fixturestore.PagesRead(t, f.store.DB(), func() {
+			words = fixturestore.PagesRead(t, f.index.reader, read.run)
+		})
+		t.Logf("%-22s %6d database pages %6d index pages %s", read.name, records, words, time.Since(started).Round(time.Microsecond))
+		if records > read.records || words > read.words {
+			t.Errorf("%s read %d database and %d index pages; its budget is %d and %d. It probably reads a whole table.", read.name, records, words, read.records, read.words)
+		}
+	}
+}
