@@ -83,7 +83,7 @@ func storedReviewSize(ctx context.Context, tx *sql.Tx, project, snapshot string,
 	return reviewsize.Assess(number, limits, files, &completed, retained)
 }
 
-func attachReviewSizes(ctx context.Context, tx *sql.Tx, project, snapshot string, items []PullSummary) {
+func attachReviewSizes(ctx context.Context, tx *sql.Tx, project string, items []PullSummary) {
 	limits, err := readSizeLimits(ctx, tx, project)
 	for i := range items {
 		p := &items[i]
@@ -99,7 +99,10 @@ func attachReviewSizes(ctx context.Context, tx *sql.Tx, project, snapshot string
 			v := p.Diff.Files
 			files = &v
 		}
-		p.ReviewSize = storedReviewSize(ctx, tx, project, snapshot, p.Number, files, p.RunCount, limits)
+		// The row already carries its completed reviews by channel; counting them
+		// again read every retained run of every open PR (22 Dec 2026).
+		completed := p.RunCounts.Hosted + p.RunCounts.CLI + p.RunCounts.Subagent + p.RunCounts.Manual
+		p.ReviewSize = reviewsize.Assess(p.Number, limits, files, &completed, p.RunCount)
 	}
 }
 

@@ -117,7 +117,7 @@ func (e *Engine) addQueuedReviewPositions(ctx context.Context, tx *sql.Tx, proje
 // preserve the existing wait and progress facts without adding a position.
 func (e *Engine) readQueuedReviewPosition(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string, c Configuration, revision int64, snapshot *queuePositionSnapshot) *QueuedReviewPosition {
 	var id string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM review_operations
+	err := tx.QueryRowContext(ctx, `SELECT id FROM review_operations INDEXED BY review_round_operations_scope
 		WHERE project_id=? AND pull_number=? AND channel=? AND state='queued'
 		  AND attempt_id='' AND reason<>'cli_draft_wait'
 		ORDER BY created_at,id LIMIT 1`, project, pull, channel).Scan(&id)

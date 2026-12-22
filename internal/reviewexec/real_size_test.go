@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -79,12 +81,22 @@ SELECT ?1,'past_run',1+i/10,1000,i%10,'finding_'||(i%10),1,'deferred',printf('%.
 		{realSizeMerged, `INSERT INTO review_current_pulls SELECT ?1,2000+i,1000000+i,10+i FROM n`, []any{r.ProjectID}},
 		{realSizeMerged, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
 SELECT ?1,2000+i,1000000+i,'Merged PR','merged',printf('%040x',i),'main',printf('%040x',i),'success','mergeable',1,0,0,'[]','[]' FROM n`, []any{r.ProjectID}},
+		// Each merged pull request keeps its last run, and past reviews their results.
+		{realSizeMerged, `INSERT INTO review_run_versions SELECT ?1,'merged_run_'||i,1000000+i,2000+i,'native','merged-source-'||i,'cli',printf('%040x',i),'','','completed',1,1,'2026-12-01T00:00:00Z','2026-12-01T00:10:00Z',0,0,0,1,0,'[]' FROM n`, []any{r.ProjectID}},
+		{realSizeMerged, `INSERT INTO review_run_memberships SELECT ?1,'merged_run_'||i,1000000+i,NULL,1000000+i,2000+i,0 FROM n`, []any{r.ProjectID}},
+		{realSizeMerged, `INSERT INTO review_current_runs SELECT ?1,'merged_run_'||i,1000000+i,2000+i,0 FROM n`, []any{r.ProjectID}},
+		{realSizeAttempts, `INSERT INTO review_execution_evidence SELECT 'past_evidence_'||i,?1,'past_attempt_'||i,'past_operation_'||i,json_object('detail',printf('%.*c',1500,'x')),` + hash("e") + ` FROM n`, []any{r.ProjectID}},
+		{realSizeAttempts, `INSERT INTO review_activity_evidence SELECT 'past_attempt_'||i,?1,json_object('kind','cli_process_spawned') FROM n`, []any{r.ProjectID}},
+		{realSizeAttempts, `INSERT INTO review_checkpoint_publications SELECT 'past_checkpoint_'||i,?1,'past_evidence_'||i,'published',1,` + at + `,json_object('detail',printf('%.*c',1500,'x')) FROM n`, []any{r.ProjectID}},
 		// The queued pull request itself: one open membership among them.
 		{1, `INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
 SELECT ?1,2,1050000,'Queued PR','open',printf('%.*c',40,'a'),'main',printf('%.*c',40,'b'),'success','mergeable',1,0,0,'[]','[]'`, []any{r.ProjectID}},
 		{1, `INSERT INTO review_pull_memberships VALUES(?1,2,1050000,NULL,1050000,0)`, []any{r.ProjectID}},
 		{1, `INSERT INTO review_current_pulls VALUES(?1,2,1050000,0)`, []any{r.ProjectID}},
 		{1, `INSERT INTO review_workspace VALUES(?1,1050000,'past_snapshot_50000')`, []any{r.ProjectID}},
+		{1, `INSERT INTO review_current_totals(project_id,pull_number,run_count,attempt_count,incomplete_run_count) VALUES(?1,2,0,0,0)`, []any{r.ProjectID}},
+		{1, `INSERT INTO review_queue_versions VALUES(?1,printf('%064d',1),'[2]')`, []any{r.ProjectID}},
+		{1, `INSERT INTO review_queue_snapshots VALUES(?1,'past_snapshot_50000',printf('%064d',1))`, []any{r.ProjectID}},
 	} {
 		if _, err := tx.Exec(fmt.Sprintf(series, step.rows)+step.sql, step.args...); err != nil {
 			t.Fatal(step.sql[:60], err)
@@ -127,6 +139,20 @@ func TestRepeatedReviewReadsStaySmallAtRealSize(t *testing.T) {
 		_, err := f.e.claimLifecycleLane(t.Context(), readers, schedule, lifecycleMetadata)
 		must(err)
 	}
+	mux := http.NewServeMux()
+	reviews.Register(mux, f.store)
+	page := func(path string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews/"+path, nil)
+		r.Header.Set("Authorization", "Bearer "+f.reader)
+		r.Header.Set("X-FC-Review-Start", "v2")
+		r.Header.Set("X-FC-Queue-Topology", "v1")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"items":[{`) {
+			t.Fatal(path, w.Code, w.Body)
+		}
+	}
 	claim() // Leaves the only queued pull claimed: later polls are idle.
 	for _, read := range []struct {
 		name   string
@@ -149,6 +175,8 @@ func TestRepeatedReviewReadsStaySmallAtRealSize(t *testing.T) {
 			_, err := f.e.readRoundProgress(t.Context(), scope, []int64{2}, roundProgressView{stages: true, queueDetails: true, activity: true, sourceRetry: true, replyWait: true, queuedSince: true, fixes: true, incomingRoutes: true})
 			must(err)
 		}},
+		{"queue page", 1000, func() { page("queue?limit=20&view=recent&include_merge_status=true") }},
+		{"one pull request's round history", 500, func() { page("pulls/2001/runs?limit=20&view=timeline") }},
 		{"routed findings", 500, func() { _, err := f.e.ReadRoutedFindings(t.Context(), scope, 0, 20, ""); must(err) }},
 		{"deferred findings", 1000, func() {
 			page, err := reviews.ReadDeferredFindings(t.Context(), f.store, scope, 0, 1, "")

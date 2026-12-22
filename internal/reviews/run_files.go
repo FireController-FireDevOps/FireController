@@ -61,9 +61,11 @@ func attachRunFiles(ctx context.Context, tx *sql.Tx, project string, groups ...[
 }
 
 func attachCheckpointRunFiles(ctx context.Context, tx *sql.Tx, project, selected string, runs map[string][]*RunSummary) error {
+	// CROSS JOIN keeps the listed runs first, here and below; the planner
+	// otherwise walks every stored publication of the project.
 	rows, err := tx.QueryContext(ctx, `SELECT c.evidence_id,json_extract(c.body_json,'$.payload.pull_number'),json_extract(c.body_json,'$.payload.channel'),
 		json_extract(c.body_json,'$.payload.head_sha'),json_extract(c.body_json,'$.payload.files')
-		FROM json_each(?) selected JOIN review_checkpoint_publications c ON c.project_id=? AND c.evidence_id=selected.value
+		FROM json_each(?) selected CROSS JOIN review_checkpoint_publications c ON c.project_id=? AND c.evidence_id=selected.value
 		WHERE json_type(c.body_json,'$.payload.files')='integer'`, selected, project)
 	if err != nil {
 		return err
@@ -96,9 +98,9 @@ func attachCLICaptureRunFiles(ctx context.Context, tx *sql.Tx, project, selected
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT e.id,o.pull_number,o.head_sha,
 			json_array_length(e.body_json,'$.capture.review.ReviewedFiles')
-		FROM json_each(?) selected JOIN review_execution_evidence e ON e.id=selected.value AND e.project_id=?
-		JOIN review_operations o ON o.id=e.operation_id AND o.project_id=e.project_id AND o.channel='cli'
-		JOIN review_execution_attempts a ON a.id=e.attempt_id AND a.operation_id=o.id AND a.project_id=e.project_id
+		FROM json_each(?) selected CROSS JOIN review_execution_evidence e ON e.id=selected.value AND e.project_id=?
+		CROSS JOIN review_operations o ON o.id=e.operation_id AND o.project_id=e.project_id AND o.channel='cli'
+		CROSS JOIN review_execution_attempts a ON a.id=e.attempt_id AND a.operation_id=o.id AND a.project_id=e.project_id
 		WHERE json_extract(e.body_json,'$.id')=e.id AND json_extract(e.body_json,'$.project_id')=e.project_id
 		AND json_extract(e.body_json,'$.operation_id')=o.id AND json_extract(e.body_json,'$.attempt_id')=a.id
 		AND json_extract(e.body_json,'$.anchor.pull_number')=o.pull_number AND json_extract(e.body_json,'$.anchor.head_sha')=o.head_sha

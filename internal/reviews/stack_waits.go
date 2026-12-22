@@ -26,7 +26,9 @@ func readStackWaits(ctx context.Context, tx *sql.Tx, project string) (map[int64]
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_selection_decision_history')`).Scan(&present); err != nil || !present {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT channel,body FROM review_selection_decision_history WHERE sequence IN (SELECT max(sequence) FROM review_selection_decision_history WHERE project_id=? AND phase='selection' GROUP BY channel) ORDER BY channel`, project)
+	// One indexed step back per lane; max() over the lane read every walk kept.
+	rows, err := tx.QueryContext(ctx, `SELECT h.channel,h.body FROM (SELECT 'cli' AS channel UNION ALL SELECT 'hosted') lane
+ CROSS JOIN review_selection_decision_history h ON h.sequence=(SELECT sequence FROM review_selection_decision_history WHERE project_id=? AND channel=lane.channel AND phase='selection' ORDER BY sequence DESC LIMIT 1) ORDER BY h.channel`, project)
 	if err != nil {
 		return nil, err
 	}

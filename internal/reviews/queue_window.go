@@ -349,7 +349,7 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 				slices.Reverse(response.Items)
 			}
 		}
-		attachReviewSizes(ctx, tx, scope.ProjectID, meta.SnapshotID, response.Items)
+		attachReviewSizes(ctx, tx, scope.ProjectID, response.Items)
 		if mergeProjection {
 			includeMergeStatus(response.Items)
 		}

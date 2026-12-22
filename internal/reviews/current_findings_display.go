@@ -74,15 +74,16 @@ func attachCurrentFindings(ctx context.Context, tx *sql.Tx, project, snapshot st
 	if err != nil {
 		return err
 	}
+	// The IN list reaches inside the review_runs view, which a join does not.
 	rows, err := tx.QueryContext(ctx, `SELECT r.id,count(f.source_finding_id),
  coalesce(sum(CASE WHEN f.disposition='accepted' THEN 1 ELSE 0 END),0),
  coalesce(sum(CASE WHEN f.disposition='accepted' AND f.fix_sha='' AND f.operational_proof_json='null' THEN 1 ELSE 0 END),0),
  coalesce(sum(CASE WHEN f.disposition='unadjudicated' THEN 1 ELSE 0 END),0),
  coalesce(sum(CASE WHEN f.disposition='routed' THEN 1 ELSE 0 END),0)
- FROM json_each(?) selected JOIN review_runs r ON r.id=selected.value
+ FROM review_runs r
  LEFT JOIN review_finding_versions f ON f.project_id=r.project_id AND f.run_id=r.id
  AND f.pull_number=r.pull_number AND f.run_version_revision=r.version_revision
- WHERE r.project_id=? AND r.snapshot_id=? GROUP BY r.id`, string(selected), project, snapshot)
+ WHERE r.project_id=? AND r.snapshot_id=? AND r.id IN (SELECT value FROM json_each(?)) GROUP BY r.id`, project, snapshot, string(selected))
 	if err != nil {
 		return err
 	}

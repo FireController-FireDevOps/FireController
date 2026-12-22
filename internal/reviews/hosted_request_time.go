@@ -79,7 +79,7 @@ func attachHostedRequestTimes(ctx context.Context, tx *sql.Tx, project string, g
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.run_id,t.pull_number,t.head_sha,t.source_run_id,t.requested_at
-FROM json_each(?) selected JOIN review_hosted_request_times t ON t.project_id=? AND t.run_id=selected.value`, string(selected), project)
+FROM json_each(?) selected CROSS JOIN review_hosted_request_times t ON t.project_id=? AND t.run_id=selected.value`, string(selected), project)
 	if err != nil {
 		return err
 	}
