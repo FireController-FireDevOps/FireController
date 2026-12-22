@@ -4,6 +4,7 @@ import io
 import json
 import contextlib
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -2106,41 +2107,97 @@ class PluginPublication(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", latest + "^"), first)
         self.assertEqual(json.loads(self.git("show", latest + ":source.json"))["source_revision"], self.changed)
 
-    def test_account_hashes_the_archive_and_only_records_success(self):
-        plugin_id = "fixture"
-        cache = self.root / ".codex/plugins/cache/fixture/test"
-        manifest = cache / "1.0.0/.codex-plugin/plugin.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(json.dumps({"name": "fixture", "version": "1.0.0", "apps": "./.app.json"}))
-        (cache / ".codex-remote-plugin-install.json").write_text(json.dumps({"remote_plugin_id": plugin_id}))
+    def account_plugin(self, live):
+        """Stand in for Plugin Creator: `live` is the plugin's current release and files."""
         state = self.root / "account-plugin.json"
-        state.write_text("unreadable JSON")
         launches = []
         run = subprocess.run
 
-        def publish(command, **kwargs):
+        def event(tool, arguments, answer):
+            return json.dumps({"type": "item.completed", "item": {
+                "type": "mcp_tool_call", "tool": "plugin_creator." + tool, "arguments": arguments, "status": "completed",
+                "error": None, "result": {"structured_content": {"isError": not answer, "structuredContent": answer}}}})
+
+        def codex(command, **kwargs):
             if command[0] != "codex":
                 return run(command, **kwargs)
-            archive = Path(command[command.index("-C") + 1]) / "skills-update.tar.gz"
-            launches.append(hashlib.sha256(archive.read_bytes()).hexdigest())
-            ok = len(launches) != 2
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": ok, "release_id": "release-%d" % len(launches)}), stderr="")
+            prompt, ok = command[-1], True
+            if "This only reads" in prompt:
+                launches.append("read")
+                events = [event("get_plugin_files", {"plugin_id": live["id"]}, {
+                    "plugin": {"plugin_id": live["id"], "current_release_id": live["release"]}, "contents": live["files"]})]
+                live.get("after_read", lambda: None)()
+            else:
+                archive = Path(command[command.index("-C") + 1]) / "skills-update.tar.gz"
+                expected = live.get("sent") or re.search(r"expected_release_id=([\w-]+)", prompt)[1]
+                launches.append(hashlib.sha256(archive.read_bytes()).hexdigest())
+                ok = expected == live["release"] and not live.get("fail")
+                if ok:
+                    live["release"] = "release-%d" % len(launches)
+                events = [event("update_plugin", {"plugin_id": live["id"], "expected_release_id": expected},
+                                {"release_id": live["release"], "version": "1"} if ok else {})]
+            message = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"ok": ok})}}
+            return SimpleNamespace(returncode=0, stdout="\n".join([*events, json.dumps(message)]), stderr="")
 
-        with patch.object(Path, "home", return_value=self.root), patch.object(deploy, "ACCOUNT_PLUGIN_STATE", state), \
-                patch.object(deploy.shutil, "which", return_value="codex"), patch.object(deploy.subprocess, "run", side_effect=publish):
-            deploy.publish_account_plugin(self.first, plugin_id)
-            previous = state.read_text()
-            self.assertEqual(json.loads(previous)[plugin_id]["sha256"], launches[0])
-            deploy.publish_account_plugin(self.same, plugin_id)
-            self.assertEqual(len(launches), 1)
-            # The cached account manifest is also part of the exact upload.
-            manifest.write_text(json.dumps({"name": "fixture", "version": "1.0.1", "apps": "./.app.json", "description": "changed"}))
-            deploy.publish_account_plugin(self.same, plugin_id)
-            self.assertNotIn(plugin_id, json.loads(state.read_text()))
-            deploy.publish_account_plugin(self.same, plugin_id)
-        self.assertEqual(len(launches), 3)
-        self.assertEqual(launches[1], launches[2])
-        self.assertEqual(json.loads(state.read_text())[plugin_id]["sha256"], launches[2])
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for change in (patch.object(deploy, "ACCOUNT_PLUGIN_STATE", state), patch.object(deploy.shutil, "which", return_value="codex"),
+                       patch.object(deploy.subprocess, "run", side_effect=codex)):
+            stack.enter_context(change)
+        return state, launches
+
+    @staticmethod
+    def account_manifest(**fields):
+        return {".codex-plugin/plugin.json": json.dumps({"name": "fixture", "version": "1.0.0", "apps": "./.app.json", **fields})}
+
+    def test_account_update_hashes_the_archive_and_only_records_success(self):
+        live = {"id": "fixture", "release": "release-0", "files": self.account_manifest()}
+        state, launches = self.account_plugin(live)
+        state.write_text("unreadable JSON")
+        deploy.publish_account_plugin(self.first, "fixture")
+        recorded = json.loads(state.read_text())["fixture"]
+        self.assertEqual([launches[0], recorded["sha256"], recorded["release_id"]], ["read", launches[1], live["release"]])
+        deploy.publish_account_plugin(self.same, "fixture")
+        self.assertEqual(len(launches), 2, "unchanged skills need no Codex run")
+        live["fail"] = True
+        deploy.publish_account_plugin(self.changed, "fixture")
+        self.assertNotIn("fixture", json.loads(state.read_text()))
+        live["fail"] = False
+        deploy.publish_account_plugin(self.changed, "fixture")
+        self.assertEqual(launches[3], launches[5])
+        self.assertEqual(json.loads(state.read_text())["fixture"]["sha256"], launches[5])
+
+    def test_account_update_carries_the_live_settings_not_the_last_published_ones(self):
+        live = {"id": "fixture", "release": "release-0", "files": self.account_manifest()}
+        state, _ = self.account_plugin(live)
+        deploy.publish_account_plugin(self.first, "fixture")
+        live["files"] = self.account_manifest(description="edited since", publicationPolicy={"scope": "private"})
+        live["release"] = "edited"
+        deploy.publish_account_plugin(self.changed, "fixture")
+        manifest = json.loads(json.loads(state.read_text())["fixture"]["manifest"])
+        self.assertEqual([manifest["description"], manifest["publicationPolicy"]], ["edited since", {"scope": "private"}])
+
+    def test_account_update_is_refused_when_the_release_moved_or_is_unproven(self):
+        manifest = self.account_manifest()
+        policy = {"extensions": {"com.openai": {"apps": "./.app.json", "publicationPolicy": {"scope": "private"}}}}
+        same = {"extensions": {"com.openai": {"apps": "./.app.json"}}}
+        for name, change, runs, message in (
+                ("moved after the read", {"after_read": lambda: live.update(release="moved")}, 2, "NOT confirmed"),
+                ("another release named", {"after_read": lambda: live.update(release="moved"), "sent": "moved"}, 2, "NOT confirmed"),
+                ("no release", {"release": None}, 1, "could not be read together"),
+                ("no manifest", {"files": {}}, 1, "could not be read together"),
+                ("other policy in the root manifest", {"files": {**manifest, "plugin.json": json.dumps(policy)}}, 1, "would change"),
+                ("same root manifest", {"files": {**manifest, "plugin.json": json.dumps(same)}}, 2, "account plugin updated")):
+            with self.subTest(name):
+                live = {"id": "fixture", "release": "release-0", "files": manifest, **change}
+                state, launches = self.account_plugin(live)
+                state.unlink(missing_ok=True)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), patch.object(deploy, "_publish_plugin", return_value=None), \
+                        patch.object(deploy, "refresh_local_plugins"):
+                    self.assertTrue(deploy.publish_plugin(self.first, {"plugin": {"codex_account_plugin": "fixture"}}))
+                self.assertIn(message, out.getvalue())
+                self.assertEqual((len(launches), state.exists()), (runs, message == "account plugin updated"))
 
 
 class ScriptEntry(unittest.TestCase):
