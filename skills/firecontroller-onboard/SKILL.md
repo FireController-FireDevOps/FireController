@@ -29,7 +29,7 @@ A project manager does the whole setup with their own credential and `fc` (or th
 
 5. To turn reviews on, configure the new project's review execution with a `manager_selectable` capability (see the project lifecycle contract). If none is marked, ask the instance administrator to bind one.
 
-If your credential manages no project, ask the human for a manager login or for the instance administrator to register the project.
+If your credential manages no project, ask the user for a manager login or for the instance administrator to register the project.
 
 For a local installation, start `fcd --data-dir PRIVATE_ABSOLUTE_DIRECTORY --listen 127.0.0.1:PORT` with one persistent owner-private data directory and one writer. The listening record contains the instance ID. The administrator credential is in `bootstrap-admin.token` inside that directory; it is never printed. Keep the service running through the host's supported process mechanism. A temporary background command is not a durable boot service. Remote hosting needs deployment-owned HTTPS in front of the loopback listener; see [hosting](https://github.com/FireController-FireDevOps/FireController/blob/main/docs/hosting.md).
 

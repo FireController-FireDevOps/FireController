@@ -105,7 +105,7 @@ func wakeLocationDefinitions() []definition {
 	worker := map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
 	return []definition{
 		{"worker_role_read", "Read the selected same-project worker's (default acting worker) role brief: one free-text 'who I am and how I work' that the worker keeps tidy. Revision 0 means none yet. doctor also returns it.", map[string]any{"type": "object", "properties": map[string]any{"worker_id": worker}, "additionalProperties": false}},
-		{"worker_role_replace", "Replace the selected same-project worker's (default acting worker) whole role brief with an explicit expected_revision and idempotency key. One free-text field of at most 8 KiB (light headings like 'Who I am' / 'How I work' are fine). Record standing instructions the human gives this worker here, merged tidily rather than appended forever.", map[string]any{"type": "object", "properties": map[string]any{
+		{"worker_role_replace", "Replace the selected same-project worker's (default acting worker) whole role brief with an explicit expected_revision and idempotency key. One free-text field of at most 8 KiB (light headings like 'Who I am' / 'How I work' are fine). Record standing instructions the user gives this worker here, merged tidily rather than appended forever.", map[string]any{"type": "object", "properties": map[string]any{
 			"worker_id":         worker,
 			"idempotency_key":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"expected_revision": map[string]any{"type": "integer", "minimum": 0},

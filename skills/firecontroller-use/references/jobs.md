@@ -5,7 +5,7 @@ Read when creating, substantially rewriting or cleaning up a job. Routine update
 ## Give each fact one home
 
 - **Title:** the outcome in a short, understandable phrase.
-- **Brief:** scope, constraints and completion criteria. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and human authority explicitly.
+- **Brief:** scope, constraints and completion criteria. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and the user's authority explicitly.
 - **Progress summary:** current position, not a cumulative log of commands, reviews or test runs.
 - **Next:** the immediate useful action, or the action after a named dependency/resumption. Refer to an existing checklist step instead of copying the plan.
 - **Typed blocker:** a dependency that prevents the job from proceeding. Leave the list empty when nothing blocks the job. Add or clear a blocker by its structured fields rather than repeating the whole progress report.
@@ -35,7 +35,7 @@ Use `jobs revision JOB_ID REVISION` / `job_revision_read` only for explicit hist
 
 ## Fold in new directions, don't append them
 
-When the human changes how a job is done, edit the brief so it reads as the current rules: change the rule the direction affects, and delete what it supersedes. Do not append dated "OWNER DECISION" or "DIRECT DIRECTION" paragraphs; history already keeps who said what and when. Remove a hold once it is lifted, an approval once it is used, and a temporary rule once its end condition passes. If a rule is still worth its provenance, one short clause (for example "the user, 9 Dec") is enough.
+When the user changes how a job is done, edit the brief so it reads as the current rules: change the rule the direction affects, and delete what it supersedes. Do not append dated "OWNER DECISION" or "DIRECT DIRECTION" paragraphs; history already keeps who said what and when. Remove a hold once it is lifted, an approval once it is used, and a temporary rule once its end condition passes. If a rule is still worth its provenance, one short clause (for example "the user, 9 Dec") is enough.
 
 Put each direction where it belongs:
 
