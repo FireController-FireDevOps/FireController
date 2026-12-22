@@ -715,6 +715,11 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return e.finishPreparation(a, "cancelled", "supervisor_stopping")
 			}
+			var unavailable *routeAuthorityUnavailable
+			if errors.As(err, &unavailable) {
+				// Admission rolled back without recording external intent.
+				return e.finishPreparation(a, "held", "routed_findings_unavailable")
+			}
 			var refusal *core.Error
 			if errors.As(err, &refusal) && (refusal.Code == "pull_scheduling_paused" || refusal.Code == "automation_authorization_changed" || refusal.Code == CLICapacityBusyReason || refusal.Code == DispatchHeldReason) {
 				// Admit recorded no intent. Release only this unused attempt and

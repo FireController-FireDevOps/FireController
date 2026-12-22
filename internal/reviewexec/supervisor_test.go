@@ -1319,6 +1319,39 @@ func TestSupervisorAdmissionStorageFailureRetainsPreparingAttempt(t *testing.T) 
 	}
 }
 
+func TestSupervisorAdmissionDirtyReceivingRouteHoldsOnlyTarget(t *testing.T) {
+	f := supervisorFixture(t)
+	setIncomingRouteReviewHold(t, f, true)
+	f.configure(t, otherAttemptProject, "other-account", 0, false)
+	blocked := f.enqueue(t, attemptProject, "dirty-receiving-route", "cli", 2, 1)
+	driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
+		if o.ID == blocked.ID {
+			// Invalidate the receiving scope after preparation starts, so
+			// the production Admit transaction sees the new dirty facts.
+			admissionSQL(t, f, `INSERT INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) VALUES(?,?,'fixture-route')`, o.ProjectID, o.PullNumber)
+		}
+		return Preparation{Anchor: attemptAnchor(o.ProjectID, o.PullNumber)}, nil
+	}}
+	drivers := map[string]Driver{"test-capability": driver, "other-account": driver}
+	if err := f.e.processNext(t.Context(), drivers); err != nil {
+		t.Fatal("receiving route authority failure stopped the supervisor", err)
+	}
+	var state, reason, anchor, intent string
+	if err := f.store.DB().QueryRow(`SELECT o.state,o.reason,a.anchor_json,a.intent FROM review_operations o JOIN review_execution_attempts a ON a.id=o.attempt_id WHERE o.id=?`, blocked.ID).Scan(&state, &reason, &anchor, &intent); err != nil || state != "held" || reason != "routed_findings_unavailable" || anchor != "null" || intent != "" || driver.prepares.Load() != 1 || driver.calls.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+		t.Fatal("dirty receiving route did not retain an undispatched local hold", state, reason, anchor, intent, err)
+	}
+	if n := attemptCount(t, f.store, `SELECT count(*) FROM review_route_policy_invalidations`); n != 1 {
+		t.Fatal("local hold changed dirty route authority", n)
+	}
+	healthy := f.enqueue(t, otherAttemptProject, "unrelated-after-dirty-route", "cli", 2, 1)
+	if err := f.e.processNext(t.Context(), drivers); err != nil {
+		t.Fatal("unrelated project stopped after route hold", err)
+	}
+	if driver.prepares.Load() != 2 || driver.calls.Load() != 1 || supervisorOperationState(t, f, healthy.ID) != "completed" || supervisorOperationState(t, f, blocked.ID) != "held" {
+		t.Fatal("unrelated candidate did not complete independently")
+	}
+}
+
 func TestSupervisorRetainedConfigurationFailureRetainsPreparingAttempt(t *testing.T) {
 	f := supervisorFixture(t)
 	receipt := f.enqueue(t, attemptProject, "retained-configuration-failure", "cli", 2, 1)

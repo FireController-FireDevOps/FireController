@@ -227,9 +227,15 @@ func (r *appServerRPC) write(message any) error {
 	return err
 }
 
+const maxAppServerMessageBytes uint64 = 64 << 20
+
 // read returns the next complete text message, answering pings and joining
 // continuation frames.
 func (r *appServerRPC) read() ([]byte, error) {
+	return r.readMessage(maxAppServerMessageBytes)
+}
+
+func (r *appServerRPC) readMessage(limit uint64) ([]byte, error) {
 	var message []byte
 	for {
 		head := make([]byte, 2)
@@ -252,8 +258,17 @@ func (r *appServerRPC) read() ([]byte, error) {
 			}
 			length = binary.BigEndian.Uint64(ext)
 		}
-		if length > 64<<20 {
+		if length > maxAppServerMessageBytes {
 			return nil, fmt.Errorf("app-server frame too large (%d bytes)", length)
+		}
+		// Control frames handled below do not contribute to the message.
+		// Check accumulated data before allocating or reading the next payload.
+		switch opcode {
+		case 0x8, 0x9, 0xA:
+		default:
+			if length > limit-uint64(len(message)) {
+				return nil, fmt.Errorf("app-server message exceeds %d bytes", limit)
+			}
 		}
 		var mask []byte
 		if head[1]&0x80 != 0 {

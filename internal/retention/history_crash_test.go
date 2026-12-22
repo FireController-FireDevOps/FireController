@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -130,6 +132,18 @@ SELECT 'p-ret',x,1,2,1,x FROM n`,
 	}
 	if err = argv.Wait(); err == nil {
 		t.Fatal("kill did not interrupt child")
+	}
+	// Unix process status distinguishes forced interruption from an ordinary
+	// child failure. Windows does not expose an equivalent signal status.
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		if argv.ProcessState == nil {
+			t.Fatalf("missing child termination status: %v", err)
+		}
+		status, ok := argv.ProcessState.Sys().(syscall.WaitStatus)
+		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+			t.Fatalf("child did not terminate from SIGKILL: %v", err)
+		}
 	}
 	var retained int
 	if err = store.DB().QueryRow(`SELECT count(*) FROM review_pull_memberships WHERE project_id='p-ret'`).Scan(&retained); err != nil || retained != 100 {
