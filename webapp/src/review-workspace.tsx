@@ -290,7 +290,7 @@ export function ReviewHistoryRow({
           <span className="review-history-age" id={`${findingsID}-summary`}>
             <span
               title={
-                run.current_pending_fixes === undefined
+                run.current_pending_fixes === undefined || run.current_accepted === undefined
                   ? 'Current fix inventory unavailable'
                   : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending`
               }
