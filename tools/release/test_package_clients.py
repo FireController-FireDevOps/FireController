@@ -258,9 +258,10 @@ class InstalledGuidanceTests(unittest.TestCase):
             for name, body in qualified.items():
                 self.assertEqual((package / "bin" / name).read_bytes(), body)
                 self.assertEqual(source["binary_sha256"][name], hashlib.sha256(body).hexdigest())
-            for client, layout in clients.SKILL_ROOTS.items():
-                with self.subTest(client=client):
-                    self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
+            if sys.platform.startswith("linux"):
+                for client, layout in clients.SKILL_ROOTS.items():
+                    with self.subTest(client=client):
+                        self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
 
     def verify_installed_guidance(self, package, bundle, checksum, revision, client, scope, layout):
         installed = scope / layout
@@ -271,11 +272,11 @@ class InstalledGuidanceTests(unittest.TestCase):
         metadata.parent.mkdir()
         metadata.write_text("custom: preserve\n")
         existing_skill = installed / "firecontroller-reviews/SKILL.md"
-        existing_skill.write_text("---\nname: firecontroller-reviews\n---\nPrior release.\n")
+        existing_skill.write_bytes((package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
         with contextlib.redirect_stdout(io.StringIO()) as plan:
             clients.install_skills(bundle, checksum, revision, client, scope)
         self.assertIn("planned", plan.getvalue())
-        self.assertIn("Prior release.", existing_skill.read_text())
+        self.assertEqual(existing_skill.read_bytes(), (package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
         self.assertFalse((installed / "firecontroller-use").exists())
         with contextlib.redirect_stdout(io.StringIO()):
             clients.install_skills(bundle, checksum, revision, client, scope, apply=True)
@@ -426,13 +427,14 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_account_overlay_reads_utf8_manifest_under_c_locale(self):
         script = """
 import ast
+import codecs
 import json
 import locale
 from pathlib import Path
 import re
 import sys
 
-assert locale.getpreferredencoding(False).lower() in {"ascii", "ansi_x3.4-1968"}
+assert codecs.lookup(locale.getpreferredencoding(False)).name == "ascii"
 source, manifest = map(Path, sys.argv[1:])
 tree = ast.parse(source.read_text(encoding="utf-8"))
 
@@ -574,6 +576,7 @@ else:
                 "onboardingSkill": "./skills/firecontroller-onboard/SKILL.md",
                 "review": {"test_cases": {"positive": [{"description": "synthetic"}]}},
                 "publication": {"release_notes": "synthetic update"},
+                "publicationPolicy": {"fixtureAudience": "example"},
                 "hooks": [],
                 "requires_local_executor": True,
                 "unrecognized": {"fixture": "legacy only"},
@@ -596,9 +599,11 @@ else:
                 legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
                 self.assertEqual(root["extensions"]["com.openai"], {
                     "apps": existing["apps"], "interface": existing["interface"],
-                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "hooks", "requires_local_executor")},
+                    **{key: nested[key] for key in ("onboardingSkill", "review", "publication", "publicationPolicy",
+                                                   "hooks", "requires_local_executor")},
                 })
                 self.assertEqual(legacy["extensions"], existing["extensions"])
+                self.assertNotIn("publicationPolicy", legacy)
                 self.assertEqual(
                     set(archive.getnames()),
                     {"plugin.json", ".codex-plugin/plugin.json", "skills/firecontroller-onboard/SKILL.md",
@@ -783,22 +788,44 @@ class InstallSkillBoundaryTests(unittest.TestCase):
                                    options.pop("revision", self.revision), "claude-code",
                                    self.root, **options)
 
-    def test_equivalent_literal_yaml_names_can_be_upgraded(self):
-        existing = self.installed / "firecontroller-use/SKILL.md"
-        existing.parent.mkdir(parents=True)
-        for key in ("name", '"name"', "'name'"):
-            for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
-                with self.subTest(key=key, name=name):
-                    existing.write_text(f"---\n{key}: {name}\n---\nOld content.\n")
-                    self.install(apply=True)
-                    self.assertIn("Current.", existing.read_text())
+    def test_copy_is_unavailable_without_platform_permission_verification(self):
+        with patch.object(clients.sys, "platform", "win32"):
+            with self.assertRaisesRegex(ValueError, r"copy mode is not supported.*--managed-current"):
+                self.install(apply=True)
+        self.assertFalse(self.installed.exists())
 
-    def test_repeated_literal_identity_keys_are_ambiguous(self):
-        for key in ('"name"', "'name'"):
-            with self.subTest(key=key):
-                text = f"---\nname: firecontroller-use\n{key}: firecontroller-use\n---\n"
-                self.assertFalse(clients.installed_manifest_matches(text, "firecontroller-use"))
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
+    def test_differing_local_files_preserve_entire_scope_and_report_all_paths(self):
+        manifest_name = "firecontroller-use/SKILL.md"
+        local_name = "firecontroller-use/references/operations.md"
+        carry_name = "firecontroller-use/references/recovery.md"
+        added_name = "firecontroller-use/references/new.md"
+        self.files["skills/" + local_name] = b"Original guidance.\n"
+        self.files["skills/" + carry_name] = b"Unchanged guidance.\n"
+        self.write_bundle()
+        self.install(apply=True)
+        local_note = self.installed / "firecontroller-use/references/local.txt"
+        local_note.write_bytes(b"Local note.\n")
 
+        def snapshot():
+            return {p.relative_to(self.installed): p.read_bytes()
+                    for p in self.installed.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        self.files["skills/" + manifest_name] += b"New release guidance.\n"
+        self.files["skills/" + local_name] = b"New release operations.\n"
+        self.files["skills/" + added_name] = b"New companion.\n"
+        self.write_bundle()
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                with self.assertRaisesRegex(ValueError, "firecontroller-use not upgraded") as refused:
+                    self.install(apply=apply)
+                for name in (manifest_name, local_name):
+                    self.assertIn(str(self.installed / name), str(refused.exception))
+                self.assertEqual(snapshot(), before)
+                self.assertFalse((self.installed / added_name).exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
         existing.parent.mkdir(parents=True)
@@ -806,7 +833,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             with self.subTest(name=name):
                 original = f"---\nname: {name}\n---\nKeep this.\n"
                 existing.write_text(original)
-                with self.assertRaisesRegex(ValueError, "different skill"):
+                with self.assertRaisesRegex(ValueError, "not upgraded"):
                     self.install(apply=True)
                 self.assertEqual(existing.read_text(), original)
 
@@ -825,15 +852,17 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             self.install(apply=True)
         self.assertFalse(self.installed.exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unrelated_skill_collision_and_first_skill(self):
         review = self.installed / "firecontroller-reviews/SKILL.md"
         review.parent.mkdir(parents=True)
         review.write_text("---\nname: other-skill\n---\nLocal.\n")
-        with self.assertRaisesRegex(ValueError, "belongs to a different skill"):
+        with self.assertRaisesRegex(ValueError, "not upgraded"):
             self.install(apply=True)
         self.assertIn("Local.", review.read_text())
         self.assertFalse((self.installed / "firecontroller-use").exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unowned_file_at_a_package_path(self):
         relative = "firecontroller-reviews/references/operations.md"
         self.files["skills/" + relative] = b"Packaged instructions."
@@ -841,7 +870,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         local = self.installed / relative
         local.parent.mkdir(parents=True)
         local.write_bytes(b"Local instructions.")
-        with self.assertRaisesRegex(ValueError, "no matching installed manifest"):
+        with self.assertRaisesRegex(ValueError, "no verified predecessor"):
             self.install(apply=True)
         self.assertEqual(local.read_bytes(), b"Local instructions.")
         self.assertFalse((self.installed / "firecontroller-use").exists())
@@ -898,41 +927,13 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.assertEqual((usage / "SKILL.md").read_text(), "Local modification.\n")
 
 
-class ArtifactLeaseTests(unittest.TestCase):
-    def test_absent_environment_preserves_legacy_options(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(clients.artifact_lease_options(), {})
-
-    def test_invalid_or_closed_descriptor_refuses(self):
-        import os
-        from unittest.mock import patch
-        for value in ("", "0", "2", "-1", "abc", "3.0", "999999999999999"):
-            with self.subTest(value=value), patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":value}), self.assertRaises(ValueError):
-                clients.artifact_lease_options()
-        with tempfile.TemporaryFile() as file:
-            closed = file.fileno()
-        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(closed)}), self.assertRaises(ValueError):
-            clients.artifact_lease_options()
-
-    @unittest.skipUnless(__import__("os").name == "posix", "inherited POSIX lease")
-    def test_real_child_inherits_descriptor(self):
-        import os
-        import sys
-        from unittest.mock import patch
-        with tempfile.TemporaryFile() as file, patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":str(file.fileno())}):
-            options = clients.artifact_lease_options()
-            self.assertEqual(options, {"pass_fds":(file.fileno(),)})
-            child = subprocess.run([sys.executable, "-c", "import os; os.fstat(int(os.environ['FC_ARTIFACT_LEASE_FD']))"], **options)
-            self.assertEqual(child.returncode,0)
-
+class GitEnvironmentTests(unittest.TestCase):
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):
         keys = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE",
                 "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_REPLACE_REF_BASE")
         environment = dict.fromkeys(keys, "synthetic")
-        environment.update(FC_ARTIFACT_LEASE_FD="7", PATH="/inert/bin", GIT_CONFIG_COUNT="1",
+        environment.update(PATH="/inert/bin", GIT_CONFIG_COUNT="1",
                            GIT_CONFIG_KEY_0="core.test", GIT_CONFIG_VALUE_0="inert")
         with patch.dict(os.environ, environment, clear=True):
             regular = clients.git_repository_env()
@@ -940,7 +941,6 @@ class ArtifactLeaseTests(unittest.TestCase):
             self.assertEqual(dict(os.environ), environment)
         for result in (regular, temporary):
             self.assertTrue(result.keys().isdisjoint(keys))
-            self.assertEqual(result["FC_ARTIFACT_LEASE_FD"], "7")
             self.assertEqual(result["PATH"], "/inert/bin")
         self.assertEqual(regular["GIT_CONFIG_COUNT"], "1")
         self.assertNotIn("GIT_CONFIG_COUNT", temporary)
@@ -948,24 +948,6 @@ class ArtifactLeaseTests(unittest.TestCase):
         self.assertNotIn("GIT_CONFIG_VALUE_0", temporary)
         self.assertEqual(temporary["GIT_CONFIG_GLOBAL"], os.devnull)
         self.assertEqual(temporary["GIT_CONFIG_NOSYSTEM"], "1")
-
-    def test_all_direct_subprocess_sites_preserve_lease(self):
-        import ast
-        tree=ast.parse(Path(clients.__file__).read_text())
-        calls=[node for node in ast.walk(tree) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="subprocess"]
-        self.assertEqual(len(calls),6)
-        for call in calls:
-            self.assertTrue(any(keyword.arg is None and isinstance(keyword.value,ast.Call) and isinstance(keyword.value.func,ast.Name) and keyword.value.func.id=="artifact_lease_options" for keyword in call.keywords))
-
-    def test_invalid_lease_refuses_before_any_external_action(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {"FC_ARTIFACT_LEASE_FD":"invalid"}), patch.object(clients.subprocess,"run") as run, patch.object(clients.subprocess,"check_output") as output:
-            with self.assertRaises(ValueError):
-                clients.package("unused", "linux-amd64", "unused", "a" * 40)
-            run.assert_not_called()
-            output.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

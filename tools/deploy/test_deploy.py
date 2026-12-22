@@ -1598,6 +1598,72 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertEqual((self.root / NEW / "client").read_bytes(), payload)
         self.assertFalse(any(self.root.glob("." + NEW + ".*")))
 
+    def test_binds_browser_assets_before_the_local_fcd_build(self):
+        self.release("b" * 40, 0)
+        (self.root / "current").symlink_to("b" * 40)
+        tree = self.home / "tree"
+        tree.mkdir()
+        tmp = self.home / "build"
+        tmp.mkdir()
+        settings = {"clients": {"root": str(self.root)}}
+        calls = []
+
+        def install(source, build):
+            calls.append(("browser", source, build))
+
+        def run(args, **kwargs):
+            calls.append(("command", args, kwargs["cwd"]))
+            if args[1].endswith("package-clients.py"):
+                Path(args[4]).mkdir()
+
+        with patch.object(deploy, "REPO", tree), patch.object(deploy, "find_go", return_value="/bin/go"), \
+                patch.object(deploy, "install_local_browser_assets", side_effect=install), patch.object(deploy, "run", side_effect=run):
+            deploy.prepare_local_clients(NEW, tmp, settings)
+
+        self.assertEqual(calls[0], ("browser", NEW, tmp))
+        self.assertEqual([args[-1] for _, args, _ in calls[1:4]], ["./cmd/fc", "./cmd/fcd", "./cmd/fcmcp"])
+        self.assertTrue(all(cwd == tree for _, _, cwd in calls[1:]))
+        self.assertTrue((tmp / "local-clients").is_dir())
+
+    def test_postflight_without_assets_exports_the_pinned_revision(self):
+        tree = self.home / "tree"
+        tree.mkdir()
+        tmp = self.home / "build"
+        tmp.mkdir()
+
+        def export(source, build, context, config):
+            self.assertEqual((source, build, context, config),
+                             (NEW, tmp, tmp / "context.tar", tmp / "docker-config"))
+            assets = tmp / "web-assets"
+            (assets / "assets").mkdir(parents=True)
+            (assets / "index.html").write_text(
+                '<script src="/assets/main.js"></script><link rel="stylesheet" href="/assets/main.css">')
+            (assets / "assets/main.js").write_text("fixture")
+            (assets / "assets/main.css").write_text("fixture")
+            from browser_asset_binding import source_binding
+            (tmp / "assets.json").write_text(json.dumps(source_binding(assets, NEW)))
+
+        with patch.object(deploy, "REPO", tree), patch.object(deploy, "run") as archive, \
+                patch.object(deploy, "export_browser_assets", side_effect=export):
+            deploy.install_local_browser_assets(NEW, tmp)
+        archive.assert_called_once_with(
+            ["git", "--no-replace-objects", "-C", str(tree), "archive",
+             "--output", str(tmp / "context.tar"), NEW, *deploy.CONTEXT])
+        self.assertEqual((tree / "internal/webui/assets/assets/main.js").read_text(), "fixture")
+
+    def test_refuses_incomplete_browser_assets_before_any_client_build(self):
+        self.release("b" * 40, 0)
+        (self.root / "current").symlink_to("b" * 40)
+        tmp = self.home / "build"
+        tmp.mkdir()
+        (tmp / "assets.json").write_text("{}")
+        (tmp / "web-assets").mkdir()
+        settings = {"clients": {"root": str(self.root)}}
+        with patch.object(deploy, "find_go", return_value="/bin/go"), patch.object(deploy, "run") as run:
+            deploy.prepare_local_clients(NEW, tmp, settings)
+        run.assert_not_called()
+        self.assertFalse((tmp / "local-clients").exists())
+
     def test_skips_machine_without_clients(self):
         settings = {"clients": {"root": str(self.root)}}
         with patch.object(deploy, "run") as build, patch.object(deploy, "_refresh_local_clients") as inner:
