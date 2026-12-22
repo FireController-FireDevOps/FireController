@@ -30,6 +30,15 @@ def temporary_git_env():
     return env
 
 
+def mkdir_private_fixture(path, *, parents=False):
+    # pathlib only applies its mode argument to the final component.
+    previous = os.umask(0o077)
+    try:
+        path.mkdir(parents=parents)
+    finally:
+        os.umask(previous)
+
+
 class InstalledGuidanceTests(unittest.TestCase):
     def test_routes_relative_and_moving_links_without_changing_prose_or_history(self):
         revision = "a" * 40
@@ -266,10 +275,10 @@ class InstalledGuidanceTests(unittest.TestCase):
     def verify_installed_guidance(self, package, bundle, checksum, revision, client, scope, layout):
         installed = scope / layout
         custom = installed / "firecontroller-reviews/references/host-local.md"
-        custom.parent.mkdir(parents=True)
+        mkdir_private_fixture(custom.parent, parents=True)
         custom.write_text("Custom host instructions.\n")
         metadata = installed / "firecontroller-reviews/agents/openai.yaml"
-        metadata.parent.mkdir()
+        mkdir_private_fixture(metadata.parent)
         metadata.write_text("custom: preserve\n")
         existing_skill = installed / "firecontroller-reviews/SKILL.md"
         existing_skill.write_bytes((package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
@@ -828,7 +837,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
-        existing.parent.mkdir(parents=True)
+        mkdir_private_fixture(existing.parent, parents=True)
         for name in ('"other-skill"', "firecontroller-use\nname: other-skill"):
             with self.subTest(name=name):
                 original = f"---\nname: {name}\n---\nKeep this.\n"
@@ -855,7 +864,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unrelated_skill_collision_and_first_skill(self):
         review = self.installed / "firecontroller-reviews/SKILL.md"
-        review.parent.mkdir(parents=True)
+        mkdir_private_fixture(review.parent, parents=True)
         review.write_text("---\nname: other-skill\n---\nLocal.\n")
         with self.assertRaisesRegex(ValueError, "not upgraded"):
             self.install(apply=True)
@@ -868,7 +877,7 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.files["skills/" + relative] = b"Packaged instructions."
         self.write_bundle()
         local = self.installed / relative
-        local.parent.mkdir(parents=True)
+        mkdir_private_fixture(local.parent, parents=True)
         local.write_bytes(b"Local instructions.")
         with self.assertRaisesRegex(ValueError, "no verified predecessor"):
             self.install(apply=True)
