@@ -38,6 +38,8 @@ Before the first write using a new retained format, verify the daemon, backup re
 
 For a release that changes a policy field or a required response field, also qualify the actual mixed-version client/server pairs you need to retain. Check that each supported CLI or MCP client can read the current policy and revision before replacing it, and that the job-list and job-detail reads still return their required fields. A successful read with the latest client does not prove the previous client can decode the response, and a successful daemon startup does not prove a rollback can read policies first written after cutover. If an exact pair is unqualified, use matching clients and keep the original recovery point rather than assuming that an optional field or an unchanged schema stamp makes the pair compatible.
 
+Once a build puts reviews stopped by CodeRabbit's chat limit back in the queue, don't go back past `166980010` ("Hold every Hosted request while CodeRabbit's chat limit lasts"). Those reviews leave stopped attempts that no longer belong to their request, and earlier builds can't read them. For the same reason `166980010` must be live, in its own deploy, before the build that requeues them.
+
 For changes to Hosted evidence, qualify each required path separately on a private retained copy:
 
 - Read one final capture containing both a file finding and a pathless finding with each supported CLI and MCP build. Verify both findings are returned from the original capture. An operation status that says evidence is ready does not qualify the full evidence reader.

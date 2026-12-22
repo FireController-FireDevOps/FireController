@@ -551,8 +551,8 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 }
 
 // TestFailingQueueCheckAlertsOnce: a review queue whose checks keep failing is
-// one operator issue however often it is seen. It clears when a check works,
-// when the checks stop, or when automatic scheduling is off.
+// one operator issue however often it is seen, also when the checks stop. It
+// clears when the failure ends or automatic scheduling is off.
 func TestFailingQueueCheckAlertsOnce(t *testing.T) {
 	f := setup(t)
 	now := time.Now().UTC()
@@ -589,8 +589,10 @@ func TestFailingQueueCheckAlertsOnce(t *testing.T) {
 	failure(time.Minute, true)
 	check(1, "a lasting failure did not alert")
 	check(1, "the same failure alerted again")
-	failure(3*time.Hour, true)
-	check(0, "a queue nobody checks still alerts")
+	failure(4*time.Hour, true)
+	check(1, "the issue went away because the checks stopped")
+	exec(`UPDATE review_scheduling SET automatic_hosted=0`)
+	check(0, "a lane that is off still alerts")
 }
 
 // TestStuckHostedActiveAlertsAfterAnHour: a triggered Hosted review alerts

@@ -3,7 +3,9 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,61 +276,110 @@ func TestCancelledRequestDoesNotStrandTheReadyFront(t *testing.T) {
 	}
 }
 
-// A GitHub limit holds the walk until the latest time GitHub gave, however
-// often planning looks and across a restart, and then the ready PR is asked for.
+// restart replaces the engine, as a deploy does.
+func (f *turnFixture) restart(t *testing.T, capabilities []Capability) {
+	t.Helper()
+	old := f.e
+	e, err := New(f.store, capabilities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.schedulingNow, e.attemptNow = old.schedulingNow, old.attemptNow
+	e.queueSortingWrites, e.decisionHistory.inline = true, true
+	e.publishAttempt = publishAttemptTransition
+	e.runRunning.Store(true)
+	f.e = e
+}
+
+// A GitHub limit belongs to the login: nothing is walked before the latest time
+// GitHub gave, however the limited walk ended, whichever CLI accounts the lane
+// uses, and across a restart. Then the ready PR is asked for.
 func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
-	turnChannels(t, func(t *testing.T, channel string) {
-		f := newTurnFixture(t, channel, 2, 4)
-		reset := time.Now().Add(20 * time.Minute)
-		reads := 0
-		f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
-			reads++
-			return reviewprovider.Repository{}, reviewprovider.RetainedGitHubRateLimit("limited", 1200, reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: time.Now(), NotBefore: reset})
+	for _, pooled := range []bool{false, true} {
+		for _, interrupted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pooled=%t/interrupted=%t", pooled, interrupted), func(t *testing.T) {
+				turnChannels(t, func(t *testing.T, channel string) {
+					f := newTurnFixture(t, channel, 2, 4)
+					capabilities := slices.Clone(attemptCapabilities)
+					if pooled {
+						capabilities[0].CLIAccounts = []CLIAccount{{Account: capabilities[0].Account, Fingerprint: strings.Repeat("a", 64)}, {Account: capabilities[1].Account, Fingerprint: strings.Repeat("f", 64)}}
+					}
+					f.restart(t, capabilities)
+					start := f.now
+					reset := start.Add(20 * time.Minute)
+					limited := reviewprovider.RetainedGitHubRateLimit("limited", 1200, reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: start, NotBefore: reset})
+					live, reads := f.reader.pull, 0
+					f.reader.pull = func(context.Context, string, int64) (reviewprovider.Pull, error) {
+						reads++
+						if interrupted {
+							admissionSQL(t, f.attemptFixture, `INSERT INTO review_queue_priority VALUES(?,1,'[4]') ON CONFLICT(project_id) DO UPDATE SET pulls_json='[4]'`, attemptProject)
+						}
+						return reviewprovider.Pull{}, limited
+					}
+					f.e.planNow.Store(true)
+					if !f.check(t) {
+						t.Fatal("no first walk")
+					}
+					want := "source_rate_limited"
+					if interrupted {
+						want = "selection_changed"
+						admissionSQL(t, f.attemptFixture, `DELETE FROM review_queue_priority`)
+					}
+					if got := schedulingLatest(t, f.attemptFixture); got.Reason != want {
+						t.Fatal("wrong end", got)
+					}
+					// A later answer with an earlier time does not shorten the wait.
+					if err := f.e.recordSourceLimit(t.Context(), "test-capability", start.Add(time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+					before := reads
+					quiet := func() {
+						t.Helper()
+						for _, at := range []time.Time{start.Add(31 * time.Second), reset.Add(-time.Second)} {
+							f.now = at
+							f.e.planNow.Store(true)
+							if f.check(t) || reads != before {
+								t.Fatal("walked before GitHub's retry time", at.Sub(start), reads)
+							}
+						}
+					}
+					ageWalks(t, f, 40*time.Minute)
+					quiet()
+					f.restart(t, capabilities)
+					quiet()
+					f.reader.pull = live
+					f.now = reset
+					f.e.planNow.Store(true)
+					if !f.check(t) {
+						t.Fatal("no walk after the limit ended")
+					}
+					if _, found := f.queued(t, 2); !found {
+						t.Fatal("the front PR filed no request")
+					}
+				})
+			})
 		}
-		f.e.planNow.Store(true)
-		if !f.check(t) {
-			t.Fatal("no first walk")
-		}
-		first := schedulingLatest(t, f.attemptFixture)
-		if first.Reason != "source_rate_limited" {
-			t.Fatal("not limited", first)
-		}
-		// A later answer with an earlier time does not shorten the wait.
-		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			return f.e.recordWalkFailure(ctx, tx, first.ID, attemptProject, reset.Add(-15*time.Minute))
-		}); err != nil {
-			t.Fatal(err)
-		}
-		restarted, err := New(f.store, attemptCapabilities)
-		if err != nil {
-			t.Fatal(err)
-		}
-		restarted.schedulingNow, restarted.attemptNow = f.e.schedulingNow, f.e.attemptNow
-		restarted.queueSortingWrites, restarted.decisionHistory.inline = true, true
-		restarted.publishAttempt = publishAttemptTransition
-		restarted.runRunning.Store(true)
-		f.e = restarted
-		ageWalks(t, f, 40*time.Minute)
-		for range 5 {
-			f.now = reset.Add(-time.Second)
-			f.e.planNow.Store(true)
-			if f.check(t) {
-				t.Fatal("walked before GitHub's retry time")
-			}
-		}
-		if reads != 1 {
-			t.Fatal("GitHub was asked again", reads)
-		}
-		f.reader.repository = nil
-		f.now = reset
-		f.e.planNow.Store(true)
-		if !f.check(t) {
-			t.Fatal("no walk after the limit ended")
-		}
-		if _, found := f.queued(t, 2); !found {
-			t.Fatal("the front PR filed no request")
-		}
-	})
+	}
+}
+
+// A walk that a restart resumes during a GitHub limit does not ask GitHub.
+func TestResumedWalkKeepsGitHubLimit(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2, 4)
+	f.e.planNow.Store(true)
+	if !f.plan(t) {
+		t.Fatal("no first walk")
+	}
+	if err := f.e.recordSourceLimit(t.Context(), "test-capability", f.now.Add(20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+		t.Error("GitHub was asked during its limit")
+		return reviewprovider.Repository{}, context.DeadlineExceeded
+	}
+	selectionNext(t, f.attemptFixture, f.reader)
+	if got := schedulingLatest(t, f.attemptFixture); got.State != "held" || got.Reason != "source_rate_limited" {
+		t.Fatal(got)
+	}
 }
 
 // Refused access is checked again every 30 minutes and no sooner. The lane is
@@ -340,7 +391,7 @@ func TestRefusedAccessIsReportedAndRecovers(t *testing.T) {
 			t.Helper()
 			var lanes []FailingLane
 			if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
-				lanes, err = FailingLanes(ctx, tx, f.now)
+				lanes, err = FailingLanes(ctx, tx)
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -372,6 +423,15 @@ func TestRefusedAccessIsReportedAndRecovers(t *testing.T) {
 		if lanes := failing(); len(lanes) != 1 || lanes[0].Channel != channel || lanes[0].Reason != "source_unauthorized" {
 			t.Fatal("the lasting refusal was not reported once", lanes)
 		}
+		// The report stays while no check can run at all but work remains.
+		f.now = f.now.Add(5 * time.Hour)
+		f.e.planNow.Store(true)
+		if planned, err := f.e.coordinateAutomaticHosted(t.Context(), map[string]TargetReader{}); err != nil || planned {
+			t.Fatal(planned, err)
+		}
+		if len(failing()) != 1 {
+			t.Fatal("the report went away although #2 still waits")
+		}
 		f.reader.repository = nil
 		ageWalks(t, f, 31*time.Minute)
 		if !look() {
@@ -379,6 +439,88 @@ func TestRefusedAccessIsReportedAndRecovers(t *testing.T) {
 		}
 		if _, found := f.queued(t, 2); !found || len(failing()) != 0 {
 			t.Fatal("the front PR filed no request, or the lane is still reported")
+		}
+	})
+}
+
+// The report ends when nothing in the lane waits for a review any more, and
+// when the lane was turned off, also after it is turned on again.
+func TestFailingLaneReportEndsWithoutWork(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		for _, end := range []string{"requested", "damaged", "closed", "turned off"} {
+			t.Run(end, func(t *testing.T) {
+				f := newTurnFixture(t, channel, 2)
+				failing := func() (lanes []FailingLane) {
+					t.Helper()
+					if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+						lanes, err = FailingLanes(ctx, tx)
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return lanes
+				}
+				f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+					return reviewprovider.Repository{}, &reviewprovider.Error{Code: "provider_unauthorized"}
+				}
+				for range 2 {
+					f.e.planNow.Store(true)
+					if !f.check(t) {
+						t.Fatal("no walk")
+					}
+					f.now = f.now.Add(31 * time.Minute)
+				}
+				if len(failing()) != 1 {
+					t.Fatal("not reported")
+				}
+				look := func() {
+					t.Helper()
+					f.e.planNow.Store(true)
+					f.plan(t)
+				}
+				switch end {
+				case "requested":
+					request := f.ask(t, 2)
+					look()
+					if len(failing()) != 1 {
+						t.Fatal("cleared while a request waits")
+					}
+					admissionSQL(t, f.attemptFixture, `UPDATE review_operations SET state='cancelled' WHERE id=?`, request.ID)
+					look()
+					if len(failing()) != 1 {
+						t.Fatal("cleared while the PR still needs a review")
+					}
+					return
+				case "damaged":
+					// A worker that cannot run or stored data that cannot be read
+					// does not prove that the work is gone.
+					f.e.runRunning.Store(false)
+					look()
+					f.e.runRunning.Store(true)
+					admissionSQL(t, f.attemptFixture, `UPDATE review_execution_config SET body_json='{}'`)
+					if err := f.e.clearIdleWalkFailure(t.Context(), attemptProject, channel); err != nil {
+						t.Fatal(err)
+					}
+					if len(failing()) != 1 {
+						t.Fatal("cleared without proof")
+					}
+					return
+				case "closed":
+					f.closed[2] = true
+					f.observe(t, 2)
+					look()
+				case "turned off":
+					enable, _ := schedulingLaneHelpers(channel)
+					enable(t, f.attemptFixture, 1, false)
+					if len(failing()) != 0 {
+						t.Fatal("still reported while off")
+					}
+					enable(t, f.attemptFixture, 2, true)
+				}
+				if got := failing(); len(got) != 0 {
+					t.Fatal("still reported", got)
+				}
+			})
 		}
 	})
 }

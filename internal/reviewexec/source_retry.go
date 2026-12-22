@@ -273,6 +273,9 @@ func (e *Engine) sourceCandidateDue(ctx context.Context, q EvidenceQuery, o Oper
 	if o.Wait != nil && o.Wait.SourceRetry != nil && e.sampleExecutionTime().Before(mustWaitTime(o.Wait.SourceRetry.RetryNotBefore)) {
 		return false, nil
 	}
+	if until, err := e.sourceLimitedUntil(ctx, q, c.CapabilityID); err != nil || e.sampleExecutionTime().Before(until) {
+		return false, err
+	}
 	group := e.sourceReadGroups[c.CapabilityID]
 	if group == "" {
 		return true, nil

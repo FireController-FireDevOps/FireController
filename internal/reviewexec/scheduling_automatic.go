@@ -996,12 +996,6 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	}
 	plan := &automaticProjectPlan{scheduling: s, scope: scope, basis: basis}
 	if accepted || settled {
-		if limited, err := walkLimited(ctx, tx, project, capability.Fingerprint, schedulingNow(ctx)); err != nil {
-			return nil, err
-		} else if limited {
-			traceReason(ctx, "source_rate_limited")
-			return continuationPlan()
-		}
 		plan.retry, err = e.automaticSourceRetryCandidate(ctx, tx, project, basis, s.Revision, time.Now(), channel)
 		if err != nil {
 			return nil, err
@@ -1050,6 +1044,9 @@ func (e *Engine) generateAutomaticProject(ctx context.Context, project, channel 
 	}, true)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
+	}
+	if err == nil {
+		err = e.clearIdleWalkFailure(ctx, project, channel)
 	}
 	if err != nil || candidate == nil {
 		return false, err

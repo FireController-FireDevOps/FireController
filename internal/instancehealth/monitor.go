@@ -832,12 +832,12 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id + " owner", severity: "warning", detail: detail + " Automatic retries have stopped; request the review again once the cause is fixed.", project: s.projectID, recipient: owner})
 		}
 	}
-	lanes, err := reviewexec.FailingLanes(ctx, tx, now)
+	lanes, err := reviewexec.FailingLanes(ctx, tx)
 	if err != nil {
 		return f, err
 	}
 	for _, l := range lanes {
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: "queue " + l.ProjectID + " " + l.Channel, severity: "warning", detail: fmt.Sprintf("%s: checking the %s review queue has kept failing for %s (%s), so no automatic review starts there. Check the project's GitHub access, or the stored data the reason names. FireController checks again within 30 minutes, and this clears once a check works.", l.ProjectName, channelName(l.Channel), duration(now.Sub(l.Since)), l.Reason)})
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: "queue " + l.ProjectID + " " + l.Channel, severity: "warning", detail: fmt.Sprintf("%s: checking the %s review queue has kept failing for %s (%s), so no automatic review starts there. Check the project's GitHub access, or the stored data the reason names. The last check was %s. FireController checks again by itself when it can, and this clears once a check works.", l.ProjectName, channelName(l.Channel), duration(now.Sub(l.Since)), l.Reason, ago(now, stamp(l.Last)))})
 	}
 	return f, nil
 }

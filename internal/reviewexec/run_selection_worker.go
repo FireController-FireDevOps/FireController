@@ -426,14 +426,17 @@ func selectionActionRefused(err error) bool {
 }
 
 func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configuration, reader TargetReader) (runChoice, error) {
-	var automatic bool
+	var automatic, due bool
 	var basisRevision int64
 	err := retryRunSelectionRead(ctx, func() error {
 		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			if due, err = e.sourceCandidateDue(ctx, tx, Operation{}, c); err != nil {
+				return err
+			}
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic); err != nil || !automatic {
 				return err
 			}
-			var err error
 			basisRevision, err = automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
 			return err
 		})
@@ -441,12 +444,20 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 	if err != nil {
 		return runChoice{}, err
 	}
+	if !due {
+		// Planning waits for GitHub's retry time; a walk that a restart
+		// resumes meanwhile ends here instead of asking GitHub again.
+		return runChoice{state: "held", reason: "source_rate_limited", sourceReason: "source_rate_limited", automaticBasisRevision: basisRevision}, nil
+	}
 	budget := e.selection.manual
 	if automatic {
 		budget = e.selection.automatic
 	}
 	choice, err := e.chooseRunWithBudget(ctx, r, repo, c, reader, budget)
 	choice.automaticBasisRevision = basisRevision
+	if err == nil && !choice.retryNotBefore.IsZero() {
+		err = retryRunSelectionLocal(ctx, func() error { return e.recordSourceLimit(ctx, c.CapabilityID, choice.retryNotBefore) })
+	}
 	return choice, err
 }
 
@@ -1114,8 +1125,8 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 						current, resultErr = automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
 						settle = resultErr == nil && current == choice.automaticBasisRevision
 					}
-					if resultErr == nil && choice.automaticBasisRevision != 0 && r.ExpectedPullNumber == 0 {
-						resultErr = e.recordWalkFailure(ctx, tx, r.ID, r.ProjectID, choice.retryNotBefore)
+					if settle && choice.automaticBasisRevision != 0 && r.ExpectedPullNumber == 0 {
+						resultErr = e.recordWalkFailure(ctx, tx, r.ID, r.ProjectID, choice.automaticBasisRevision)
 					}
 					if resultErr != nil {
 						return
