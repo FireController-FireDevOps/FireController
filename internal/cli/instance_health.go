@@ -77,7 +77,11 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 			}
 			value = args[i]
 		}
-		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		plain := value
+		if flag == "--detail" {
+			plain = strings.NewReplacer("\n", "", "\t", "").Replace(value)
+		}
+		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(plain, unicode.IsControl) >= 0 {
 			return nil, false
 		}
 		if _, exists := values[flag]; exists {

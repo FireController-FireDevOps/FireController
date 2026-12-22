@@ -299,18 +299,26 @@ func newEventDispatcher(lifetime context.Context, store *core.Store) *eventDispa
 		running: map[string]context.CancelFunc{}, verified: map[string]time.Time{}}
 }
 
-// start resumes delivery for every stored subscription.
+// start resumes delivery for every stored subscription, and keeps checking so
+// a failed read or a loop that stopped early never silences a connector until
+// the next restart.
 func (d *eventDispatcher) start() {
-	go func() {
-		subs, err := d.store.ConnectorEventSubscriptions(d.lifetime)
-		if err != nil {
+	go resumeEventSubscriptions(d.lifetime, eventPausedRecheck, d.store.ConnectorEventSubscriptions, d.ensure)
+}
+
+func resumeEventSubscriptions(ctx context.Context, every time.Duration, list func(context.Context) ([]core.ConnectorEventSubscription, error), ensure func(string)) {
+	for ctx.Err() == nil {
+		subs, err := list(ctx)
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("mcp_events_load_failed", "error", err)
-			return
 		}
 		for _, sub := range subs {
-			d.ensure(sub.ID)
+			ensure(sub.ID)
 		}
-	}()
+		if !sleepCtx(ctx, every) {
+			return
+		}
+	}
 }
 
 func (d *eventDispatcher) ensure(id string) {
