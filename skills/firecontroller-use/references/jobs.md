@@ -8,7 +8,7 @@ Read when creating, substantially rewriting or cleaning up a job. Routine update
 - **Brief:** scope, constraints and completion criteria. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and human authority explicitly.
 - **Progress summary:** current position, not a cumulative log of commands, reviews or test runs.
 - **Next:** the immediate useful action, or the action after a named dependency/resumption. Refer to an existing checklist step instead of copying the plan.
-- **Blocker:** what actually prevents progress. Leave empty when nothing blocks it. Do not repeat the whole progress report here.
+- **Typed blocker:** a dependency that prevents the job from proceeding. Leave the list empty when nothing blocks the job. Add or clear a blocker by its structured fields rather than repeating the whole progress report.
 - **Evidence:** pointers to native findings, changes, tests or documents supporting the record. Keep exact technical recovery information with the work that needs it.
 - **Checklist, optional:** distinct unfinished steps worth checking off. It is not another copy of the brief.
 - **Attached note, optional:** a distinct unresolved reminder or source record. Resolve a reminder when handled; substantial separate work becomes another job. Do not move every technical paragraph into notes merely to make the card shorter.
@@ -23,7 +23,7 @@ For a paused job:
 
 - **Progress:** Work paused after local checks completed. Unpublished changes are saved.
 - **Next:** When resumed, publish the prepared changes and continue outstanding review fixes.
-- **Blocker:** Waiting for your instruction to resume. If an answer blocks otherwise active work, record a typed wait. Use a person blocker when the responsible human has an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
+- **Typed blocker:** waiting for the named person's answer. Use a person blocker when they have an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
 
 The full job can retain a short, clearly labelled resume section identifying saved changes and remaining validation. Review findings and their exact decisions/fix proof remain in native review records rather than a duplicated review inventory in the brief.
 
@@ -49,7 +49,7 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 ## Edit only what changed
 
-`job_update` takes a partial `progress` object with optional `summary`, `next`, `blocker` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/blocker/evidence. Use current revisions and retain the exact request/key if its result is unknown.
+`job_update` takes a partial `progress` object with optional `summary`, `next` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/evidence. For typed waits, use `add_blocker` or `clear_blocker` (CLI `--add-blocker` or `--clear-blocker`), not the progress object. Use current revisions and retain the exact request/key if its result is unknown.
 
 For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. For a checklist item ID that starts with `-`, put the flags before `--` and pass both IDs after it: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
 

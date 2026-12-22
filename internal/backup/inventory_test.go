@@ -869,22 +869,6 @@ func TestInventoryCLIExhaustionRestoredPreparingAttemptReplaysWithoutDriver(t *t
 	}
 }
 
-// Trigger real context cancellation at the artifact entry check, after the
-// outer directory check has already passed.
-type cancelOnArtifactEntryContext struct {
-	context.Context
-	cancel context.CancelFunc
-	checks int
-}
-
-func (c *cancelOnArtifactEntryContext) Err() error {
-	c.checks++
-	if c.checks == 3 {
-		c.cancel()
-	}
-	return c.Context.Err()
-}
-
 func TestInventoryArtifactEntryCancellationIsRetryable(t *testing.T) {
 	root := t.TempDir()
 	const directory = "review-captures"
@@ -902,7 +886,12 @@ func TestInventoryArtifactEntryCancellationIsRetryable(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	backupCode(t, checkBundleFiles(&cancelOnArtifactEntryContext{Context: ctx, cancel: cancel}, root, expected), "backup_unavailable")
+	cancel()
+	if relative, err := checkBundleArtifactEntry(ctx, dir, directory, artifact, expected); relative != "" {
+		t.Fatalf("canceled validation returned artifact %q", relative)
+	} else {
+		backupCode(t, err, "backup_unavailable")
+	}
 }
 
 func TestJobsWorkerStatusIndexSignedLayout(t *testing.T) {

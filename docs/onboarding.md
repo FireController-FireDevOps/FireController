@@ -22,7 +22,20 @@ Onboarding should use a few meaningful questions, not a long setup checklist or 
 
 These steps are optional and separate from registration. Each owner document has the exact commands.
 
-- **Installed clients and skills.** When the service offers them, [install its clients](client-updates.md#set-up-a-machine) and let them follow its releases. Otherwise download the client bundle from a fully successful CI run for the intended full revision and verify the adjacent checksum before extracting it, or build a version-matched local bundle from a clean checkout of that revision: install the locked browser dependencies with `npm --prefix webapp ci --ignore-scripts --no-audit --no-fund` (see [development setup](development.md)), run `make build`, then `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` (for example, `linux-amd64` as the platform). The packager checks the binaries' build revision and target platform and writes the archive and checksum. Install its agent skills with the [client bundle tool](releases.md#install-local-skills). For a manually installed client, point launchers at a stable path you control and update the installed client it points to when changing releases. For deployments that manage local client refresh, [hosting](hosting.md) describes the managed `current` link.
+- **Installed clients and skills.** When the service offers them, [install its clients](client-updates.md#set-up-a-machine) and let them follow its releases. Otherwise download the client bundle from a fully successful CI run for the intended full revision and verify the adjacent checksum before extracting it, or build a version-matched local bundle from a clean checkout of that revision: install the locked browser dependencies with `npm --prefix webapp ci --ignore-scripts --no-audit --no-fund` (see [development setup](development.md)), then follow the build and packaging steps below. The packager checks the binaries' build revision and target platform and writes the archive and checksum. Install its agent skills with the [client bundle tool](releases.md#install-local-skills). For a manually installed client, point launchers at a stable path you control and update the installed client it points to when changing releases. For deployments that manage local client refresh, [hosting](hosting.md) describes the managed `current` link.
+
+  For non-Windows builds, run `make build` in the matching target environment. To build a Windows amd64 bundle from a POSIX shell, use explicit `.exe` output names:
+
+  ```sh
+  make browser-build
+  mkdir -p bin
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/fc.exe ./cmd/fc
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/fcd.exe ./cmd/fcd
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o bin/fcmcp.exe ./cmd/fcmcp
+  ```
+
+  Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
+
 - **Wake-ups.** On Linux or WSL, run the [wake helper](../tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).

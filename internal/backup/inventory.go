@@ -137,6 +137,20 @@ func copyInventory(ctx context.Context, source, destination string) ([]Artifact,
 	}
 	return items, nil
 }
+func checkBundleArtifactEntry(ctx context.Context, dir, name, child string, expected map[string]bool) (string, error) {
+	if err := checkContext(ctx); err != nil {
+		return "", err
+	}
+	relative := name + "/" + child
+	if !expected[relative] {
+		return "", invalid()
+	}
+	if _, err := privateFile(filepath.Join(dir, child)); err != nil {
+		return "", err
+	}
+	return relative, nil
+}
+
 func checkBundleFiles(ctx context.Context, root string, expected map[string]bool) error {
 	directory, err := os.Open(root)
 	if err != nil {
@@ -191,16 +205,8 @@ func checkBundleFiles(ctx context.Context, root string, expected map[string]bool
 						f.Close()
 						return invalid()
 					}
-					if err := checkContext(ctx); err != nil {
-						f.Close()
-						return err
-					}
-					relative := name + "/" + child.Name()
-					if !expected[relative] {
-						f.Close()
-						return invalid()
-					}
-					if _, err = privateFile(filepath.Join(dir, child.Name())); err != nil {
+					relative, err := checkBundleArtifactEntry(ctx, dir, name, child.Name(), expected)
+					if err != nil {
 						f.Close()
 						return err
 					}

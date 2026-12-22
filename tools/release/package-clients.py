@@ -624,6 +624,11 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     for key in ("review", "publication"):
         if key in existing:
             openai[key] = existing[key]
+    for key in ("hooks", "requires_local_executor"):
+        if key in existing:
+            if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
+                raise ValueError("account plugin " + key + " conflicts between manifest layouts")
+            openai[key] = existing[key]
     if "interface" in base:
         openai["interface"] = base["interface"]
     if "interface" in existing:
