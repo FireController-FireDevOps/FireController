@@ -305,6 +305,8 @@ A Hosted review that CodeRabbit finished but FireController could not import end
 
 A completed Hosted review can also be read only in part: its run carries a coverage limit ending "Check the PR on GitHub for any finding missing here." Its known findings are adjudicated and its lane goes on as usual, but the merge gate and readiness report `hosted_findings_missing`, the operators get a health issue, and the browser shows the run as **Incomplete** instead of Finished. Settle it the same way: `review_hosted_unread_read` shows the raw comments, record any finding the run does not hold, then `review_hosted_release` with the reason. The release needs no capture, so it works after the raw comments expire.
 
+A review FireController did not start, or one that finished after it was abandoned, has no request to release. Its run keeps the reader's warnings and shows **Incomplete**, and the merge gate reports `review_evidence_pending` until an agent compares it with GitHub and settles it with `review_external_hosted_settle`. No health issue is raised for it.
+
 #### Layout not recognised
 
 A listed finding the reader cannot make sense of is imported as its raw text, with the title prefix "Layout not recognised: " and source kind `unrecognised`, so it can be seen and decided like any other. Its file and lines are kept only where the text states them in a known form, or GitHub attached the comment to them; otherwise the file is empty.

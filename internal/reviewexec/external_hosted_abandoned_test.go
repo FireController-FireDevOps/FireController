@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +68,13 @@ func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirs
 		t.Fatal("supported original provider source not discovered", runs, err)
 	}
 	run := runs[0]
+	warning := "Part of this review is unread. " + reviewprovider.HostedFindingsMissing
+	if findings > 0 {
+		for i := range 15 {
+			run.Inventory.CoverageLimits = append(run.Inventory.CoverageLimits, fmt.Sprint("other ", i))
+		}
+		run.Inventory.CoverageLimits = append(run.Inventory.CoverageLimits, warning)
+	}
 	if count, held := reconciliationObserve(t, f, target, run, 100); count != 0 || held {
 		t.Fatal("live native request was imported externally", count, held)
 	}
@@ -157,6 +167,30 @@ func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirs
 	}
 	if originalResult.ID == "" || originalResult.Found != findings || originalResult.Accepted != 0 || originalResult.Finalized != (findings == 0) || !originalResult.Complete {
 		t.Fatal("late source identity or findings changed", detail)
+	}
+	// The reader's warning stays on the run and its tile, and the merge waits
+	// until an agent settles the run.
+	var shown reviews.RunDetailResponse
+	r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/runs/"+originalResult.ID, nil)
+	r.Header.Set("Authorization", "Bearer "+f.reader)
+	r.Header.Set("X-FC-Review-Start", "v1")
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &shown) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	originalResult = shown.Run
+	if warned := slices.Contains(originalResult.CoverageLimits, warning); warned != (findings > 0) || originalResult.MissingFindings != warned || len(originalResult.CoverageLimits) > 16 {
+		t.Fatal("reader warning lost", originalResult.MissingFindings, originalResult.CoverageLimits)
+	}
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		state, err := channelProgress(ctx, tx, attemptProject, a.Anchor.RepositoryID, 2, "hosted")
+		if state.ExternalPending != (findings > 0) || findings > 0 && !state.Pending {
+			t.Fatal("unsettled external result does not hold the merge", state)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if current := lifecycleRead(t, f); current.HeadSHA != moved.HeadSHA {
 		t.Fatal("historical result replaced current PR head", current.HeadSHA)

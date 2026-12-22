@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -163,12 +164,23 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 		}
 
 		mapped := reviews.RunInput{SourceRunID: run.SourceID, Channel: "hosted", HeadSHA: run.HeadSHA, Reviewer: "CodeRabbit", Scope: "external hosted publication", Outcome: "completed", Attributable: true, Complete: true, StartedAt: run.FinishedAt.UTC().Format(time.RFC3339Nano), FinishedAt: run.FinishedAt.UTC().Format(time.RFC3339Nano), Found: int64(len(run.Inventory.Findings)), Finalized: false, CoverageLimits: []string{"External Hosted publication. Capture alone does not establish native coverage or count as a Controller round.", "Both timestamps identify provider publication; execution start time and runtime were not observed."}, Findings: []reviews.Finding{}}
+		// The reader's own warnings stay on the run. One that says findings may
+		// be missing goes first, so the limit on their number never drops it.
+		missing := false
+		for _, hold := range []bool{true, false} {
+			for _, limit := range run.Inventory.CoverageLimits {
+				if strings.HasSuffix(limit, reviewprovider.HostedFindingsMissing) == hold && len(mapped.CoverageLimits) < 16 {
+					mapped.CoverageLimits = append(mapped.CoverageLimits, limit)
+					missing = missing || hold
+				}
+			}
+		}
 		if abandoned != "" {
 			if late == nil {
 				late = map[string]string{}
 			}
 			late[run.SourceID] = abandoned
-			mapped.Finalized = mapped.Found == 0
+			mapped.Finalized = mapped.Found == 0 && !missing
 			mapped.CoverageLimits[0] = "Publication of the original Hosted request after local abandonment. The provider inventory is preserved separately from finding decisions."
 		}
 		for _, finding := range run.Inventory.Findings {
