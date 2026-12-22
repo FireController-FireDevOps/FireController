@@ -71,10 +71,13 @@ function render(
   client.setQueryData([...key, 'issue', resolved.id], resolved);
   if (exact) client.setQueryData([...key, 'issue', exact.id], exact);
   if (optionalFailed)
-    client.getQueryCache().find({ queryKey: [...key, 'banner'] })?.setState({
-      status: 'error',
-      error: new ApiError('storage_unavailable', 'Try again.', 503),
-    });
+    client
+      .getQueryCache()
+      .find({ queryKey: [...key, 'banner'] })
+      ?.setState({
+        status: 'error',
+        error: new ApiError('storage_unavailable', 'Try again.', 503),
+      });
   if (staleBanner)
     client
       .getQueryCache()

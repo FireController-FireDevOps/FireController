@@ -2216,7 +2216,12 @@ export class Api {
     }
   }
 
-  async healthIssues(signal?: AbortSignal, worker?: string, all = false, withStuckWork = true): Promise<HealthIssueList> {
+  async healthIssues(
+    signal?: AbortSignal,
+    worker?: string,
+    all = false,
+    withStuckWork = true,
+  ): Promise<HealthIssueList> {
     const value = await this.finiteGet(
       this.projectRoute('health/issues') + (all ? '?state=all&limit=100' : withStuckWork ? '?stuck_work=true' : ''),
       signal,
