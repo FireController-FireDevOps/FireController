@@ -29,7 +29,7 @@ ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUD
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: hooks pre-push-check check check-steps check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build smoke browser-smoke browser-snapshot offsite-smoke
+.PHONY: hooks pre-push-check check check-steps check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
@@ -93,6 +93,9 @@ test-race:
 	$(GO_TESTS) run --race --jobs $(GO_TEST_JOBS) --shards $(GO_TEST_SHARDS) --shard $(GO_TEST_SHARD) --packages '$(GO_TEST_PACKAGES)' --run '$(GO_TEST_RUN)' --skip '$(ORDINARY_BUDGET_TESTS)' $(if $(GO_TEST_LOGS),--keep-logs '$(GO_TEST_LOGS)')
 
 test-budgets:
+	$(CHECK_MACHINE_LOCK) $(MAKE) test-budgets-steps
+
+test-budgets-steps:
 	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
 		case "$$package" in \
@@ -144,6 +147,9 @@ test-changed:
 
 # Loopback-only tagged provider/publication fixtures are absent from ordinary race discovery.
 test-cohort-integration:
+	$(CHECK_MACHINE_LOCK) $(MAKE) test-cohort-integration-steps
+
+test-cohort-integration-steps:
 	$(GO) test -v -race -tags=cohortintegration -count=1 -p=2 -timeout=5m -run '^($(COHORT_INTEGRATION_TESTS))$$' ./internal/reviewexec
 
 build: browser-build
@@ -162,18 +168,27 @@ browser-build:
 # Explicit opt-in: actual packaged operator commands and rclone over loopback S3.
 # The default fixture is disposable; FC_TEST_S3_ENDPOINT can select local MinIO.
 offsite-smoke:
+	$(CHECK_MACHINE_LOCK) $(MAKE) offsite-smoke-steps
+
+offsite-smoke-steps:
 	@test -n "$(RCLONE)" || { printf '%s\n' 'offsite-smoke requires RCLONE=/absolute/path/to/rclone' >&2; exit 1; }
 	@test -x "$(CURDIR)/bin/fcd" || { printf '%s\n' 'offsite-smoke requires bin/fcd from make build' >&2; exit 1; }
 	FC_TEST_RCLONE="$(RCLONE)" FC_TEST_FCD="$(CURDIR)/bin/fcd" $(GO) test -tags=offsite_integration -run '^TestOffsiteRealRcloneS3AndCryptRecovery$$' -count=1 -timeout=180s ./internal/offsite
 
 # Requires the actual outputs from make build; no implicit rebuild.
 smoke:
+	$(CHECK_MACHINE_LOCK) $(MAKE) smoke-steps
+
+smoke-steps:
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedUncertainUsageRecovery$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -vet=all -tags=packaged_smoke -run '^TestPackagedSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedRemoteMCP$$' -count=1 -timeout=60s ./tools/packagedsmoke
 
 # Requires built fcd and the browser installed for webapp's pinned Playwright.
 browser-smoke:
+	$(CHECK_MACHINE_LOCK) $(MAKE) browser-smoke-steps
+
+browser-smoke-steps:
 	@test "$$($(GO) env GOOS)" = linux || { printf '%s\n' 'browser-smoke requires Linux' >&2; exit 1; }
 	node webapp/scripts/pill-label-fit.mjs
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedBrowserSmoke$$' -count=1 -timeout=70s ./tools/packagedsmoke

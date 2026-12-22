@@ -62,3 +62,10 @@ class MakeGatePreviewTest(unittest.TestCase):
         self.assertEqual(output.count("--predeploy-base 'origin/develop'"), 2)
         self.assertEqual(output.count("--slow-seconds 3"), 2)
         self.assertNotIn("npm --prefix webapp run snapshot", output)
+
+    def test_standalone_heavy_targets_queue_behind_the_lock(self):
+        makefile = MAKEFILE.read_text()
+        for goal in ("test-budgets", "test-cohort-integration", "smoke", "browser-smoke", "offsite-smoke"):
+            with self.subTest(goal=goal):
+                self.assertIn(f"\n{goal}:\n\t$(CHECK_MACHINE_LOCK) $(MAKE) {goal}-steps\n", makefile)
+                self.assertIn(" test ", self.preview("-n", goal))
