@@ -17,7 +17,18 @@ For newly created automatic requests or project/PR/channel activity without a kn
 
 For CI, use one background `fc reviews ci-wait` when you have a shell, rather than running polling subagents. Pin the known PR head and base, keep working, and use verified host completion delivery if available. Without a shell, use bounded MCP `wait_for_ci`. Neither a shell handle nor a bounded MCP wait is a durable wake. See [Waiting for CI](../../docs/ci-wait.md).
 
-A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line. Check them after every fix push and before reporting a round as done, and check that the next allowed round is queued or that you know why not. Mark a finding accepted only when you will fix it here. Automated reviewers flag eagerly; fix what could realistically cause harm, keep fixes proportional, and follow the project's own fix policy (e.g. AGENTS.md). Give every decision a reason. `rejected` is for invalid or far-fetched findings. If a valid finding still needs fixing and you won't fix it here, route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target. `deferred` is only for a decision that a valid finding isn't worth fixing at all, with the reason; it is closed and never blocks the PR. High and critical findings are never deferred, and FireController refuses it. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes with `reviews route-fix` / `review_route_fix`.
+A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line.
+
+Check them after every fix push and before reporting a round as done, and check that the next allowed round is queued or that you know why not.
+
+How to decide a finding:
+
+- **Accepted:** only when you will fix it here. Automated reviewers flag eagerly; fix what could realistically cause harm, keep fixes proportional, and follow the project's own fix policy (e.g. AGENTS.md).
+- **Rejected:** invalid or far-fetched findings.
+- **Routed:** a valid finding still needs fixing and you won't fix it here. Route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target.
+- **Deferred:** only for a decision that a valid finding isn't worth fixing at all; it is closed and never blocks the PR. High and critical findings are never deferred, and FireController refuses it.
+
+Give every decision a reason. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes with `reviews route-fix` / `review_route_fix`.
 
 For optional automatic Hosted scheduling or pausing new reviews on a PR, load [scheduling controls](../../docs/review-scheduling.md). These are explicit project/PR controls, separate from ordinary requests and worker pauses.
 
@@ -33,9 +44,11 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 
 ## Working through a Hosted review
 
+Your project's own rules win over these.
+
 - **While one is running,** prepare fixes locally and push them after it finishes. A push changes the head, and the provider can drop the review.
 - **When it finishes,** read every unresolved thread, current and outdated, on all pages, plus the latest summary, before judging CI. Check findings that appear only in the summary or outside the diff too.
-- **Resolve a thread** once its fix is in or its decision is recorded. Leave threads people wrote for them to close.
+- **Resolve a thread** once its fix is in, or once a decision not to fix it here is recorded. An accepted finding stays open until its fix lands. Leave threads people wrote for them to close.
 - **Don't comment in CodeRabbit's threads.** Comments use up an hourly chat limit the whole account shares, and FireController needs it to ask about allowance.
 - **Ask for another full review** only when current findings are handled and none is running or rate limited. Handle requests already posted before asking for new ones.
 - **With several PRs waiting,** work from the front of the stack in each available channel. A round limit is a maximum, not a target.
