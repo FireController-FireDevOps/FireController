@@ -22,6 +22,23 @@ Automatic Hosted dispatch is serial only until CodeRabbit visibly starts a revie
 
 Results still require normal adjudication, finalization and fix evidence. Automation does not infer fixes or grant more reviews. Enabling it can spend existing authorized Hosted allowance; it is a deliberate project control, not a prerequisite for routine review use.
 
+## Queue order decides the next slot
+
+The effective queue order, with Priority marks and stacks already applied, is the only input that decides which PR gets the next Hosted or CLI slot. Requests someone asked for follow the same order. When a slot is free, the first request that can run takes it only if no PR ahead of it is ready:
+
+- A PR ahead with its own runnable request goes first.
+- A PR ahead without a request needs no check when it is closed, merged, paused or a Draft, is held by its own findings, evidence or file limit, has finished its rounds, or was already requested for exactly the current facts. This local state is evaluated again at every decision, so a lifted hold counts at once.
+- What GitHub refused, such as a moved parent, is taken from the last selection walk, and only while the PRs in that walk still match their stored state and the review configuration is the same.
+- Any other PR ahead is unchecked. The request waits as `review_order_changed`, and the ordinary automatic planning pass, brought forward, walks the queue within its normal retry delays. If the PR is ready, it files its own request and goes first.
+
+Planning does not normally repeat a walk for facts it already walked. While a slot waits for an unchecked PR it may, at least 30 seconds after the last walk, but only if that walk judged the PRs or was overtaken by an order or source change. GitHub and local failures, rate limits included, keep their own retry rules. A walk is overtaken when the stored state of a PR it read changed while it ran and differs from what it read; it then files no request.
+
+The same decision is repeated, on the latest queue, just before the Hosted allowance question and in the write that admits the review. An earlier runnable request always wins, also after the limit below. If another PR now goes first, that same write releases the unused preparation: the request returns to the queue with its identity, and nothing is posted. The first release retries at once; further ones before a review starts wait 30 seconds, then longer each time up to five minutes, so a queue that keeps changing cannot spend an allowance question on each change. An earlier CLI request that can use another free account releases nothing. A review that is posting, running or uncertain is never touched.
+
+One free slot waits at most two minutes for unchecked PRs (`reviewTurnCheckLimit`). The time belongs to the slot, so another request or another unchecked PR in front does not restart it, and neither does a CLI review ahead of the wait that uses another free account. Preparation, the spacing after releases, and time the slot was blocked anyway, such as a cooldown, a source retry delay, no free CLI account or an earlier request, do not count. The time is kept in memory: a restart starts it again. If several CLI accounts are free, each further slot can wait again after one went ahead.
+
+Afterwards the first runnable request goes ahead of the unchecked PRs. The project's selection decision history then shows `started_unchecked` with the skipped PRs. If automatic scheduling is off for the channel, not running or no longer authorized, or the list of open requests is full, filed requests run in queue order without waiting.
+
 ## Automatic CLI requests
 
 A project writer can explicitly enable `automatic_cli` through CLI, MCP or the project scheduling API. The browser shows its current state; its Hosted editor preserves the CLI setting. Both settings use the retained writer credential and active worker, with the same authorization rechecks before selection and dispatch. Changing either setting uses the shared scheduling revision for authorization. Each channel retains its own intent-basis revision in the scheduling event, so changing only the other channel does not recreate a cancelled or failed intent. Legacy events retain their shared basis without rewriting old digests. Reasserting unchanged settings rearms the supplied channels; a Hosted-only write preserves the omitted CLI basis. Older Hosted-only writes omit `automatic_cli` and preserve its current value; explicit `false` disables new CLI automation.

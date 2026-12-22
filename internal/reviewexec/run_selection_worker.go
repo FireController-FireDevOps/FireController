@@ -352,9 +352,11 @@ type runChoice struct {
 	sourceElapsed time.Duration
 	prefix        []SourcePlan
 	pausedSuffix  []int64
-	number        int64
-	head          string
-	expectedHeld  bool
+	// startFacts is the stored PR state from just before the walk read GitHub.
+	startFacts   map[int64]turnFacts
+	number       int64
+	head         string
+	expectedHeld bool
 	// automaticBasisRevision is the channel basis revision an automatic
 	// selection started from; zero for explicit selections.
 	automaticBasisRevision int64
@@ -874,6 +876,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	var selected *Run
 	var configuration Configuration
 	var metadataPins map[int64]reviews.SourceMetadataPin
+	var startFacts map[int64]turnFacts
 	var repo int64
 	var changed string
 	var project, id string
@@ -938,6 +941,9 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 					return err
 				}
 			}
+			if startFacts, err = readTurnFacts(ctx, tx, r.ProjectID, configuration.Queue); err != nil {
+				return err
+			}
 			if err = updateRun(ctx, tx, r, "selecting", "", ""); err != nil {
 				return err
 			}
@@ -974,6 +980,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	if readErr != nil {
 		return true, readErr
 	}
+	choice.startFacts = startFacts
 	worked, err := e.finishRunChoice(ctx, r, repo, metadataPins, choice)
 	if selectionActionRefused(err) {
 		return e.refuseSelectionAction(ctx, r, err)
@@ -1162,6 +1169,15 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			if err = writeSourceFrame(ctx, tx, current, repo, c, choice); err != nil {
 				return err
+			}
+			if choice.automaticBasisRevision != 0 && current.ExpectedPullNumber == 0 && choice.sourceReason == "" && (choice.state != "held" || judgedRunReason(choice.reason)) {
+				// A PR this walk read has changed since, so neither its verdicts
+				// nor its choice hold. Record that before any request is filed.
+				if contradicted, err := walkContradicted(ctx, tx, current.ProjectID, choice); err != nil {
+					return err
+				} else if contradicted {
+					return updateRun(ctx, tx, current, "held", "selection_changed", "")
+				}
 			}
 			if choice.state == "held" {
 				if choice.sourceReason == "" && !globalSourceHold(choice.reason) && choice.reason != "expected_pr_mismatch" && choice.reason != "source_prefix_incomplete" && choice.reason != "local_read_unavailable" {

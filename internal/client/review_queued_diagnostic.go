@@ -62,7 +62,7 @@ func boundQueuedReservation(v *queuedReservation, operationID, channel string) *
 
 func recognizedQueuedCause(value string) string {
 	switch value {
-	case "automation_authorization_changed", "operation_paused", "project_paused", "cooldown", "hosted_prior_cooldown", "cli_quota_wait", "cli_draft_wait", "queue_order", "reservation_busy", "awaiting_scheduler":
+	case "automation_authorization_changed", "operation_paused", "project_paused", "cooldown", "hosted_prior_cooldown", "cli_quota_wait", "cli_draft_wait", "queue_order", "queue_order_check", "reservation_busy", "awaiting_scheduler":
 		return value
 	}
 	return ""
@@ -86,6 +86,8 @@ func queuedOperationDiagnostic(cause string, reservation ...*queuedReservation) 
 		return &ReviewOperationDiagnostic{"This CLI request is queued while the PR is Draft. No review is running.", "Keep this request. The controller rechecks the same head, authorization and all dispatch guards when the PR becomes ready. Use the queued operation controls to pause or cancel it if needed."}
 	case "queue_order":
 		explanation = "An earlier applicable review request in this project’s PR order is queued, possibly on a future timer."
+	case "queue_order_check":
+		explanation = "A review slot is free, but pull requests ahead of this one are being checked first, or the queue order just changed. This usually takes seconds; repeated order changes can make it wait up to five minutes."
 	case "reservation_busy":
 		explanation = "A matching provider-account or target reservation is occupied. A due timer does not release it."
 		if len(reservation) == 1 && reservation[0] != nil {

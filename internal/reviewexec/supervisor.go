@@ -328,6 +328,7 @@ AND NOT EXISTS (SELECT 1 FROM review_execution_config latest WHERE latest.projec
 		ORDER BY COALESCE(li.intent_created_at,o.created_at),o.id LIMIT 256`, args); err != nil {
 		return nil, err
 	}
+	e.stopBlockedTurnWaits(ids)
 	return ids, nil
 }
 
@@ -364,38 +365,50 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 		if err != nil {
 			return o, false, err
 		}
+		// Whatever else blocks a request that waits for the PRs ahead of it,
+		// the claim is still made: it ends that wait, so the time does not count.
+		turnWait := o.Reason == ReviewOrderChangedReason
 		if ready, err := e.sourceCandidateDue(ctx, tx, o, c); err != nil {
 			return o, false, err
 		} else if !ready {
-			return Operation{}, false, nil
+			return o, turnWait, nil
 		}
 		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, o, c); err != nil {
 			return o, false, err
 		} else if waiting {
-			return Operation{}, false, nil
+			return o, turnWait, nil
 		}
 		earlier, err := e.earlierQueuedReviewIntent(ctx, tx, o, c, revision)
 		if err != nil {
 			return o, false, err
 		}
 		if earlier != nil {
-			return Operation{}, false, nil
+			return o, turnWait, nil
 		}
 		if o.Channel == "cli" {
 			if capability, ok := e.capabilities[c.CapabilityID]; ok && capability.matchesOperation(o.Channel, o.CapabilityFingerprint) {
 				now := e.sampleExecutionTime()
-				if capability.cliPooled(o.Channel) {
-					selected, _, err := e.availableCLIAccount(ctx, tx, capability, true, now, o.ProjectID)
+				if pooled := capability.cliPooled(o.Channel); pooled || turnWait {
+					selected, _, err := e.availableCLIAccount(ctx, tx, capability, pooled, now, o.ProjectID)
 					if err != nil || selected == "" {
-						return o, false, err
+						return o, err == nil && turnWait, err
 					}
 				} else {
 					due, err := cliAccountRetryDeadline(ctx, tx, capability, now)
 					if err != nil || now.Before(due) {
-						return o, false, err
+						return o, err == nil && turnWait, err
 					}
 				}
 			}
+		}
+		if turnWait {
+			// The wait is recorded; claim again only once it is over.
+			order, err := orderedConfiguredQueue(ctx, tx, o.ProjectID, c)
+			if err != nil {
+				return o, false, err
+			}
+			turn, err := e.claimReviewTurn(ctx, tx, o, order)
+			return o, err == nil && turn != turnWaits, err
 		}
 	}
 	return o, true, nil
@@ -681,6 +694,10 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 					return nil
 				}
 			}
+			var refusal *core.Error
+			if errors.As(err, &refusal) && refusal.Code == ReviewOrderChangedReason {
+				return nil // already released, in the write that refused it
+			}
 			state := "held"
 			reason := preparationReason(err)
 			if explicitCLI && reason == "pull_draft" {
@@ -722,6 +739,9 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 				return e.finishPreparation(a, "held", "routed_findings_unavailable")
 			}
 			var refusal *core.Error
+			if errors.As(err, &refusal) && refusal.Code == ReviewOrderChangedReason {
+				return nil // already released, in the write that refused it
+			}
 			if errors.As(err, &refusal) && (refusal.Code == "pull_scheduling_paused" || refusal.Code == "automation_authorization_changed" || refusal.Code == CLICapacityBusyReason || refusal.Code == DispatchHeldReason) {
 				// Admit recorded no intent. Release only this unused attempt and
 				// retain the queued operation's original identity and wait state.

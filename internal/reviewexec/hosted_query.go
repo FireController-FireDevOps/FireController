@@ -107,6 +107,7 @@ func (e *Engine) BeginHostedAllowanceQuery(ctx context.Context, project, attempt
 	}
 	var result HostedAllowanceQuery
 	created := false
+	var released *Operation
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		a, err := readAttempt(ctx, tx, project, attemptID)
 		if err != nil {
@@ -153,6 +154,13 @@ func (e *Engine) BeginHostedAllowanceQuery(ctx context.Context, project, attempt
 		if err := requireReviewDispatch(ctx, tx, project, "hosted"); err != nil {
 			return err
 		}
+		// The question costs provider allowance; ask only while this PR is next.
+		if _, kept, err := e.keepReviewTurn(ctx, tx, a, o); err != nil {
+			return err
+		} else if !kept {
+			released = &o
+			return nil
+		}
 		result = HostedAllowanceQuery{ID: core.NewID("review_hosted_query"), ProjectID: project, AttemptID: a.ID, OperationID: o.ID, Anchor: anchor, Intent: body, CapabilityFingerprint: o.CapabilityFingerprint, PostingActor: postingActor, ProviderActor: providerActor, EarliestPosting: now.Format(time.RFC3339Nano), Revision: 1}
 		canonical, err := json.Marshal(result)
 		if err != nil || len(canonical) > hostedQueryLimit {
@@ -169,6 +177,9 @@ func (e *Engine) BeginHostedAllowanceQuery(ctx context.Context, project, attempt
 	})
 	if err != nil {
 		return HostedAllowanceQuery{}, false, err
+	}
+	if released != nil {
+		return HostedAllowanceQuery{}, false, e.reviewTurnReleased(*released)
 	}
 	return result, created, nil
 }
