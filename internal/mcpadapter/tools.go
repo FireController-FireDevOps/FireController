@@ -136,6 +136,7 @@ type arguments struct {
 	reviewActivity             client.ReviewActivityOptions
 	fleetWakeReport            client.FleetWakeReportOptions
 	reviewDeferred             client.ReviewDeferredOptions
+	projectStatus              *projectStatusCall
 	search                     client.SearchOptions
 	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
 	reviewOperations           client.ReviewOperationsOptions
@@ -190,6 +191,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, varReadDefinition())
 	definitions = append(definitions, settingDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
+	definitions = append(definitions, projectStatusDefinitions()...)
 	definitions = append(definitions, reviewBatchDefinitions()...)
 	definitions = append(definitions, externalHostedSettlementDefinition())
 	definitions = append(definitions, subagentDefinitions()...)
@@ -341,6 +343,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = executeExistingManagement(ctx, service, args.existingManagement)
 			} else if trackingTool(tool.name) {
 				value, err = executeTrackingTool(ctx, service, args.tracking)
+			} else if projectStatusTool(tool.name) {
+				value, err = executeProjectStatusTool(ctx, service, args.projectStatus)
 			} else if healthTool(tool.name) {
 				value, err = executeHealthTool(ctx, service, args.health)
 			} else {
@@ -391,7 +395,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ReviewFollowing(ctx, args.pullNumber)
 				case "review_following_update":
 					value, err = service.ConfigureReviewFollowing(ctx, args.key, args.pullNumber, args.following)
-				case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
+				case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "worker_rename", "project_repository_set", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
 					value, err = executeOwnerManagement(ctx, service, args.ownerManagement)
 				case "review_execution_read":
 					value, err = service.ReviewExecutionWithScheduling(ctx)

@@ -1,0 +1,104 @@
+package mcpadapter
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+)
+
+// projectStatusCall is one read-only answer the website also shows.
+type projectStatusCall struct {
+	name  string
+	pulls []int64
+	days  int
+}
+
+func projectStatusTool(name string) bool {
+	switch name {
+	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "job_changes_list":
+		return true
+	}
+	return false
+}
+
+// exactInteger also accepts 42.0, which JSON Schema counts as an integer.
+func exactInteger(raw json.RawMessage) (int64, bool) {
+	normalized, err := normalizeIntegerArgument(raw)
+	if err != nil {
+		return 0, false
+	}
+	var n int64
+	err = json.Unmarshal(normalized, &n)
+	return n, err == nil
+}
+
+func projectStatusArguments(name string, raw json.RawMessage) (arguments, error) {
+	var args arguments
+	in := &projectStatusCall{name: name}
+	valid := len(raw) <= 8192
+	switch name {
+	case "review_progress_read":
+		var input struct {
+			PullNumbers []json.RawMessage `json:"pull_numbers"`
+		}
+		valid = valid && ownerDecode(raw, &input, "pull_numbers")
+		for _, value := range input.PullNumbers {
+			n, ok := exactInteger(value)
+			in.pulls, valid = append(in.pulls, n), valid && ok
+		}
+		valid = valid && client.ValidateReviewProgressPulls(in.pulls) == nil
+	case "job_changes_list":
+		var input struct {
+			Days json.RawMessage `json:"days"`
+		}
+		valid = valid && ownerDecode(raw, &input)
+		if valid && input.Days != nil {
+			n, ok := exactInteger(input.Days)
+			in.days, valid = int(n), ok && n >= 1 && n <= 30
+		}
+	default:
+		valid = valid && ownerDecode(raw, &struct{}{})
+	}
+	if !valid {
+		return args, invalidArguments()
+	}
+	args.projectStatus = in
+	return args, nil
+}
+
+func executeProjectStatusTool(ctx context.Context, c *client.Client, in *projectStatusCall) (any, error) {
+	switch in.name {
+	case "review_next_read":
+		return c.NextReviews(ctx)
+	case "review_progress_read":
+		return c.ReviewProgress(ctx, in.pulls)
+	case "health_stuck_work_list":
+		return c.StuckWork(ctx)
+	case "backup_health_read":
+		return c.BackupHealth(ctx)
+	default:
+		return c.JobChanges(ctx, in.days)
+	}
+}
+
+func projectStatusDefinitions() []definition {
+	object := func(properties map[string]any, required ...string) map[string]any {
+		schema := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		return schema
+	}
+	return []definition{
+		{"review_next_read", "Read which PR each review lane (hosted, cli) takes next, or the reason it takes none, as the website shows it. ready with selection automatic means planning will pick it; held and unknown give a reason; queued_priority is the first PR with work left on that lane. Retained answer only: no source refresh, review request or merge authority.", object(map[string]any{})},
+		{"review_progress_read", "Read where up to 100 PRs stand on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_lane_hold), as the website shows it. Provider-free.", object(map[string]any{
+			"pull_numbers": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}},
+		}, "pull_numbers")},
+		{"health_stuck_work_list", "List this project's stuck work, as in the website's banner: a queued PR nobody is moving or with no review owner, a quiet job, a worker that never started or a stalled review. Any project reader may read it. Read-only.", object(map[string]any{})},
+		{"backup_health_read", "Read the recorded state of the local backup, each offsite copy and the last restore test, as in the website's footer. Starts no backup. Read-only.", object(map[string]any{})},
+		{"job_changes_list", "Read the What changed page: the entries agents wrote with job_update what_changed, newest first. Optional days, 1-30 (default 14). Read-only.", object(map[string]any{
+			"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "default": 14},
+		})},
+	}
+}

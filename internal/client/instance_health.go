@@ -58,6 +58,7 @@ type HealthIssueList struct {
 	OperationsHomeProjectID string           `json:"operations_home_project_id,omitempty"`
 	OperatorsConfigured     bool             `json:"operators_configured"`
 	Issues                  []HealthIssue    `json:"issues"`
+	StuckWork               []StuckWork      `json:"stuck_work,omitempty"` // Read with StuckWork.
 	Page                    *HealthIssuePage `json:"page,omitempty"`
 }
 

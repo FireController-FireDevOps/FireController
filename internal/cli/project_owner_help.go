@@ -14,6 +14,8 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Project-manager access changes use this bound project. Grant accepts only a digest or local private credential-file reference; update preserves an existing binding under an exact permission-set guard. No raw token arguments or instance administration."}
 		out.Documentation = "docs/local-api.md"
 	case "reviews policy":
+		out.Usage += " [--effective]"
+		out.Optional = []string{"--effective (also read the round defaults in force, including size tiers)"}
 		out.Documentation = "docs/review-controls.md"
 		out.Semantics = []string{"Read the current configured project review requirements and policy revision. No provider work or source refresh. Change them with fc settings set settings.review.required_channels, max_files, block_on_incoming_findings, round_defaults or round_size_tiers."}
 	case "reviews execution-configure":
@@ -50,6 +52,11 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 			out.Semantics = append(out.Semantics, "Read-only preview reports exact counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward.")
 		}
 		out.Documentation = "docs/worker-retirement.md"
+	case "workers rename":
+		out.Usage += " WORKER_ID --expect-name OLD --name NEW --key KEY"
+		out.Required = []string{"WORKER_ID", "--expect-name OLD (the current name; a mismatch is refused)", "--name NEW (1-200 UTF-8 bytes, no surrounding whitespace, free in this project)", "--key KEY"}
+		out.Semantics = append(out.Semantics, "Project writer; changes only the name. The worker keeps its ID, jobs, messages and credentials.")
+		out.Documentation = "docs/local-api.md"
 	case "workers startup-receipt":
 		out.Usage += " LAUNCH_ID --key KEY"
 		out.Required = []string{"LAUNCH_ID", "--key KEY"}
@@ -88,7 +95,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	switch operation {
-	case "workers create", "workers retire", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
+	case "workers create", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
 		out.Optional = append(out.Optional, "--project PROJECT_ID (another project your credential manages, such as one just created; no acting worker is sent)")
 	}
 	return out, true

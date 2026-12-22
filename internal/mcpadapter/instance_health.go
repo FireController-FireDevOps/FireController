@@ -14,6 +14,8 @@ type healthToolCall struct {
 	reference           string
 	all                 bool
 	limit               int
+	paged               bool
+	cursor              string
 }
 
 func healthTool(name string) bool {
@@ -35,6 +37,8 @@ func healthArguments(name string, data json.RawMessage) (arguments, error) {
 	var in struct {
 		All       *bool   `json:"all"`
 		Limit     *int    `json:"limit"`
+		Page      *bool   `json:"page"`
+		Cursor    *string `json:"cursor"`
 		IssueID   *string `json:"issue_id"`
 		Note      *string `json:"note"`
 		Key       *string `json:"idempotency_key"`
@@ -57,6 +61,11 @@ func healthArguments(name string, data json.RawMessage) (arguments, error) {
 		if in.Limit != nil {
 			call.limit = *in.Limit
 		}
+		call.paged = in.Page != nil && *in.Page || in.Cursor != nil
+		if in.Cursor != nil {
+			call.cursor = *in.Cursor
+			valid = valid && call.cursor != "" && len(call.cursor) <= 4096
+		}
 	case "health_issue_read":
 		valid = in.IssueID != nil && in.All == nil && in.Limit == nil && in.Note == nil && in.Key == nil
 	case "health_issue_resolve":
@@ -65,6 +74,9 @@ func healthArguments(name string, data json.RawMessage) (arguments, error) {
 		valid = in.IssueID == nil && in.All == nil && in.Limit == nil && in.Note == nil && in.Key == nil
 	case "health_test_push":
 		valid = in.Key != nil && in.IssueID == nil && in.All == nil && in.Limit == nil && in.Note == nil
+	}
+	if name != "health_issues_list" && (in.Page != nil || in.Cursor != nil) {
+		valid = false
 	}
 	reportOnly := in.Kind != nil || in.State != nil || in.Detail != nil || in.Reference != nil
 	if name == "health_issue_report" {
@@ -89,6 +101,9 @@ func healthArguments(name string, data json.RawMessage) (arguments, error) {
 func executeHealthTool(ctx context.Context, service *client.Client, call *healthToolCall) (any, error) {
 	switch call.name {
 	case "health_issues_list":
+		if call.paged {
+			return service.HealthIssuesPage(ctx, call.all, call.limit, call.cursor)
+		}
 		return service.HealthIssues(ctx, call.all, call.limit)
 	case "health_issue_read":
 		return service.HealthIssue(ctx, call.id)
@@ -114,7 +129,7 @@ func healthDefinitions() []definition {
 		return schema
 	}
 	return []definition{
-		{"health_issues_list", "List instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof, wake problems, reported controller faults): open ones by default, or recent ones of every state with all. Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Read-only.", object(map[string]any{"all": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})},
+		{"health_issues_list", "List instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof, wake problems, reported controller faults): open ones by default, or recent ones of every state with all. Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Read-only.", object(map[string]any{"all": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "page": map[string]any{"type": "boolean", "description": "Read the first page, with page.next_cursor for the next one."}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "page.next_cursor from the previous page; keep all and limit the same."}})},
 		{"health_issue_read", "Read one instance health issue with its detail, notice and push times. A controller_fault also carries its triage bundle: GitHub's and CodeRabbit's last answers for the PR, deploys in the last 24h, the same fault earlier this week, matching log lines and a rule-based likely cause. Read-only.", object(map[string]any{"issue_id": issue}, "issue_id")},
 		{"health_issue_resolve", "Close one open instance health issue by hand with a short note, for kinds that do not clear themselves. Supersedes its pending operator notices.", object(map[string]any{"issue_id": issue, "note": map[string]any{"type": "string", "minLength": 1, "maxLength": 300}, "idempotency_key": key}, "issue_id", "note", "idempotency_key")},
 		{"health_settings_read", "Read the operations home project, its operator workers and whether a phone push topic is configured. Read-only. Change them with setting_set settings.health.operations_home and settings.health.operators (instance scope).", object(map[string]any{})},

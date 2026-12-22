@@ -272,7 +272,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |
-| `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | private | write | |
+| `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/restore` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/retire` | client | write | |
 | `PUT /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers` | private | read | Requires a current browser sign-in and management of the selected project. |
@@ -306,6 +306,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `actions_job_log_read` | read | |
 | `actions_liveness_read` | read | |
 | `actions_run_read` | read | |
+| `backup_health_read` | read | |
 | `batch` | public | Each selected tool enforces its own requirement, including argument-dependent checks. |
 | `connector_projects` | read | Only available on remote connectors with multiple project or worker choices. Lists current bindings. |
 | `context` | public | Stdio inspects local configuration. Remote transport requires an active connector. |
@@ -319,6 +320,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_issue_resolve` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_issues_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_stuck_work_list` | read | |
 | `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `history_collection_cancel` | write | |
 | `history_collection_capture_read` | write | |
@@ -342,6 +344,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `item_read` | read | |
 | `item_update` | write | |
 | `item_upsert` | write | |
+| `job_changes_list` | read | |
 | `job_checklist_history` | read | |
 | `job_checklist_item_update` | write | |
 | `job_checklist_read` | read | |
@@ -400,6 +403,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `project_credentials_list` | manager | |
 | `project_delete` | manager | May act on an archived project. An exact receipt replay uses the credential and deleted project ID without a current project grant. |
 | `project_list` | read | A native bearer lists its granted projects. Instance administrators can list all projects. |
+| `project_repository_set` | manager | May act on an archived project. |
 | `project_restore` | manager | May act on an archived project. |
 | `project_role_history` | read | |
 | `project_role_set` | write | |
@@ -438,6 +442,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_import_apply` | write | |
 | `review_import_preview` | write | |
 | `review_lane_diagnostic` | read | |
+| `review_next_read` | read | |
 | `review_obligation_read` | read | |
 | `review_obligation_resolve` | write | |
 | `review_obligation_retarget` | write | |
@@ -449,6 +454,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_operations_list` | read | |
 | `review_policy_assess` | read | |
 | `review_policy_read` | read | |
+| `review_progress_read` | read | |
 | `review_pull` | read | |
 | `review_pull_scheduling_read` | read | |
 | `review_pull_scheduling_update` | write | |
@@ -502,6 +508,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `worker_pause_history` | read | |
 | `worker_pause_read` | read | |
 | `worker_pause_replace` | write | |
+| `worker_rename` | write | |
 | `worker_restore` | write | |
 | `worker_retire` | write | |
 | `worker_retirement_read` | read | |

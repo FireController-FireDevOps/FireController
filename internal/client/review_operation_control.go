@@ -20,18 +20,20 @@ type ReviewSourceRetry struct {
 // ReviewOperationWait retains the same request while no provider action is running.
 // A retry deadline is the earliest automatic recheck, not a promised start time.
 type ReviewOperationWait struct {
-	CLIAllowance      *ReviewAllowanceObservation `json:"cli_allowance,omitempty"`
-	SourceRetry       *ReviewSourceRetry          `json:"source_retry,omitempty"`
-	BaselineAttemptID string                      `json:"baseline_attempt_id,omitempty"`
-	RetryNotBefore    string                      `json:"retry_not_before,omitempty"`
-	Paused            bool                        `json:"paused"`
+	// QueueAheadPullNumber is the PR this one waits behind; only the progress read fills it.
+	QueueAheadPullNumber int64                       `json:"queue_ahead_pull_number,omitempty"`
+	CLIAllowance         *ReviewAllowanceObservation `json:"cli_allowance,omitempty"`
+	SourceRetry          *ReviewSourceRetry          `json:"source_retry,omitempty"`
+	BaselineAttemptID    string                      `json:"baseline_attempt_id,omitempty"`
+	RetryNotBefore       string                      `json:"retry_not_before,omitempty"`
+	Paused               bool                        `json:"paused"`
 }
 
 func validReviewOperationWait(w *ReviewOperationWait, channel, state, attempt string) bool {
 	if w == nil {
 		return true
 	}
-	if state != "queued" || attempt != "" {
+	if state != "queued" || attempt != "" || w.QueueAheadPullNumber != 0 {
 		return false
 	}
 	if w.CLIAllowance != nil {

@@ -24,6 +24,7 @@ type ownerManagementInvocation struct {
 	recovery              client.RecoverHostedReviewRequest
 	unreadRelease         client.ReleaseUnreadHostedRequest
 	worker                client.CreateWorkerRequest
+	rename                client.RenameWorkerRequest
 	spawn                 workerspawn.Request
 	grant                 client.GrantProjectCredentialRequest
 	update                client.UpdateProjectCredentialRequest
@@ -32,7 +33,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementTool(name string) bool {
 	switch name {
-	case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
+	case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "worker_rename", "project_repository_set", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
 		return true
 	}
 	return false
@@ -41,14 +42,14 @@ func ownerManagementWrite(name string) bool {
 	return ownerManagementTool(name) && name != "review_policy_read" && name != "worker_retirement_read" && name != "project_list" && name != "project_credentials_list" && name != "project_watched_branches_read"
 }
 func ownerManagementDestructive(name string) bool {
-	return ownerManagementWrite(name) && name != "worker_startup_receipt" && name != "worker_create" && name != "project_credential_grant" && name != "project_create" && name != "project_credential_add" && name != "project_credential_label" && name != "project_restore" && name != "worker_restore"
+	return ownerManagementWrite(name) && name != "worker_startup_receipt" && name != "worker_create" && name != "worker_rename" && name != "project_credential_grant" && name != "project_create" && name != "project_credential_add" && name != "project_credential_label" && name != "project_restore" && name != "worker_restore"
 }
 
 // targetProjectTool lists tools that accept target_project: another project
 // the same credential manages, addressed without an acting worker.
 func targetProjectTool(name string) bool {
 	switch name {
-	case "review_execution_configure", "worker_create", "worker_retire", "worker_restore", "project_credential_label", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_credential_add", "project_credentials_list", "project_archive", "project_restore", "project_delete", "project_watched_branches_read":
+	case "review_execution_configure", "worker_create", "worker_retire", "worker_rename", "project_repository_set", "worker_restore", "project_credential_label", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_credential_add", "project_credentials_list", "project_archive", "project_restore", "project_delete", "project_watched_branches_read":
 		return true
 	}
 	return false
@@ -171,7 +172,7 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		idField = "attempt_id"
 	case "worker_startup_receipt":
 		idField = "launch_id"
-	case "worker_retire", "worker_restore":
+	case "worker_retire", "worker_rename", "worker_restore":
 		idField = "worker_id"
 	case "project_credential_add", "project_credential_label":
 		idField = "credential_id"
@@ -217,6 +218,14 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 			}
 		}
 		valid = ownerDecode(body, &in.spawn, "name", "role_brief", "host", "kind", "model", "effort") && in.spawn.Valid()
+	case "worker_rename":
+		valid = ownerDecode(body, &in.rename, "expected_name", "name") && client.ValidateRenameWorker(in.rename) == nil
+	case "project_repository_set":
+		var input struct {
+			Repository string `json:"repository"`
+		}
+		valid = ownerDecode(body, &input, "repository") && client.ValidateRepositoryName(input.Repository) == nil
+		in.confirm = input.Repository
 	case "worker_create":
 		valid = ownerDecode(body, &in.worker, "name") && client.ValidateCreateWorker(in.worker) == nil
 	case "project_credential_grant":
@@ -310,6 +319,10 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 		return c.SpawnWorker(ctx, in.key, in.spawn)
 	case "worker_startup_receipt":
 		return c.WorkerStartupReceipt(ctx, in.key, in.id)
+	case "worker_rename":
+		return c.RenameWorker(ctx, in.key, in.id, in.rename)
+	case "project_repository_set":
+		return c.FollowProjectRepository(ctx, in.key, in.confirm)
 	case "worker_create":
 		return c.CreateWorker(ctx, in.key, in.worker)
 	case "project_credential_grant":
@@ -369,6 +382,7 @@ func ownerManagementDefinitions() []definition {
 	}, "idempotency_key", "name", "role_brief", "host", "kind", "model", "effort")
 
 	add("worker_create", "Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent.", map[string]any{"idempotency_key": key, "name": text(200)}, "idempotency_key", "name")
+	add("worker_rename", "Project writer: rename a worker. expected_name must be its current name. The worker keeps its ID, jobs, messages and credentials.", map[string]any{"idempotency_key": key, "worker_id": text(128), "expected_name": text(200), "name": text(200)}, "idempotency_key", "worker_id", "expected_name", "name")
 	add("project_credential_grant", "Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. Select connector_worker_id to bind one active worker immutably. Explicit key; no other-project or instance authority.", map[string]any{"idempotency_key": key, "token_sha256": digest, "permissions": permissions, "connector_worker_id": text(128)}, "idempotency_key", "token_sha256", "permissions")
 	target := text(128)
 	target["description"] = "Optional: another project ID your credential manages (such as one just created), addressed without an acting worker. Omit for this project."
@@ -379,6 +393,7 @@ func ownerManagementDefinitions() []definition {
 	add("project_list", "List projects your credential can read (the instance administrator sees all). Archived projects are hidden unless include_archived.", map[string]any{"include_archived": map[string]any{"type": "boolean"}})
 	add("project_create", "Project manager: register a GitHub repository as a new project with your own (non-connector) credential, which becomes its manager. Optional worker_name creates the first worker. One repository belongs to one project. See docs/project-lifecycle.md.", map[string]any{"idempotency_key": key, "name": text(200), "repository": text(140), "handle": text(63), "worker_name": text(200), "watched_branches": branchList}, "idempotency_key", "name", "repository")
 	add("project_watched_branches_read", "Read this project's watched branches: the branches whose head CI the instance health monitor watches, with the revision to pass when replacing them.", map[string]any{"target_project": target})
+	add("project_repository_set", "Project manager: record the repository's new OWNER/NAME after GitHub transferred or renamed it. The server checks it is still the same repository.", map[string]any{"idempotency_key": key, "repository": text(140), "target_project": target}, "idempotency_key", "repository")
 	add("project_archive", "Project manager: hide a project and make it read-only for everyone, keeping all data and its repository. project_restore undoes it.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")
 	add("project_restore", "Project manager: make an archived project visible and writable again.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")
 	add("project_delete", "Project manager: permanently delete a project and every record in it, freeing its repository. confirm_handle must equal the project's handle. The server snapshots the whole database first. Credentials left with no project are revoked.", map[string]any{"idempotency_key": key, "confirm_handle": text(63), "target_project": target}, "idempotency_key", "confirm_handle")

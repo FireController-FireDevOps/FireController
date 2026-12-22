@@ -24,6 +24,8 @@ type ownerManagementInvocation struct {
 	recovery                                 client.RecoverHostedReviewRequest
 	unreadRelease                            client.ReleaseUnreadHostedRequest
 	worker                                   client.CreateWorkerRequest
+	rename                                   client.RenameWorkerRequest
+	effective                                bool
 	spawn                                    workerspawn.Request
 	argumentDiagnostic                       *diagnostic
 	grant                                    client.GrantProjectCredentialRequest
@@ -33,7 +35,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update":
 		return true
 	}
 	return false
@@ -54,7 +56,8 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		return in, true
 	}
 	if operation == "reviews policy" {
-		return in, len(args) == 0
+		in.effective = len(args) == 1 && args[0] == "--effective"
+		return in, len(args) == 0 || in.effective
 	}
 	positions := []string{}
 	values := map[string]string{}
@@ -66,7 +69,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		}
 		flag, value, assigned := strings.Cut(args[i], "=")
 		switch flag {
-		case "--file", "--key", "--name", "--token-sha256", "--credential-file", "--permission", "--connector-worker", "--project":
+		case "--file", "--key", "--name", "--expect-name", "--token-sha256", "--credential-file", "--permission", "--connector-worker", "--project":
 		default:
 			return nil, false
 		}
@@ -95,13 +98,13 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 	allowed := map[string]bool{"--key": true}
 	in.project = values["--project"]
 	switch operation {
-	case "workers create", "workers retire", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
+	case "workers create", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
 		allowed["--project"] = true
 		if in.project != "" && !validResourceID(in.project) {
 			return nil, false
 		}
 	}
-	idRequired := operation == "workers startup-receipt" || operation == "workers retire" || operation == "reviews attempt-settle" || operation == "reviews hosted-recover" || operation == "reviews hosted-release" || operation == "credentials revoke" || operation == "credentials update"
+	idRequired := operation == "workers startup-receipt" || operation == "workers retire" || operation == "workers rename" || operation == "reviews attempt-settle" || operation == "reviews hosted-recover" || operation == "reviews hosted-release" || operation == "credentials revoke" || operation == "credentials update"
 	if idRequired {
 		if len(positions) != 1 || !validResourceID(positions[0]) {
 			return nil, false
@@ -120,6 +123,12 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		allowed["--name"] = true
 		in.worker.Name = values["--name"]
 		if client.ValidateCreateWorker(in.worker) != nil {
+			return nil, false
+		}
+	case "workers rename":
+		allowed["--name"], allowed["--expect-name"] = true, true
+		in.rename = client.RenameWorkerRequest{ExpectedName: values["--expect-name"], Name: values["--name"]}
+		if client.ValidateRenameWorker(in.rename) != nil {
 			return nil, false
 		}
 	case "credentials grant":
@@ -235,7 +244,11 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 	case "reviews operation-control":
 		v, err = c.ControlReviewOperation(ctx, in.key, in.id, in.control)
 	case "reviews policy":
-		v, err = c.ReviewPolicy(ctx)
+		if in.effective {
+			v, err = c.ReadEffectiveReviewPolicy(ctx)
+		} else {
+			v, err = c.ReviewPolicy(ctx)
+		}
 	case "reviews execution-configure":
 		v, err = c.ConfigureReviewExecution(ctx, in.key, in.execution)
 	case "reviews attempt-settle":
@@ -246,6 +259,8 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.ReleaseUnreadHosted(ctx, in.key, in.id, in.unreadRelease)
 	case "workers retirement":
 		v, err = c.WorkerRetirement(ctx, in.id)
+	case "workers rename":
+		v, err = c.RenameWorker(ctx, in.key, in.id, in.rename)
 	case "workers retire":
 		v, err = c.RetireWorker(ctx, in.key, in.id)
 	case "workers spawn":

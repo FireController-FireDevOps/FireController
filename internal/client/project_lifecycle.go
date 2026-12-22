@@ -185,6 +185,13 @@ func (c *Client) setArchived(ctx context.Context, key string, archive bool) (Pro
 	return v, nil
 }
 
+func ValidateRepositoryName(repository string) error {
+	if !repositoryPattern.MatchString(repository) {
+		return mutationValidation()
+	}
+	return nil
+}
+
 // FollowProjectRepository records the repository's new OWNER/NAME after a
 // GitHub transfer or rename; the server checks it is the same repository ID.
 func (c *Client) FollowProjectRepository(ctx context.Context, key, repository string) (ProjectRepositoryReceipt, error) {

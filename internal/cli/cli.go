@@ -53,6 +53,7 @@ type invocation struct {
 	reviewFollowing      *reviewFollowingInvocation
 	ownerManagement      *ownerManagementInvocation
 	lifecycle            *lifecycleInvocation
+	projectStatus        *statusInvocation
 	options
 	command               string
 	subcommand            string
@@ -338,6 +339,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.subagentReview != nil {
 		return executeSubagentReview(requestCtx, ctx, service, call.subagentReview, stdout, stderr)
+	}
+	if call.projectStatus != nil {
+		return executeProjectStatus(requestCtx, ctx, service, call.projectStatus, stdout, stderr)
 	}
 	if call.lifecycle != nil {
 		return executeLifecycle(requestCtx, ctx, service, call.lifecycle, stdout, stderr)
@@ -661,6 +665,11 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "search" {
 		var ok bool
 		call.search, ok = parseSearch(call.subcommand, operationArgs)
+		return call, ok
+	}
+	if projectStatusOperation(call.command + " " + call.subcommand) {
+		var ok bool
+		call.projectStatus, ok = parseProjectStatus(call.command+" "+call.subcommand, operationArgs)
 		return call, ok
 	}
 	if call.command == "health" {

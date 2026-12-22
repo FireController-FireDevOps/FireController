@@ -1,0 +1,239 @@
+package client
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
+)
+
+const maxReviewProgressResponse = 1 << 20
+
+// NextReviews is the server's stored answer to which PR each review lane takes
+// next, or why it takes none. It is the same read the website shows.
+type NextReviews struct {
+	ProjectID             string              `json:"project_id"`
+	Configured            bool                `json:"configured"`
+	RepositoryID          int64               `json:"repository_id"`
+	ConfigurationRevision int64               `json:"configuration_revision"`
+	PolicyRevision        int64               `json:"policy_revision"`
+	SnapshotID            string              `json:"snapshot_id,omitempty"`
+	Queue                 []int64             `json:"queue"`
+	Channels              []NextReviewChannel `json:"channels"`
+}
+
+type NextReviewSourceProgress struct {
+	VerifiedPullCount        int   `json:"verified_pull_count"`
+	QueuePullCount           int   `json:"queue_pull_count"`
+	NextUnverifiedPullNumber int64 `json:"next_unverified_pull_number,omitempty"`
+}
+
+type NextReviewPull struct {
+	PullNumber int64  `json:"pull_number"`
+	HeadSHA    string `json:"head_sha"`
+	BaseSHA    string `json:"base_sha"`
+	BaseRef    string `json:"base_ref"`
+}
+
+type NextReviewChannel struct {
+	FileLimitHolds   []NextReviewPull          `json:"file_limit_holds,omitempty"`
+	QueuedPriority   *NextReviewPull           `json:"queued_priority,omitempty"`
+	SourceProgress   *NextReviewSourceProgress `json:"source_progress,omitempty"`
+	ReviewSize       *reviewsize.Assessment    `json:"review_size,omitempty"`
+	Channel          string                    `json:"channel"`
+	State            string                    `json:"state"`
+	Reason           string                    `json:"reason,omitempty"`
+	PullNumber       int64                     `json:"pull_number,omitempty"`
+	HeadSHA          string                    `json:"head_sha,omitempty"`
+	BaseSHA          string                    `json:"base_sha,omitempty"`
+	BaseRef          string                    `json:"base_ref,omitempty"`
+	SourceObservedAt string                    `json:"source_observed_at,omitempty"`
+	CheckedAt        string                    `json:"checked_at,omitempty"`
+	Selection        string                    `json:"selection,omitempty"`
+	AccountWait      string                    `json:"account_wait,omitempty"`
+	AccountRetryAt   string                    `json:"account_retry_at,omitempty"`
+	BusyPullNumber   int64                     `json:"busy_pull_number,omitempty"`
+}
+
+// NextReviews reads which PR is next on each lane. It is provider-free and
+// starts nothing.
+func (c *Client) NextReviews(ctx context.Context) (NextReviews, error) {
+	var out NextReviews
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "next"), nil, true, "", nil, http.StatusOK, false, &out, maxReviewListResponse, decodeReviewResponse); err != nil {
+		return NextReviews{}, err
+	}
+	if out.ProjectID != c.identity.ProjectID || out.Configured != (out.ConfigurationRevision > 0) || len(out.Channels) > 2 {
+		return NextReviews{}, invalidResponse()
+	}
+	for _, v := range out.Channels {
+		if !oneReviewOf(v.Channel, "cli", "hosted") || !oneReviewOf(v.State, "ready", "held", "complete", "unknown") ||
+			v.State == "ready" && !validPullNumber(v.PullNumber) || v.Selection != "" && v.State != "ready" ||
+			v.ReviewSize != nil && !reviewsize.Valid(*v.ReviewSize, v.PullNumber) {
+			return NextReviews{}, invalidResponse()
+		}
+	}
+	return out, nil
+}
+
+// ReviewProgress is where each selected PR stands on both review lanes: rounds
+// used and allowed, what is running, and what a queued review waits for.
+type ReviewProgress struct {
+	HostedLaneHold      *ReviewHostedLaneHold `json:"hosted_lane_hold,omitempty"`
+	HostedCooldownUntil string                `json:"hosted_cooldown_until,omitempty"`
+	ProjectID           string                `json:"project_id"`
+	EvaluatedAt         string                `json:"evaluated_at"`
+	Items               []ReviewProgressItem  `json:"items"`
+}
+
+type ReviewHostedLaneHold struct {
+	PullNumber int64         `json:"pull_number"`
+	Attempt    ReviewAttempt `json:"attempt"`
+}
+
+type ReviewProgressItem struct {
+	PullNumber            int64                   `json:"pull_number"`
+	Channels              []ReviewProgressChannel `json:"channels"`
+	IncomingRoutesPending *int64                  `json:"incoming_routes_pending,omitempty"`
+}
+
+type ReviewProgressChannel struct {
+	SubmissionEvidence          *ReviewSubmissionEvidence `json:"submission_evidence,omitempty"`
+	ActivityEvidence            *ReviewActivityEvidence   `json:"activity_evidence,omitempty"`
+	AbandonedHostedActivity     []ReviewActivityEvidence  `json:"abandoned_hosted_activity,omitempty"`
+	CancelledWait               *ReviewCancelledWait      `json:"cancelled_wait,omitempty"`
+	Wait                        *ReviewOperationWait      `json:"wait,omitempty"`
+	Queue                       *ReviewQueuedPosition     `json:"queue,omitempty"`
+	SourceRetry                 *ReviewSourceRetry        `json:"source_retry,omitempty"`
+	ReplyWait                   *ReviewReplyWait          `json:"reply_wait,omitempty"`
+	Channel                     string                    `json:"channel"`
+	Configured                  bool                      `json:"configured"`
+	Revision                    int64                     `json:"revision"`
+	Epoch                       int64                     `json:"epoch"`
+	Closed                      bool                      `json:"closed"`
+	Minimum                     int64                     `json:"minimum"`
+	Maximum                     int64                     `json:"maximum"`
+	MaximumUnbounded            bool                      `json:"maximum_unbounded,omitempty"`
+	Taper                       int64                     `json:"taper"`
+	Used                        int64                     `json:"used"`
+	Dry                         int64                     `json:"dry"`
+	Tapered                     bool                      `json:"tapered"`
+	Pending                     int64                     `json:"pending"`
+	PendingExecution            *int64                    `json:"pending_execution,omitempty"`
+	RetainedAdjudicationPending bool                      `json:"retained_adjudication_pending,omitempty"`
+	FixesPending                bool                      `json:"fixes_pending,omitempty"`
+	PendingAdjudication         *int64                    `json:"pending_adjudication,omitempty"`
+	UnreadReviews               bool                      `json:"unread_reviews,omitempty"`
+	QueuedSince                 string                    `json:"queued_since,omitempty"`
+	DeploymentDraining          bool                      `json:"deployment_draining,omitempty"`
+}
+
+type ReviewSubmissionEvidence struct {
+	AttemptID   string `json:"attempt_id"`
+	HeadSHA     string `json:"head_sha"`
+	TriggerID   string `json:"trigger_id"`
+	SubmittedAt string `json:"submitted_at"`
+}
+
+type ReviewActivityEvidence struct {
+	AttemptID            string `json:"attempt_id"`
+	HeadSHA              string `json:"head_sha"`
+	Kind                 string `json:"kind"`
+	ObservedAt           string `json:"observed_at"`
+	ProcessStartedAt     string `json:"process_started_at,omitempty"`
+	CommentUpdatedAt     string `json:"comment_updated_at,omitempty"`
+	SourceCommentID      int64  `json:"source_comment_id,omitempty"`
+	ProviderRunID        string `json:"provider_run_id,omitempty"`
+	TriggerID            string `json:"trigger_id,omitempty"`
+	CheckRunID           int64  `json:"check_run_id,omitempty"`
+	CheckStartedAt       string `json:"check_started_at,omitempty"`
+	CheckFinishedAt      string `json:"check_finished_at,omitempty"`
+	CheckStopped         bool   `json:"check_stopped,omitempty"`
+	PublicationRetained  bool   `json:"publication_retained,omitempty"`
+	EndedWithoutResultAt string `json:"ended_without_result_at,omitempty"`
+}
+
+type ReviewCancelledWait struct {
+	BaselineAttemptID string `json:"baseline_attempt_id"`
+	HeadSHA           string `json:"head_sha"`
+	CancelledAt       string `json:"cancelled_at"`
+}
+
+type ReviewQueuedPosition struct {
+	Ahead      []int64 `json:"ahead,omitempty"`
+	Holding    []int64 `json:"holding,omitempty"`
+	More       bool    `json:"more,omitempty"`
+	AheadCount *int    `json:"ahead_count,omitempty"`
+}
+
+type ReviewReplyWait struct {
+	OperationID            string `json:"operation_id"`
+	AttemptID              string `json:"attempt_id"`
+	State                  string `json:"state"`
+	Checks                 int64  `json:"checks"`
+	NextCheckAt            string `json:"next_check_at,omitempty"`
+	DeadlineAt             string `json:"deadline_at"`
+	ReplacementOperationID string `json:"replacement_operation_id,omitempty"`
+	Outcome                string `json:"outcome,omitempty"`
+}
+
+func ValidateReviewProgressPulls(numbers []int64) error {
+	if len(numbers) < 1 || len(numbers) > 100 {
+		return validation()
+	}
+	seen := make(map[int64]bool, len(numbers))
+	for _, number := range numbers {
+		if !validPullNumber(number) || seen[number] {
+			return validation()
+		}
+		seen[number] = true
+	}
+	return nil
+}
+
+// ReviewProgress reads the lanes of 1 to 100 distinct PRs with the same query
+// the website sends, so both show the same waits. It is provider-free.
+func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewProgress, error) {
+	if err := ValidateReviewProgressPulls(numbers); err != nil {
+		return ReviewProgress{}, err
+	}
+	selected := make([]string, len(numbers))
+	for i, number := range numbers {
+		selected[i] = strconv.FormatInt(number, 10)
+	}
+	query := url.Values{"pull_numbers": {strings.Join(selected, ",")}, "view": {"stages"}}
+	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown"} {
+		query.Set(name, "true")
+	}
+	var out ReviewProgress
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "rounds", "progress"), query, true, "", nil, http.StatusOK, false, &out, maxReviewProgressResponse, decodeReviewResponse, &sourceWaitOptions{reviewProgress: true}); err != nil {
+		return ReviewProgress{}, err
+	}
+	if out.ProjectID != c.identity.ProjectID || len(out.Items) != len(numbers) || !validTimestamp(out.EvaluatedAt) ||
+		out.HostedLaneHold != nil && (!validPullNumber(out.HostedLaneHold.PullNumber) || !validReviewAttempt(out.HostedLaneHold.Attempt)) {
+		return ReviewProgress{}, invalidResponse()
+	}
+	for i, item := range out.Items {
+		if item.PullNumber != numbers[i] || len(item.Channels) != 2 {
+			return ReviewProgress{}, invalidResponse()
+		}
+		for j, lane := range item.Channels {
+			wait := lane.Wait
+			if wait != nil {
+				if n := wait.QueueAheadPullNumber; n != 0 && !validPullNumber(n) {
+					return ReviewProgress{}, invalidResponse()
+				}
+				plain := *wait
+				plain.QueueAheadPullNumber = 0
+				wait = &plain
+			}
+			if lane.Channel != []string{"hosted", "cli"}[j] || lane.Used < 0 || lane.Pending < 0 || lane.PendingExecution == nil || lane.PendingAdjudication == nil ||
+				*lane.PendingExecution+*lane.PendingAdjudication != lane.Pending || !validReviewOperationWait(wait, lane.Channel, "queued", "") {
+				return ReviewProgress{}, invalidResponse()
+			}
+		}
+	}
+	return out, nil
+}

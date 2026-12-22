@@ -33,7 +33,7 @@ The website's What changed page is a daily digest built from these summaries. It
 - Both fields empty withdraw all of that job's entries. Entries stay in the job's summary history, so replacing the current summary does not remove earlier ones.
 - `job_summary_set` writes the same record and appears the same way.
 
-`GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}`, newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day.
+`GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}`, newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day. Agents read the same list with `fc jobs changes` or MCP `job_changes_list`.
 
 ## Publication and derived facts
 

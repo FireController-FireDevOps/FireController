@@ -6,17 +6,19 @@ type ReviewObserverHealth struct {
 	StartedAt string `json:"started_at,omitempty"`
 }
 type ReviewPullObservationHealth struct {
-	State           string  `json:"state"`
-	CheckedAt       string  `json:"checked_at,omitempty"`
-	LastSuccessAt   string  `json:"last_success_at,omitempty"`
-	NextCheckAt     string  `json:"next_check_at,omitempty"`
-	Error           string  `json:"error,omitempty"`
-	CICheckedAt     string  `json:"ci_checked_at,omitempty"`
-	CIGateState     *string `json:"ci_gate_state,omitempty"`
-	CIGateRef       *string `json:"ci_gate_ref,omitempty"`
-	CIError         string  `json:"ci_error,omitempty"`
-	HostedCheckedAt string  `json:"hosted_checked_at,omitempty"`
-	HostedError     string  `json:"hosted_error,omitempty"`
+	State            string  `json:"state"`
+	CheckedAt        string  `json:"checked_at,omitempty"`
+	LastSuccessAt    string  `json:"last_success_at,omitempty"`
+	NextCheckAt      string  `json:"next_check_at,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	CICheckedAt      string  `json:"ci_checked_at,omitempty"`
+	CIGateState      *string `json:"ci_gate_state,omitempty"`
+	CIGateRef        *string `json:"ci_gate_ref,omitempty"`
+	CIError          string  `json:"ci_error,omitempty"`
+	CIRequiredChecks int64   `json:"ci_required_checks,omitempty"`
+	CIFailedChecks   int64   `json:"ci_failed_checks,omitempty"`
+	HostedCheckedAt  string  `json:"hosted_checked_at,omitempty"`
+	HostedError      string  `json:"hosted_error,omitempty"`
 }
 
 func validObserverHealth(h *ReviewObserverHealth) bool {

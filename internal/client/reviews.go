@@ -83,11 +83,37 @@ type ReviewRunDetail struct {
 	Cursor     string           `json:"cursor,omitempty"`
 }
 
+// ReviewMergeStatus is GitHub's observed merge state, not a review verdict or
+// permission to merge.
+type ReviewMergeStatus struct {
+	State             string           `json:"state"`
+	Reason            string           `json:"reason"`
+	AutoMerge         *ReviewAutoMerge `json:"auto_merge,omitempty"`
+	UnavailableAction string           `json:"unavailable_action,omitempty"`
+}
+
+type ReviewAutoMerge struct {
+	Method    string `json:"method"`
+	EnabledBy string `json:"enabled_by"`
+	EnabledAt string `json:"enabled_at,omitempty"`
+}
+
+// ReviewPullStackWait names a lane held behind an earlier PR in the stack.
+type ReviewPullStackWait struct {
+	Channel    string `json:"channel"`
+	PullNumber int64  `json:"pull_number"`
+	Reason     string `json:"reason"`
+}
+
 type ReviewPullSummary struct {
 	// Priority is the mark a person or agent put on this open PR. PriorityPromoted
 	// means its stack has such a mark and moves ahead in Auto queue order.
 	Priority         bool                         `json:"priority,omitempty"`
 	PriorityPromoted bool                         `json:"priority_promoted,omitempty"`
+	MergeStatus      *ReviewMergeStatus           `json:"merge_status,omitempty"`
+	ParentBaseMoved  bool                         `json:"parent_base_moved,omitempty"`
+	StackWaits       []ReviewPullStackWait        `json:"stack_waits,omitempty"`
+	ClosedAt         string                       `json:"closed_at,omitempty"`
 	ParentPullNumber int64                        `json:"parent_pull_number,omitempty"`
 	ReviewSize       *reviewsize.Assessment       `json:"review_size,omitempty"`
 	Observation      *ReviewPullObservationHealth `json:"observation,omitempty"`
@@ -131,26 +157,47 @@ func (v ReviewChannelRunCounts) valid(total int64) bool {
 	return true
 }
 
+type ReviewAcceptedSeverity struct {
+	Critical int64 `json:"critical"`
+	Major    int64 `json:"major"`
+	Minor    int64 `json:"minor"`
+	Trivial  int64 `json:"trivial"`
+	Unknown  int64 `json:"unknown"`
+	Complete bool  `json:"complete"`
+}
+
+// ReviewRunSummary counts found, accepted, routed and fixed as captured; the
+// Current fields count the decisions as they stand now.
 type ReviewRunSummary struct {
-	Source         string   `json:"source"`
-	ID             string   `json:"id"`
-	PullNumber     int64    `json:"pull_number"`
-	SourceRunID    string   `json:"source_run_id"`
-	Channel        string   `json:"channel"`
-	HeadSHA        string   `json:"head_sha"`
-	Reviewer       string   `json:"reviewer"`
-	Scope          string   `json:"scope"`
-	Outcome        string   `json:"outcome"`
-	Attributable   bool     `json:"attributable"`
-	Complete       bool     `json:"complete"`
-	StartedAt      string   `json:"started_at"`
-	FinishedAt     string   `json:"finished_at"`
-	Found          int64    `json:"found"`
-	Accepted       int64    `json:"accepted"`
-	Routed         int64    `json:"routed"`
-	Finalized      bool     `json:"finalized"`
-	Fixed          int64    `json:"fixed"`
-	CoverageLimits []string `json:"coverage_limits"`
+	CurrentAccepted         *int64                  `json:"current_accepted,omitempty"`
+	CurrentPendingFixes     *int64                  `json:"current_pending_fixes,omitempty"`
+	CurrentRouted           *int64                  `json:"current_routed,omitempty"`
+	CurrentAcceptedSeverity *ReviewAcceptedSeverity `json:"current_accepted_severity,omitempty"`
+	DisplayStartAt          string                  `json:"display_start_at,omitempty"`
+	DisplayRequestAt        string                  `json:"display_request_at,omitempty"`
+	RetainedUndecided       *int64                  `json:"retained_undecided,omitempty"`
+	MissingFindings         bool                    `json:"missing_findings,omitempty"`
+	Files                   *int64                  `json:"files,omitempty"`
+	AcceptedSeverity        *ReviewAcceptedSeverity `json:"accepted_severity,omitempty"`
+	Source                  string                  `json:"source"`
+	ID                      string                  `json:"id"`
+	PullNumber              int64                   `json:"pull_number"`
+	SourceRunID             string                  `json:"source_run_id"`
+	Channel                 string                  `json:"channel"`
+	HeadSHA                 string                  `json:"head_sha"`
+	Reviewer                string                  `json:"reviewer"`
+	Scope                   string                  `json:"scope"`
+	Outcome                 string                  `json:"outcome"`
+	Attributable            bool                    `json:"attributable"`
+	Complete                bool                    `json:"complete"`
+	StartedAt               string                  `json:"started_at"`
+	FinishedAt              string                  `json:"finished_at"`
+	Found                   int64                   `json:"found"`
+	Accepted                int64                   `json:"accepted"`
+	Routed                  int64                   `json:"routed"`
+	Finalized               bool                    `json:"finalized"`
+	Fixed                   int64                   `json:"fixed"`
+	CoverageLimits          []string                `json:"coverage_limits"`
 }
 
 type ReviewAttempt struct {
@@ -191,8 +238,10 @@ func (c *Client) ReviewQueue(ctx context.Context, options PageOptions) (ReviewQu
 		return ReviewQueue{}, err
 	}
 	query.Set("include_observation", "true")
+	query.Set("include_merge_status", "true")
+	query.Set("include_ci_counts", "true")
 	var value ReviewQueue
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "queue"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "queue"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
 		return ReviewQueue{}, err
 	}
 	if !validObserverHealth(value.Observer) {
@@ -228,12 +277,12 @@ func (c *Client) ReviewPull(ctx context.Context, number int64, snapshot string) 
 	if !validPullNumber(number) || snapshot != "" && !validReviewSnapshot(snapshot) {
 		return ReviewPull{}, validation()
 	}
-	query := make(url.Values)
+	query := url.Values{"include_merge_status": {"true"}}
 	if snapshot != "" {
 		query.Set("snapshot", snapshot)
 	}
 	var value ReviewPull
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "pulls", strconv.FormatInt(number, 10)), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "pulls", strconv.FormatInt(number, 10)), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
 		return ReviewPull{}, err
 	}
 	if !c.validReviewMeta(value.ProjectID, value.Revision, value.SnapshotID, value.Source, value.ObservedAt, value.RecordedAt, true) || snapshot != "" && value.SnapshotID != snapshot || value.Pull.Number != number || !c.validReviewPull(value.Pull) {
@@ -252,7 +301,7 @@ func (c *Client) ReviewRuns(ctx context.Context, number int64, options ReviewRun
 		query.Set("snapshot", options.Snapshot)
 	}
 	var value ReviewRuns
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "pulls", strconv.FormatInt(number, 10), "runs"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "pulls", strconv.FormatInt(number, 10), "runs"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
 		return ReviewRuns{}, err
 	}
 	if !c.validReviewMeta(value.ProjectID, value.Revision, value.SnapshotID, value.Source, value.ObservedAt, value.RecordedAt, true) || options.Snapshot != "" && value.SnapshotID != options.Snapshot || !validReviewPage(value.Items, value.Cursor, value.HasMore, options.PageOptions) || len(value.Items) > maxReviewPageItems {
@@ -292,7 +341,7 @@ func (c *Client) ReviewRun(ctx context.Context, id, snapshot string) (ReviewRunD
 	fixed := int64(0)
 	for {
 		var page ReviewRunDetail
-		if err := c.requestBounded(ctx, http.MethodGet, path, query, true, "", nil, http.StatusOK, false, &page, maxReviewRunResponse, decodeReviewResponse); err != nil {
+		if err := c.requestBoundedOptions(ctx, http.MethodGet, path, query, true, "", nil, http.StatusOK, false, &page, maxReviewRunResponse, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
 			return ReviewRunDetail{}, err
 		}
 		if !c.validReviewMeta(page.ProjectID, page.Revision, page.SnapshotID, page.Source, page.ObservedAt, page.RecordedAt, true) ||
@@ -355,6 +404,10 @@ func (c *Client) validReviewPull(value ReviewPullSummary) bool {
 	if !validPullObservationHealth(value.Observation) {
 		return false
 	}
+	if m := value.MergeStatus; m != nil && (!oneReviewOf(m.State, "ready", "blocked", "pending", "unknown") || m.Reason == "" ||
+		m.AutoMerge != nil && !oneReviewOf(m.AutoMerge.Method, "merge", "squash", "rebase")) || value.ClosedAt != "" && !validTimestamp(value.ClosedAt) {
+		return false
+	}
 	if !validPullNumber(value.Number) || !cleanReviewText(value.Title, 500, true) || !oneReviewOf(value.State, "open", "merged", "closed", "unknown") ||
 		!validReviewSHA(value.HeadSHA) || !cleanReviewText(value.BaseRef, 256, false) || !validReviewSHA(value.BaseSHA) ||
 		!oneReviewOf(value.CIState, "unknown", "pending", "success", "failure", "not_required") || !oneReviewOf(value.Mergeability, "unknown", "mergeable", "conflicting") ||
@@ -399,6 +452,11 @@ func validReviewRunSummary(value ReviewRunSummary) bool {
 		value.Found < 0 || value.Accepted < 0 || value.Routed < 0 || value.Accepted > value.Found-value.Routed || value.Fixed < 0 || value.Fixed > value.Found ||
 		value.CoverageLimits == nil || len(value.CoverageLimits) > 16 {
 		return false
+	}
+	for _, count := range []*int64{value.CurrentAccepted, value.CurrentPendingFixes, value.CurrentRouted, value.RetainedUndecided, value.Files} {
+		if count != nil && *count < 0 {
+			return false
+		}
 	}
 	for _, limit := range value.CoverageLimits {
 		if !cleanReviewText(limit, 1024, true) {

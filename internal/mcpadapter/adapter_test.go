@@ -242,6 +242,8 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["health_issues_list"], expected["health_issue_read"], expected["health_issue_resolve"] = true, true, true
 			expected["health_settings_read"], expected["health_test_push"], expected["health_issue_report"] = true, true, true
 			expected["worker_startup_receipt"] = true
+			expected["review_next_read"], expected["review_progress_read"], expected["health_stuck_work_list"] = true, true, true
+			expected["backup_health_read"], expected["job_changes_list"] = true, true
 			for name := range managementDiscoveryContract {
 				expected[name] = true
 			}
@@ -636,6 +638,8 @@ var managementDiscoveryContract = map[string]struct{ write, destructive, externa
 	"presentation_replace":              {true, true, false},
 	"presentation_revision_read":        {false, false, false},
 	"project_credential_grant":          {true, false, false},
+	"project_repository_set":            {true, true, false},
+	"worker_rename":                     {true, false, false},
 	"project_credential_revoke":         {true, true, false},
 	"project_credential_update":         {true, true, false},
 	"review_operation_control":          {true, true, false},

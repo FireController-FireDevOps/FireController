@@ -427,6 +427,8 @@ type sourceWaitOptions struct {
 	ciWorkflowDetails  bool
 	ciMainJobDetails   bool
 	incomingRoutes     bool // Opt into open incoming-route counts on CI and review waits.
+	reviewProgress     bool // Ask for the same wait and queue detail the website reads.
+	runDetails         bool // Ask for current finding counts and times on run summaries.
 	ownPendingFixes    bool // Opt into the PR's own accepted-unfixed and undecided findings on CI and review waits.
 	mergeGateHold      bool // Opt into the merge gate hold reason on CI waits.
 	seconds            int
@@ -507,7 +509,9 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		r.Header.Set("X-FC-Merge-Gate-Hold", "1")
 	}
 	if wait != nil {
-		r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
+		if !wait.reviewProgress && !wait.runDetails {
+			r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
+		}
 		if wait.ciWatchChange {
 			r.Header.Set("X-FC-CI-Watch", "change-v3")
 		}
@@ -536,6 +540,14 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 			r.Header.Set("X-FC-Merge-Gate-Hold", "1")
 		}
 
+		if wait.reviewProgress {
+			r.Header.Set("X-FC-Operation-Wait", "5")
+			r.Header.Set("X-FC-Review-Queue-Details", "v3")
+			r.Header.Set("X-FC-Review-Fix-Status", "v2")
+		}
+		if wait.runDetails {
+			r.Header.Set("X-FC-Review-Start", "v2")
+		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")
 		}
