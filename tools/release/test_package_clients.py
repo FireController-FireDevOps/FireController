@@ -510,6 +510,38 @@ else:
                     self.assertEqual(legacy["extensions"], manifest["extensions"])
                     self.assertEqual(legacy.get("interface"), top)
 
+    def test_account_overlay_never_selects_between_conflicting_onboarding_guides(self):
+        guide = "./skills/firecontroller-onboard/SKILL.md"
+        other = "./skills/firecontroller-use/SKILL.md"
+        payload = {"plugins/firecontroller/LICENSE": b"fixture license",
+                   "plugins/firecontroller/NOTICE": b"fixture attribution",
+                   "source.json": b'{"version":"0.1.42"}',
+                   "plugins/firecontroller/skills/firecontroller-onboard/SKILL.md": b"synthetic guide"}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            for index, (top, nested) in enumerate(((guide, None), (None, guide), (guide, guide), (other, guide))):
+                with self.subTest(top=top, nested=nested):
+                    original = {"name": "synthetic"}
+                    if top is not None:
+                        original["onboardingSkill"] = top
+                    if nested is not None:
+                        original["extensions"] = {"com.openai": {"onboardingSkill": nested}}
+                    base.write_text(json.dumps(original))
+                    output = Path(tmp) / f"guide-{index}.tar.gz"
+                    with patch.object(clients, "plugin_files", return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+                        if top == other:
+                            with self.assertRaisesRegex(ValueError, "onboarding skill conflicts"):
+                                clients.account_plugin_archive("a" * 40, base, output)
+                            self.assertFalse(output.exists())
+                            continue
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    with tarfile.open(output) as archive:
+                        root = json.load(archive.extractfile("plugin.json"))
+                        legacy = json.load(archive.extractfile(".codex-plugin/plugin.json"))
+                    self.assertEqual(root["extensions"]["com.openai"]["onboardingSkill"], guide)
+                    self.assertEqual(legacy.get("onboardingSkill"), top)
+                    self.assertEqual(legacy.get("extensions"), original.get("extensions"))
+
     def test_account_overlay_retains_supported_nested_openai_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base.json"
