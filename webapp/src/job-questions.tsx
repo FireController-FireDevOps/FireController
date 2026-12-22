@@ -48,6 +48,13 @@ export function QuestionCount() {
   );
 }
 
+/** The open project's questions that need the user's answer. */
+export function useProjectQuestions(): MyQuestion[] {
+  const workspace = useWorkspace();
+  const query = useQuery(myQuestionsQuery(workspace));
+  return (query.data?.needs_answer ?? []).filter((question) => question.project_id === workspace.session.project.id);
+}
+
 const refusals: Record<string, string> = {
   question_revision_conflict: 'This question changed while you were answering. Read it again, then answer.',
   question_settled: 'This question is already settled.',

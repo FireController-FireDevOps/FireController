@@ -86,8 +86,8 @@ try {
   await expect(workerFilter.locator('option').filter({hasText: name})).toHaveCount(1);
  }
  await workerFilter.selectOption(config.worker); await page.getByLabel('Job status',{exact:true}).selectOption('');
- await expect(page.locator('.job-list > li')).toHaveCount(20); await page.getByRole('button',{name:'Next jobs',exact:true}).click(); await expect(page.locator('.job-list > li')).toHaveCount(7);
- const detail=page.locator('.job-list .job-title').first();await detail.click();await expect(page.getByRole('heading',{name:'Job brief',exact:true})).toBeVisible();
+ await expect(page.locator('.job-rows > li')).toHaveCount(20); await page.getByRole('button',{name:'Next jobs',exact:true}).click(); await expect(page.locator('.job-rows > li')).toHaveCount(7);
+ const detail=page.locator('.job-rows .job-title').first();await detail.click();await expect(page.getByRole('heading',{name:'Job brief',exact:true})).toBeVisible();
  await page.getByRole('link',{name:'Back to jobs',exact:false}).click(); await expect(page.getByLabel('Job worker',{exact:true})).toHaveValue(config.worker);await expect(page.getByLabel('Job status',{exact:true})).toHaveValue('');
  checks.push('Jobs page 20+7 and detail return preserve filters');
  phase='note continuation';await page.goto(config.origin+home+'/jobs/'+jobs[0].id);

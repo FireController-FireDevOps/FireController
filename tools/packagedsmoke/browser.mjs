@@ -792,7 +792,7 @@ try {
   await expect(page.getByLabel('Job status', {exact:true})).toHaveValue('open');
   await expect(page.getByLabel('Job worker', {exact:true})).toHaveValue('');
   const parkedJob = page.getByRole('link', {name:'Inspector parked work', exact:true});
-  const parkedJobRow = page.locator('.job-list li').filter({has:parkedJob});
+  const parkedJobRow = page.locator('.job-rows li').filter({has:parkedJob});
   await expect(parkedJobRow.getByText('Parked reason', {exact:true})).toBeVisible();
   await expect(parkedJobRow).toContainText(parkedReason);
   await parkedJob.click();

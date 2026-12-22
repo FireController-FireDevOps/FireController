@@ -36,7 +36,8 @@ import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamP
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
-import { JobQuestions, QuestionCount, UserInbox } from './job-questions';
+import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
+import './job-list.css';
 import { AskAboutThis } from './page-questions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
@@ -85,7 +86,9 @@ import type {
   JobIdentity,
   JobProgress,
   JobProgressEntry,
+  Job,
   JobChecklistSummary,
+  JobSummary,
   InboxItem,
   LiveStatus,
   Page,
@@ -1879,51 +1882,112 @@ function JobList({ filters }: { filters: JobFilters }) {
       ),
     staleTime: Infinity,
   });
+  const labels = useQuery(cachedWorkerLabelsQuery(key)).data?.items;
+  const questions = useProjectQuestions();
+  // Questions holding a whole job lead the default list, whichever page their job is on.
+  const leading = status === 'open' && !workerID ? questions.filter((question) => !question.held_step) : [];
+  const waiting = leading.filter(
+    (question, index) => leading.findIndex((other) => other.job_id === question.job_id) === index,
+  );
+  const jobs = query.data?.items.filter((job) => !leading.some((question) => question.job_id === job.id)) ?? [];
+  const href = (id: string) => `${home}/jobs/${encodeURIComponent(id)}${search}`;
   return (
-    <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
-        <ul className="job-list">
-          {query.data?.items.map((job) => (
-            <li key={job.id}>
-              <div>
-                <span className={`badge status-${job.status}`}>{job.status}</span>
-                <Link className="job-title" to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}>
-                  {job.title}
+    <>
+      <ReadState
+        error={query.error}
+        loading={query.isPending}
+        empty={!jobs.length && !(waiting.length && !paging.cursor)}
+      >
+        {waiting.length > 0 && !paging.cursor && (
+          <JobGroup title="Needs you" hot>
+            {waiting.map((question) => (
+              <li key={question.job_id}>
+                <Link className="job-title" to={href(question.job_id)}>
+                  {question.job_title}
                 </Link>
-                <p className="item-meta">
-                  {job.worker_id || 'Unassigned'}
-                  <span>Revision {job.revision}</span>
-                </p>
-                {job.progress_summary && <EditorialMarkdown compact>{job.progress_summary}</EditorialMarkdown>}
-                {job.progress_truncated && <span aria-label="Progress preview truncated">…</span>}
-                {job.blocker && (
-                  <p className="full-text">
-                    <strong>{job.status === 'parked' ? 'Parked reason' : 'Blocker'}</strong> {job.blocker}
-                    {job.blocker_truncated && (
-                      <span
-                        aria-label={
-                          job.status === 'parked' ? 'Parked reason preview truncated' : 'Blocker preview truncated'
-                        }
-                      >
-                        …
-                      </span>
-                    )}
-                  </p>
-                )}
-              </div>
-              <Link
-                className="detail-link"
-                aria-label={`Read job ${job.title}`}
-                to={`${home}/jobs/${encodeURIComponent(job.id)}${search}`}
-              >
-                Read job <span aria-hidden="true">→</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+                {leading
+                  .filter((other) => other.job_id === question.job_id)
+                  .map((other) => (
+                    <p key={other.id} className="job-row-text">
+                      {other.question}
+                    </p>
+                  ))}
+                <p className="question-meta">{question.worker_name}</p>
+              </li>
+            ))}
+          </JobGroup>
+        )}
+        {[...new Set(jobs.map((job) => job.status))].map((group) => (
+          <JobGroup key={group} title={jobStatusLabels[group]}>
+            {jobs
+              .filter((job) => job.status === group)
+              .map((job) => (
+                <JobRow
+                  key={job.id}
+                  job={job}
+                  href={href(job.id)}
+                  worker={labels?.find((worker) => worker.id === job.worker_id)?.name ?? job.worker_id}
+                  questions={questions.filter((question) => question.job_id === job.id).length}
+                />
+              ))}
+          </JobGroup>
+        ))}
       </ReadState>
       <Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} />
+    </>
+  );
+}
+const jobStatusLabels: Record<JobSummary['status'], string> = {
+  active: 'Active',
+  blocked: 'Blocked',
+  parked: 'Parked',
+  completed: 'Completed',
+};
+function JobGroup({ title, hot = false, children }: { title: string; hot?: boolean; children: ReactNode }) {
+  return (
+    <section className={`job-group${hot ? ' job-group-hot' : ''}`} aria-label={title}>
+      <h3>{title}</h3>
+      <ul className="job-rows">{children}</ul>
     </section>
+  );
+}
+function JobRow({
+  job,
+  href,
+  worker,
+  questions,
+}: {
+  job: JobSummary;
+  href: string;
+  worker: string;
+  questions: number;
+}) {
+  const reason = job.status === 'parked' ? 'Parked reason' : 'Blocker';
+  return (
+    <li>
+      <Link className="job-title" to={href}>
+        {job.title}
+      </Link>
+      {questions > 0 && (
+        <p className="job-flag">
+          {questions === 1 ? '1 question' : `${questions} questions`} for you
+          {job.status === 'active' && ', the rest carries on'}
+        </p>
+      )}
+      {job.blocker && (
+        <p className={`job-reason status-${job.status === 'parked' ? 'parked' : 'blocked'}`}>
+          <strong>{reason}</strong> {job.blocker}
+          {job.blocker_truncated && <span aria-label={`${reason} preview truncated`}>…</span>}
+        </p>
+      )}
+      {job.progress_summary && (
+        <div className="job-row-text">
+          <EditorialMarkdown compact>{job.progress_summary}</EditorialMarkdown>
+          {job.progress_truncated && <span aria-label="Progress preview truncated">…</span>}
+        </div>
+      )}
+      <p className="question-meta">{worker || 'Nobody has it'}</p>
+    </li>
   );
 }
 function JobWorkerFilter({ selected, select }: { selected: string; select(workerID: string): void }) {
@@ -2019,15 +2083,21 @@ export function JobDetail() {
         {job && (
           <>
             <div className="page-heading">
-              <span className={`badge status-${job.status}`}>{job.status}</span>
               <h2>{job.title}</h2>
-              <p>
-                {job.worker_id ? (
-                  <Link to={`${home}/workers/${encodeURIComponent(job.worker_id)}`}>{job.worker_id}</Link>
-                ) : (
-                  'Unassigned'
-                )}{' '}
-                · Revision {job.revision}
+              <p className="job-standing">
+                <JobStanding job={job} />
+                <span>
+                  {job.worker_id ? (
+                    <>
+                      <Link to={`${home}/workers/${encodeURIComponent(job.worker_id)}`}>
+                        <JobWorkerName id={job.worker_id} />
+                      </Link>{' '}
+                      has it
+                    </>
+                  ) : (
+                    'Nobody has it'
+                  )}
+                </span>
               </p>
             </div>
             <JobQuestions key={`questions-${jobId}`} job={job} />
@@ -2076,6 +2146,24 @@ export function JobDetail() {
       </ReadState>
     </>
   );
+}
+/** The job's state as a filled label, which says so when the job waits for the user. */
+function JobStanding({ job }: { job: Job }) {
+  const waiting = useProjectQuestions().some((question) => question.job_id === job.id && !question.held_step);
+  return waiting ? (
+    <span className="job-state job-state-hot">Needs you</span>
+  ) : (
+    <span className={`job-state status-${job.status}`}>{jobStatusLabels[job.status]}</span>
+  );
+}
+function JobWorkerName({ id }: { id: string }) {
+  const { session, key } = useWorkspace();
+  const query = useQuery({
+    queryKey: [...key, 'worker', id],
+    queryFn: ({ signal }) => session.api.worker(id, signalFor(session, signal)),
+    staleTime: Infinity,
+  });
+  return <>{query.data?.name ?? id}</>;
 }
 export function ChecklistItems({ items }: { items: ChecklistItem[] }) {
   return items.length ? (

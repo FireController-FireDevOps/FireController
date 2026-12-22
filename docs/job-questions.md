@@ -46,6 +46,7 @@ Every change to a question carries the revision that was read. An answer to a qu
 ## Where it shows
 
 - **Inbox** opens on the user's own questions from every project the login can open: what needs an answer, what waits for an agent, and the newest settled ones. The number on the tab counts only questions that need an answer. Agents' inboxes are below.
+- **The jobs list** opens with "Needs you": jobs that wait entirely for the user, with the question. Other jobs are grouped by status, and one with a held step says it has a question for the user. Choosing a status or worker shows only what was chosen.
 - **The job page** shows the job's questions at the top. The user can answer there too.
 
 A sign-in lists at most eight projects. The inbox says when more questions wait in projects it doesn't list.

@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { JobDetail, Jobs } from './App';
 import { jobFilterSearch, readJobFilters } from './job-navigation';
-import type { JobSummary } from './types';
+import type { JobSummary, MyQuestion } from './types';
 import { WorkspaceContext, type Session } from './workspace';
 
 const parse = (query: string) => readJobFilters(new URLSearchParams(query));
@@ -50,7 +50,7 @@ const job: JobSummary = {
   blocker_truncated: false,
 };
 
-function markup(query: string, detail = false, items = [job]) {
+function markup(query: string, detail = false, items = [job], needsAnswer: Partial<MyQuestion>[] = []) {
   const client = new QueryClient();
   const key = ['fc', 'connection_nav'];
   const filters = parse(query);
@@ -60,7 +60,11 @@ function markup(query: string, detail = false, items = [job]) {
     has_more: false,
   });
   client.setQueryData([...key, 'jobs', filters.status, filters.workerID, ''], { items, has_more: false });
-  const session = { worker: { id: 'inbox_other', name: 'Inbox actor' } } as Session;
+  client.setQueryData([...key, 'my-questions'], { needs_answer: needsAnswer });
+  const session = {
+    project: { id: 'project_nav' },
+    worker: { id: 'inbox_other', name: 'Inbox actor' },
+  } as Session;
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -86,15 +90,38 @@ function markup(query: string, detail = false, items = [job]) {
 }
 
 describe('job list and return links', () => {
-  it('renders matching URL filters, cached server worker labels and both scoped detail links', () => {
+  it('renders matching URL filters, cached server worker labels and the scoped detail link', () => {
     const html = markup('status=completed&worker_id=worker_one&return_url=https://untrusted.test');
     expect(html).toContain('<option value="completed" selected="">Completed</option>');
     expect(html).toContain('<option value="worker_one" selected="">Real cached worker label</option>');
     expect(
       html.match(/href="\/projects\/project_nav\/jobs\/job_one\?status=completed&amp;worker_id=worker_one"/g),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     expect(html).not.toContain('untrusted.test');
     expect(html).not.toContain('inbox_other');
+  });
+  it('leads with jobs that wait for the user and flags questions on the rest', () => {
+    const ask = { project_id: 'project_nav', worker_name: 'Scout', held_step: '' };
+    const questions = [
+      { ...ask, id: 'whole', job_id: 'job_two', job_title: 'Held job', question: 'Which way?' },
+      { ...ask, id: 'second', job_id: 'job_two', job_title: 'Held job', question: 'And how fast?' },
+      { ...ask, id: 'step', job_id: 'job_one', job_title: 'Focused job', held_step: 'One step' },
+      { ...ask, id: 'elsewhere', job_id: 'job_far', job_title: 'Far job', project_id: 'project_other' },
+    ];
+    const items = [
+      { ...job, status: 'active' as const },
+      { ...job, id: 'job_two', title: 'Held job', status: 'blocked' as const },
+    ];
+    const html = markup('', false, items, questions);
+    expect(html.indexOf('>Needs you<')).toBeLessThan(html.indexOf('>Active</h3>'));
+    expect(html.match(/Held job/g)).toHaveLength(1);
+    expect(html).not.toContain('>Blocked</h3>');
+    expect(html).toContain('Which way?');
+    expect(html).toContain('And how fast?');
+    expect(html).toContain('1 question for you, the rest carries on');
+    expect(html).not.toContain('Far job');
+    // A chosen filter shows exactly what it says.
+    expect(markup('status=blocked', false, [items[1]], questions)).toContain('>Blocked</h3>');
   });
   it.each([
     { status: 'parked', label: 'Parked reason' },
@@ -106,7 +133,7 @@ describe('job list and return links', () => {
         { ...job, status, blocker: 'Waiting for <input>', blocker_truncated: true },
       ]);
       expect(html).toContain(
-        `<p class="full-text"><strong>${label}</strong> Waiting for &lt;input&gt;<span aria-label="${label} preview truncated">…</span></p>`,
+        `<p class="job-reason status-${status}"><strong>${label}</strong> Waiting for &lt;input&gt;<span aria-label="${label} preview truncated">…</span></p>`,
       );
       expect(html).not.toContain('<input>');
     },
