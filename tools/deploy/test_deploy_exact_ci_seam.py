@@ -35,7 +35,7 @@ class DeployCiSeamTest(unittest.TestCase):
                         Path=Path, REPO=Path(directory), re=__import__("re"),
                         subprocess=SimpleNamespace(run=ancestor, DEVNULL=None),
                         local_machine_lock=lambda: SimpleNamespace(held=lambda _: nullcontext()),
-                        require_develop_ci=lambda _: selected,
+                        require_develop_ci=lambda *_: selected,
                         run=run, run_phase=phase,
                     )
                     exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
@@ -79,7 +79,8 @@ class DeployCiSeamTest(unittest.TestCase):
                         SimpleNamespace(dry_run=False, recover_crashloop=recover),
                         source, [], ensure_queued,
                     )
-                verify.assert_called_once_with(source)
+                verify.assert_called_once()
+                self.assertEqual(verify.call_args.args[0], source)
                 run.assert_not_called()
                 phase.assert_not_called()
                 ensure_queued.assert_not_called()
@@ -121,7 +122,7 @@ class DeployCiSeamTest(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "pending or missing"):
                         scope["run_pinned"](options, source, [], ensure_queued)
                     read_live.assert_not_called()
-                    verify.assert_called_once_with(source)
+                    verify.assert_called_once_with(source, options)
                     ensure_queued.assert_not_called()
                 else:
                     self.assertEqual(scope["run_pinned"](options, source, [], ensure_queued), 0)
@@ -182,6 +183,7 @@ class DeployCiSeamTest(unittest.TestCase):
                         Path=MagicMock(),
                         local_machine_lock=lambda: SimpleNamespace(held=held),
                         require_develop_ci=verify,
+                        require_gate_for_noop=Mock(),
                         postflight_complete=inspect_receipts,
                         run_postflight=postflight,
                         run=deploy_worktree,
@@ -192,7 +194,7 @@ class DeployCiSeamTest(unittest.TestCase):
                     inspect_receipts.assert_called_once_with(options, live)
                     queued.assert_called_once_with()
                     if ci_selects_live:
-                        verify.assert_called_once_with(proposed)
+                        verify.assert_called_once_with(proposed, options)
                     else:
                         verify.assert_not_called()
                     if complete:

@@ -1346,9 +1346,69 @@ class DeployQueue(unittest.TestCase):
                 patch.object(deploy, "already_live", side_effect=lambda source, live: source == live), \
                 patch.object(deploy, "local_machine_lock", return_value=Mock(held=lambda _: contextlib.nullcontext())), \
                 patch.object(deploy, "postflight_complete", return_value=True), \
+                patch.object(deploy, "gated_commits", return_value=[NEW]) as gated, \
                 patch.object(deploy, "run_phase") as phase, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(deploy.run_pinned(a, NEW, [], Mock()), 0)
+            # Without the newest commit's gate, "already live" would hide that it was not deployed.
+            gated.return_value = [OLD]
+            with self.assertRaisesRegex(SystemExit, "batch gate has not passed for " + NEW):
+                deploy.run_pinned(a, NEW, [], Mock())
         phase.assert_not_called()
+
+    def test_deploys_only_a_commit_with_green_ci_and_a_passed_gate(self):
+        tip, green, older = "a" * 40, "b" * 40, "c" * 40
+        runs = {"workflow_runs": [{"head_sha": c} for c in (tip, green, older)]}
+        proof = SimpleNamespace(github_reader=lambda: lambda _: runs, exact_develop_push_green=lambda *_: True,
+                                CANONICAL_REPOSITORY="o/r", CANONICAL_CI_WORKFLOW_ID=1)
+        spec = SimpleNamespace(loader=Mock())
+        with patch.object(deploy.importlib.util, "spec_from_file_location", return_value=spec), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "out", return_value="\n".join((tip, green, older))), \
+                patch.object(deploy, "gated_commits") as gated, contextlib.redirect_stdout(io.StringIO()):
+            ordinary = SimpleNamespace(urgent=None, recover_crashloop=False)
+            for commits, chosen in (([older, tip], tip), ([older, green], green)):
+                gated.return_value = commits
+                self.assertEqual(deploy.require_develop_ci(tip, ordinary), chosen)
+            gated.return_value = ["d" * 40]
+            with self.assertRaisesRegex(SystemExit, "make batch-gate"):
+                deploy.require_develop_ci(tip, ordinary)
+            # The record stays on the machine that ran the gate.
+            gated.return_value = []
+            with self.assertRaisesRegex(SystemExit, "no batch gate is recorded on this machine"):
+                deploy.require_develop_ci(tip, ordinary)
+            recovery = SimpleNamespace(urgent=None, recover_crashloop=True)
+            self.assertEqual(deploy.require_develop_ci(tip, recovery), tip)
+            runs["workflow_runs"] = []
+            with self.assertRaisesRegex(SystemExit, "CI has not passed"):
+                deploy.require_develop_ci(tip, recovery)
+
+    def test_urgent_deploy_takes_the_pushed_tip_and_records_what_it_skipped(self):
+        tip = "a" * 40
+        urgent = SimpleNamespace(urgent="sign-in is broken", recover_crashloop=False)
+        proof = SimpleNamespace(github_reader=lambda: None)
+        with tempfile.TemporaryDirectory() as state, \
+                patch.object(deploy, "URGENT_LOG", Path(state) / "new" / "urgent.jsonl"), \
+                patch.object(deploy.importlib.util, "spec_from_file_location", return_value=SimpleNamespace(loader=Mock())), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "gated_commits", return_value=[]) as gated, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            proof.exact_develop_push_green = Mock(side_effect=OSError("GitHub is down"))
+            self.assertEqual(deploy.require_develop_ci(tip, urgent), tip)
+            self.assertIn("without a pass from: develop push CI, batch gate", output.getvalue())
+            proof.exact_develop_push_green = Mock(return_value=True)
+            gated.return_value = [tip]
+            for _ in range(deploy.URGENT_KEEP):
+                deploy.require_develop_ci(tip, urgent)
+            entries = [json.loads(line) for line in deploy.URGENT_LOG.read_text().splitlines()]
+            self.assertEqual(len(entries), deploy.URGENT_KEEP)
+            self.assertEqual((entries[-1]["source"], entries[-1]["reason"], entries[-1]["skipped"]),
+                             (tip, "sign-in is broken", []))
+            deploy.URGENT_LOG.unlink()
+            gated.return_value = []
+            deploy.require_develop_ci(tip, urgent)
+            self.assertEqual(json.loads(deploy.URGENT_LOG.read_text())["skipped"], ["batch gate"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            deploy.main(["--urgent", " "])
 
     def test_after_the_wait_deploys_newest_develop_that_contains_this_one(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1484,14 +1544,14 @@ class DeployQueue(unittest.TestCase):
             subprocess.run(git + ["commit", "-qm", "candidate", "--allow-empty"], check=True)
             source = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
 
-            def check_ci(selected):
+            def check_ci(selected, _):
                 self.assertEqual(selected, source)
                 worktrees = subprocess.check_output(git + ["worktree", "list", "--porcelain"], text=True)
                 self.assertEqual(sum(line.startswith("worktree ") for line in worktrees.splitlines()), 1)
                 return selected
 
             def phase(command, pinned_env, name):
-                require_ci.assert_called_once_with(source)
+                require_ci.assert_called_once_with(source, a)
                 self.assertEqual(pinned_env[deploy.PINNED_ENV], source)
                 status = subprocess.check_output([sys.executable, str(lock_script), "status"], text=True)
                 self.assertEqual(status.startswith("held: "), name == "build")
@@ -1519,7 +1579,7 @@ class DeployQueue(unittest.TestCase):
                 queued.assert_called_once()
                 queued.reset_mock()
                 self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
-            require_ci.assert_called_once_with(source)
+            require_ci.assert_called_once_with(source, a)
             self.assertEqual(phases, ["build", "host"])
 
 

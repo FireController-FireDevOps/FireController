@@ -97,6 +97,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="build and verify the image and package locally")
     p.add_argument("--drain-seconds", type=int, default=600)
     p.add_argument("--recover-crashloop", action="store_true", help="replace a verified offline, crash-looping Controller")
+    p.add_argument("--urgent", metavar="REASON", help="for an urgent live fix: deploy pushed develop now, without waiting for its CI or batch gate; the reason is recorded")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with every rollout")
     p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
@@ -112,6 +113,8 @@ def main(argv=None):
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
     a = p.parse_args(argv)
+    if a.urgent is not None and not a.urgent.strip():
+        p.error("--urgent needs a reason")
     pinned = os.environ.get(PINNED_ENV)
     if pinned:
         tmp = Path(os.environ[WORK_ENV])
@@ -297,17 +300,67 @@ def newest_green(candidates, passed, exact):
     return next((c for c in candidates if c in passed and exact(c)), None)
 
 
-def require_develop_ci(source):
-    """Return the newest first-parent develop commit up to source with passing CI.
+def gated_commits():
+    """Commits that passed `make batch-gate` on this machine."""
+    spec = importlib.util.spec_from_file_location("fc_batch_gate", REPO / "tools" / "ci" / "batch_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.passed()
+
+
+def gate_hint(source):
+    """What to do about a commit without a gate record; the record never leaves its machine."""
+    if not gated_commits():
+        return ("; no batch gate is recorded on this machine (%s), and a gate run elsewhere doesn't count here: "
+                "run `make batch-gate` on %s here, or deploy from the machine that ran it" % (platform.node(), source))
+    return "; run `make batch-gate` on " + source + " on this machine"
+
+
+URGENT_LOG = Path.home() / ".local/state/firecontroller/urgent-deploys.jsonl"
+URGENT_KEEP = 200
+
+
+def admit_urgent(source, reason, green):
+    """Let an urgent live fix through, naming and recording every check it skipped."""
+    skipped = ([] if green else ["develop push CI"]) + ([] if source in gated_commits() else ["batch gate"])
+    print("URGENT deploy of", source + ":", reason, flush=True)
+    print("deployed without a pass from:", ", ".join(skipped) or "nothing, every check has passed", flush=True)
+    entry = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": source, "reason": reason, "skipped": skipped}
+    URGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    kept = URGENT_LOG.read_text().splitlines()[1 - URGENT_KEEP:] if URGENT_LOG.is_file() else []
+    temporary = URGENT_LOG.with_name(URGENT_LOG.name + ".tmp")
+    temporary.write_text("\n".join([*kept, json.dumps(entry)]) + "\n")
+    os.replace(temporary, URGENT_LOG)
+    return source
+
+
+def require_gate_for_noop(requested):
+    """A missing gate must not look like a finished deploy of the newest work."""
+    if requested not in gated_commits():
+        raise SystemExit("refusing: the newest commit that can be deployed is already live, and the batch gate "
+                         "has not passed for " + requested + gate_hint(requested))
+
+
+def require_develop_ci(source, a):
+    """Return the newest first-parent develop commit up to source with passing CI and batch gate.
 
     Develop pushes arrive faster than CI finishes, so the tip is often still
     running. Deploying the newest green commit keeps deploys moving; the tip
-    follows in a later deploy once its own run passes.
+    follows in a later deploy once its own run passes. Crash-loop recovery
+    needs no gate, and --urgent takes source itself and records what it skipped.
     """
     spec = importlib.util.spec_from_file_location(
         "fc_exact_ci_proof", REPO / "tools" / "ci" / "exact-ci-proof.py",
     )
     proof = importlib.util.module_from_spec(spec)
+    if a.urgent:
+        try:
+            spec.loader.exec_module(proof)
+            green = proof.exact_develop_push_green(source, proof.github_reader())
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+            green = False
+        return admit_urgent(source, a.urgent, green)
+    gated = set(gated_commits())
     chosen = None
     try:
         spec.loader.exec_module(proof)
@@ -316,15 +369,23 @@ def require_develop_ci(source):
         passed = {run.get("head_sha") for run in proof.github_reader()(
             f"repos/{proof.CANONICAL_REPOSITORY}/actions/workflows/{proof.CANONICAL_CI_WORKFLOW_ID}/runs"
             "?event=push&branch=develop&status=success&per_page=100")["workflow_runs"]}
-        chosen = newest_green(candidates, passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
+        chosen = newest_green([c for c in candidates if a.recover_crashloop or c in gated], passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         chosen = None
+    if a.recover_crashloop:
+        if chosen is None:
+            raise SystemExit("refusing: exact canonical develop CI has not passed for " + source
+                             + " or its last " + str(GREEN_LOOKBACK - 1) + " first-parent ancestors; "
+                             "for an urgent fix, --urgent REASON deploys it anyway")
+        if chosen not in gated:
+            print("crash-loop recovery: the batch gate has not passed for", chosen, "and is skipped", flush=True)
     if chosen is None:
-        raise SystemExit("refusing: exact canonical develop CI has not passed for " + source
-                         + " or its last " + str(GREEN_LOOKBACK - 1) + " first-parent ancestors")
+        raise SystemExit("refusing: neither " + source + " nor its last " + str(GREEN_LOOKBACK - 1)
+                         + " first-parent ancestors passed both exact canonical develop CI and the batch gate"
+                         + ("" if source in gated else gate_hint(source)))
     if chosen != source:
-        print("develop CI has not passed yet for", source, "; deploying", chosen,
-              "the newest develop commit whose CI passed", flush=True)
+        print("develop CI" if a.recover_crashloop or source in gated else "the batch gate", "has not passed yet for", source, "; selecting",
+              chosen, "the newest develop commit that passed", flush=True)
     return chosen
 
 
@@ -370,8 +431,10 @@ def run_pinned(a, head, args, ensure_queued):
                 live_selected = already_live(source, live)
                 if not live_selected and not a.dry_run:
                     requested = source
-                    source = require_develop_ci(source)
+                    source = require_develop_ci(source, a)
                     live_selected = already_live(source, live)
+                    if source != requested and live_selected:
+                        require_gate_for_noop(requested)
                     if source != requested and not live_selected:
                         require_forward_ci_fallback(a, source)
                 if live_selected:
