@@ -336,7 +336,7 @@ func (d *HostedDriver) Prepare(ctx context.Context, operation reviewexec.Operati
 				return preparation, err
 			}
 			var refusal *core.Error
-			if errors.As(err, &refusal) && refusal.Code == reviewexec.DispatchHeldReason {
+			if errors.As(err, &refusal) && (refusal.Code == reviewexec.DispatchHeldReason || refusal.Code == reviewexec.ReviewOrderChangedReason) {
 				return preparation, err
 			}
 			// An incomplete history scan cannot establish allowance. Reobserve

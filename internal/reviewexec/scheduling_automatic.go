@@ -720,7 +720,7 @@ func (e *Engine) coordinateAutomaticHosted(ctx context.Context, readers map[stri
 		return false, ctx.Err()
 	}
 	now := time.Now()
-	if now.Before(e.automaticNext) {
+	if !e.planNow.Swap(false) && now.Before(e.automaticNext) {
 		return false, nil
 	}
 	e.automaticNext = now.Add(e.settingDuration(ctx, "", settingsmodel.PlanRescan))
@@ -1001,7 +1001,12 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return nil, err
 		}
 		if plan.retry == nil {
-			return continuationPlan()
+			if plan.basis, err = e.walkAgainBasis(ctx, tx, project, channel, basis, plannable); err != nil {
+				return nil, err
+			}
+			if plan.basis == "" {
+				return continuationPlan()
+			}
 		}
 	}
 	return plan, nil

@@ -101,14 +101,19 @@ func TestRecentParentLookupsServeTheNextPassOnly(t *testing.T) {
 	if reader.calls.Load() != 1 || !second.fromSync[3] || first.fromSync[3] {
 		t.Fatal("parent not shared, or a shared parent would skip the choice's live re-read", reader.calls.Load(), second.fromSync, first.fromSync)
 	}
+	newer := pass()
+	newer.stored = map[int64]turnFacts{3: {State: "closed"}}
+	if _, err := newer.ParentPull(t.Context(), "owner/repo", "feature"); err != nil || reader.calls.Load() != 2 {
+		t.Fatal("a parent older than the stored state was shared", reader.calls.Load(), err)
+	}
 	if _, err := pass().ParentPull(t.Context(), "owner/repo", "missing"); err == nil {
 		t.Fatal("missing parent resolved")
 	}
-	if _, err := pass().ParentPull(t.Context(), "owner/repo", "missing"); err == nil || reader.calls.Load() != 3 {
+	if _, err := pass().ParentPull(t.Context(), "owner/repo", "missing"); err == nil || reader.calls.Load() != 4 {
 		t.Fatal("refusal was shared", reader.calls.Load())
 	}
 	shared.entries["owner/repo\x00feature"] = recentParent{parent, time.Now().Add(-recentParentAge - time.Second)}
-	if _, err := pass().ParentPull(t.Context(), "owner/repo", "feature"); err != nil || reader.calls.Load() != 4 {
+	if _, err := pass().ParentPull(t.Context(), "owner/repo", "feature"); err != nil || reader.calls.Load() != 5 {
 		t.Fatal("expired parent was shared", reader.calls.Load(), err)
 	}
 }

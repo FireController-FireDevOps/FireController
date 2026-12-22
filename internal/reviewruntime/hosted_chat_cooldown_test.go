@@ -45,7 +45,7 @@ func hostedChatCooldownBlocks(t *testing.T, reply string, alerted bool) {
 	if err != nil || original.Allowance == nil || original.Allowance.Kind != "hosted_chat_cooldown" || original.Wait != nil {
 		t.Fatal("chat projection lost/no automatic wait", original, err)
 	}
-	// A new explicit request is still held without another provider command.
+	// A new explicit request waits in the queue without another provider command.
 	raw, err := f.engine.Enqueue(t.Context(), f.scope(t, f.writer, false), "chat-second-request", reviewexec.Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: f.headSHA})
 	if err != nil {
 		t.Fatal(err)
@@ -54,17 +54,8 @@ func hostedChatCooldownBlocks(t *testing.T, reply string, alerted bool) {
 	if err = json.Unmarshal(raw, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	next, err := f.engine.StartAttempt(t.Context(), f.project, receipt.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	current, err := f.engine.ExecutionContext(t.Context(), f.project, receipt.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = f.hosted.Prepare(t.Context(), current.Operation, current.Configuration, next)
-	if !errors.As(err, &hold) || hold.Details.(map[string]string)["reason"] != "hosted_chat_cooldown" {
-		t.Fatal("shared gate lost", err)
+	if next, err := f.engine.StartAttempt(t.Context(), f.project, receipt.ID); err != nil || next.ID != "" {
+		t.Fatal("a request started during the chat cooldown", next, err)
 	}
 	if f.provider.queries != 1 || f.provider.reviews != 0 || f.provider.histories != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_hosted_allowance_queries`) != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_operation_waits`) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 {
 		t.Fatal("chat limit caused another command, observation, retry, or review credit")

@@ -90,3 +90,27 @@ func hostedChatCooldownUntil(ctx context.Context, q EvidenceQuery, provider, acc
 	}
 	return until, nil
 }
+
+// historicalChatRefusedOperation attributes an admitted Hosted attempt that
+// the final check refused for a live chat cooldown: its review comment was
+// prepared but never posted, so its request went back to the queue.
+func historicalChatRefusedOperation(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (Operation, error) {
+	if o.Channel != "hosted" || a.OperationID != o.ID || a.ProjectID != o.ProjectID || a.ID == o.AttemptID || a.State != "failed" || a.Revision != 3 || a.Anchor == nil || a.Intent == "" || a.ExternalID != "" {
+		return Operation{}, waitUnavailable()
+	}
+	var refused bool
+	if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM review_execution_transitions WHERE attempt_id=?1)=3
+		AND EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=?1 AND revision=1 AND state='preparing' AND external_id='')
+		AND EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=?1 AND revision=2 AND state='posting' AND external_id='')
+		AND EXISTS(SELECT 1 FROM review_execution_transitions WHERE attempt_id=?1 AND revision=3 AND state='failed' AND reason=?2 AND external_id='')
+		AND NOT EXISTS(SELECT 1 FROM review_execution_reservations WHERE attempt_id=?1)
+		AND NOT EXISTS(SELECT 1 FROM review_execution_evidence WHERE attempt_id=?1)
+		AND NOT EXISTS(SELECT 1 FROM review_hosted_submission_evidence WHERE attempt_id=?1)`, a.ID, hostedChatGateHold).Scan(&refused); err != nil {
+		return Operation{}, err
+	}
+	if !refused {
+		return Operation{}, waitUnavailable()
+	}
+	o.AttemptID, o.State, o.Reason, o.Wait = a.ID, a.State, hostedChatGateHold, nil
+	return o, nil
+}

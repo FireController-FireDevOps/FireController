@@ -81,6 +81,7 @@ func (e *Engine) StartAttempt(ctx context.Context, project, id string) (Attempt,
 
 func (e *Engine) startAttempt(ctx context.Context, project, id string, draftReadyRevision int64) (Attempt, error) {
 	var result Attempt
+	checkNow := false
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		o, err := readOperation(ctx, tx, project, id)
 		if err != nil {
@@ -171,12 +172,13 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		if ready, err := e.sourceCandidateDue(ctx, tx, o, c); err != nil {
 			return err
 		} else if !ready {
-			return nil
+			// Only time a slot was really free counts toward the check limit.
+			return e.setTurnWait(ctx, tx, o, false)
 		}
 		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, o, c); err != nil {
 			return err
 		} else if waiting {
-			return nil
+			return e.setTurnWait(ctx, tx, o, false)
 		}
 		if o.Channel == "cli" {
 			account, retryAt, err := e.availableCLIAccount(ctx, tx, capability, pooled, now, project)
@@ -184,8 +186,8 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 				return err
 			}
 			if account == "" {
-				if !retryAt.IsZero() {
-					return nil
+				if !retryAt.IsZero() || o.Reason == ReviewOrderChangedReason {
+					return e.setTurnWait(ctx, tx, o, false)
 				}
 				return core.Fail("review_busy", "A review reservation is already occupied; no external action was started.", 409)
 			}
@@ -219,7 +221,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		if earlier, err := e.earlierQueuedReviewIntent(ctx, tx, o, c, revision); err != nil {
 			return err
 		} else if earlier != nil {
-			return nil
+			return e.setTurnWait(ctx, tx, o, false)
 		}
 		if err = tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repositoryID); err != nil {
 			return err
@@ -236,6 +238,22 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		if busy != 0 {
 			return core.Fail("review_busy", "A review reservation is already occupied; no external action was started.", 409)
 		}
+		order, err := orderedConfiguredQueue(ctx, tx, project, c)
+		if err != nil {
+			return err
+		}
+		turn, err := e.claimReviewTurn(ctx, tx, o, order)
+		if err != nil {
+			return err
+		}
+		if turn == turnWaits {
+			checkNow = o.Reason != ReviewOrderChangedReason
+			return e.setTurnWait(ctx, tx, o, true)
+		}
+		reason = ""
+		if turn == turnSpent {
+			reason = ReviewOrderChangedReason
+		}
 
 		result = Attempt{ID: core.NewID("review_attempt"), OperationID: o.ID, ProjectID: project, Provider: capability.Provider, Account: capability.Account, State: "preparing", Revision: 1}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id) VALUES(?,?,?,?,?,'preparing',1,'null','','')`, result.ID, o.ID, project, result.Provider, result.Account); err != nil {
@@ -244,7 +262,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		if _, err = tx.ExecContext(ctx, `INSERT INTO review_execution_reservations(provider,repository_id,pull_number,action_class,account,attempt_id) VALUES(?,?,?,?,?,?)`, result.Provider, repositoryID, o.PullNumber, o.Channel, result.Account, result.ID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state='preparing',reason='',attempt_id=?,revision=revision+1,updated_at=? WHERE id=?`, result.ID, at, o.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state='preparing',reason=?,attempt_id=?,revision=revision+1,updated_at=? WHERE id=?`, reason, result.ID, at, o.ID); err != nil {
 			return err
 		}
 		if err = e.transitionRow(ctx, tx, result, "preparing", at); err != nil {
@@ -254,6 +272,9 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 	})
 	if err == nil {
 		e.notifyOperation(id)
+		if checkNow {
+			e.planReviewsNow()
+		}
 	}
 	return result, err
 }
@@ -308,6 +329,10 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		return Attempt{}, invalid()
 	}
 	var result Attempt
+	var admitted Operation
+	var skipped []int64
+	var released *Operation
+	slotLeft := false
 	err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		a, err := readAttempt(ctx, tx, project, id)
 		if err != nil {
@@ -388,6 +413,13 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 				return err
 			}
 		}
+		kept := false
+		if skipped, kept, err = e.keepReviewTurn(ctx, tx, a, o); err != nil {
+			return err
+		} else if !kept {
+			released = &o
+			return nil
+		}
 		state := "active"
 		if o.Channel == "hosted" {
 			state = "posting"
@@ -408,7 +440,7 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=?,anchor_json=?,intent=? WHERE id=?`, a.State, a.Revision, encoded(anchor), intent, a.ID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,revision=revision+1,updated_at=? WHERE id=?`, state, at, o.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,reason='',revision=revision+1,updated_at=? WHERE id=?`, state, at, o.ID); err != nil {
 			return err
 		}
 		if err = e.transitionRow(ctx, tx, a, "admitted", at); err != nil {
@@ -417,10 +449,22 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		if err = core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.operation_updated", o.ID, o.Revision+1, struct{}{}); err != nil {
 			return err
 		}
-		result = a
+		if o.Channel == "cli" {
+			account, _, err := e.availableCLIAccount(ctx, tx, capability, capability.cliPooled(o.Channel), e.sampleExecutionTime(), project)
+			if err != nil {
+				return err
+			}
+			slotLeft = account != ""
+		}
+		result, admitted = a, o
 		return nil
 	})
+	if err == nil && released != nil {
+		return Attempt{}, e.reviewTurnReleased(*released)
+	}
 	if err == nil {
+		e.recordSkippedPulls(admitted, skipped)
+		e.reviewTurnStarted(admitted, admitted.Reason == ReviewOrderChangedReason, slotLeft)
 		e.notifyOperation(result.OperationID)
 	}
 	return result, err

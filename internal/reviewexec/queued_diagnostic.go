@@ -185,6 +185,8 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 		reservation, err = queuedReservationHolder(ctx, tx, op, capability, repositoryID)
 		if reservation != nil {
 			cause = "reservation_busy"
+		} else if op.Reason == ReviewOrderChangedReason {
+			cause = "queue_order_check"
 		}
 		return err
 	})

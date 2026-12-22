@@ -200,6 +200,9 @@ func historicalCooldownOperation(ctx context.Context, q EvidenceQuery, o Operati
 	if o.Channel == "cli" {
 		return historicalCLIExhaustionOperation(ctx, q, o, a)
 	}
+	if o.Channel == "hosted" && a.State == "failed" {
+		return historicalChatRefusedOperation(ctx, q, o, a)
+	}
 	if o.Channel != "hosted" || a.OperationID != o.ID || a.ProjectID != o.ProjectID || a.State != "held" || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" {
 		return Operation{}, waitUnavailable()
 	}

@@ -167,6 +167,8 @@ type Engine struct {
 	automaticCLICursor         string
 	automaticMu                sync.Mutex
 	automaticNext              time.Time
+	planNow                    atomic.Bool
+	reviewLanes                reviewLanes
 	schedulingBasis            schedulingBasisCache
 	hostedObserverMu           sync.Mutex
 	hostedObservers            map[hostedObserverKey]*hostedObserverEntry

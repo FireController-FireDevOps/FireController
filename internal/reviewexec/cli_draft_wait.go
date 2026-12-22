@@ -210,11 +210,16 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 	if err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason); err != nil {
 		return Operation{}, false, err
 	}
+	chatGate := scheduling && o.Channel == "hosted" && reason == hostedChatGateHold
+	if chatGate && a.State == "failed" {
+		original, err := historicalChatRefusedOperation(ctx, q, o, a)
+		return original, err == nil, err
+	}
 	stopped := scheduling && reason == "supervisor_stopping"
 	draft := reason == cliDraftWait
-	retryableCLI := scheduling && (retryableUnusedPreparationReason(o.Channel, reason) || o.Channel == "hosted" && reason == hostedChatGateHold)
+	retryableCLI := scheduling && retryableUnusedPreparationReason(o.Channel, reason)
 	gated := reason == sourceGateReason
-	if !gated && !draft && !retryableCLI && !stopped && !(scheduling && (reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == ReviewOrderChangedReason)) {
+	if !gated && !draft && !retryableCLI && !chatGate && !stopped && !(scheduling && (reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == ReviewOrderChangedReason)) {
 		return Operation{}, false, nil
 	}
 	expectedState := "held"
@@ -257,7 +262,7 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 		FROM review_execution_transitions first
 		JOIN review_execution_transitions last ON last.attempt_id=first.attempt_id AND last.revision=2
 		WHERE first.attempt_id=? AND first.revision=1 AND first.state='preparing' AND first.reason='preparing'
-		AND last.state=? AND first.external_id='' AND last.external_id=''`, retryableCLI || stopped, a.ID, a.State).Scan(&startedAt, &heldAt, &occupied)
+		AND last.state=? AND first.external_id='' AND last.external_id=''`, retryableCLI || chatGate || stopped, a.ID, a.State).Scan(&startedAt, &heldAt, &occupied)
 	if err != nil {
 		return Operation{}, false, err
 	}

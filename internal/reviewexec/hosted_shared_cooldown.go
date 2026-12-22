@@ -52,8 +52,26 @@ func (e *Engine) hostedSharedCooldownPending(ctx context.Context, q EvidenceQuer
 	if o.Channel != "hosted" || !ok || capability.Fingerprint != o.CapabilityFingerprint {
 		return false, nil
 	}
-	until, err := hostedSharedCooldownUntil(ctx, q, o.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
+	until, err := hostedCooldownUntil(ctx, q, o.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
 	return !until.IsZero(), err
+}
+
+// hostedCooldownUntil returns when the last stated CodeRabbit wait that holds
+// the project's Hosted requests ends: the project's own review allowance or
+// the account's chat limit. It returns the zero time when there is none.
+func hostedCooldownUntil(ctx context.Context, q EvidenceQuery, project, provider, account string, now time.Time) (time.Time, error) {
+	until, err := hostedSharedCooldownUntil(ctx, q, project, provider, account, now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	chat, err := hostedChatCooldownUntil(ctx, q, provider, account, now.UTC())
+	if err != nil {
+		return time.Time{}, err
+	}
+	if chat.After(until) {
+		until = chat
+	}
+	return until, nil
 }
 
 // queueAheadOfHostedRequests keeps the part of order before the first PR whose
