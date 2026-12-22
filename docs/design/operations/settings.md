@@ -137,4 +137,4 @@ These are live, but each belongs to one PR, worker or role, is a list of PRs, or
 | F30 | Actions log reads **NEW** | Last 2 MiB first, 32 KiB pages, one read at a time | Leave | Keeps answers under the MCP reply budget. |
 | F31 | CLI rolling-window recheck **NEW** | Uses the provider's proven deadline | Leave | Provider-owned timing, not a site choice. |
 | F32 | GitHub auto-merge | GitHub owns it | Leave | Repo owners manage it in GitHub. |
-| F33 | `firemud-dot` wake skip sample | wake README | Removed 18 Dec | Ben-specific example in a generic product; now a neutral profile name. |
+| F33 | `firemud-dot` wake skip sample | wake README | Removed 18 Dec | Person-specific example in a generic product; now a neutral profile name. |

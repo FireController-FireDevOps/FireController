@@ -35,7 +35,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
 - **Why:** a banner full of normal waits hides the faults that need the user.
-- **Origin:** a375cfd0 (11 Dec 2026); project scoping, Ben 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
+- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
 
 ### B04 A stack is a queue; the merge gate judges only its front PR
@@ -85,7 +85,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule:** [Auto-restack](review-source.md#auto-restack) defaults to off, and instance off overrides a project opt-in. A pass already preparing checks the live switch before pushing. Off restores ordinary moved-parent notices and suppresses restack conflict wording. When enabled, every queued PR whose parent moved or merged is restacked, parents first, while it still owes a review or a PR owing a review waits behind it. Stacked PRs whose parent moved or merged get the parent merged into their branch (never rebased: a rebase dropped #163 commits on 12 Dec 2026) and are pushed with a lease (the PR is never merged, never over someone else's commits; PRs under review, with pending fixes or freshly pushed are skipped). A clean restack sends nothing. Only a conflict (or a restack failing for an hour) on a PR whose review is blocked reaches its owner, through that PR's one `review_blocked` notice worded as a conflict, on the B02 schedule. Never a health issue or banner entry.
 - **Why:** it is a notice that review is blocked, not stack staleness; a PR that keeps changing must not spam its owner.
-- **Origin:** auto-restack commit (12 Dec 2026). The next-in-line-only rule (62bfccee, to spare CI on the runners then shared with FireMUD) stranded #140, #163 and #143 three ways the same day; Ben approved replacing it with restack-all on 12 Dec 2026 now that FC has its own runner pool (one CI run per stale slice).
+- **Origin:** auto-restack commit (12 Dec 2026). The next-in-line-only rule (62bfccee, to spare CI on the runners then shared with FireMUD) stranded #140, #163 and #143 three ways the same day; the user approved replacing it with restack-all on 12 Dec 2026 now that FC has its own runner pool (one CI run per stale slice).
 - **Pinned by:** `internal/reviewexec/restack_test.go`: `TestRestackOnlyAConflictBlocksTheOwner`; `internal/reviewworkspace/restack_test.go`.
 
 ### B11 A stale review request is replaced or reported, never silently rebound
@@ -106,62 +106,62 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule:** the branches whose head CI raises a `branch_ci_failed` health alert are each project's own explicit list, picked at project setup (usually `main` and `develop`) and changed only by a project writer. Nothing is added automatically, for example from the base branches of queued PRs.
 - **Why:** FireController is generic: each project decides which of its branches matter, and a derived list would watch branches nobody chose.
-- **Origin:** Ben, 12 Dec 2026, after FireMUD develop broke unnoticed.
+- **Origin:** the user, 12 Dec 2026, after FireMUD develop broke unnoticed.
 - **Pinned by:** `internal/instancehealth/branch_ci_test.go`: `TestWatchedBranchCIAlertsOperators`.
 
 ### B14 Hosted dispatch is serial until CodeRabbit confirms the run, then moves on
 
 - **Rule:** automatic Hosted dispatch starts nothing else until CodeRabbit has visibly started the current review (its check run or progress comment for that review's trigger), so the front PR gets the slot on a one-per-hour plan. Once it is confirmed running, the next PR in queue order may ask whether another review can start. A stated CodeRabbit cooldown on any Hosted request of the project is the project's: it holds every Hosted request, automatic or asked for, until the stated time, even after the request that was told is cancelled or its PR gets a new commit. Meanwhile the first PR in queue order lines up without asking CodeRabbit, so queue order decides who goes first when it ends, and every waiting Hosted card shows the time left. Projects never share an allowance cooldown; a chat cooldown holds every lane on the account and its stopped request retries by itself afterwards.
 - **Why:** paid and trial plans allow more than one review at a time; serial one-at-a-time reviews waste them, while a one-per-hour plan must not spam allowance queries. One PR's answer is valid for all of them.
-- **Origin:** Ben, 12 Dec 2026; the wait shared by every request and shown on every card, 22 Dec 2026.
+- **Origin:** the user, 12 Dec 2026; the wait shared by every request and shown on every card, 22 Dec 2026.
 - **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`; `internal/reviewexec/hosted_shared_cooldown_test.go`: `TestHostedCooldownIsSharedAfterItsRequestIsCancelled`, `TestHostedCooldownLinesUpTheNextPRPastAPausedOne`; `internal/reviewexec/hosted_reopen_priority_regression_test.go`: `TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
 
 ### B15 One request provisions a worker and queues its chat
 
 - **Rule:** a manager can create a worker, set its role, assign a new or existing job and request a Codex or Claude Code chat with one idempotency key. The launch happens on an opted-in host.
 - **Why:** handing off work is routine, and a worker, job, role and chat request should not require separate setup calls.
-- **Origin:** Ben, 12 Dec 2026.
+- **Origin:** the user, 12 Dec 2026.
 - **Pinned by:** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch`.
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
 - **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
-- **Origin:** Ben approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 Ben approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
+- **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
 
 ### B17 A proven-ended CLI attempt releases its PR when its capture cannot be decoded
 
 - **Rule.** FireController releases the PR reservation after durable process-exit proof and a definitive decoder refusal on the original retained bytes. It keeps the raw capture, original accounting and an audit of the settlement. A transient read refusal keeps the hold. The settlement grants zero review credit.
-- **Origin.** Ben, 12 Dec 2026.
+- **Origin.** The user, 12 Dec 2026.
 - **Pinned by.** `TestUnreadableCLISettlementRequiresExitAndPreservesCustody` and `TestCLICaptureRecoveryDistinguishesDecoderAndReadRefusals`.
 
 ### B18 Oversized PRs hold before a review attempt
 
 - **Rule:** automatic Hosted and CLI selection holds a PR above the project file ceiling as **Too many files** before creating a review attempt. A comparison at or below the ceiling is eligible again under the ordinary checks. The explicit per-request file-limit override is the only bypass. [Review execution](review-execution.md) owns the contract.
 - **Why:** operators should see the size hold before automatic review work is spent.
-- **Origin:** Ben, 12 Dec 2026.
+- **Origin:** the user, 12 Dec 2026.
 - **Pinned by:** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/next-reviews.test.ts` checks the label while a later PR is up next.
 
 ### B19 A person-facing job blocker alerts the job creator
 
 - **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
-- **Origin:** Ben, 12 Dec 2026.
+- **Origin:** the user, 12 Dec 2026.
 - **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
 
 ### B20 Health has its own tab
 
 - **Rule:** the [Health tab](instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** Ben selected options 1A and 2A on 12 Dec 2026.
+- **Origin:** the user selected options 1A and 2A on 12 Dec 2026.
 - **Pinned by:** `webapp/src/health-page.test.tsx` checks visibility in any project, URL filters, details, handoff and writer controls.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
 - **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
 - **Why.** Pending coordination needs a new owner when a worker retires.
-- **Origin.** Ben selected option B on 12 Dec 2026.
+- **Origin.** The user selected option B on 12 Dec 2026.
 - **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
 
 ### B22 Restore proof and offsite batch wait for each other
@@ -175,13 +175,13 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule.** Routine workers get one automatic wake for a burst, with a live per-worker minimum interval that defaults to 15 minutes. Events arriving during the hold join the next wake. [Worker wakes](worker-wake.md#routine-wake-interval) owns the contract.
 - **Why.** Each routine wake can spend a Claude turn.
-- **Origin.** Ben, 12 Dec 2026.
+- **Origin.** The user, 12 Dec 2026.
 - **Pinned by.** `TestRoutineWakeCoalescesAndUsesLiveInterval` and `TestRoutineWakeFailureKeepsCursor` in `tools/wake/notifier_test.go`.
 
 ### B24 Review dispatch holds stop new provider work
 
 - **Rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
-- **Origin.** Ben approved the live settings slice on 12 Dec 2026.
+- **Origin.** The user approved the live settings slice on 12 Dec 2026.
 - **Pinned by.** `TestDispatchHoldBlocksSelectionReservationAndAdmission`, `TestObserveHostedAllowanceStopsPreparingBeforeNewQuery`, `TestObserveHostedAllowanceRecoversIssuedQueryAfterPreparationCancelled`, and the dispatch-hold cases in `TestHostedDriverFinalGuardsPreventReviewPOST` and `TestCLIDriverFinalGuardsPreventProcessStart`.
 
 ### B25 Optional review facts sit below the desktop slots
@@ -195,7 +195,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule:** [worker spawn and manual launch](worker-wake.md#spawn-a-worker) open Codex and Claude Code in the host's configured main checkout for that project. The spawned worker creates its own worktree from there when editing the repository.
 - **Why:** the Codex app groups chats by their launch directory, and workers still need isolated edits.
-- **Origin:** Ben, 13 Dec 2026.
+- **Origin:** the user, 13 Dec 2026.
 - **Pinned by:** `tools/wake/worker_spawn_test.go`: `TestWorkerLaunchHostDelivery`; `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`.
 
 ### B27 Inbox reminders use the worker's existing wake
@@ -206,7 +206,7 @@ Don't build or suggest these again unless the user raises them or important new 
 ### Reports clear on read and questions stay open until resolved
 
 - **Rule.** A [worker report](local-api.md#durable-messages) leaves the pending inbox when the bound recipient with project write access opens its full message or conversation page, marks it seen, or acknowledges it. A preview, a sender read, or a read-only credential does not clear it. Questions remain pending until the recipient answers in the thread or closes them as obsolete with a reason. Bulk receipt operations skip open questions. The inbox and wake summaries count open questions separately.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestMessageKindLifecycle` and `TestMCPMessageKindRoundTrip`.
 
 ### B28 Schema changes make a fresh managed backup due at startup
@@ -218,7 +218,7 @@ Don't build or suggest these again unless the user raises them or important new 
 ### Deploy requests a safe stop for running backups
 
 - **Rule.** A deploy that needs [backup custody](backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Only when deploys have starved an offsite destination (last attempt cancelled by deploy and no verified copy in the last 6 hours) does deploy wait for the scheduled batch to try all destinations within its ordinary bounds. Deploy proceeds only after acquiring both custody locks.
-- **Origin.** Ben, 13 Dec 2026. `89eeb000b` moved custody before bulk receipt and image import. `0c9d023c7` separated the earlier finite custody waits, and `69beb6b4c` removed the deadline from the host deploy queue.
+- **Origin.** The user, 13 Dec 2026. `89eeb000b` moved custody before bulk receipt and image import. `0c9d023c7` separated the earlier finite custody waits, and `69beb6b4c` removed the deadline from the host deploy queue.
 - **Pinned by.** `TestDeployCancelsOffsiteAtSafePoint`, `TestDeployCancelsManagedCreationAndKeepsPreviousSuccess` and `test_deploy_requests_cooperative_cancellation_before_bulk_receipt`.
 
 ### B29 The merge gate explains review holds
@@ -231,20 +231,20 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule.** A new head or base preserves the [merge gate's review lane completion](github-merge-gate.md#what-the-signal-proves). Required lanes must be finished or explicitly closed, and pending review work still holds the gate.
 - **Why.** Updating the comparison does not reopen reviews that the queue already shows as done.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges`.
 
 ### B31 The merge gate checks review lanes and native CI
 
 - **Rule.** The [merge gate](github-merge-gate.md#what-the-signal-proves) evaluates a front PR's review lanes by PR number and its native CI for the verified test merge. When front PRs share a test-merge SHA, a single GitHub status reports their combined result.
 - **Why.** The gate follows review progress in the queue and the native CI result for the comparison GitHub may merge.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestMergeGatePublishesOneStatusForSharedTestMerge` and `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`.
 
 ### Typed job waits and missing work
 
 - **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
-- **Origin.** Ben, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
+- **Origin.** The user, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
 - **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.
 
 ### B32 The contact feed covers watched-branch CI and verified queued merges
@@ -260,13 +260,13 @@ Don't build or suggest these again unless the user raises them or important new 
 ### Retiring a worker archives its local Codex chat
 
 - **Rule.** The [host helper](worker-retirement.md#host-chat-archive) archives the retired worker's local Codex chat with a host-wake claim once active workers no longer claim it. Restoring the worker unarchives the chat if the helper archived it and the wake claim still matches.
-- **Origin.** Ben, 13 Dec 2026. `34d22adef` introduced guarded retirement. `1a8fd0d19` made wake delivery reopen archived Codex chats.
+- **Origin.** The user, 13 Dec 2026. `34d22adef` introduced guarded retirement. `1a8fd0d19` made wake delivery reopen archived Codex chats.
 - **Pinned by.** `TestCodexRetirementAndRestoreAcrossPolls`.
 
 ### Pending review results lead the lane status box
 
 - **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
 
 ### B33 Derived-data backfills run online after startup
@@ -281,94 +281,94 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule:** when both images support the daemon lock, a deploy starts the new instance beside the old one. The new fcd holds requests, runs its read-only startup checks and reports ready, then waits for the daemon lock. The old fcd releases the lock when it exits, after a 1 s `preStop` while the ingress drops it. Requests reaching the successor are held for up to 30 s. If still waiting, they receive a retryable 503 with `Retry-After: 1`. Only one daemon ever has the database open ([zero-gap handover](hosting.md#zero-gap-handover)). A rollout whose target or running image lacks the lock uses `Recreate`, which stops the old instance before starting its replacement and can temporarily refuse requests. A schema change whose rehearsed migration exceeds 5 s is refused unless the operator accepts the pause.
 - **Why:** the 19 Dec 2026 deploy of 8da92daf had a 13 s gap of 502 and 503 responses while the old pod stopped and the new one started.
-- **Origin:** Ben, 19 Dec 2026, job_e64bf13a.
+- **Origin:** the user, 19 Dec 2026, job_e64bf13a.
 - **Pinned by:** `cmd/fcd/handover_test.go`: `TestSuccessorWaitsForDaemonLockAndServesHeldRequests`, `TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests`; `tools/deploy/test_kubernetes.py`: `test_first_lock_image_rolls_by_recreate_then_enables_handover`, `test_handover_strategy_rolls_beside_the_old_pod_without_patching`, `test_rollback_to_an_image_without_the_lock_stops_the_old_pod_first`, `test_running_image_without_the_lock_is_never_run_beside`; `tools/deploy/test_deploy.py`: `test_slow_schema_change_refuses_before_helpers_or_rollout`; `cmd/fcd/handover_test.go`: `TestSchemaChangeValidatesSourceAfterServing`.
 
 ### B35 Routing a finding out of a PR releases that PR's merge gate
 
 - **Rule:** the [merge gate](github-merge-gate.md#what-the-signal-proves) holds a PR on open work routed to it, not on work routed out of it. An unassigned route, the default when no fixing PR is obvious, stays visible as backlog and in readiness's `unassigned_routes_pending` warning but does not hold its source PR, the same as a route assigned to another PR.
 - **Why:** routing exists so a finding can leave its source PR. On 19 Dec 2026 #203 was held by its own 90 unassigned routes while assigning them anywhere would have released it.
-- **Origin:** Ben, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
+- **Origin:** the user, 19 Dec 2026 ("route if still needs fixing; unassigned is normal/default").
 - **Pinned by:** `TestMergeGateUsesLaneCompletionAcrossComparisonChanges` (outbound unassigned and assigned routes pass; the receiving PR is held).
 
 ### B36 The next run settles interrupted recovery work
 
 - **Rule:** a deploy, managed backup, retention pass or restore test first [settles what an interrupted run left](hosting.md#interrupted-backup-restore-test-and-deploy-work), from its record and the state it observes. An interruption alone never leaves a permanent hold or needs a flag asserting the outcome. Files it cannot identify are kept.
 - **Why:** each interruption had its own partial fix. A failed registration stopped local backups for good, and a failed rollout paused offsite backups until someone reran the staged helper by hand.
-- **Origin:** Ben, 21 Dec 2026, job_ec945792.
+- **Origin:** the user, 21 Dec 2026, job_ec945792.
 - **Pinned by:** `internal/backup/managed_registration_test.go`: `TestManagedUnregisteredBundleIsRegisteredByTheNextAttempt`, `TestManagedInterruptedStagingIsDiscardedByTheNextAttempt`; `internal/backup/managed_retention_cancel_test.go`: `TestManagedRetentionInterruptedRemovalIsFinishedNextPass`; `tools/deploy/test_pending_recovery_handoff.py`; `tools/restore-proof/test_restore_proof.py`.
 
 ### B37 PRs queued by their author wait for nobody until reviews open
 
 - **Rule:** a PR that [author-based queueing](review-execution.md#queueing-prs-by-author) added, while every lane its rule closed is still closed, is not next to review, not an owner work wait and not a stuck line. It counts as waiting work again once its lanes open.
 - **Why:** dependency-bot PRs sit on the queue only for the merge gate; reporting them as waiting or stuck would bury real work.
-- **Origin:** Ben, 22 Dec 2026 (dependency-bot PRs on the queue).
+- **Origin:** the user, 22 Dec 2026 (dependency-bot PRs on the queue).
 - **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits` (`AutoEnrolledUnreviewed` before and after reviews open).
 
 ### B38 A PR queued by its author passes unreviewed only on the author's own commits
 
 - **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project contact hears once and the setting shows it.
 - **Why:** skipping review is safe only while the PR is exactly what the trusted account produced.
-- **Origin:** Ben, 22 Dec 2026.
+- **Origin:** the user, 22 Dec 2026.
 - **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestForeignCommit`.
 
 ### B39 Alerts reach someone who can act, once
 
 - **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the contact hears, then operations. So the last operator cannot retire, a retired contact's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
 - **Why:** one failing review sent seven unread notices before its real alert, while several real faults reached nobody or only the chat that could not be woken.
-- **Origin:** Ben, 22 Dec 2026, job_642ea685.
+- **Origin:** the user, 22 Dec 2026, job_642ea685.
 - **Pinned by:** `internal/reviewexec/scheduling_cli_source_retry_test.go`: `TestAutomaticFaultStopRetriesUntilScheduleEnds`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeQuietReasonsAndPreferences`; `internal/instancehealth`: `TestFaultStopAlertsOnlyForRealFaults`, `TestStaleExplicitRequestTellsItsRequesterOnce`, `TestInstanceHealthLifecycle`, `TestCPUWarningNeedsSustainedSaturation`, `TestOverloadRefusalsNeedTwoBusyChecks`, `TestJobQuietAndLaunchAttention`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`.
 
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke`, at `review-history-back-scroll` and `reload-head-position`.
 
 ### The queue merge control follows GitHub state after reviews close
 
 - **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
 - **Rule.** A confirmed running review stays visible on its original head through parent movement, head movement and restart. After local abandonment it is shown as Abandoned, distinct from a pending review or a verified provider stop. A readable result or proven provider stop replaces its pill. If a later CodeRabbit check on the same PR succeeds and its review is imported, the still-running older check is shown as No result and releases its lane. A later result can still replace the ended pill and earn its original round. A running check with a late result is informational. A validated late result earns its granted round and contributes to taper even after restacking, with one credit for an original request and its replacement.
-- **Origin.** Ben, 13 Dec 2026, after FireController PR #174. In FireController #174, check 150976203550 stayed in progress on `9bc05bb` after check 150999706536 succeeded on `b770ece` and review 6318905701 was imported. On FireController #173, checks 150944546255 and 150968086711 demonstrate the same-head sequence on `53f61712`. FireMUD #3544 check 150280129862 explicitly concluded `cancelled`, which proves that the original provider check stopped.
+- **Origin.** The user, 13 Dec 2026, after FireController PR #174. In FireController #174, check 150976203550 stayed in progress on `9bc05bb` after check 150999706536 succeeded on `b770ece` and review 6318905701 was imported. On FireController #173, checks 150944546255 and 150968086711 demonstrate the same-head sequence on `53f61712`. FireMUD #3544 check 150280129862 explicitly concluded `cancelled`, which proves that the original provider check stopped.
 - **Pinned by.** `TestStuckHostedActiveAlertsAfterAnHour`, `TestRecoverHostedUnpublishedTriggerSupersededByNewHead`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestHostedOldRunningCheckEndsAfterNewerImportedReview`, `TestHostedNewerExternalPublicationReleasesActiveReservationAndKeepsLateCredit` and the abandoned Hosted attempt case in `webapp/src/review-three-line-pill.test.tsx`.
 
 ### The CI pill uses one required-check window
 
 - **Rule.** The [CI pill](review-ci.md#queue-timing) shows queued time from the observed push and running time from the first required job start. Its estimate uses successful windows from the same required set and gate branch. Thin history omits the estimate. Missing timing evidence leaves the pending label available. The pill retains the branch and fits the existing phone cell.
-- **Origin.** Ben, 13 Dec 2026.
+- **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestRequiredCITimingUsesSelectedRequiredJobs`, `TestCITimingUsesRecentDistinctMatchingSamplesAcrossRestart` and the elapsed-time cases in `webapp/src/review-queue-presentation.test.tsx`.
 
 ### Delivery and Review queue have separate tabs
 
 - **Rule.** [Delivery](browser-experience.md#default-delivery-homepage) shows worker and job lanes. Review queue opens the standalone queue. Both use the shared project shell, merge-head hero and notices. Existing queue fragments on Delivery redirect to the matching queue position.
-- **Origin.** Ben, 14 Dec 2026.
+- **Origin.** The user, 14 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
 
 ### Routed findings reach the receiving PR's worker
 
 - **Rule.** A finding routed to a PR sends that PR's review worker an inbox message when it is routed and again when it is accepted without a fix, even when that PR's own review lanes are closed and even when the worker made the change itself. See [PR inbox notifications](review-notifications.md#following-and-delivery).
-- **Origin.** Ben, 18 Dec 2026 (PR #206 showed an incoming finding after its Hosted rounds were used up, and nothing told its fixer).
+- **Origin.** The user, 18 Dec 2026 (PR #206 showed an incoming finding after its Hosted rounds were used up, and nothing told its fixer).
 - **Pinned by.** `TestIncomingRouteNotifiesReceivingPRWorker`.
 
 ### Queue rows keep their height on phones
 
 - **Rule.** After a new commit, each lane keeps the previous head's progress box, dimmed, until the new head's progress arrives. On phones the CI pill drops "Required" and the branch (the hover detail keeps both), and each lane shows only its latest 3 review tiles; the run count and Review history cover the rest. Scroll anchoring stays on.
-- **Origin.** Ben, 18 Dec 2026 (PR rows jumped on mobile when lane boxes, CI wording and a fourth tile came and went).
+- **Origin.** The user, 18 Dec 2026 (PR rows jumped on mobile when lane boxes, CI wording and a fourth tile came and went).
 - **Pinned by.** `review-progress.test.tsx` (stale box) and the queue strip test in `review-queue-presentation.test.tsx` (CI wording markup). The 3-tile cut is CSS in `review-queue.css`, checked at 390 px with the row-shift fixture replay.
 
 ### Edit popups open as a centered dialog
 
 - **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
-- **Origin.** Ben, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
+- **Origin.** The user, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
 
 ### Single PRs sit above every stack without Priority
 
 - **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
-- **Origin.** Ben, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
+- **Origin.** The user, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
 - **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesLeadEveryStackWithoutPriority`.
