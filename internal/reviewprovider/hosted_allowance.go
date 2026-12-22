@@ -74,7 +74,7 @@ func hostedChatLimit(body string, createdAt time.Time) (ok bool, login string, d
 		login = m[1]
 	}
 	if m := hostedChatLimitWait.FindStringSubmatch(body); m != nil {
-		if wait, parsed := hostedChatLimitWaitDuration(m[1]); parsed {
+		if wait, parsed := hostedChatLimitWaitDuration(m[1]); parsed && wait < hostedChatLimitFallback {
 			delay = wait + time.Second
 		}
 	}

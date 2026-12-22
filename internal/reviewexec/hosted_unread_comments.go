@@ -101,10 +101,15 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 		// The round is this review's place among the PR's Hosted reviews
 		// that reached a result, counting this one.
 		var round int64
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_operations WHERE project_id=? AND pull_number=? AND channel='hosted' AND state IN ('completed','failed') AND (created_at<? OR created_at=? AND id<=?)`, scope.ProjectID, o.PullNumber, o.CreatedAt, o.CreatedAt, o.ID).Scan(&round); err != nil {
+		created, this := hostedReplyCreatedOrder("created_at"), hostedReplyCreatedOrder("?3")
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_operations WHERE project_id=?1 AND pull_number=?2 AND channel='hosted' AND state IN ('completed','failed') AND (`+created+`<`+this+` OR `+created+`=`+this+` AND id<=?4)`, scope.ProjectID, o.PullNumber, o.CreatedAt, o.ID).Scan(&round); err != nil {
 			return err
 		}
-		result = HostedUnreadComments{Status: "couldnt_read", AttemptID: a.ID, AttemptRevision: a.Revision, OperationID: o.ID, PullNumber: o.PullNumber, Round: round, HeadSHA: o.HeadSHA, Released: reason.Valid, ReleaseReason: reason.String, Comments: []HostedUnreadComment{}, NextAction: hostedUnreadNextAction}
+		next := hostedUnreadNextAction
+		if reason.Valid {
+			next = "This review's hold was already released. No action is needed."
+		}
+		result = HostedUnreadComments{Status: "couldnt_read", AttemptID: a.ID, AttemptRevision: a.Revision, OperationID: o.ID, PullNumber: o.PullNumber, Round: round, HeadSHA: o.HeadSHA, Released: reason.Valid, ReleaseReason: reason.String, Comments: []HostedUnreadComment{}, NextAction: next}
 		return nil
 	})
 	if err != nil {

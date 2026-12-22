@@ -3,7 +3,9 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -173,6 +175,25 @@ func (e *Engine) adoptHostedReplyCandidate(ctx context.Context, tx *sql.Tx, c ho
 	return nil
 }
 
+// retireUnownedHostedReplyWaits ends waits posted under a Hosted capability
+// that is no longer configured. Nothing polls them, so they would refuse every
+// new Hosted request on the same head.
+func (e *Engine) retireUnownedHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	fingerprints := []string{}
+	for _, capability := range e.capabilities {
+		if slices.Contains(capability.Channels, "hosted") {
+			fingerprints = append(fingerprints, capability.Fingerprint)
+		}
+	}
+	encoded, err := json.Marshal(fingerprints)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='superseded',outcome='capability_changed',updated_at=?
+ WHERE state='waiting' AND capability_fingerprint NOT IN (SELECT value FROM json_each(?))`, now.UTC().Format(time.RFC3339Nano), string(encoded))
+	return err
+}
+
 // DueHostedReplyChecks adopts new holds and returns waits due for a recheck on
 // this capability. Waits past their deadline end as expired here.
 func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) ([]HostedReplyCheck, error) {
@@ -184,6 +205,9 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		result = nil
 		now := e.sampleExecutionTime().UTC()
+		if err := e.retireUnownedHostedReplyWaits(ctx, tx, now); err != nil {
+			return err
+		}
 		if err := e.adoptHostedReplyWaits(ctx, tx, now); err != nil {
 			return err
 		}
@@ -469,12 +493,26 @@ func (e *Engine) fileHostedReplyReplacement(ctx context.Context, tx *sql.Tx, che
 		}
 		return "", "", err
 	}
+	// A refusal can come after the operation row is written, such as a closed
+	// lane. Undo it so the refused replacement does not stay queued.
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT hosted_reply_replacement`); err != nil {
+		return "", "", err
+	}
 	receipt, err := e.enqueueRequestTx(ctx, tx, scope, Request{ExpectedConfigurationRevision: revision, PullNumber: o.PullNumber, Channel: "hosted", HeadSHA: o.HeadSHA, AllowOutOfOrder: o.AllowOutOfOrder, OverrideFileLimit: o.OverrideFileLimit}, "")
 	if err != nil {
 		var refusal *core.Error
 		if errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
+			if _, err := tx.ExecContext(ctx, `ROLLBACK TO hosted_reply_replacement`); err != nil {
+				return "", "", err
+			}
+			if _, err := tx.ExecContext(ctx, `RELEASE hosted_reply_replacement`); err != nil {
+				return "", "", err
+			}
 			return "", refusal.Code, nil
 		}
+		return "", "", err
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE hosted_reply_replacement`); err != nil {
 		return "", "", err
 	}
 	return receipt.ID, "", nil
@@ -558,6 +596,10 @@ func (e *Engine) abandonHostedReplyWait(ctx context.Context, tx *sql.Tx, scope c
 		return OperationControlReceipt{}, core.Fail("review_reply_wait_absent", "Only a Hosted review waiting for a CodeRabbit allowance reply can abandon that wait.", 409)
 	}
 	now := time.Now().UTC()
+	// The hold may be newer than the last periodic adoption.
+	if err := e.adoptHostedReplyWaits(ctx, tx, now); err != nil {
+		return OperationControlReceipt{}, err
+	}
 	changed, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='abandoned',outcome='agent_abandoned',updated_at=? WHERE operation_id=?
  AND (state='waiting' OR (state='expired' AND outcome=? AND (next_check_at=deadline_at OR `+hostedReplyCreatedOrder("next_check_at")+`<=`+hostedReplyCreatedOrder("?")+`)))`,
 		now.Format(time.RFC3339Nano), o.ID, hostedReplySourceReadFailed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))

@@ -41,7 +41,11 @@ func HostedUnreadReader(captures *HostedCaptureStore) reviewexec.HostedUnreadRea
 // could first have been requested: the summary and other PR comments, review
 // bodies, and inline root comments with their file and line.
 func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadComment {
-	provider, since := record.ProviderActor, record.EarliestPosting
+	provider, since, head := record.ProviderActor, record.EarliestPosting, record.Intent.HeadSHA
+	trigger, err := reviewprovider.RecoverHostedTrigger(record.Snapshot.IssueComments, record.Snapshot.Complete, record.Intent, record.PostingActor, record.EarliestPosting, record.Snapshot.ObservedAt)
+	if err == nil && trigger.State == "adopted" {
+		since = trigger.CreatedAt
+	}
 	mine := func(a reviewprovider.Author) bool { return a.ID == provider.ID && a.Kind == provider.Kind }
 	stamp := func(t time.Time) string {
 		if t.IsZero() {
@@ -49,46 +53,52 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 		}
 		return t.UTC().Format(time.RFC3339Nano)
 	}
-	var out []reviewexec.HostedUnreadComment
-	add := func(c reviewexec.HostedUnreadComment, body string) {
+	type datedComment struct {
+		comment reviewexec.HostedUnreadComment
+		created time.Time
+	}
+	var dated []datedComment
+	add := func(c reviewexec.HostedUnreadComment, created time.Time, body string) {
+		c.CreatedAt = stamp(created)
 		c.Body, c.Truncated = clipUnread(body)
-		out = append(out, c)
+		dated = append(dated, datedComment{c, created})
 	}
 	snapshot := record.Snapshot
 	for _, c := range snapshot.IssueComments {
 		if mine(c.Author) && !c.UpdatedAt.Before(since) {
-			add(reviewexec.HostedUnreadComment{Kind: "pr_comment", CommentID: c.ID, CreatedAt: stamp(c.CreatedAt), UpdatedAt: stamp(c.UpdatedAt)}, c.Body)
+			add(reviewexec.HostedUnreadComment{Kind: "pr_comment", CommentID: c.ID, UpdatedAt: stamp(c.UpdatedAt)}, c.CreatedAt, c.Body)
 		}
 	}
 	for _, r := range snapshot.Reviews {
-		if mine(r.Author) && !r.SubmittedAt.Before(since) && r.Body != "" {
-			add(reviewexec.HostedUnreadComment{Kind: "review", CommentID: r.ID, ReviewID: r.ID, CreatedAt: stamp(r.SubmittedAt)}, r.Body)
+		if mine(r.Author) && r.HeadSHA == head && !r.SubmittedAt.Before(since) && r.Body != "" {
+			add(reviewexec.HostedUnreadComment{Kind: "review", CommentID: r.ID, ReviewID: r.ID}, r.SubmittedAt, r.Body)
 		}
 	}
 	for _, c := range snapshot.ReviewComments {
-		if !mine(c.Author) || c.InReplyToID != 0 || c.CreatedAt.Before(since) {
+		if !mine(c.Author) || c.OriginalHeadSHA != head || c.InReplyToID != 0 || c.CreatedAt.Before(since) {
 			continue
 		}
-		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, CreatedAt: stamp(c.CreatedAt), UpdatedAt: stamp(c.UpdatedAt)}
-		if line := firstLine(c.Line, c.OriginalLine); line != nil {
+		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, UpdatedAt: stamp(c.UpdatedAt)}
+		// Take both lines from one revision: the reviewed head's, or the
+		// current ones while the comment still sits on that head.
+		start, line := c.OriginalStartLine, c.OriginalLine
+		if start == nil && line == nil && c.HeadSHA == head {
+			start, line = c.StartLine, c.Line
+		}
+		if line != nil {
 			item.Line = *line
 		}
-		if start := firstLine(c.StartLine, c.OriginalStartLine); start != nil {
+		if start != nil {
 			item.StartLine = *start
 		}
-		add(item, c.Body)
+		add(item, c.CreatedAt, c.Body)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
+	sort.SliceStable(dated, func(i, j int) bool { return dated[i].created.Before(dated[j].created) })
+	var out []reviewexec.HostedUnreadComment
+	for _, d := range dated {
+		out = append(out, d.comment)
+	}
 	return out
-}
-
-func firstLine(values ...*int64) *int64 {
-	for _, v := range values {
-		if v != nil {
-			return v
-		}
-	}
-	return nil
 }
 
 func clipUnread(body string) (string, bool) {
