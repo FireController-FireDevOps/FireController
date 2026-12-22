@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/f0d54c01bec0d976426d4853ed73348a1f0b072b/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/24047d769f85817253c3b85ac1ed813af558b693/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -38,11 +38,12 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.
 - [Review replay](review-replay.md): real recorded CodeRabbit exchanges run through every new build, in CI and before each deploy.
 - [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
-- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/f0d54c01bec0d976426d4853ed73348a1f0b072b/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
+- [Operator artifact retention](https://github.com/FireController-FireDevOps/FireController/blob/24047d769f85817253c3b85ac1ed813af558b693/tools/deploy/artifact-retention.md): opt-in bounded cleanup of verified redundant local operation copies, with producer/consumer leases; separate from backup retention and not automatically installed.
 - [Offsite backups](offsite-backups.md): optional rclone transfer, independent retention, private connection setup and verified recovery.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
 - [Build publication and deployment](releases.md): tested GHCR images, native client bundles and explicit rollout limits.
+- [Client updates](client-updates.md): how each machine's `fc`, `fcmcp` and `fc-wake` follow the release the service carries.
 - [Skills plugin](plugin.md): install the FireController skills in Claude Code and Codex and keep them matched to the server.
 - [Container runtime](container-runtime.md): Linux/amd64 image, Git HTTPS dependencies, private volumes and optional operator review capabilities.
 - [Hosting and HTTPS](hosting.md): local/remote deployment, infrastructure-owned certificates, persistence and executed hosted proof.
@@ -52,6 +53,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Remote MCP](remote-mcp.md): opt-in Streamable HTTP, worker-bound credentials, and Claude.ai qualification.
 - [Project management](local-api.md): explicit project-scoped management grants, bound credential administration and supported operation discovery; [architecture](architecture.md#projects-and-actors) keeps instance administration separate.
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
+- [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
 - [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
 - [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.

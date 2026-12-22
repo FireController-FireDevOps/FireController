@@ -25,6 +25,8 @@ Start each chat with `doctor`: it returns your role brief (who you are and how y
 
 Leave any launcher-established claim in place. Only when there is no existing claim for this exact worker binding should the designated long-running chat call `worker_wake_location_claim` once at chat start: Codex uses kind `codex` with `$CODEX_THREAD_ID`, Claude Code uses kind `claude` with `$CLAUDE_CODE_SESSION_ID`, both with host from `hostname`. The newest claim takes the wakes, so a short-lived chat that shares its worker with a main chat does not claim. A long-running chat designated to receive wakes for several workers claims only those bindings. To pause or resume wakes across several bindings you own, apply the change to each affected worker: pause with `worker_pause_replace` on every one, since a pause or cleared claim on one worker doesn't stop another waking the same chat. The matching-release `docs/worker-wake.md` owns the details.
 
+To find past work, a decision or a finding by its words, use `search all WORDS` / `project_search`; finished records are included.
+
 Use `jobs status JOB_ID` / `job_status_read` for a routine compact progress check. Previews are not complete instructions: read relevant full notes/messages and follow needed pages. Continue job-note pages with `notes list --job JOB_ID --cursor CURSOR` or `note_list(job_id,cursor)`. The current job must contain today's obligations; historical revisions are evidence, not a required instruction lookup.
 
 ## Keep one useful working record

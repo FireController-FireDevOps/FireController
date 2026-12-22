@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/f0d54c01bec0d976426d4853ed73348a1f0b072b/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/24047d769f85817253c3b85ac1ed813af558b693/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -28,6 +28,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` | client | write | |
 | `GET /api/v1` | client | read | A current credential suffices. No project grant is required. |
+| `GET /api/v1/client-bundles` | client | read | A current credential suffices. No project grant is required. |
+| `GET /api/v1/client-bundles/{platform}/{sha256}` | client | read | A current credential suffices. No project grant is required. |
 | `GET /api/v1/instance` | client | read | A current credential suffices. No project grant is required. |
 | `GET /api/v1/oauth/apps` | private | read | Requires a current browser sign-in. Lists apps that have at least one project the credential manages. |
 | `GET /api/v1/oauth/authorization` | private | read | Requires a current browser sign-in for project or app data. OAuth error redirects may be returned without a sign-in. |
@@ -130,6 +132,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/watch` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles` | client | read | |
 | `GET /api/v1/projects/{project_id}/roles/{role}/history` | client | read | |
+| `GET /api/v1/projects/{project_id}/search` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}/history` | client | read | |
@@ -398,6 +401,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `project_role_history` | read | |
 | `project_role_set` | write | |
 | `project_roles_list` | read | |
+| `project_search` | read | |
 | `project_watched_branches_read` | read | |
 | `publication_apply` | manager | |
 | `publication_configuration_read` | manager | |

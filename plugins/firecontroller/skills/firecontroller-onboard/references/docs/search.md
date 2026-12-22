@@ -1,0 +1,45 @@
+# Project search
+
+**In short:** one search finds words in a project's jobs, notes and review findings, finished ones included. It is plain word matching inside the service: no AI, no provider calls. The website has a Search page, agents have the `project_search` tool, and the CLI has `search`.
+
+## What it searches
+
+- **Jobs:** the title, the brief and every progress entry still kept (summary, next action, blocker, evidence). Matches in one job come back as one result. A match in an older entry has `field: "earlier_progress"` and that entry's time.
+- **Notes:** the current text. The first line is shown as the title.
+- **Findings:** the title, detail, decision reason and fix proof, plus the run ID, PR number, channel, severity, decision and commit SHAs. Only the latest version of each run counts.
+
+Inbox messages are not searched, because they belong to their sender and recipient. Neither are checklists or superseded briefs.
+
+## Words
+
+- Every word must match. A word also matches longer words that start with it, so `back` finds `backups`. A single letter matches only itself.
+- `"backup lock"` in quotes matches that exact phrase.
+- Capital letters and accents don't matter, and punctuation only separates words. IDs and commit SHAs can be shortened.
+- A search holds 1 to 12 words, up to 200 bytes. Results are ordered by how well they match; a match in a title counts most, after IDs.
+
+## Reading results
+
+`GET /api/v1/projects/{project_id}/search` takes `q` and optionally `kind` (`job`, `note` or `finding`), `limit` (1–100) and `cursor`. It needs ordinary project read access.
+
+- Without `kind` it returns the best 5 of each kind, or `limit` of each, and no cursor. `counts` holds the total for each kind.
+- With `kind` it returns 20 at a time and a `cursor` while `has_more` is true, up to about the first 1,000 matches.
+- Each result has the record's `id`, `title`, a short plain `snippet`, the `field` it came from, `status` and `at`. A finding's `id` is its run and `finding` is its place in that run, counted from 0.
+- `indexing: true` means the first pass over the records is still running, so matches may be missing.
+- `search_unavailable` (503) means the index has not opened yet. Try again in a minute.
+
+```sh
+fc search all 'backup lock'
+fc search findings '"never released"' --limit 50
+```
+
+Read the full record with the job, note or review run tools.
+
+## How it stays fast and private
+
+The service keeps a word index in its own file, `<data-dir>/search-index/words.sqlite`. It holds which words are in which record and never the text. It is not backed up and can be deleted while the service is stopped: a missing, damaged or outdated index is rebuilt from the database, which took about 8 seconds for a 1.4 GB database.
+
+One background reader keeps it current. It follows the event log every few seconds, so a change is searchable within about 5 seconds, and compares everything at start and every 6 hours. It never uses the database writer.
+
+A search first reads the index, for that project only, and then reads each matching record from the database under the caller's current access. A record that has gone, or has changed and no longer matches, is left out, so a page can hold fewer results than its count suggests. A job's older progress entries stay findable by the title the job had when they were indexed. At most two searches run at once, each for up to 2 seconds.
+
+`TestSearchStaysSmallAtRealSize` checks this against a database the size of the live one.
