@@ -29,7 +29,8 @@ function handoff(issue: HealthIssue): string {
   ].join('\n');
 }
 
-function Facts({ issue }: { issue: HealthIssue }) {
+/** When an issue was seen; its own page adds the notices and reminders. */
+function Facts({ issue, notices = false }: { issue: HealthIssue; notices?: boolean }) {
   return (
     <p className="item-meta">
       <span>
@@ -39,18 +40,20 @@ function Facts({ issue }: { issue: HealthIssue }) {
         Last seen <RelativeTime value={issue.last_seen_at} />
       </span>
       <span>{issue.occurrences === 1 ? 'Seen once' : `Seen ${issue.occurrences} times`}</span>
-      {issue.notified_at && (
+      {notices && issue.notified_at && (
         <span>
           Opening notice recorded <RelativeTime value={issue.notified_at} />
         </span>
       )}
-      {issue.last_push_at && (
+      {notices && issue.last_push_at && (
         <span>
           Phone push <RelativeTime value={issue.last_push_at} />
         </span>
       )}
-      {issue.reminders > 0 && <span>{issue.reminders === 1 ? '1 reminder' : `${issue.reminders} reminders`}</span>}
-      {issue.reminders > 0 && issue.last_reminder_at && (
+      {notices && issue.reminders > 0 && (
+        <span>{issue.reminders === 1 ? '1 reminder' : `${issue.reminders} reminders`}</span>
+      )}
+      {notices && issue.reminders > 0 && issue.last_reminder_at && (
         <span>
           Latest reminder recorded <RelativeTime value={issue.last_reminder_at} />
         </span>
@@ -188,7 +191,7 @@ function Row({ issue, href, triage }: { issue: HealthIssue; href?: string; triag
         ) : (
           <span className="job-title">{healthIssueLabel(issue)}</span>
         )}
-        <Facts issue={issue} />
+        <Facts issue={issue} notices={!href} />
         <p className="full-text">{issue.detail}</p>
         <IssueDetail issue={issue} direct={!href} triage={triage} />
       </div>
@@ -358,6 +361,9 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: Set<strin
           error={status === 'open' ? null : query.error}
           loading={status !== 'open' && query.isPending}
           empty={issues.length === 0}
+          emptyText={
+            status === 'open' ? 'No open issues.' : status === 'resolved' ? 'No resolved issues.' : 'No issues.'
+          }
         >
           <ul className="job-list">
             {issues.map((issue) => (

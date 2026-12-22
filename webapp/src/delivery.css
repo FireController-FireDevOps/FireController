@@ -17,6 +17,8 @@
 .delivery-hero > .hero.project-identity {
   display: flex;
   align-items: center;
+}
+.delivery-hero-identity-only > .hero.project-identity {
   min-height: 300px;
 }
 .delivery-hero > .project-identity .hero-project {
@@ -244,7 +246,7 @@
   .delivery-hero {
     grid-template-columns: minmax(0, 1fr);
   }
-  .delivery-hero > .hero.project-identity {
+  .delivery-hero-identity-only > .hero.project-identity {
     min-height: 160px;
   }
   .delivery-hero > .delivery-merge-head {
@@ -506,7 +508,7 @@
 }
 
 /* Loading uses the real PR frame and channel geometry; it never fabricates facts. */
-.delivery-hero:not(.delivery-hero-identity-only) > .delivery-merge-head {
+.delivery-hero > .delivery-merge-head:has(.delivery-head-placeholder) {
   min-height: 300px;
 }
 .delivery-head-skeleton {
@@ -611,7 +613,7 @@
   width: 69px;
 }
 @media (max-width: 650px) {
-  .delivery-hero:not(.delivery-hero-identity-only) > .delivery-merge-head {
+  .delivery-hero > .delivery-merge-head:has(.delivery-head-placeholder) {
     min-height: 414px;
   }
   .skeleton-pr-title .skeleton-title-third {

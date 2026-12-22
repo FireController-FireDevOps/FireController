@@ -120,12 +120,14 @@ export function ReadState({
   error,
   loading,
   empty,
+  emptyText = 'Nothing here yet.',
   children,
   retained = false,
 }: {
   error: unknown;
   loading: boolean;
   empty: boolean;
+  emptyText?: string;
   children: ReactNode;
   retained?: boolean;
 }) {
@@ -140,7 +142,7 @@ export function ReadState({
   ) : null;
   if (error && (!retained || (error instanceof ApiError && terminalBrowserSession(error)))) return failure;
   if (loading) return <PageSkeleton />;
-  if (empty) return <p className="empty">Nothing here yet.</p>;
+  if (empty) return <p className="empty">{emptyText}</p>;
   return (
     <>
       {children}

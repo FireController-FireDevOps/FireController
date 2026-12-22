@@ -18,6 +18,7 @@ import { useProjectHeading } from './presentation-context';
 import { ContextualNotes } from './contextual-notes';
 import { EditorialMarkdown } from './editorial-markdown';
 import { DetailGap } from './detail-separator';
+import { JobTitle, WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
 import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
@@ -409,26 +410,35 @@ function NotesList({ options }: { options: NoteOptions }) {
   );
 }
 function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'job_id' | 'phase'>; home: string }) {
+  if (!value.worker_id && !value.job_id && !value.phase) return null;
   return (
     <dl className="coordination-scope">
-      <div>
-        <dt>Worker selector</dt>
-        <dd>
-          {value.worker_id ? (
-            <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link>
-          ) : (
-            'No worker selector'
-          )}
-        </dd>
-      </div>
-      <div>
-        <dt>Job selector</dt>
-        <dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd>
-      </div>
-      <div>
-        <dt>Phase selector</dt>
-        <dd className="full-text">{value.phase || 'No phase selector'}</dd>
-      </div>
+      {value.worker_id && (
+        <div>
+          <dt>Worker</dt>
+          <dd>
+            <Link to={workerPath(home, value.worker_id)}>
+              <WorkerName id={value.worker_id} />
+            </Link>
+          </dd>
+        </div>
+      )}
+      {value.job_id && (
+        <div>
+          <dt>Job</dt>
+          <dd>
+            <Link to={jobPath(home, value.job_id)}>
+              <JobTitle id={value.job_id} />
+            </Link>
+          </dd>
+        </div>
+      )}
+      {value.phase && (
+        <div>
+          <dt>Phase</dt>
+          <dd className="full-text">{value.phase}</dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -450,7 +460,9 @@ export function NoteSummaryRows({ rows, home }: { rows: NoteSummary[]; home: str
           <p className="item-meta">
             {note.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the note to read its full body.
           </p>
-          <Link to={notePath(home, note.id)}>Read note {note.id}</Link>
+          <Link to={notePath(home, note.id)} aria-label={`Read note ${note.id}`}>
+            Read note
+          </Link>
         </li>
       ))}
     </ul>
