@@ -29,8 +29,15 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := completionNoticeStartedFixture(t, "hosted")
 			a, evidence := completionNoticeCapture(t, f, a, true, tc.limit)
-			if _, err := f.e.PublishEvidence(t.Context(), a.ProjectID, evidence.ID, nil); err != nil {
+			// The PR's head has moved past the reviewed one: hold and release stay.
+			moved := projectionPull(2)
+			moved.HeadSHA = strings.Repeat("9", 40)
+			if _, err := f.e.PublishEvidence(t.Context(), a.ProjectID, evidence.ID, &moved); err != nil {
 				t.Fatal(err)
+			}
+			var head string
+			if err := f.store.DB().QueryRow(`SELECT v.head_sha FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=2`, attemptProject).Scan(&head); err != nil || head != moved.HeadSHA {
+				t.Fatal("the head did not move", head, err)
 			}
 			a, err := f.e.Advance(t.Context(), a.ProjectID, a.ID, a.Revision, "completed", "fixture_review_completed", "")
 			if err != nil {
@@ -47,7 +54,7 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 2)
+				reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 2, head)
 				if err != nil {
 					t.Fatal(err)
 				}
