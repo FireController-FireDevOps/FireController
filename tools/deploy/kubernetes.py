@@ -289,15 +289,36 @@ def instance_health_args(current, mode):
 
 def require_no_pending_reviews(api):
     """Drain counts local dispatches only; separately reject retained remote work."""
-    page = api("GET", "/api/v1/projects?limit=32&include_archived=true")
-    if not isinstance(page, dict) or page.get("has_more") is not False or not isinstance(page.get("items"), list) or not page["items"]:
-        raise RuntimeError("could not verify the complete project set before replacement")
-    seen = set()
-    for project in page["items"]:
-        project_id = project.get("id") if isinstance(project, dict) else None
-        if not isinstance(project_id, str) or not re.fullmatch(r"project_[0-9a-f]{32}", project_id) or project_id in seen:
-            raise RuntimeError("could not verify project identity before replacement")
-        seen.add(project_id)
+    base = "/api/v1/projects?limit=32&include_archived=true"
+    path = base
+    project_ids = []
+    seen_projects = set()
+    seen_cursors = set()
+    for _ in range(128):
+        page = api("GET", path)
+        if (not isinstance(page, dict) or not isinstance(page.get("has_more"), bool)
+                or not isinstance(page.get("items"), list) or len(page["items"]) > 32):
+            raise RuntimeError("could not verify the complete project set before replacement")
+        for project in page["items"]:
+            project_id = project.get("id") if isinstance(project, dict) else None
+            if (not isinstance(project_id, str) or not re.fullmatch(r"project_[0-9a-f]{32}", project_id)
+                    or project_id in seen_projects):
+                raise RuntimeError("could not verify project identity before replacement")
+            seen_projects.add(project_id)
+            project_ids.append(project_id)
+        if not page["has_more"]:
+            if "cursor" in page:
+                raise RuntimeError("unexpected final project cursor before replacement")
+            break
+        cursor = page.get("cursor")
+        if (not page["items"] or not isinstance(cursor, str) or not cursor.strip()
+                or len(cursor) > 4096 or cursor in seen_cursors):
+            raise RuntimeError("could not verify the project continuation before replacement")
+        seen_cursors.add(cursor)
+        path = base + "&" + urllib.parse.urlencode({"cursor": cursor})
+    else:
+        raise RuntimeError("could not verify the complete project set within the page limit before replacement")
+    for project_id in project_ids:
         operations = api("GET", f"/api/v1/projects/{project_id}/reviews/operations?status=pending&limit=1")
         if (not isinstance(operations, dict) or operations.get("project_id") != project_id
                 or operations.get("has_more") is not False or operations.get("items") != []):
@@ -428,7 +449,7 @@ def main():
     credential = args.credential_file.read_text().strip()
     if not credential or len(credential) > 256 or any(c.isspace() for c in credential):
         p.error("invalid administrator credential file")
-    opener = urllib.request.build_opener(NoRedirect)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 
     def api(method, path):
         request = urllib.request.Request(args.url.rstrip("/") + path, method=method,

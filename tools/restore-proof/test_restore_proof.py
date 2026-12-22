@@ -220,6 +220,22 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
         )
         self.assertEqual(mirror, {"instance_id": INSTANCE, "observed_at": stamp})
 
+    def test_backwards_clock_keeps_custody_and_valid_prior_success_ordered(self):
+        instance = INSTANCE
+        custody = "2026-12-07T00:00:00Z"
+        previous = {"instance_id": instance, "observed_at": "2026-12-07T00:01:00Z",
+                    "last_success_at": "2026-12-07T00:00:59.000000001Z"}
+        sampled = "2026-12-06T23:59:59Z"
+        floor = restore_proof.previous_success_floor(previous, instance)
+        running = restore_proof.ordered_observation(sampled, custody, floor)
+        self.assertEqual(running, previous["last_success_at"])
+        self.assertEqual(restore_proof.ordered_observation(sampled, running), running)
+        self.assertEqual(restore_proof.ordered_observation(sampled, custody), custody)
+        self.assertIsNone(restore_proof.previous_success_floor(previous, "different-instance"))
+        self.assertIsNone(restore_proof.previous_success_floor(
+            {**previous, "observed_at": custody}, instance
+        ))
+
     def test_disk_check_uses_only_valid_retained_byte_count(self):
         stamp = "2026-12-07T00:00:00Z"
         for size, reason, fetches in ((5, "insufficient_disk", 0), ("unknown", "invalid_helper_output", 1)):
