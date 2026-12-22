@@ -58,7 +58,8 @@ type receipt struct {
 	Outcome        string `json:"outcome"`
 	// RecipientWorkerID names the worker a role or job address resolved to;
 	// omitted for messages sent to a named worker.
-	RecipientWorkerID string `json:"recipient_worker_id,omitempty"`
+	RecipientWorkerID string             `json:"recipient_worker_id,omitempty"`
+	WorkerNotice      *core.WorkerNotice `json:"worker_notice,omitempty"`
 }
 
 func (h *handler) send(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +169,11 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		sent := receipt{ID: id, ConversationID: conversationID, Outcome: "sent"}
 		if alias {
 			sent.RecipientWorkerID = request.RecipientWorkerID
+		}
+		if !toPage {
+			if sent.WorkerNotice, err = core.NoticeForMessage(ctx, tx, scope, request.RecipientWorkerID); err != nil {
+				return nil, err
+			}
 		}
 		return sent, nil
 	})

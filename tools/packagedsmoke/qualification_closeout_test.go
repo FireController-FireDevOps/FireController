@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -207,7 +208,7 @@ func TestPackagedQualificationCoordination(t *testing.T) {
 			}
 			messages[i] = message
 			replay, replayErr := c.SendMessage(ctx, fmt.Sprintf("qualification-message-%d", i), request)
-			if replayErr != nil || replay != message {
+			if replayErr != nil || !reflect.DeepEqual(replay, message) {
 				failures <- fmt.Errorf("exact replay mismatch")
 				return
 			}

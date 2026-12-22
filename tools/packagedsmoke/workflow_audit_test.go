@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -389,7 +390,7 @@ func TestPackagedWorkflowAuditRepairs(t *testing.T) {
 	decode(t, call("sender", sendArgs...), &sent)
 	var same client.MessageReceipt
 	decode(t, call("sender", sendArgs...), &same)
-	if same != sent {
+	if !reflect.DeepEqual(same, sent) {
 		t.Fatal("handoff original-key retry created another action")
 	}
 	decode(t, call("sender", "inbox", "sent", "--newest"), &inbox)

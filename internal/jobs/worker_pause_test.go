@@ -380,3 +380,63 @@ func TestWorkerPauseRestartPreservesSelectionAndReplay(t *testing.T) {
 		t.Fatal("restart replay changed effects")
 	}
 }
+
+// Giving work to a worker nothing will wake is accepted, and the receipt says so.
+func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
+	a, p, token, worker, other, _, _ := primaryFixture(t)
+	base := "/api/v1/projects/" + p
+	type result struct {
+		ID     string `json:"id"`
+		Notice *struct {
+			WorkerID string `json:"worker_id"`
+			State    string `json:"state"`
+			Reason   string `json:"reason"`
+			Message  string `json:"message"`
+		} `json:"worker_notice"`
+	}
+	revision := 0
+	write := func(method, path, key string, body map[string]any, want string) string {
+		t.Helper()
+		r := a.callWorker(method, base+path, token, other, key, body)
+		status := 200
+		if method == "POST" {
+			status = 201
+		}
+		progressOK(t, r, status)
+		var got result
+		decodeResponse(t, r, &got)
+		state := ""
+		if got.Notice != nil {
+			state = got.Notice.State
+			if got.Notice.WorkerID != worker || got.Notice.Message == "" || (got.Notice.Reason == "away") != (state == "paused") {
+				t.Fatalf("%s: notice %+v", key, got.Notice)
+			}
+		}
+		if state != want {
+			t.Fatalf("%s: notice %q, want %q", key, state, want)
+		}
+		revision++
+		return got.ID
+	}
+	job := func(status, assignee string) map[string]any {
+		return map[string]any{"title": "Work", "status": status, "worker_id": assignee}
+	}
+	write("POST", "/jobs", "unclaimed", job("active", worker), "no_wake_location")
+	write("POST", "/jobs", "own", job("active", other), "")
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "claim", map[string]any{"kind": "codex", "host": "fixture", "target": "chat"}), 200)
+	write("POST", "/jobs", "reachable", job("active", worker), "")
+	progressOK(t, a.call("PUT", pausePath(p, worker), token, "pause", pauseRequest(0, true, "away")), 200)
+	write("POST", "/jobs", "paused", job("parked", worker), "paused")
+	revision = 0
+	id := write("POST", "/jobs", "unassigned", job("active", ""), "")
+	edit := func(key string, change map[string]any, want string) {
+		t.Helper()
+		change["expected_revision"] = revision
+		write("PATCH", "/jobs/"+id, key, change, want)
+	}
+	edit("reassign", map[string]any{"worker_id": worker}, "paused")
+	edit("progress", map[string]any{"progress": map[string]any{"summary": "Noted"}}, "")
+	edit("park", map[string]any{"status": "parked"}, "paused")
+	edit("activate", map[string]any{"status": "active"}, "paused")
+	edit("complete", map[string]any{"status": "completed"}, "")
+}

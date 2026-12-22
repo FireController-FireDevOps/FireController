@@ -148,9 +148,10 @@ type editRequest struct {
 }
 
 type receipt struct {
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
-	Outcome  string `json:"outcome"`
+	ID           string             `json:"id"`
+	Revision     int64              `json:"revision"`
+	Outcome      string             `json:"outcome"`
+	WorkerNotice *core.WorkerNotice `json:"worker_notice,omitempty"`
 }
 
 type page struct {
@@ -247,7 +248,14 @@ func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequ
 	if err := appendReadyEvent(ctx, tx, scope, "", "", created); err != nil {
 		return receipt{}, err
 	}
-	return receipt{ID: created.ID, Revision: 1, Outcome: "created"}, nil
+	result := receipt{ID: created.ID, Revision: 1, Outcome: "created"}
+	if created.Status != "completed" {
+		var err error
+		if result.WorkerNotice, err = core.NoticeForJob(ctx, tx, scope, created.WorkerID); err != nil {
+			return receipt{}, err
+		}
+	}
+	return result, nil
 }
 
 func jobsListSource(workerID, status string) string {
@@ -659,7 +667,13 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
-	return receipt{ID: next.ID, Revision: next.Revision, Outcome: "updated"}, nil
+	result := receipt{ID: next.ID, Revision: next.Revision, Outcome: "updated"}
+	if next.Status != "completed" && (current.WorkerID != next.WorkerID || current.Status != next.Status) {
+		if result.WorkerNotice, err = core.NoticeForJob(ctx, tx, scope, next.WorkerID); err != nil {
+			return receipt{}, err
+		}
+	}
+	return result, nil
 }
 
 func jobHistory(store *core.Store) http.HandlerFunc {

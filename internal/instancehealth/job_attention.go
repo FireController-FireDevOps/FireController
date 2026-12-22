@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
@@ -204,17 +205,30 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 		if assignee, err = jobAssignee(ctx, tx, target.project, target.job); err != nil {
 			return err
 		}
-		if assignee != "" && assignee != owner {
+		paused, reason, err := core.WorkerPauseReason(ctx, tx, target.project, assignee)
+		if err != nil {
+			return err
+		}
+		if paused {
+			// Nobody wakes a paused worker, so the contact hears instead.
+			if owner, err = pausedJobOwner(ctx, tx, target.project, target.job, assignee); err != nil {
+				return err
+			}
+			detail += fmt.Sprintf(" Its assigned worker %s is paused and won't act on it. Give the job to another worker, park it, or resume that worker.", assignee)
+			if reason = strings.Join(strings.Fields(reason), " "); reason != "" {
+				detail += " Pause reason: " + reason
+			}
+		} else if assignee != "" && assignee != owner {
 			// The assigned agent hears first. Its creator takes over from the
 			// first reminder, while the agent's own notice stays pending.
 			first, _ := inbox.ReminderCadence(ctx, tx, target.project)
 			if owner == "" || old.Recipient == "" || old.Recipient == assignee && (old.NotifiedAt == "" || now.Before(parse(old.NotifiedAt).Add(first))) {
 				owner = assignee
 			} else {
-				detail += fmt.Sprintf(" Its assigned worker %s was told first and has not moved it. Check on that worker or reassign the job.", assignee)
+				detail += fmt.Sprintf(" Its assigned worker %s has not moved it. Check on that worker or reassign the job.", assignee)
 			}
 		}
-		if assignee != "" && owner == assignee {
+		if assignee != "" && owner == assignee && !paused {
 			detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
 		}
 	}
@@ -230,6 +244,33 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 	}
 	f.problems = append(f.problems, observation{kind: f.kind, subject: subject, detail: detail, project: target.project, recipient: owner, severity: "warning"})
 	return nil
+}
+
+// pausedJobOwner picks who hears about a quiet job whose assignee is paused:
+// the project's contact, then the job's creator, but never a paused worker.
+// With neither, the job shows as stuck work on the project page.
+func pausedJobOwner(ctx context.Context, tx *sql.Tx, project, job, assignee string) (string, error) {
+	contact, err := inbox.RoleHolder(ctx, tx, project, inbox.RoleContact)
+	if err != nil {
+		return "", err
+	}
+	creator, err := jobBlockerOwner(ctx, tx, project, job, assignee)
+	if err != nil {
+		return "", err
+	}
+	for _, worker := range []string{contact, creator} {
+		if worker == "" || worker == assignee {
+			continue
+		}
+		paused, _, err := core.WorkerPauseReason(ctx, tx, project, worker)
+		if err != nil {
+			return "", err
+		}
+		if !paused {
+			return worker, nil
+		}
+	}
+	return "", nil
 }
 
 // jobAssignee returns the job's assigned worker, or "" without an active one.

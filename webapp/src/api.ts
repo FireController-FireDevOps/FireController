@@ -300,6 +300,14 @@ export interface BrowserMessageReceipt {
   id: string;
   conversation_id: string;
   outcome: 'sent' | 'seen' | 'acknowledged' | 'unchanged';
+  worker_notice?: WorkerNotice;
+}
+// The recipient won't act on the message soon: it is paused or nothing can wake it.
+export interface WorkerNotice {
+  worker_id: string;
+  state: string;
+  reason?: string;
+  message: string;
 }
 export interface BrowserPresentationReceipt {
   project_id: string;
@@ -1689,6 +1697,8 @@ export class Api {
       (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
+        (value.worker_notice === undefined ||
+          (record(value.worker_notice) && typeof value.worker_notice.message === 'string')) &&
         id(value.id) &&
         id(value.conversation_id) &&
         value.outcome === 'sent',

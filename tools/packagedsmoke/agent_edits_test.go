@@ -148,7 +148,7 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 	}
 	var replay client.MessageReceipt
 	decode(t, call("inbox", "send", "--to", recipient, "--body", body, "--reply-to", previous.ID, "--key", "agent-message-24"), &replay)
-	if replay != last {
+	if !reflect.DeepEqual(replay, last) {
 		t.Fatal("file/inline message replay changed identity")
 	}
 	var selected client.Message

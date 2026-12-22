@@ -10,6 +10,18 @@ A worker has an explicit paused flag within its project, an optional short reaso
 
 A reason is valid UTF-8, at most 1024 bytes and contains no control characters except newline and tab. A paused worker may have an empty reason. An unpaused replacement requires an empty reason. Reasons remain private project data and are not included in compact events. Pause does not infer presence or resume an agent automatically. A caller can separately update [current job progress](job-state.md) through the ordinary guarded job update; that does not change the worker pause.
 
+## What senders are told
+
+Giving work or a message to a paused worker is accepted. The receipt then carries `worker_notice`: `{worker_id, state, reason?, message}`. `state` is `paused` with the pause reason, or `no_wake_location` when [nothing can wake the worker](worker-wake.md): it has no wake location, no live [event subscription](remote-mcp.md#events) and no launch still starting. `message` says in words what that means and, for a job, suggests giving it to another worker.
+
+- Creating a job for the worker, moving a job to it, or changing the status of its unfinished job returns the notice. Other job edits do not.
+- Sending or replying to the worker returns it for a worker ID, `role:NAME`, `project` and `job:JOB_ID` alike.
+- A worker writing to itself gets none.
+
+The HTTP API, CLI and MCP return the same receipt, and the browser shows the message after a send. A replay with the original key returns the original receipt, so it does not reflect a later resume.
+
+An active job that stops moving on a paused worker [alerts the project's contact](job-state.md#quiet-work) instead of that worker. Pausing is not a way to stop work that cannot proceed: park the job, record what it waits on, or give it to another worker.
+
 ## API and history
 
 Routes are relative to `/api/v1/projects/{project_id}/workers/{worker_id}`.

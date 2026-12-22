@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,8 +166,11 @@ func TestMutationReceiptsReplayRevisionAndBoundMessageTransitions(t *testing.T) 
 	var message, messageReplay client.MessageReceipt
 	decodeResult(t, call(t, sender, "inbox_send", send), &message)
 	decodeResult(t, call(t, sender, "inbox_send", send), &messageReplay)
-	if message.ID == "" || message.ConversationID == "" || message.Outcome != "sent" || message != messageReplay {
+	if message.ID == "" || message.ConversationID == "" || message.Outcome != "sent" || !reflect.DeepEqual(message, messageReplay) {
 		t.Fatal("message receipt/replay")
+	}
+	if message.WorkerNotice == nil || message.WorkerNotice.State != "no_wake_location" || message.WorkerNotice.WorkerID != f.recipient {
+		t.Fatalf("sender was not told that nothing wakes the recipient: %+v", message.WorkerNotice)
 	}
 	var reply client.MessageReceipt
 	decodeResult(t, call(t, recipient, "inbox_send", map[string]any{"idempotency_key": "reply-explicit", "recipient_worker_id": f.sender, "body": "  reply body\n", "reply_to_message_id": message.ID}), &reply)

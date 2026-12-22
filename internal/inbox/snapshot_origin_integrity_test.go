@@ -399,7 +399,7 @@ func TestInboxSnapshotRequiresPositiveNativeReceiptRevision(t *testing.T) {
 func TestSnapshotReplayableEventActorAndTimestamp(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
-	m := f.send(f.a, f.clientA, f.sender, f.recipient, "message", "", "")
+	m := f.send(f.a, f.clientA, f.sender, f.recipient, "actor and timestamp", "", "")
 	db := f.store.DB()
 	var actor, stamp, payload string
 	if err := db.QueryRowContext(ctx, `SELECT actor_id,created_at,payload_json FROM events WHERE project_id=? AND resource_id=? AND event_type='message.sent'`, f.a, m.ID).Scan(&actor, &stamp, &payload); err != nil {

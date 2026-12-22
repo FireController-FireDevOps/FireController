@@ -59,7 +59,17 @@ func mutationSuccess(t *testing.T, path, profile string, args ...string) map[str
 		if len(args) < 2 || args[0] != "reviews" || args[1] != "request" || len(receipt) != 4 || decoder.Decode(&queued) != nil || client.ValidateReviewOperationID(queued.ID) != nil || queued.State != "queued" || queued.Revision != 1 || queued.Diagnostic == nil || strings.TrimSpace(queued.Diagnostic.Explanation) == "" || strings.TrimSpace(queued.Diagnostic.NextAction) == "" {
 			t.Fatalf("invalid queued receipt diagnostic: %s", stdout)
 		}
-	} else if len(receipt) != 3 {
+		return receipt
+	}
+	fields := 3
+	if notice, ok := receipt["worker_notice"].(map[string]any); ok {
+		// These fixture workers have no wake location, so senders are told.
+		if notice["state"] != "no_wake_location" || notice["worker_id"] == "" || notice["message"] == "" {
+			t.Fatalf("invalid worker notice: %s", stdout)
+		}
+		fields++
+	}
+	if len(receipt) != fields {
 		t.Fatalf("compact receipt has unexpected fields: %s", stdout)
 	}
 	return receipt

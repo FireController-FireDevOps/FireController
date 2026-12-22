@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -171,7 +172,7 @@ func TestConcurrentReviewWaitsDoNotBlockNativeMutation(t *testing.T) {
 	var first, replay client.MessageReceipt
 	decodeResult(t, invoke("inbox_send", send), &first)
 	decodeResult(t, invoke("inbox_send", send), &replay)
-	if first.ID == "" || first != replay || mutations.Load() != 2 {
+	if first.ID == "" || !reflect.DeepEqual(first, replay) || mutations.Load() != 2 {
 		t.Fatal("explicit replay changed receipt or request count")
 	}
 	var count int

@@ -121,3 +121,61 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 		t.Fatal("recovery left stuck work", list.StuckWork)
 	}
 }
+
+// A paused worker cannot act on its quiet job, so the project's contact hears,
+// once per reminder, and the paused worker does not.
+func TestQuietJobOnPausedWorkerReachesContact(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	creator := f.create(project+"/workers", map[string]any{"name": "Creator"})
+	contact := f.create(project+"/workers", map[string]any{"name": "Contact"})
+	idle := f.create(project+"/workers", map[string]any{"name": "Idle"})
+	const token = "synthetic-paused-attention-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	r := f.do(http.MethodPost, project+"/jobs", token, creator, map[string]any{"title": "Stranded", "worker_id": idle})
+	var job client.JobReceipt
+	if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &job) != nil {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO project_roles(project_id,role,worker_id,revision,updated_at,actor_id) VALUES(?,'contact',?,1,'2026-12-22T00:00:00Z','test')`, f.other, contact)
+	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'away')`, f.other, idle)
+	start := time.Now().UTC()
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func(age time.Duration, want map[string]int) {
+		t.Helper()
+		now = start.Add(age)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for worker, count := range want {
+			got := 0
+			for _, body := range pending(t, f.store, worker) {
+				if strings.Contains(body, job.ID) && strings.Contains(body, "is paused") && strings.Contains(body, "away") {
+					got++
+				}
+			}
+			if got != count {
+				t.Fatalf("after %s worker %s has %d notices, want %d", age, worker, got, count)
+			}
+		}
+	}
+	told := map[string]int{contact: 1, creator: 0, idle: 0}
+	check(119*time.Minute, map[string]int{contact: 0})
+	check(121*time.Minute, told)
+	check(125*time.Minute, told)
+	check(185*time.Minute, told) // The reminder replaces the first notice.
+	// With the contact paused as well, the job's creator takes over.
+	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'')`, f.other, contact)
+	check(430*time.Minute, map[string]int{contact: 0, creator: 1, idle: 0})
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,7 +188,7 @@ func TestConcurrentMessageWaitDoesNotBlockNativeMutations(t *testing.T) {
 	decodeResult(t, invoke("job_update", update), &edited)
 	decodeResult(t, invoke("inbox_send", send), &messageReplay)
 	decodeResult(t, invoke("job_update", update), &editReplay)
-	if message.ID == "" || message != messageReplay || edited.ID != jobID || edited.Revision != 2 || edited != editReplay {
+	if message.ID == "" || !reflect.DeepEqual(message, messageReplay) || edited.ID != jobID || edited.Revision != 2 || edited != editReplay {
 		t.Fatal("mutation receipts/replay changed")
 	}
 	var history client.Page[client.JobHistoryEntry]

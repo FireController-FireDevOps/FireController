@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -191,7 +192,7 @@ func TestPackagedRemoteMCP(t *testing.T) {
 	var original, replay client.JobReceipt
 	decodeRemoteSmokeTool(t, ctx, cs, "jobs_create", write, &original)
 	decodeRemoteSmokeTool(t, ctx, cs, "jobs_create", write, &replay)
-	if original.ID == "" || original != replay {
+	if original.ID == "" || !reflect.DeepEqual(original, replay) {
 		t.Fatal("packaged guarded write replay lost its receipt")
 	}
 	var job client.Job

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -171,7 +172,7 @@ func TestTypedMutationsUsePublicScopedAPIAndReceipts(t *testing.T) {
 		t.Fatalf("send receipt=%+v err=%v", sent, err)
 	}
 	replayedMessage, err := c.SendMessage(context.Background(), "message-send-1", client.SendMessageRequest{RecipientWorkerID: f.recipient, Body: "  hello\n"})
-	if err != nil || replayedMessage != sent {
+	if err != nil || !reflect.DeepEqual(replayedMessage, sent) {
 		t.Fatalf("send replay=%+v err=%v", replayedMessage, err)
 	}
 	reply, err := c.SendMessage(context.Background(), "message-reply-1", client.SendMessageRequest{RecipientWorkerID: f.recipient, Body: "reply", ReplyToMessageID: sent.ID})

@@ -30,7 +30,7 @@ Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63)
 - `project` is short for `role:contact`.
 - `job:JOB_ID` delivers to the job's current assignee.
 
-The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives: pause stops new work, not messages. Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
+The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives, and the receipt [tells the sender](worker-pause.md#what-senders-are-told). Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
 
 ### Contact feed
 

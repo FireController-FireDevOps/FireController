@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -140,7 +141,7 @@ func TestPackagedCombinedJobPatchRecovery(t *testing.T) {
 			}
 			body, _ := json.Marshal(result.StructuredContent)
 			var replay client.JobReceipt
-			if json.Unmarshal(body, &replay) != nil || replay != receipt {
+			if json.Unmarshal(body, &replay) != nil || !reflect.DeepEqual(replay, receipt) {
 				t.Fatal("exact replay changed original receipt")
 			}
 		})

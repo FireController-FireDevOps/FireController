@@ -48,10 +48,20 @@ type SendMessageRequest struct {
 	Kind              string `json:"kind,omitempty"`
 }
 
+// WorkerNotice says the worker just given a job or message won't act on it
+// soon: State is "paused" or "no_wake_location".
+type WorkerNotice struct {
+	WorkerID string `json:"worker_id"`
+	State    string `json:"state"`
+	Reason   string `json:"reason,omitempty"`
+	Message  string `json:"message"`
+}
+
 type JobReceipt struct {
-	ID       string `json:"id"`
-	Outcome  string `json:"outcome"`
-	Revision int64  `json:"revision"`
+	ID           string        `json:"id"`
+	Outcome      string        `json:"outcome"`
+	Revision     int64         `json:"revision"`
+	WorkerNotice *WorkerNotice `json:"worker_notice,omitempty"`
 }
 
 type MessageReceipt struct {
@@ -60,7 +70,8 @@ type MessageReceipt struct {
 	Outcome        string `json:"outcome"`
 	// RecipientWorkerID names the default contact a message sent to
 	// "project" reached.
-	RecipientWorkerID string `json:"recipient_worker_id,omitempty"`
+	RecipientWorkerID string        `json:"recipient_worker_id,omitempty"`
+	WorkerNotice      *WorkerNotice `json:"worker_notice,omitempty"`
 }
 
 type PageOptions struct {

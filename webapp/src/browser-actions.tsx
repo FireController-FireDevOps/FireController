@@ -183,6 +183,7 @@ export function MessageComposer({ reply }: { reply?: Message }) {
   const [body, setBody] = useState('');
   const [sentConversation, setSentConversation] = useState('');
   const [savedRecipient, setSavedRecipient] = useState('');
+  const [workerNotice, setWorkerNotice] = useState('');
   const worker = session.worker?.id ?? '';
   const replyRecipient =
     reply && reply.origin_kind !== 'controller'
@@ -191,7 +192,7 @@ export function MessageComposer({ reply }: { reply?: Message }) {
         : reply.sender_worker_id
       : '';
   const slot = JSON.stringify([worker, 'send', reply?.id ?? 'new']);
-  const action = useBrowserAction<SendInput, { id: string; conversation_id: string; outcome: 'sent' }>(
+  const action = useBrowserAction<SendInput, Awaited<ReturnType<typeof session.api.sendMessage>>>(
     slot,
     (input, actionKey, signal) =>
       session.api.sendMessage(input.worker, input.recipient, input.body, input.replyTo, actionKey, signal),
@@ -200,6 +201,7 @@ export function MessageComposer({ reply }: { reply?: Message }) {
       setBody('');
       setSavedRecipient(recipient);
       setSentConversation(receipt.conversation_id);
+      setWorkerNotice(receipt.worker_notice?.message ?? '');
       await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
       if (reply) await queryClient.invalidateQueries({ queryKey: [...key, 'thread', reply.conversation_id] });
     },
@@ -260,7 +262,7 @@ export function MessageComposer({ reply }: { reply?: Message }) {
             {action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}
           </button>
           <ActionNotice error={action.error} done={action.done}>
-            Message sent.
+            Message sent.{workerNotice && ` ${workerNotice}`}
           </ActionNotice>
           {!reply && action.done && sentConversation && (
             <Link to={`${home}/inbox/${encodeURIComponent(sentConversation)}`}>Open sent conversation</Link>

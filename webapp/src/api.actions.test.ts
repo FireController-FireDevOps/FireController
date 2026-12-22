@@ -239,14 +239,16 @@ describe('finite explicit cookie actions', () => {
       vi.fn(async (_input: RequestInfo | URL, init: RequestInit) => {
         requests.push(init);
         if (requests.length === 1) throw new TypeError('lost committed response');
-        return json({ id: 'msg_new', conversation_id: 'conv_one', outcome: 'sent' }, 201);
+        const worker_notice = { worker_id: 'worker_two', state: 'paused', reason: 'away', message: 'It is paused.' };
+        return json({ id: 'msg_new', conversation_id: 'conv_one', outcome: 'sent', worker_notice }, 201);
       }),
     );
     await expect(
       api.sendMessage('worker_one', 'worker_two', 'Original body', '', 'original-key'),
     ).rejects.toMatchObject({ code: 'connection_failed', outcomeUnknown: true });
     expect(requests).toHaveLength(1);
-    await api.sendMessage('worker_one', 'worker_two', 'Original body', '', 'original-key');
+    const sent = await api.sendMessage('worker_one', 'worker_two', 'Original body', '', 'original-key');
+    expect(sent.worker_notice?.message).toBe('It is paused.');
     expect(requests).toHaveLength(2);
     expect(requests[0].body).toBe(requests[1].body);
     expect(new Headers(requests[0].headers).get('idempotency-key')).toBe(
