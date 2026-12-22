@@ -401,6 +401,8 @@ def main():
         p.error("url must be an HTTPS origin or loopback HTTP origin")
     if args.remote_mcp_mode == "enable":
         remote_mcp_args([], "enable", args.url)  # Refuse HTTP before credentials or external actions.
+    if args.backup_max_bytes is not None and not 0 < args.backup_max_bytes <= MANAGED_BACKUP_LIMITS["--backup-max-bytes"]:
+        p.error("managed backup byte budget must be from 1 through 1099511627776")
     # Credentials are neither command arguments nor printed diagnostic material.
     credential = args.credential_file.read_text().strip()
     if not credential or len(credential) > 256 or any(c.isspace() for c in credential):
