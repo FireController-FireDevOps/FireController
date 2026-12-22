@@ -144,3 +144,25 @@ func TestHostWakeBusyRecipientRetainsOnlyItsOwnPendingDelivery(t *testing.T) {
 		t.Fatalf("restart replay scope: %+v", state)
 	}
 }
+
+// Work that arrives while an earlier wake for the same worker is still
+// unacknowledged must name its claim, or the follower cannot signal it.
+func TestHostWakeLedgerDeltaNamesTheClaimBehindPendingWork(t *testing.T) {
+	ledger, err := openHostWakeLedger(openCursorStore(filepath.Join(t.TempDir(), "cursor.json")), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat-one", ClaimGeneration: 1, Sequence: 2, EventType: "message.sent"}
+	first, err := ledger.accept("c2", []client.HostWakeAttentionItem{item}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Sequence = 3
+	second, err := ledger.accept("c3", []client.HostWakeAttentionItem{item}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := second["one"]; got.Claim != first["one"].Claim || got.Messages != 1 || got.Sequence != 3 {
+		t.Fatalf("event behind pending work cannot be signaled: %+v", got)
+	}
+}

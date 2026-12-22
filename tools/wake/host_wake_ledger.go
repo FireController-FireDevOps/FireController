@@ -94,8 +94,9 @@ func (l *hostWakeLedger) accept(cursor string, items []client.HostWakeAttentionI
 			if work.Claim.ClaimGeneration == claim.ClaimGeneration {
 				continue
 			}
-			work, additional = hostWakeWork{Claim: claim}, hostWakeWork{Claim: claim}
+			work, additional = hostWakeWork{Claim: claim}, hostWakeWork{}
 		}
+		additional.Claim = claim
 		if item.Sequence <= work.Sequence {
 			continue
 		}
