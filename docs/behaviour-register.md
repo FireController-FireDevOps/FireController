@@ -1,18 +1,18 @@
 # Behaviour Register
 
-**In short:** behaviours Ben decided, each pinned to the test that protects it. A change that breaks or removes one of these tests, or the behaviour it pins, needs Ben's OK first. Name the entry when asking.
+**In short:** behaviours the user (the person who runs this project) decided, each pinned to the test that protects it. A change that breaks or removes one of these tests, or the behaviour it pins, needs their OK first. Name the entry when asking.
 
 This is a lighter cousin of FireMUD's ADRs: one short entry per decided behaviour, no review metadata. [Design decisions](decisions.md) records architecture; this page records product behaviour that agents have broken or removed before. The owning design document still holds the full contract.
 
 ## How to add an entry
 
-Add an entry when an approved pull request establishes or changes a behavior, including when it records a decision Ben made. Make register changes through pull-request review under the owning design process; existing authorization requirements still apply. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with Ben's OK, and say which commit replaced it.
+Add an entry when an approved pull request establishes or changes a behavior, including when it records a decision the user made. Make register changes through pull-request review under the owning design process; existing authorization requirements still apply. Keep it to: what the rule is, why, the origin commit, and the test that pins it. If no test pins it, write `Gap` and say what is unpinned; do not write a large test just to fill the field. Retire an entry only with the user's OK, and say which commit replaced it.
 
-## Ideas Ben turned down
+## Ideas the user turned down
 
-Don't build or suggest these again unless Ben raises them or important new facts change the answer.
+Don't build or suggest these again unless the user raises them or important new facts change the answer.
 
-- Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). He wants full rounds.
+- Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). The user wants full rounds.
 - A delay or quiet period before `develop` CI starts after a push (Dec 2026).
 
 ## Entries
@@ -34,14 +34,14 @@ Don't build or suggest these again unless Ben raises them or important new facts
 ### B03 The health banner shows real faults only
 
 - **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
-- **Why:** a banner full of normal waits hides the faults that need Ben.
+- **Why:** a banner full of normal waits hides the faults that need the user.
 - **Origin:** a375cfd0 (11 Dec 2026); project scoping, Ben 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
 - **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
 
 ### B04 A stack is a queue; the merge gate judges only its front PR
 
 - **Rule:** stacked PRs merge one at a time from the front. The merge gate judges each queue's front PR on its own, not the stack as a whole.
-- **Why:** Ben merges slices one at a time; judging the whole stack blocked the front PR on work behind it.
+- **Why:** the user merges slices one at a time; judging the whole stack blocked the front PR on work behind it.
 - **Origin:** 2aff5903 (11 Dec 2026).
 - **Pinned by:** `internal/mergegate/gate_test.go`: `TestMergeGateJudgesOnlyTheFrontPROnItsOwn`, `TestMergeGateHoldsIncompleteReviewAndUnqueued`.
 
@@ -84,7 +84,7 @@ Don't build or suggest these again unless Ben raises them or important new facts
 ### B10 Auto-restack is off by default and silent on success
 
 - **Rule:** [Auto-restack](review-source.md#auto-restack) defaults to off, and instance off overrides a project opt-in. A pass already preparing checks the live switch before pushing. Off restores ordinary moved-parent notices and suppresses restack conflict wording. When enabled, every queued PR whose parent moved or merged is restacked, parents first, while it still owes a review or a PR owing a review waits behind it. Stacked PRs whose parent moved or merged get the parent merged into their branch (never rebased: a rebase dropped #163 commits on 12 Dec 2026) and are pushed with a lease (the PR is never merged, never over someone else's commits; PRs under review, with pending fixes or freshly pushed are skipped). A clean restack sends nothing. Only a conflict (or a restack failing for an hour) on a PR whose review is blocked reaches its owner, through that PR's one `review_blocked` notice worded as a conflict, on the B02 schedule. Never a health issue or banner entry.
-- **Why:** Ben: it is a notice that review is blocked, not stack staleness; a PR that keeps changing must not spam its owner.
+- **Why:** it is a notice that review is blocked, not stack staleness; a PR that keeps changing must not spam its owner.
 - **Origin:** auto-restack commit (12 Dec 2026). The next-in-line-only rule (62bfccee, to spare CI on the runners then shared with FireMUD) stranded #140, #163 and #143 three ways the same day; Ben approved replacing it with restack-all on 12 Dec 2026 now that FC has its own runner pool (one CI run per stale slice).
 - **Pinned by:** `internal/reviewexec/restack_test.go`: `TestRestackOnlyAConflictBlocksTheOwner`; `internal/reviewworkspace/restack_test.go`.
 
