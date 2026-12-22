@@ -248,17 +248,48 @@ def fixed_flag_args(current, mode, flags):
     return result
 
 
+# Project names can occupy 1200 JSON bytes after Go's HTML escaping. Seven
+# complete project rows plus a 4096-byte cursor fit the 16 KiB operator cap.
+IDLE_PROJECT_PAGE_SIZE = 7
+IDLE_PROJECT_LIMIT = 32  # Keep the prior canonical single-page project budget.
+
+
 def require_no_pending_reviews(api):
     """Drain counts local dispatches only; separately reject retained remote work."""
-    page = api("GET", "/api/v1/projects?limit=32&include_archived=true")
-    if not isinstance(page, dict) or page.get("has_more") is not False or not isinstance(page.get("items"), list) or not page["items"]:
+    base = f"/api/v1/projects?limit={IDLE_PROJECT_PAGE_SIZE}&include_archived=true"
+    path = base
+    project_ids = []
+    seen_projects = set()
+    seen_cursors = set()
+    for _ in range((IDLE_PROJECT_LIMIT + IDLE_PROJECT_PAGE_SIZE - 1) // IDLE_PROJECT_PAGE_SIZE):
+        page = api("GET", path)
+        if (not isinstance(page, dict) or not isinstance(page.get("has_more"), bool)
+                or not isinstance(page.get("items"), list)
+                or len(page["items"]) > IDLE_PROJECT_PAGE_SIZE
+                or len(project_ids) + len(page["items"]) > IDLE_PROJECT_LIMIT):
+            raise RuntimeError("could not verify the complete project set before replacement")
+        for project in page["items"]:
+            project_id = project.get("id") if isinstance(project, dict) else None
+            if (not isinstance(project_id, str) or not re.fullmatch(r"project_[0-9a-f]{32}", project_id)
+                    or project_id in seen_projects):
+                raise RuntimeError("could not verify project identity before replacement")
+            seen_projects.add(project_id)
+            project_ids.append(project_id)
+        if not page["has_more"]:
+            if "cursor" in page:
+                raise RuntimeError("unexpected final project cursor before replacement")
+            break
+        cursor = page.get("cursor")
+        if (not page["items"] or not isinstance(cursor, str) or not cursor.strip()
+                or len(cursor) > 4096 or cursor in seen_cursors):
+            raise RuntimeError("could not verify the project continuation before replacement")
+        seen_cursors.add(cursor)
+        path = base + "&" + urllib.parse.urlencode({"cursor": cursor})
+    else:
+        raise RuntimeError("could not verify the complete project set within the page limit before replacement")
+    if not project_ids:
         raise RuntimeError("could not verify the complete project set before replacement")
-    seen = set()
-    for project in page["items"]:
-        project_id = project.get("id") if isinstance(project, dict) else None
-        if not isinstance(project_id, str) or not re.fullmatch(r"project_[0-9a-f]{32}", project_id) or project_id in seen:
-            raise RuntimeError("could not verify project identity before replacement")
-        seen.add(project_id)
+    for project_id in project_ids:
         operations = api("GET", f"/api/v1/projects/{project_id}/reviews/operations?status=pending&limit=1")
         if (not isinstance(operations, dict) or operations.get("project_id") != project_id
                 or operations.get("has_more") is not False or operations.get("items") != []):
