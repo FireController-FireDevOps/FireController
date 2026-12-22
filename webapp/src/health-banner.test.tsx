@@ -258,6 +258,8 @@ describe('health banner', () => {
     const badges = render('badges');
     expect(badges).toContain('class="mast-notices" role="group" aria-label="Health and stuck work"');
     expect(badges.match(/<details name="header-popover" class="[^"]*mast-notice"/gu)).toHaveLength(2);
+    // Instance health is the rightmost badge, and reads last too.
+    expect(badges.indexOf('stuck work')).toBeLessThan(badges.indexOf('instance health issue is open'));
     const menu = render('menu');
     expect(menu).toContain('class="header-menu mobile-notices mobile-notices-critical"');
     expect(menu).toContain('<summary class="header-icon-button">Notices</summary>');

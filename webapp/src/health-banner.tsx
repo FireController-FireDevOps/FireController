@@ -149,27 +149,31 @@ export function HealthBannerView({
   );
   if (open.length === 0 && stuck.length === 0) return null;
   const badge = placement === 'badges';
-  const notices = (
-    <>
-      {open.length > 0 && <HealthIssues list={list} open={open} session={session} badge={badge} />}
-      {stuck.length > 0 && (
-        <StuckWorkLine
-          stuck={stuck}
-          faults={faults}
-          criticalReviewIDs={criticalReviewIDs}
-          session={session}
-          healthStatus={healthStatus}
-          badge={badge}
-        />
-      )}
-    </>
+  const health = open.length > 0 && <HealthIssues list={list} open={open} session={session} badge={badge} />;
+  const stuckWork = stuck.length > 0 && (
+    <StuckWorkLine
+      stuck={stuck}
+      faults={faults}
+      criticalReviewIDs={criticalReviewIDs}
+      session={session}
+      healthStatus={healthStatus}
+      badge={badge}
+    />
   );
   if (badge)
     return (
       <div className="mast-notices" role="group" aria-label="Health and stuck work">
-        {notices}
+        {stuckWork}
+        {health}
       </div>
     );
+  // Side by side, instance health sits rightmost; stacked, it stays on top.
+  const notices = (
+    <>
+      {health}
+      {stuckWork}
+    </>
+  );
   if (placement === 'menu')
     return <NoticesMenu critical={open.some((issue) => issue.severity === 'critical')}>{notices}</NoticesMenu>;
   return notices;

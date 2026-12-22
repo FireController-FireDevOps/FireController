@@ -28,7 +28,7 @@ Reads stay bounded and project-scoped. Reuse stored summaries and live invalidat
 
 Explicit queue pagination aligns continuation pages below the header, bounded by the document bottom for a short final page. Returning to page one of the current queue uses the same target and alignment as the hero Review queue link. Queue history aligns to its list on every page. Initial loads, saved-position restoration and background observations do not trigger these jumps. Cursor and snapshot selection are unchanged.
 
-Pinned cursor pages retain ordinary 60-second polling for current health and size overlays; their fixed snapshots do not reconcile against current review fronts.
+Pinned cursor pages retain ordinary 60-second polling for current health and size overlays; their fixed snapshots do not reconcile against the current next reviews.
 
 ### Refresh and reading position
 

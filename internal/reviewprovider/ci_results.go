@@ -29,8 +29,10 @@ type CICheckRun struct {
 type CICommitStatus struct {
 	ID int64
 	// AppID is the GitHub App whose bot posted the status, proven from the
-	// creator login and the App's public slug; 0 when unproven.
-	AppID                int64
+	// creator login and the App's public slug; 0 when unproven. Zero is left
+	// out of stored records: those saved before this field existed must still
+	// encode to the exact bytes their readers check.
+	AppID                int64 `json:",omitempty"`
 	Context, State       string
 	CreatedAt, UpdatedAt time.Time
 }

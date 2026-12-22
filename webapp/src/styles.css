@@ -2294,14 +2294,16 @@ select {
 /* Wide screens: the notices are compact badges in the sticky header, each
    opening its list over the page. */
 .mast-notices {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   margin-left: auto;
 }
+/* Lists open under the group's right edge, so the left badge's stays on screen. */
 .health-banner.mast-notice {
-  position: relative;
+  position: static;
   margin: 0;
   padding: 0;
   font-size: 0.86rem;
