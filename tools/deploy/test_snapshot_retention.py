@@ -6,18 +6,23 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
 
 
 class SnapshotRetentionTest(unittest.TestCase):
     def test_only_published_snapshots_count_and_legacy_stays(self):
         path = Path(__file__).with_name("deploy_host.py")
-        functions = [node for node in ast.parse(path.read_text()).body
-                     if isinstance(node, ast.FunctionDef)
-                     and node.name in {"snapshot", "prune_snapshots", "_fsync_path"}]
+        nodes = [node for node in ast.parse(path.read_text()).body
+                 if (isinstance(node, ast.FunctionDef)
+                     and node.name in {"snapshot", "prune_snapshots", "_fsync_path"})
+                 or (isinstance(node, ast.ClassDef) and node.name == "DeployError")
+                 or (isinstance(node, ast.Assign) and len(node.targets) == 1
+                     and isinstance(node.targets[0], ast.Name)
+                     and node.targets[0].id == "SNAPSHOT_COPY_TIMEOUT_SECONDS")]
         scope = dict(Path=Path, os=os, re=re, shutil=shutil, sqlite3=sqlite3,
-                     tempfile=tempfile, KEEP_SNAPSHOTS=2)
-        exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
+                     tempfile=tempfile, time=time, KEEP_SNAPSHOTS=2)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), scope)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "snapshots"
             root.mkdir()

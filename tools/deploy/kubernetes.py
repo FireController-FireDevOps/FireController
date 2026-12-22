@@ -428,6 +428,8 @@ def main():
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
     args = p.parse_args()
+    if args.backup_max_bytes is not None and not 0 < args.backup_max_bytes <= MAX_BACKUP_BUDGET:
+        p.error("managed backup byte budget must be from 1 through 1099511627776")
     if args.recover_crashloop and not custody_fds:
         p.error("crash recovery requires the guarded host deployment path")
     if args.detach_coderabbit_mount and (not args.require_idle or not custody_fds or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.detach_coderabbit_mount)):

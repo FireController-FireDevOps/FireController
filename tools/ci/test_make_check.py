@@ -7,6 +7,7 @@ from pathlib import Path
 
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
 
+DOCS_GO_STEP = "go test -count=1 -run ^TestDocumentedCommandsAndToolsExist$ ./internal/cli"
 BUDGET_PACKAGE = "github.com/benhook1013/FireController/internal/reviewruntime"
 BUDGET_TEST = "TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart"
 BUDGET_STEPS = (
@@ -92,7 +93,7 @@ class MakeCheckTest(unittest.TestCase):
 
     def test_check_shares_all_explicit_check_steps(self):
         goals = ("check-steps", "workflow-check", "ci-selection-check", "browser-check", "fmt-check", "test", "docs-check", "test-race", "test-budgets", "vet")
-        expected = sorted(("lock", "actionlint", "ci-selection", "deploy-selection", "release-selection", "npm --prefix webapp run check", "gofmt -l cmd internal tools", "go test", "go vet ./...", "npm run docs:check", *BUDGET_STEPS))
+        expected = sorted(("lock", "actionlint", "ci-selection", "deploy-selection", "release-selection", "npm --prefix webapp run check", "gofmt -l cmd internal tools", "go test", "go vet ./...", DOCS_GO_STEP, "npm run docs:check", *BUDGET_STEPS))
         for args in (("check",), ("-j2", "check", "test-race"), ("-j2", "test-race", "check"), ("-j4", "check", *goals), ("-j4", *goals, "check")):
             with self.subTest(args=args):
                 self.assertEqual(self.read_steps(*args), expected)
@@ -107,7 +108,7 @@ class MakeCheckTest(unittest.TestCase):
             "test-budgets": BUDGET_STEPS,
             "test-race": ["go test"],
             "vet": ["go vet ./..."],
-            "docs-check": ["npm run docs:check"],
+            "docs-check": [DOCS_GO_STEP, "npm run docs:check"],
         }
         for goal, steps in expected.items():
             with self.subTest(goal=goal):

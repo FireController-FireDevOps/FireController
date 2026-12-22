@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import datetime
+import fcntl
 import io
 import json
 import os
@@ -8,12 +9,14 @@ import shutil
 import signal
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 
 PROOF = Path(__file__).resolve().parent
@@ -27,6 +30,20 @@ import restore_proof
 INSTANCE = "instance_" + "a" * 32
 INVOCATION_ID = "d" * 32
 OLD, NEW = "b" * 40, "c" * 40
+
+
+class UTCArgumentCompatibility(unittest.TestCase):
+    def test_accepts_rfc3339_z_and_equivalent_utc_offset(self):
+        zulu = restore_proof.utc_argument("2026-12-07T00:00:00Z")
+        offset = restore_proof.utc_argument("2026-12-07T00:00:00+00:00")
+        self.assertEqual(zulu, offset)
+        self.assertEqual(zulu.utcoffset(), datetime.timedelta())
+
+    def test_rejects_non_utc_and_malformed_values(self):
+        for value in ("2026-12-07T00:00:00+01:00", "not-an-instant"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(Exception, "expected a UTC instant"):
+                    restore_proof.utc_argument(value)
 
 # Observe actual contention before entering the blocking kernel operation.
 OBSERVE_WAIT = """
@@ -155,6 +172,33 @@ class RestoreProofLocalIO(unittest.TestCase):
             with self.assertRaisesRegex(restore_proof.Failure, "^representative_read_failed$"):
                 restore_proof.check_database(valid)
 
+    def test_check_database_accepts_valid_empty_jobs_without_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fresh.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id PRIMARY KEY, title, status, updated_at);
+                    CREATE TABLE grants (id);
+                    CREATE TABLE review_operations (id, state, updated_at);
+                    CREATE TABLE job_refs (job_id REFERENCES jobs(id));
+                """)
+            finally:
+                db.close()
+            original = path.read_bytes()
+            restore_proof.check_database(path)
+            self.assertEqual(path.read_bytes(), original)
+            # Empty jobs is allowed; a broken foreign-key reference still is not.
+            db = sqlite3.connect(path)
+            try:
+                db.execute("PRAGMA foreign_keys=OFF")
+                db.execute("INSERT INTO job_refs VALUES ('missing')")
+                db.commit()
+            finally:
+                db.close()
+            with self.assertRaisesRegex(restore_proof.Failure, "^foreign_key_check_failed$"):
+                restore_proof.check_database(path)
+
     def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "local #1?"
@@ -250,6 +294,7 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                       patch.object(restore_proof, "write_mirror",
                                    side_effect=lambda path, uid, value: mirrors.append(value.copy())),
                       patch.object(restore_proof, "clear_scratch"),
+                      patch.object(restore_proof, "sweep_abandoned_scratch"),
                       patch.object(restore_proof.os, "makedirs"),
                       patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
                           (2, 2, 0, 0, 7, 0, 0, 0, 0, 0)
@@ -272,6 +317,114 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                 for mirror in mirrors:
                     self.assertEqual(mirror["last_success_at"], stamp)
                     self.assertEqual(mirror.get("bundle_bytes"), 5 if not fetches else None)
+
+
+class RestoreProofManagedScratchGuard(unittest.TestCase):
+    def test_fdinfo_requires_the_exact_inherited_write_lock(self):
+        fd = os.memfd_create("synthetic-proof-lease")
+        self.addCleanup(os.close, fd)
+        region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
+        info = os.fstat(fd)
+        def read(descriptor):
+            return Path(f"/proc/self/fdinfo/{descriptor}").read_text()
+        self.assertFalse(restore_proof.has_backup_lease(read(fd), info))
+        fcntl.fcntl(fd, getattr(fcntl, "F_OFD_SETLK", 37), region)
+        locked = read(fd)
+        self.assertTrue(restore_proof.has_backup_lease(locked, info))
+        other = os.open(f"/proc/self/fd/{fd}", os.O_RDWR)
+        self.addCleanup(os.close, other)
+        self.assertFalse(restore_proof.has_backup_lease(read(other), info))
+        for malformed in (locked.replace(" WRITE ", " READ "), locked.replace(" 0 0", " 0 1"),
+                          locked.replace("OFDLCK", "POSIX"), locked + locked):
+            self.assertFalse(restore_proof.has_backup_lease(malformed, info))
+        self.assertFalse(restore_proof.has_backup_lease(
+            locked, SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino + 1)
+        ))
+
+    def test_installed_default_and_custom_root_bind_the_named_lease(self):
+        for base in ("/var/lib/firecontroller", "/srv/custom-controller"):
+            with self.subTest(base=base):
+                work = base + "/restore-proof-work"
+                script = base + "/operator-health-tools/restore_proof.py"
+                offsite = base + "/operator-offsite-v1"
+                unit = ("User=root\nUMask=0077\n"
+                        f"ExecStart=/usr/bin/python3 -I {offsite}/helper_generation.py restore-proof "
+                        f"--selector {offsite}/helper-generation.json --releases {offsite}/releases {script} "
+                        f"--config {offsite}/s3/offsite.json --work {work} "
+                        f"--mirror {base}/operator-health/restore-proof.json --mirror-uid 65532\n")
+                def info(ino, mode, uid=0, gid=0):
+                    return SimpleNamespace(st_dev=os.makedev(8, 1), st_ino=ino,
+                                           st_mode=mode, st_uid=uid, st_gid=gid)
+                root = info(1, stat.S_IFDIR | 0o700)
+                lease = info(2, stat.S_IFREG | 0o640, gid=65532)
+                stats = {9: root, 10: root, 12: info(3, stat.S_IFREG | 0o644), 14: lease, 15: lease}
+                for problem in ("none", "wrong-root-mode", "wrong-root-owner", "wrong-named-inode",
+                                "wrong-lease-mode", "wrong-unit", "missing-lock"):
+                    with self.subTest(problem=problem):
+                        altered = stats.copy()
+                        if problem == "wrong-root-mode":
+                            altered[10] = altered[9] = info(1, stat.S_IFDIR | 0o770)
+                        elif problem == "wrong-root-owner":
+                            altered[10] = altered[9] = info(1, stat.S_IFDIR | 0o700, uid=123)
+                        elif problem == "wrong-named-inode":
+                            altered[14] = info(4, stat.S_IFREG | 0o640)
+                        elif problem == "wrong-lease-mode":
+                            altered[14] = altered[15] = info(2, stat.S_IFREG | 0o660)
+                        unit_file = mock_open(read_data=unit.replace("--work " + work, "--work /other")
+                                              if problem == "wrong-unit" else unit)
+                        unit_file.return_value.fileno.return_value = 12
+                        fdinfo = mock_open(read_data="" if problem == "missing-lock"
+                                           else "lock: 1: OFDLCK ADVISORY WRITE -1 08:01:2 0 0\n")
+                        with (patch.object(restore_proof, "__file__", script),
+                              patch.object(restore_proof, "open_directory", side_effect=[10, 11, 13]),
+                              patch.object(restore_proof.os, "open", side_effect=[12, 14]),
+                              patch.object(restore_proof.os, "close"),
+                              patch.object(restore_proof.os, "fstat", side_effect=altered.__getitem__),
+                              patch.object(restore_proof.os, "fdopen", unit_file),
+                              patch.object(restore_proof, "open", fdinfo, create=True)):
+                            self.assertEqual(restore_proof.managed_scratch_custody(work, 9, 15), problem == "none")
+                with (patch.object(restore_proof, "__file__", script),
+                      patch.object(restore_proof, "open_directory") as opening):
+                    self.assertFalse(restore_proof.managed_scratch_custody("/other/restore-proof-work", 9, 15))
+                    opening.assert_not_called()
+
+    def test_managed_sweep_is_fd_relative_and_arbitrary_root_reports_leftovers(self):
+        for managed in (True, False):
+            with (
+                self.subTest(managed=managed),
+                patch.object(restore_proof, "open_directory", return_value=17),
+                patch.object(restore_proof, "managed_scratch_custody", return_value=managed),
+                patch.object(restore_proof.os, "listdir", return_value=["run-old", "operator-notes"]),
+                patch.object(restore_proof.os, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR)),
+                patch.object(restore_proof.os, "close"),
+                patch.object(restore_proof.shutil, "rmtree") as remove,
+            ):
+                if managed:
+                    restore_proof.sweep_abandoned_scratch("/synthetic/work", 15)
+                    remove.assert_called_once_with("run-old", dir_fd=17)
+                else:
+                    with self.assertRaisesRegex(restore_proof.Failure, "^scratch_leftovers_unmanaged$"):
+                        restore_proof.sweep_abandoned_scratch("/synthetic/work", 15)
+                    remove.assert_not_called()
+
+    def test_symlinked_root_and_child_fail_without_removal(self):
+        with (patch.object(restore_proof.os, "open", side_effect=[17, OSError("symlink")]) as opened,
+              patch.object(restore_proof.os, "close"),
+              patch.object(restore_proof.shutil, "rmtree") as remove):
+            with self.assertRaisesRegex(restore_proof.Failure, "^scratch_cleanup_failed$"):
+                restore_proof.sweep_abandoned_scratch("/symlink", 15)
+            opened.assert_called_with("symlink", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=17)
+            remove.assert_not_called()
+        with (patch.object(restore_proof, "open_directory", return_value=17),
+              patch.object(restore_proof, "managed_scratch_custody", return_value=True),
+              patch.object(restore_proof.os, "listdir", return_value=["run-old", "run-link"]),
+              patch.object(restore_proof.os, "stat", side_effect=[
+                  SimpleNamespace(st_mode=stat.S_IFDIR), SimpleNamespace(st_mode=stat.S_IFLNK)]),
+              patch.object(restore_proof.os, "close"),
+              patch.object(restore_proof.shutil, "rmtree") as remove):
+            with self.assertRaisesRegex(restore_proof.Failure, "^scratch_cleanup_failed$"):
+                restore_proof.sweep_abandoned_scratch("/synthetic/work", 15)
+            remove.assert_not_called()
 
 
 class RestoreProofScratchCleanup(unittest.TestCase):

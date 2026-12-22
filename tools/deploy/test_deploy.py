@@ -24,6 +24,69 @@ NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
 HEALTH_SOURCE = "9530c8a8660be56a5dbcae0952c4b053b430e352"
 
 
+def temporary_git_environment():
+    """Retarget synthetic Git work only, never the caller's repository or config."""
+    env = os.environ.copy()
+    for key in tuple(env):
+        if key in (
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_IMPLICIT_WORK_TREE", "GIT_NAMESPACE", "GIT_PREFIX",
+                "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+                "GIT_NO_REPLACE_OBJECTS", "GIT_DEFAULT_HASH", "GIT_DEFAULT_REF_FORMAT",
+                "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_SYSTEM", "GIT_TEMPLATE_DIR",
+        ) or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            env.pop(key)
+    # No user/system config, signers, hooks or templates are needed by fixtures.
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false",
+               GIT_CONFIG_KEY_1="core.hooksPath", GIT_CONFIG_VALUE_1=os.devnull,
+               GIT_CONFIG_KEY_2="init.templateDir", GIT_CONFIG_VALUE_2="")
+    return env
+
+
+def isolate_temporary_git_environment(test):
+    patcher = patch.dict(os.environ, temporary_git_environment(), clear=True)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+class GitFixtureEnvironmentTest(unittest.TestCase):
+    def test_fixture_environment_ignores_repository_config_and_replace_overrides(self):
+        poisoned = dict.fromkeys((
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_IMPLICIT_WORK_TREE", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_GRAFT_FILE",
+            "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
+            "GIT_DEFAULT_HASH", "GIT_DEFAULT_REF_FORMAT", "GIT_CONFIG",
+            "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_KEY_7", "GIT_CONFIG_VALUE_7", "GIT_TEMPLATE_DIR"), "fixture-poison")
+        poisoned["PATH"] = "/synthetic/path"
+        with patch.dict(os.environ, poisoned, clear=True):
+            env = temporary_git_environment()
+            self.assertEqual(dict(os.environ), poisoned)
+            self.assertEqual(env["PATH"], poisoned["PATH"])
+            self.assertTrue((poisoned.keys() - {"PATH", "GIT_CONFIG_COUNT"}).isdisjoint(env))
+            self.assertEqual(env["GIT_CONFIG_COUNT"], "3")
+            self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_CONFIG_KEY_0"], "commit.gpgsign")
+            self.assertEqual(env["GIT_CONFIG_VALUE_0"], "false")
+            self.assertEqual(env["GIT_CONFIG_KEY_1"], "core.hooksPath")
+            self.assertEqual(env["GIT_CONFIG_VALUE_1"], os.devnull)
+            self.assertEqual(env["GIT_CONFIG_KEY_2"], "init.templateDir")
+            self.assertEqual(env["GIT_CONFIG_VALUE_2"], "")
+            # Exercise patch lifetime as well as the pure sanitizer.
+            test = unittest.TestCase()
+            isolate_temporary_git_environment(test)
+            try:
+                self.assertEqual(dict(os.environ), env)
+            finally:
+                test.doCleanups()
+            self.assertEqual(dict(os.environ), poisoned)
+
+
 class GoSDKDiscovery(unittest.TestCase):
     def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1273,6 +1336,9 @@ class WakeHelperRefresh(unittest.TestCase):
 
 
 class DeployQueue(unittest.TestCase):
+    def setUp(self):
+        isolate_temporary_git_environment(self)
+
     def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
         tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40
         checked = []
@@ -1497,6 +1563,67 @@ class Postflight(unittest.TestCase):
         self.assertIn(NEW, steps[-2])
 
 
+class RolloutArgumentValidation(unittest.TestCase):
+    host_args = ["--source", NEW, "--image", "localhost/firecontroller@sha256:" + "d" * 64,
+                 "--fcd-sha256", "e" * 64, "--settings", "synthetic-settings.json"]
+
+    def test_rollout_formats_refused_before_local_or_host_work(self):
+        cases = (
+            (["--memory-limit", "2G"], "memory limit"),
+            (["--memory-limit", "0Mi"], "memory limit"),
+            (["--tmp-size-limit", "01Gi"], "tmp size limit"),
+            (["--tmp-size-limit", "1000000Mi"], "tmp size limit"),
+            (["--detach-coderabbit-mount", "Bad-Volume", "--require-idle"], "exact volume name"),
+            (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
+            (["--drain-seconds", "3601"], "drain seconds"),
+            (["--drain-seconds", "-1"], "drain seconds"),
+            (["--backup-max-bytes", "0"], "managed backup byte budget"),
+            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
+            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
+            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
+        )
+        for argv, message in cases:
+            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
+                with self.subTest(entry=entry.__module__, argv=argv), \
+                        patch.object(deploy, "load_settings", side_effect=AssertionError("settings read")) as local_settings, \
+                        patch.object(h.Path, "read_text", side_effect=AssertionError("host settings read")) as host_settings, \
+                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")) as lock, \
+                        patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as refused:
+                        entry(prefix + argv)
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(message, stderr.getvalue())
+                    local_settings.assert_not_called()
+                    host_settings.assert_not_called()
+                    lock.assert_not_called()
+
+    def test_host_detach_without_idle_refused_before_settings(self):
+        with patch.object(h.Path, "read_text", side_effect=AssertionError("settings read")), \
+                patch.object(h, "flock_wait", side_effect=AssertionError("host custody")), \
+                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(SystemExit) as refused:
+                h.main(self.host_args + ["--detach-coderabbit-mount", "legacy-cli"])
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("idle rollout", stderr.getvalue())
+
+    def test_valid_rollout_formats_pass_preflight_without_work(self):
+        class ReachedSettings(Exception):
+            pass
+
+        for argv in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
+                     ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
+                          "--detach-coderabbit-mount", "a" + "-" * 61 + "z", "--require-idle",
+                          "--drain-seconds", "3600"]):
+            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
+                with self.subTest(entry=entry.__module__, argv=argv), \
+                        patch.dict(os.environ, {deploy.PINNED_ENV: ""}), \
+                        patch.object(deploy, "load_settings", side_effect=ReachedSettings), \
+                        patch.object(h.Path, "read_text", side_effect=ReachedSettings), \
+                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")):
+                    with self.assertRaises(ReachedSettings):
+                        entry(prefix + argv)
+
+
 class DeploySettings(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -1516,7 +1643,7 @@ class DeploySettings(unittest.TestCase):
         saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
                                                      "HELPER_LAUNCHER", "HELPER_SELECTOR", "DEPLOY_LOCK", "INSTANCE_FILE", "CREDENTIAL",
                                                      "URL", "KUBECTL_COMMAND", "NAMESPACE", "DEPLOYMENT", "KUBECTL", "KEEP_SNAPSHOTS",
-                                                     "HEALTH_HOST_FILES")}
+                                                     "HEALTH_HOST_FILES", "MERGE_GATE_HOST_FILES")}
         self.addCleanup(lambda: [setattr(h, name, value) for name, value in saved.items()])
         h.apply_settings({"data_root": "/srv/fc", "deploy_root": "/srv/deploy", "instance_file": "/srv/instance",
                           "url": "https://fc.example.net", "kubectl": ["kubectl", "--context", "x"], "namespace": "fc",
@@ -1528,6 +1655,8 @@ class DeploySettings(unittest.TestCase):
         self.assertEqual(h.KUBECTL, ["kubectl", "--context", "x", "-n", "fc"])
         self.assertEqual((h.URL, h.DEPLOYMENT, h.KEEP_SNAPSHOTS), ("https://fc.example.net", "controller", 4))
         self.assertTrue(all(str(path).startswith("/srv/fc/") for path in h.HEALTH_HOST_FILES))
+        self.assertEqual(h.MERGE_GATE_HOST_FILES, (Path("/srv/fc/operator-hosted-v1/merge-gate.json"),
+                                                  Path("/srv/fc/operator-hosted-v1/merge-gate.pem")))
         with self.assertRaises(h.DeployError):
             h.apply_settings({"data_root": "relative"})
         with self.assertRaises(h.DeployError):
@@ -1535,6 +1664,8 @@ class DeploySettings(unittest.TestCase):
 
     def test_reference_defaults_unchanged(self):
         self.assertEqual(h.DATA_DB, Path("/var/lib/firecontroller/data/firecontroller.sqlite"))
+        self.assertEqual(h.MERGE_GATE_HOST_FILES, (Path("/var/lib/firecontroller/operator-hosted-v1/merge-gate.json"),
+                                                  Path("/var/lib/firecontroller/operator-hosted-v1/merge-gate.pem")))
         self.assertEqual(h.KUBECTL, ["k3s", "kubectl", "-n", "firecontroller"])
         self.assertIsNone(deploy.HOST)
         self.assertIsNone(h.URL)
@@ -1728,6 +1859,7 @@ class LocalClientRefresh(unittest.TestCase):
 
 class PluginPublication(unittest.TestCase):
     def setUp(self):
+        isolate_temporary_git_environment(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -1830,6 +1962,9 @@ class ScriptEntry(unittest.TestCase):
 
 
 class PinnedSource(unittest.TestCase):
+    def setUp(self):
+        isolate_temporary_git_environment(self)
+
     def test_queued_deploy_ships_the_commit_validated_before_the_wait(self):
         # The child stands in for a deploy that waited on the lock: meanwhile the
         # caller's checkout gets an edit and a new commit. The child must still

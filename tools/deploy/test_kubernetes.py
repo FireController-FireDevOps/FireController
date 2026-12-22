@@ -89,6 +89,52 @@ class RetentionArgumentTests(unittest.TestCase):
 
 
 class BackupBudgetArgumentTests(unittest.TestCase):
+    def test_cli_budget_preflight_refuses_before_credentials_or_commands(self):
+        base = ["kubernetes.py", "--image", "example/controller@sha256:" + "a" * 64,
+                "--source-revision", "b" * 40, "--url", "https://controller.example",
+                "--instance-id", "fixture", "--credential-file", "/not-read"]
+        for options, message in (
+            (["--backup-max-bytes", "0"], "managed backup byte budget"),
+            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
+            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
+            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
+            (["--backup-max-bytes", "1", "--backup-max-bytes", "0"], "managed backup byte budget"),
+        ):
+            with (self.subTest(options=options), mock.patch("sys.argv", base + options),
+                  mock.patch.object(deployment, "artifact_lease_options", return_value={}),
+                  mock.patch.object(deployment, "rollout_custody_fds", return_value=()),
+                  mock.patch.object(Path, "read_text", side_effect=AssertionError("credential read")) as read,
+                  mock.patch.object(deployment.subprocess, "run") as run,
+                  mock.patch.object(deployment.urllib.request, "build_opener") as opener,
+                  mock.patch("sys.stderr", new_callable=io.StringIO) as stderr):
+                with self.assertRaises(SystemExit) as refused:
+                    deployment.main()
+                self.assertEqual(refused.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                read.assert_not_called()
+                run.assert_not_called()
+                opener.assert_not_called()
+
+    def test_cli_budget_default_and_boundary_values_pass_preflight(self):
+        class ReachedCredential(Exception):
+            pass
+
+        base = ["kubernetes.py", "--image", "example/controller@sha256:" + "a" * 64,
+                "--source-revision", "b" * 40, "--url", "https://controller.example",
+                "--instance-id", "fixture", "--credential-file", "/not-read"]
+        for options in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
+                        ["--backup-max-bytes", "0", "--backup-max-bytes", "1"]):
+            with (self.subTest(options=options), mock.patch("sys.argv", base + options),
+                  mock.patch.object(deployment, "artifact_lease_options", return_value={}),
+                  mock.patch.object(deployment, "rollout_custody_fds", return_value=()),
+                  mock.patch.object(Path, "read_text", side_effect=ReachedCredential),
+                  mock.patch.object(deployment.subprocess, "run") as run,
+                  mock.patch.object(deployment.urllib.request, "build_opener") as opener):
+                with self.assertRaises(ReachedCredential):
+                    deployment.main()
+                run.assert_not_called()
+                opener.assert_not_called()
+
     def test_sets_one_budget_and_preserves_unrelated_args(self):
         now = ["--backup-destination", "/managed-backups", "--backup-max-bytes", "5368709120",
                "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m"]

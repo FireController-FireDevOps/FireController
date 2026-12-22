@@ -77,9 +77,9 @@ Use a short private destination path. The bundled SQLite VFS imposes a smaller d
 
 ### Automated restore proof limits
 
-The automated restore probe is narrower than ordinary inactive restore. Its representative-read check expects at least one retained job; a valid empty installation can therefore return `restored_jobs_missing` without proving that the bundle is invalid. Inspect the original bundle with the matching reader and verify the expected source contents separately. Do not add sample rows or change a backup to make the probe pass.
+The automated restore probe is narrower than ordinary inactive restore. An installation may have no retained jobs; representative reads, database integrity and foreign-key checks still apply. Inspect the original bundle with the matching reader and verify the expected source contents separately. Do not add sample rows or change a backup to make the probe pass.
 
-The proof reports cleanup for its own scratch directory. A later successful attempt does not show that scratch from an earlier `scratch_cleanup_failed` attempt was removed. Keep that failure visible for the installation owner to reconcile using evidence of run ownership; a `run-` prefix alone is not proof of ownership.
+The proof cleans its own scratch directory. Before allocating new scratch, it also removes abandoned `run-*` directories only in the dedicated root named by the installer-rendered restore-proof service (including a configured data root), with root ownership, mode 0700, non-symlink path components and the exact existing exclusive backup lease on the inherited file descriptor. The dedicated root is reserved for proof scratch; a `run-` prefix alone is not proof of ownership in any other directory. It refuses to follow symlinks or remove non-directory entries. An unqualified root with leftovers reports `scratch_leftovers_unmanaged` without removing them; an inaccessible or symlinked root, a foreign entry or failed removal reports `scratch_cleanup_failed`. The installation owner must reconcile those failures.
 
 ## Managed scheduling and retention
 
