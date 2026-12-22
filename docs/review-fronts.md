@@ -54,6 +54,8 @@ The optional `review_fronts` schema version one owns a project/channel current-f
 
 ## Browser use and proof
 
+The following describes historical donor behavior, not browser coverage in this checkout. The dedicated fronts read is unavailable here.
+
 Delivery and Reviews share one bounded local front read. A response must match the displayed current workspace and relevant PR identities before a front badge is shown. Current round closure remains separate from source position. Queued means an established position behind a channel's known front, not a promise that all provider or admission checks would pass. Historical snapshot pages do not present current front state as historical permission.
 
 For a later open row, matching current progress with a positive incoming routed-findings count replaces the generic **Queued** badge with **Findings pending**. Missing, zero or another PR's progress does not establish this hold. **Review closed** and active execution retain precedence; the **Review front** marker and each channel's admission, cooldown and retained-work status remain independent.
@@ -61,6 +63,8 @@ For a later open row, matching current progress with a positive incoming routed-
 Proof covers different channel fronts, blocking predecessors, incoming routes/evidence, closure/taper and policy changes, incomplete-prefix exhaustion, source failure, concurrent configuration/display changes, retirement, restart/backup/restore validation and scope isolation. Front reads add no provider calls. Browser proof covers mixed/unknown states, stale responses and narrow layouts; no live provider or operational cutover claim follows from synthetic fixtures.
 
 ## Queue display during an operator stop
+
+The following describes the donor's dedicated front-read display. This checkout does not expose that read or its resulting badges.
 
 An operator review-dispatch stop or absent provider frame does not erase the visible local queue position. The service identifies each channel’s first stored open entry with remaining rounds from the complete matching workspace snapshot and current round controls in the same read transaction. It reads only the configured queue's bounded scalar lifecycle/comparison fields, once for both channels, and never loads review bodies or calls a provider. The browser’s recent-history window or pagination cannot turn a known merged predecessor into an unknown gap. A genuinely missing, retired or unknown configured predecessor still stops local selection rather than being skipped.
 
@@ -71,6 +75,8 @@ The local fallback applies only to a dispatch stop, absent frame, changed config
 When the retained queue snapshot proves an open child’s base SHA differs from the head of its open same-repository parent, idle open review lanes show **Parent changed**. The CI badge keeps the result and color for the earlier comparison and adds **previous base**. A GitHub-ready merge badge shows **Merge: Waiting** until the comparison is updated. The `include_merge_status=true` queue and PR reads include the optional `parent_base_moved: true` receipt with `parent_pull_number`, even when the parent is outside the loaded page. The receipt leaves stored CI and GitHub merge facts intact and never changes scheduling.
 
 ## Independent queued priority
+
+The following describes historical donor fields and their browser presentation, not current endpoint support.
 
 Each channel may also expose `queued_priority`, the first remaining PR under the configured order and current local round controls, with its stored PR number/head/base/ref. This is independent of the verified eligible front: a provider budget failure, cooldown, admission hold or recovery stop does not erase known local order. The source assessment retains its own state, reason, timestamps and `source_progress`; unknown source never becomes ready because priority is known. An eligible front can differ from queued priority when an earlier independent PR has unresolved work.
 
