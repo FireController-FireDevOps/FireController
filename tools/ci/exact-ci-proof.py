@@ -59,6 +59,21 @@ CANONICAL_REPOSITORY_ID = 1418705294
 CANONICAL_CI_WORKFLOW_ID = 384212344
 
 
+def only_macos_unacquired(jobs):
+    """Whether every job passed except a macOS smoke GitHub had no machine for.
+
+    GitHub cancels such a job after 15 minutes and fails the whole run, though
+    `validate` accepts it. A macOS job that got a machine always counts.
+    """
+    macos = [job for job in jobs if job["name"] == MACOS]
+    return (
+        len(macos) == 1 and macos[0]["status"] == "completed" and macos[0]["conclusion"] == "cancelled"
+        and macos[0]["steps"] == [] and macos[0]["runner_id"] in (None, 0)
+        and all(job["status"] == "completed" and job["conclusion"] in ("success", "skipped")
+                for job in jobs if job is not macos[0])
+    )
+
+
 def exact_develop_push_green(source, read):
     """Require a stable newest run and attempt across an exact validate job read."""
     if not sha(source):
@@ -89,7 +104,7 @@ def exact_develop_push_green(source, read):
         if len({run["run_number"] for run in runs}) != len(runs):
             return None
         run = max(runs, key=lambda item: item["run_number"])
-        if run["status"] != "completed" or run["conclusion"] != "success":
+        if run["status"] != "completed" or run["conclusion"] not in ("success", "failure"):
             return None
         return run
 
@@ -108,10 +123,12 @@ def exact_develop_push_green(source, read):
         )
     ):
         return False
+    if run["conclusion"] != "success" and not only_macos_unacquired(jobs):
+        return False
 
     confirmed = newest_completed()
     return confirmed is not None and all(
-        confirmed[key] == run[key] for key in ("id", "run_number", "run_attempt")
+        confirmed[key] == run[key] for key in ("id", "run_number", "run_attempt", "conclusion")
     )
 
 

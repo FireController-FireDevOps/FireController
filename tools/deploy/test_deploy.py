@@ -1472,6 +1472,21 @@ class DeployQueue(unittest.TestCase):
     def setUp(self):
         isolate_temporary_git_environment(self)
 
+    def test_a_failed_run_is_left_to_the_exact_proof_and_a_cancelled_one_is_not(self):
+        tip, no_mac, green = ("%040d" % i for i in range(3))
+        runs = [{"head_sha": tip, "conclusion": "cancelled"}, {"head_sha": no_mac, "conclusion": "failure"},
+                {"head_sha": green, "conclusion": "success"}]
+        proof = Mock(**{"github_reader.return_value.return_value": {"workflow_runs": runs}})
+        for accepted, chosen in ((True, no_mac), (False, green)):
+            proof.exact_develop_push_green = lambda c, _: accepted or c == green
+            with patch.object(deploy.importlib.util, "spec_from_file_location"), \
+                    patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                    patch.object(deploy, "gated_commits", return_value=[tip, no_mac, green]), \
+                    patch.object(deploy, "out", return_value="\n".join((tip, no_mac, green))), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(deploy.require_develop_ci(tip, SimpleNamespace(urgent=None, recover_crashloop=False)), chosen)
+        self.assertIn("status=completed", proof.github_reader.return_value.call_args.args[0])
+
     def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
         tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40
         checked = []
@@ -1518,7 +1533,7 @@ class DeployQueue(unittest.TestCase):
 
     def test_deploys_only_a_commit_with_green_ci_and_a_passed_gate(self):
         tip, green, older = "a" * 40, "b" * 40, "c" * 40
-        runs = {"workflow_runs": [{"head_sha": c} for c in (tip, green, older)]}
+        runs = {"workflow_runs": [{"head_sha": c, "conclusion": "success"} for c in (tip, green, older)]}
         proof = SimpleNamespace(github_reader=lambda: lambda _: runs, exact_develop_push_green=lambda *_: True,
                                 CANONICAL_REPOSITORY="o/r", CANONICAL_CI_WORKFLOW_ID=1)
         spec = SimpleNamespace(loader=Mock())
