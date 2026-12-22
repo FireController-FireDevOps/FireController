@@ -394,12 +394,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	var hook http.Handler
+	var refusedWebhooks func() uint64
 	if len(webhookSecret) > 0 {
-		hook, err = githubhook.New(webhookSecret, execution.QueueGitHubHint)
+		handler, err := githubhook.New(webhookSecret, execution.QueueGitHubHint)
 		if err != nil {
 			diagnostic(stderr, "configuration_invalid", "The GitHub webhook configuration is invalid.")
 			return 3
 		}
+		hook, refusedWebhooks = handler, handler.Refused
 	}
 	var pusher *instancehealth.Pusher
 	if *healthPushFile != "" {
@@ -416,7 +418,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if *restoreProofFile != "" {
 		deployWaitFile = filepath.Join(filepath.Dir(*restoreProofFile), "deploy-wait.json")
 	}
-	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), Report: func(err error) { diagnosticError(stderr, err) }})
+	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), RefusedWebhooks: refusedWebhooks, Report: func(err error) { diagnosticError(stderr, err) }})
 	if err = boot.ReportPrevious(ctx); err != nil {
 		diagnosticError(stderr, err)
 		return 3

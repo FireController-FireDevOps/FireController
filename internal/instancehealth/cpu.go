@@ -24,6 +24,9 @@ const (
 	cpuClearTicks    = 2
 	// Requests refused as overloaded in one check that count as a symptom.
 	overloadWarnResponses = 10
+	// Checks without a refused GitHub delivery before that issue clears,
+	// about an hour, so that a single one is still seen.
+	webhookClearTicks = 12
 )
 
 var errUnlimitedCgroupCPU = errors.New("cgroup cpu is unlimited")
@@ -38,14 +41,44 @@ type cpuSample struct {
 func (m *Monitor) overload(now time.Time) finding {
 	cores, usage, err := cgroupCPUWithOpen(m.config.CgroupDir, m.openCgroupFile)
 	f := m.cpuEstimate(now, cores, usage, err == nil)
-	refused := m.refusedEstimate(core.OverloadedResponses())
-	f.problems = append(f.problems, refused.problems...)
-	for subject := range refused.keep {
-		f.keep[subject] = true
+	// Each part resolves only its own subject, and only when it observed.
+	f.resolveOnly = map[string]bool{"cpu": f.ok}
+	parts := map[string]finding{"requests": m.refusedEstimate(core.OverloadedResponses())}
+	if m.config.RefusedWebhooks != nil {
+		parts["webhooks"] = m.webhookEstimate(m.config.RefusedWebhooks())
 	}
-	// Each half resolves only its own subject, and only when it observed.
-	f.resolveOnly = map[string]bool{"cpu": f.ok, "requests": refused.ok}
-	f.ok = f.ok || refused.ok
+	for subject, part := range parts {
+		f.problems = append(f.problems, part.problems...)
+		for kept := range part.keep {
+			f.keep[kept] = true
+		}
+		f.resolveOnly[subject] = part.ok
+		f.ok = f.ok || part.ok
+	}
+	return f
+}
+
+// webhookEstimate reports GitHub deliveries refused for good since the
+// previous check. The count starts at zero with the daemon, so the first check
+// already counts. GitHub does not resend them, and nothing else shows that a
+// PR waited for polling instead (FireMUD, 22 Dec 2026).
+func (m *Monitor) webhookEstimate(total uint64) finding {
+	f := finding{kind: "overload", keep: map[string]bool{}, ok: true}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	refused := total - m.webhookLast
+	m.webhookLast = total
+	if refused == 0 {
+		if m.webhookQuiet < webhookClearTicks {
+			m.webhookQuiet++
+		}
+		if m.webhookQuiet < webhookClearTicks {
+			f.keep["webhooks"] = true
+		}
+		return f
+	}
+	m.webhookQuiet = 0
+	f.problems = append(f.problems, observation{kind: "overload", subject: "webhooks", severity: "warning", detail: fmt.Sprintf("%d GitHub webhook deliveries were refused since the last check: too large, wrongly signed or not readable. GitHub does not send them again, so the PRs they concern wait for the next poll. The repository's webhook settings on GitHub list the refused deliveries.", refused)})
 	return f
 }
 

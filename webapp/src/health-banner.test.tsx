@@ -336,6 +336,7 @@ describe('health banner', () => {
   it('keeps only an offsite backup label as subject', () => {
     expect(healthIssueLabel({ kind: 'backup_offsite', subject: 'b2' })).toBe('Offsite backup (b2)');
     expect(healthIssueLabel({ kind: 'wake_failed', subject: 'project_x/worker_y' })).toBe('Worker wake failed');
+    expect(healthIssueLabel({ kind: 'overload', subject: 'webhooks' })).toBe('GitHub webhooks refused');
     expect(healthIssueLabel({ kind: 'something_new', subject: '' })).toBe('Instance issue');
   });
 

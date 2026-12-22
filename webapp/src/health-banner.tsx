@@ -14,6 +14,7 @@ const healthLabels: Record<string, string> = {
   stuck_review_operation: 'Review needs attention',
   disk_low: 'Low disk space',
   memory_high: 'High memory use',
+  overload: 'Server overloaded',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',
@@ -24,6 +25,7 @@ const healthLabels: Record<string, string> = {
 // A plain label: never the raw kind or an internal ID. Only an offsite
 // backup's subject is a human label chosen by the operator.
 export function healthIssueLabel(issue: Pick<HealthIssue, 'kind' | 'subject'>): string {
+  if (issue.kind === 'overload' && issue.subject === 'webhooks') return 'GitHub webhooks refused';
   const label = healthLabels[issue.kind] ?? 'Instance issue';
   return issue.kind === 'backup_offsite' && issue.subject ? `${label} (${issue.subject})` : label;
 }

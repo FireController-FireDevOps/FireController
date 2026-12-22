@@ -19,7 +19,7 @@ func (h *Handler) observeOutcome(ctx context.Context, event, outcome string) {
 		event = "unverified"
 	}
 	switch outcome {
-	case "rejected_request", "rejected_signature", "ignored", "conflict", "inflight", "duplicate", "capacity", "callback_failed", "admitted":
+	case "rejected_request", "rejected_signature", "too_large", "interrupted", "ignored", "conflict", "inflight", "duplicate", "capacity", "callback_failed", "admitted":
 	default:
 		outcome = "rejected_request"
 	}

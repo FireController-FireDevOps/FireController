@@ -75,8 +75,11 @@ type Config struct {
 	// BranchCI returns the CI reader for a project's watched branches, or
 	// nil when the project has none; nil disables the branch CI check.
 	BranchCI func(context.Context, string) BranchCIReader
-	Report   func(error)
-	Now      func() time.Time
+	// RefusedWebhooks is the number of GitHub deliveries refused for good
+	// since start; nil when no webhook is configured.
+	RefusedWebhooks func() uint64
+	Report          func(error)
+	Now             func() time.Time
 }
 
 // Monitor runs the periodic health detectors on one goroutine.
@@ -100,6 +103,8 @@ type Monitor struct {
 	refusedSeen          bool
 	refusedHigh          int
 	refusedLow           int
+	webhookLast          uint64
+	webhookQuiet         int
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
 	normalPushAfter      string // process-local progress past held normal notices

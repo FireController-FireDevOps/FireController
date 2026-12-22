@@ -104,3 +104,31 @@ func TestOverloadResolvesOnlyObservedSubjects(t *testing.T) {
 		t.Fatalf("requests must resolve on their own: %+v", f)
 	}
 }
+
+func TestRefusedWebhooksOpenAtOnceAndClearAfterAnHour(t *testing.T) {
+	var total uint64
+	m := Monitor{config: Config{CgroupDir: t.TempDir(), RefusedWebhooks: func() uint64 { return total }}}
+	opened := func(f finding) bool {
+		for _, p := range f.problems {
+			if p.subject == "webhooks" {
+				if p.severity != "warning" || p.escalate != 0 {
+					t.Fatalf("refused webhooks must stay a warning: %+v", p)
+				}
+				return true
+			}
+		}
+		return false
+	}
+	total = 1
+	if f := m.overload(time.Now()); !opened(f) || !f.resolveOnly["webhooks"] {
+		t.Fatalf("a refusal before the first check must open: %+v", f)
+	}
+	for i := 1; i < webhookClearTicks; i++ {
+		if f := m.overload(time.Now()); opened(f) || !f.keep["webhooks"] {
+			t.Fatalf("quiet check %d must keep the issue: %+v", i, f)
+		}
+	}
+	if f := m.overload(time.Now()); opened(f) || f.keep["webhooks"] {
+		t.Fatalf("an hour without refusals must clear: %+v", f)
+	}
+}

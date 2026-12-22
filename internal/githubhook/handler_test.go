@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -97,6 +98,10 @@ func TestAuthenticationAndBounds(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("callback count=%d", calls.Load())
 	}
+	// All but the accepted, unsigned and wrong-method requests.
+	if h.Refused() != 6 {
+		t.Fatalf("refused=%d", h.Refused())
+	}
 	r := signed("status", "private invalid JSON", testDelivery)
 	r.Header.Set("X-Hub-Signature-256", "bad")
 	w := httptest.NewRecorder()
@@ -114,8 +119,65 @@ func TestAuthenticationAndBounds(t *testing.T) {
 	if w := serve(h, "status", padded, "11111111-2222-4333-8444-000000000002"); w.Code != 202 {
 		t.Fatalf("at bound=%d", w.Code)
 	}
+	before := h.Refused()
 	if w := serve(h, "status", padded+" ", testDelivery); w.Code != 413 {
 		t.Fatalf("above bound=%d", w.Code)
+	}
+	r = signed("status", padded+" ", testDelivery)
+	r.ContentLength = -1
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 413 || h.Refused() != before+2 {
+		t.Fatalf("above bound without a declared size=%d refused=%d", w.Code, h.Refused()-before)
+	}
+}
+
+type bodyFunc func([]byte) (int, error)
+
+func (f bodyFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestUnsignedBodyIsNeverRead(t *testing.T) {
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	for _, signature := range []string{"", "sha256=short", "sha1=" + strings.Repeat("0", 66)} {
+		r := httptest.NewRequest(http.MethodPost, "/hook", bodyFunc(func([]byte) (int, error) {
+			t.Error("read an unsigned body")
+			return 0, io.EOF
+		}))
+		r.Header.Set("Content-Type", "application/json")
+		if signature != "" {
+			r.Header.Set("X-Hub-Signature-256", signature)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 || h.Refused() != 0 {
+			t.Fatalf("%q: status=%d refused=%d", signature, w.Code, h.Refused())
+		}
+	}
+}
+
+// A push of 1,000 commits was 4.5 MB (FireMUD, 22 Dec 2026).
+func TestLargePushIsAcceptedOneAtATime(t *testing.T) {
+	var got Hint
+	h := mustHandler(t, func(_ context.Context, hint Hint) error { got = hint; return nil })
+	commit := `{"id":"` + testSHA + `","added":["` + strings.Repeat("a", 5000) + `"]}`
+	push := `{"ref":"refs/heads/main","after":"` + testSHA + `","deleted":false,"commits":[` + commit + strings.Repeat(","+commit, 999) + `],"repository":{"id":42}}`
+	if len(push) <= 4<<20 {
+		t.Fatalf("fixture size %d", len(push))
+	}
+	h.largeWait = time.Millisecond
+	h.large <- struct{}{}
+	if w := serve(h, "push", push, testDelivery); w.Code != 503 || h.Refused() != 0 {
+		t.Fatalf("second large delivery=%d refused=%d", w.Code, h.Refused())
+	}
+	if w := serve(h, "status", statusBody, "11111111-2222-4333-8444-000000000003"); w.Code != 202 {
+		t.Fatalf("small delivery beside a large one=%d", w.Code)
+	}
+	<-h.large
+	if w := serve(h, "push", push, testDelivery); w.Code != 202 || got.BranchRef != "main" || got.HeadSHA != testSHA {
+		t.Fatalf("large push=%d hint=%+v", w.Code, got)
+	}
+	if len(h.large) != 0 {
+		t.Fatal("the large slot was not released")
 	}
 }
 

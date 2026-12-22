@@ -3,6 +3,7 @@
 package githubhook
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -14,12 +15,20 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
-const MaxBodyBytes = 4 << 20
+// MaxBodyBytes is GitHub's own payload limit: a push of many commits is several
+// MiB (4.5 MB on FireMUD, 22 Dec 2026), and GitHub never resends a refusal.
+const MaxBodyBytes = 25 << 20
+
+// The signature covers the whole body, so it must be held to be checked.
+// Bodies above largeBodyBytes, or of unknown size, are read one at a time.
+const largeBodyBytes = 1 << 20
+const largeBodyWait = 5 * time.Second
 const deliveryLimit = 4096
 const deliveryTTL = 10 * time.Minute
 
@@ -72,6 +81,9 @@ type Handler struct {
 	deliveries map[string]*delivery
 	now        func() time.Time
 	telemetry  hookTelemetry
+	large      chan struct{}
+	largeWait  time.Duration
+	refused    atomic.Uint64
 }
 
 // New copies an explicit private secret (32..4096 bytes). Its callback must
@@ -80,36 +92,86 @@ func New(secret []byte, callback Callback) (*Handler, error) {
 	if len(secret) < 32 || len(secret) > 4096 || callback == nil {
 		return nil, errors.New("githubhook requires a 32..4096-byte secret and a callback")
 	}
-	return &Handler{secret: append([]byte(nil), secret...), callback: callback, deliveries: map[string]*delivery{}, now: time.Now}, nil
+	return &Handler{secret: append([]byte(nil), secret...), callback: callback, deliveries: map[string]*delivery{}, now: time.Now, large: make(chan struct{}, 1), largeWait: largeBodyWait}, nil
 }
+
+// Refused counts deliveries since start that carried a signature and were
+// turned away for good: too large, unverifiable or unreadable as a delivery.
+// Temporary refusals and unsigned requests, which GitHub never sends, do not
+// count.
+func (h *Handler) Refused() uint64 { return h.refused.Load() }
 
 var deliveryID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	eventLabel, outcome := "unverified", "rejected_request"
-	defer func() { h.observeOutcome(r.Context(), eventLabel, outcome) }()
+	eventLabel, outcome, signed := "unverified", "rejected_request", false
+	defer func() {
+		h.observeOutcome(r.Context(), eventLabel, outcome)
+		if signed && (outcome == "rejected_request" || outcome == "rejected_signature" || outcome == "too_large") {
+			h.refused.Add(1)
+		}
+	}()
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "Use POST.", http.StatusMethodNotAllowed)
 		return
 	}
+	signatures := r.Header.Values("X-Hub-Signature-256")
+	var signature []byte
+	if len(signatures) == 1 {
+		signature = decodeSignature(signatures[0])
+	}
+	if signature == nil {
+		outcome = "rejected_signature"
+		http.Error(w, "Invalid delivery signature.", http.StatusUnauthorized)
+		return
+	}
+	signed = true
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
 		http.Error(w, "Use uncompressed JSON.", http.StatusUnsupportedMediaType)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
-	if err != nil {
-		http.Error(w, "The delivery body is unavailable.", http.StatusBadRequest)
-		return
-	}
-	if len(body) > MaxBodyBytes {
+	if r.ContentLength > MaxBodyBytes {
+		outcome = "too_large"
 		http.Error(w, "The delivery body is too large.", http.StatusRequestEntityTooLarge)
 		return
 	}
-	signatures := r.Header.Values("X-Hub-Signature-256")
-	if len(signatures) != 1 || !validSignature(h.secret, body, signatures[0]) {
+	if r.ContentLength < 0 || r.ContentLength > largeBodyBytes {
+		wait := time.NewTimer(h.largeWait)
+		defer wait.Stop()
+		select {
+		case h.large <- struct{}{}:
+			defer func() { <-h.large }()
+		case <-wait.C:
+			outcome = "capacity"
+			http.Error(w, "Another large delivery is still being read.", http.StatusServiceUnavailable)
+			return
+		case <-r.Context().Done():
+			outcome = "interrupted"
+			return
+		}
+	}
+	var buffer bytes.Buffer
+	if r.ContentLength > 0 {
+		// ReadFrom needs spare room to see the end without growing again.
+		buffer.Grow(int(r.ContentLength) + bytes.MinRead)
+	}
+	if _, err = buffer.ReadFrom(io.LimitReader(r.Body, MaxBodyBytes+1)); err != nil {
+		outcome = "interrupted"
+		http.Error(w, "The delivery body is unavailable.", http.StatusBadRequest)
+		return
+	}
+	body := buffer.Bytes()
+	if len(body) > MaxBodyBytes {
+		outcome = "too_large"
+		http.Error(w, "The delivery body is too large.", http.StatusRequestEntityTooLarge)
+		return
+	}
+	mac := hmac.New(sha256.New, h.secret)
+	_, _ = mac.Write(body)
+	if !hmac.Equal(mac.Sum(nil), signature) {
 		outcome = "rejected_signature"
 		http.Error(w, "Invalid delivery signature.", http.StatusUnauthorized)
 		return
@@ -199,15 +261,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outcome = "admitted"
 	w.WriteHeader(http.StatusAccepted)
 }
-func validSignature(secret, body []byte, signature string) bool {
+
+// decodeSignature returns the header's digest, or nil when it is malformed.
+func decodeSignature(signature string) []byte {
 	if len(signature) != len("sha256=")+sha256.Size*2 || !strings.HasPrefix(signature, "sha256=") {
-		return false
+		return nil
 	}
 	supplied, err := hex.DecodeString(strings.TrimPrefix(signature, "sha256="))
 	if err != nil {
-		return false
+		return nil
 	}
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write(body)
-	return hmac.Equal(mac.Sum(nil), supplied)
+	return supplied
 }
