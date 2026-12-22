@@ -4,14 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 // A finding whose layout the reader does not know imports as raw text, to be
-// decided like any other. The hold stays only when the review lists more than
-// was found.
+// decided like any other. The hold always stays: only an agent who compared the
+// import with the review can say that nothing is missing.
 func TestHostedUnrecognisedFindingsImportAsRawText(t *testing.T) {
 	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
 	if err != nil {
@@ -30,7 +32,6 @@ func TestHostedUnrecognisedFindingsImportAsRawText(t *testing.T) {
 	type want struct {
 		titles     []string
 		severity   string
-		held       bool
 		unlocated  bool
 		fromReview string
 	}
@@ -42,9 +43,9 @@ func TestHostedUnrecognisedFindingsImportAsRawText(t *testing.T) {
 		"stated severity": {map[string]string{location: "<div>In the tracker · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>"},
 			want{titles: []string{"Align the World runtime proof description."}, severity: "low", unlocated: true, fromReview: mark}},
 		"unknown group":          {map[string]string{inline: group("2", "New kind")}, want{titles: []string{"First new item.", "Second new item."}, severity: "unknown", unlocated: true}},
-		"more listed than found": {map[string]string{inline: group("3", "New kind")}, want{held: true}},
+		"more listed than found": {map[string]string{inline: group("3", "New kind")}, want{}},
 		"one found, one group unread": {map[string]string{location: "<div>In the tracker.</div>", inline: group("3", "New kind")},
-			want{titles: []string{"Align the World runtime proof description."}, severity: "unknown", unlocated: true, fromReview: mark, held: true}},
+			want{titles: []string{"Align the World runtime proof description."}, severity: "unknown", unlocated: true, fromReview: mark}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var c realHostedCapture
@@ -81,7 +82,7 @@ func TestHostedUnrecognisedFindingsImportAsRawText(t *testing.T) {
 				t.Errorf("raw findings %q, want %q", titles, tc.want.titles)
 			}
 			limits := strings.Join(got.CoverageLimits, "\n")
-			if strings.Contains(limits, HostedFindingsMissing) != tc.want.held || strings.Contains(limits, HostedLayoutUnrecognised) != (len(tc.want.titles) > 0) {
+			if !strings.Contains(limits, HostedFindingsMissing) || strings.Contains(limits, HostedLayoutUnrecognised) != (len(tc.want.titles) > 0) {
 				t.Errorf("limits %q", got.CoverageLimits)
 			}
 		})
@@ -113,9 +114,9 @@ func TestHostedUnrecognisedInlineKeepsItsIdentity(t *testing.T) {
 	}
 }
 
-// The merge is released only when every finding is held: an older list still
-// counts, a remark never stands in for a finding, and no text lowers the
-// severity of the list an item is in.
+// The hold goes only when the ordinary readers read everything. Raw text never
+// lifts it, whatever the review's lists say, and no text lowers the severity of
+// the list an item is in.
 func TestHostedUnrecognisedNeverReleasesAMissingFinding(t *testing.T) {
 	raw, err := os.ReadFile("testdata/coderabbit-review-outside-only-162.md")
 	if err != nil {
@@ -147,27 +148,27 @@ func TestHostedUnrecognisedNeverReleasesAMissingFinding(t *testing.T) {
 		want         []string // Fingerprint or title, then severity.
 	}{
 		"older list, everything readable":      {older, inline, true, []string{linked + " low", first + " high", second + " high"}},
-		"older list, one item unlocated":       {unlocated, inline, true, []string{linked + " low", first + " high", second + " high"}},
+		"older list, one item unlocated":       {unlocated, inline, false, []string{linked + " low", first + " high", second + " high"}},
 		"older list, one item without a mark":  {strings.Replace(unlocated, "<!-- cr-comment:v1:"+second+" -->", "", 1), inline, false, nil},
 		"older list, one mark out of shape":    {strings.Replace(unlocated, second, "a7110d88", 1), inline, false, nil},
 		"older list, one mark in a code block": {strings.Replace(unlocated, "<!-- cr-comment:v1:"+second+" -->", "```\n<!-- cr-comment:v1:"+second+" -->\n```", 1), inline, false, nil},
 		"older list, unlisted extra mark":      {unlocated + "\n<!-- cr-comment:v1:bbbbbbbbbbbbbbbbbbbbbbbb -->\n", inline, false, nil},
-		"text quotes a lower severity":         {current(item("<strong>Quoted badge.</strong> The page prints <strong>Trivial</strong> · by mistake."), 1), "", true, []string{"Quoted badge. critical"}},
-		"facts line states a lower severity":   {current(item("<strong>Quoted badge.</strong></div>\n<div>In a file · <strong>Trivial</strong> · <strong>Low value</strong>"), 1), "", true, []string{"Quoted badge. critical"}},
-		"one title inside another":             {current("<ol>\n<li><div><strong>Fix it.</strong></div></li>\n<li><div><strong>Fix it. And more.</strong></div></li>\n</ol>", 2), "", true, []string{"Fix it. critical", "Fix it. And more. critical"}},
+		"text quotes a lower severity":         {current(item("<strong>Quoted badge.</strong> The page prints <strong>Trivial</strong> · by mistake."), 1), "", false, []string{"Quoted badge. critical"}},
+		"facts line states a lower severity":   {current(item("<strong>Quoted badge.</strong></div>\n<div>In a file · <strong>Trivial</strong> · <strong>Low value</strong>"), 1), "", false, []string{"Quoted badge. critical"}},
+		"one title inside another":             {current("<ol>\n<li><div><strong>Fix it.</strong></div></li>\n<li><div><strong>Fix it. And more.</strong></div></li>\n</ol>", 2), "", false, []string{"Fix it. critical", "Fix it. And more. critical"}},
 		"fewer items than listed":              {current(item("<strong>One.</strong>"), 2), "", false, nil},
 		"an unlisted finding inline":           {current(item("<strong>One.</strong>"), 1), inline, false, nil},
 		"an unlisted finding, item unreadable": {current(unreadable, 1), inline, false, nil},
 		"a remark inline, item unreadable":     {current(unreadable, 1), "Just a remark, no finding.", false, nil},
 		"a remark inline, item readable":       {current(item("<strong>One.</strong>"), 1), "Just a remark, no finding.", false, nil},
 		"only an item's prompt is a block":     {current("<p><strong>One.</strong></p>\n<p>It breaks.</p>\n<details>\n<summary>Prompt to fix issue</summary>\nFix it.\n</details>", 1), "", false, nil},
-		"an item tag of another shape":         {current(odd, 1), "", true, []string{"One. critical"}},
-		"an unmarked item before a marked one": {current("<ol>\n<li><div><strong>One.</strong></div>\n<ul>\n<li>Nested.</li>\n</ul></li>\n<li><div><strong>Two.</strong></div>\n<!-- cr-comment:v1:"+first+" --></li>\n</ol>", 2), "", true, []string{"One. critical", "Two. critical"}},
+		"an item tag of another shape":         {current(odd, 1), "", false, []string{"One. critical"}},
+		"an unmarked item before a marked one": {current("<ol>\n<li><div><strong>One.</strong></div>\n<ul>\n<li>Nested.</li>\n</ul></li>\n<li><div><strong>Two.</strong></div>\n<!-- cr-comment:v1:"+first+" --></li>\n</ol>", 2), "", false, []string{"One. critical", "Two. critical"}},
 		"a list with no known count":           {strings.Replace(current(item("<strong>One.</strong>"), 1), "#### New section", "#### Odd\n\n<details>\n<summary>"+badge("Major", "v9")+" (1)</summary>\n\n"+item("<strong>Two.</strong>")+"\n\n</details>\n\n#### New section", 1), "", false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := hostedReviewInventory(t, tc.body, tc.inline)
-			held := !got.Complete || strings.Contains(strings.Join(got.CoverageLimits, "\n"), HostedFindingsMissing)
+			held := hostedReviewHeld(got)
 			if held == tc.released {
 				t.Errorf("released=%v, want %v: %s %q", !held, tc.released, got.Reason, got.CoverageLimits)
 			}
@@ -181,7 +182,7 @@ func TestHostedUnrecognisedNeverReleasesAMissingFinding(t *testing.T) {
 					t.Errorf("no finding %q in %+v", want, got.Findings)
 				}
 			}
-			if tc.released && len(got.Findings) != len(tc.want) {
+			if tc.want != nil && len(got.Findings) != len(tc.want) {
 				t.Errorf("%d findings, want %d", len(got.Findings), len(tc.want))
 			}
 		})
@@ -215,4 +216,129 @@ func hostedReviewInventory(t *testing.T, body, inline string) HostedFindingInven
 		t.Fatal(err)
 	}
 	return got
+}
+
+// Cases that once released the merge with a finding missing (second reader, 23
+// Dec 2026): the raw text agreed with the lists, and something else was unread.
+func TestHostedUnrecognisedHoldsWhateverElseIsUnread(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-review-outside-only-162.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const section, sample = "### Outside the diff (2)", "aaaaaaaaaaaaaaaaaaaaaaaa"
+	badge := func(severity, style string) string {
+		return "<sub><picture><img alt=\"" + severity + "\" src=\"https://storage.googleapis.com/coderabbit_public_assets/" + style + "/x.svg\" /></picture></sub>"
+	}
+	inline := "**<picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Minor** · **Functional Correctness** · **Low value**\n\n**Inline one.**\n\nText.\n\n<!-- cr-comment:v1:" + sample + " -->\n"
+	unlocated := strings.Replace(string(raw), "<code>cmd/fcd/main.go</code>, lines <code>254–261</code>", "In the daemon", 1)
+	with := func(body, extra string) string { return strings.Replace(body, section, extra+section, 1) }
+	list := "## Actionable comments\n\n<details>\n<summary>" + badge("Minor", "review-finding-badges-v1/no-dot-v2") + " 1</summary>\n<br>\n\n<dl><dd>\n<ol>\n<li><!-- actionable-inline:" + strings.Repeat("ab", 32) + " --><a href=\"https://github.com/o/r/blob/x/a.go#L9-L9\">Inline.</a></li>\n</ol>\n</dd></dl>\n</details>\n\n"
+	items := "\n\n<ol>\n<li><div><strong>Tokens logged.</strong></div></li>\n</ol>\n\n</details>\n\n"
+	critical := badge("Critical", "review-finding-badges-v1/v2")
+
+	held := map[string]string{
+		"plain list, no count":       with(unlocated, "### Security notes\n\n- **Critical:** tokens are logged.\n\n"),
+		"plain summary":              with(unlocated, "<details>\n<summary>🔴 Critical · 1 finding</summary>"+items),
+		"summary over two lines":     with(unlocated, "<details>\n<summary>\n"+critical+" · 1</summary>"+items),
+		"badges moved":               with(unlocated, "<details>\n<summary>"+badge("Critical", "finding-badges-v1/v2")+" (1)</summary>"+items),
+		"count in a code tag":        with(unlocated, "<details>\n<summary>&nbsp;&nbsp;"+critical+" · <code>1</code></summary>"+items),
+		"badge heading, not summary": with(unlocated, "#### "+critical+" · 1\n\n<ol>\n<li><div><strong>Tokens logged.</strong></div></li>\n</ol>\n\n"),
+		"details with a class":       with(unlocated, "<details class=\"x\"><summary>"+critical+" (1)</summary>"+items),
+		"quoted section":             with(unlocated, "> <details>\n> <summary>"+critical+" (1)</summary>\n>\n> **Tokens logged.**\n>\n> </details>\n\n"),
+	}
+	row := "\n\n<!-- actionable-architecture-row:start -->\n\n" + badge("Critical", "review-finding-badges-v1/no-dot-v2") + " The trust boundary is gone.\n\n<!-- actionable-architecture-row:end -->\n\n"
+	for _, heading := range []string{"### Architecture review", "### Architecture review: 1", "### Architecture review (1 finding)", "### 🏗️ Architecture review (1)", "## Architecture review (1)", "#### Architecture review (1)", "### Security architecture review — 1", ""} {
+		held["architecture, rest readable, "+heading] = with(string(raw), heading+row)
+		held["architecture, "+heading] = with(unlocated, heading+row)
+	}
+	for name, body := range held {
+		t.Run(name, func(t *testing.T) {
+			if got := hostedReviewInventory(t, body, ""); !hostedReviewHeld(got) {
+				t.Errorf("released with %d findings", len(got.Findings))
+			}
+		})
+	}
+	for _, count := range []string{"2", "3"} {
+		if got := hostedReviewInventory(t, with(unlocated, "**Actionable comments posted: "+count+"**\n\n"+list), inline); !hostedReviewHeld(got) {
+			t.Errorf("released although CodeRabbit posted %s comments", count)
+		}
+	}
+
+	// An item never takes the severity of the list above its own.
+	for _, heading := range []string{
+		"<summary>" + critical + " (1)</summary>", "<summary>" + critical + "</summary>", "<summary>🔴 Critical</summary>", "<summary>\n" + critical + "\n</summary>",
+		"<summary>&nbsp;&nbsp;" + badge("🔴 Critical", "v9") + " · 1</summary>", "<summary>&nbsp;&nbsp;" + badge("Critical severity", "v9") + " · 1</summary>", "<summary>A new kind</summary>",
+	} {
+		got := hostedReviewInventory(t, with(string(raw), list+"<details>\n"+heading+"\n\n<ol>\n<li><div><strong>Tokens logged.</strong></div>\n<div>In the daemon.</div>\n<!-- cr-comment:v1:dddddddddddddddddddddddd --></li>\n</ol>\n\n</details>\n\n"), inline)
+		found := false
+		for _, f := range got.Findings {
+			if strings.HasSuffix(f.Title, "Tokens logged.") {
+				found = f.Severity == "critical" || f.Severity == "unknown" && !strings.Contains(heading, "\"Critical") && !strings.Contains(heading, "🔴")
+			}
+		}
+		if !found && !strings.Contains(heading, "\n") || !hostedReviewHeld(got) {
+			t.Errorf("heading %q: %+v", heading, got.Findings)
+		}
+	}
+}
+
+func hostedReviewHeld(got HostedFindingInventory) bool {
+	return !got.Complete || strings.Contains(strings.Join(got.CoverageLimits, "\n"), HostedFindingsMissing)
+}
+
+// Damage to real reviews never lets one go with fewer findings, or with raw text.
+func TestHostedDamagedRecordingsStayHeld(t *testing.T) {
+	const badge = `(?m)^<summary>&nbsp;&nbsp;<sub><picture>.*alt="%s".*</picture></sub>`
+	for _, name := range []string{"compact-additional", "shared-root", "next-second-roots", "late-stamped-roots"} {
+		raw, err := os.ReadFile("testdata/coderabbit-hosted-" + name + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(old, new string) (HostedFindingInventory, bool) {
+			var c realHostedCapture
+			if err := json.Unmarshal(raw, &c); err != nil {
+				t.Fatal(err)
+			}
+			changed := false
+			for i := range c.Snapshot.Reviews {
+				body := &c.Snapshot.Reviews[i].Body
+				next := regexp.MustCompile(old).ReplaceAllString(*body, new)
+				changed, *body = changed || next != *body, next
+			}
+			got, err := ExtractHostedFindings(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+			if err != nil || !got.Complete {
+				got, err = ExtractHostedFindingsLenient(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got, changed
+		}
+		whole, _ := read(`$^`, "")
+		damaged := 0
+		for _, edit := range [][2]string{
+			{`#### Architecture Findings`, `#### Security Architecture`},
+			{fmt.Sprintf(badge, "(?:Trivial|Minor)") + ` · [0-9]+</summary>`, `<summary>&nbsp;&nbsp;🔵 Trivial</summary>`},
+			{fmt.Sprintf(badge, "Trivial") + ` · `, `<summary>&nbsp;&nbsp;🔵 Trivial · `},
+			{`actionable-architecture-row`, `architecture-item`},
+			{fmt.Sprintf(badge, "Additional comments") + ` · `, `<summary>&nbsp;&nbsp;Additional comments · `},
+			{`(?m)^<div><code>[^<]+</code>, lines? <code>[^<]+</code> · `, `<div>Somewhere · `},
+			{`<!-- cr-comment:v1:[a-f0-9]+ -->`, ``},
+			{`cr-comment:v1:`, `cr-comment:v2:`},
+			{`cr-comment:v1:`, `cr-finding:v2:`},
+		} {
+			got, changed := read(edit[0], edit[1])
+			if !changed {
+				continue
+			}
+			damaged++
+			isRaw := slices.ContainsFunc(got.Findings, func(f HostedFinding) bool { return f.Kind == HostedUnrecognisedKind })
+			if (len(got.Findings) < len(whole.Findings) || isRaw) && !hostedReviewHeld(got) {
+				t.Errorf("%s, %s: released with %d of %d findings", name, edit[0], len(got.Findings), len(whole.Findings))
+			}
+		}
+		if damaged == 0 && name == "compact-additional" {
+			t.Error("no edit changed", name)
+		}
+	}
 }

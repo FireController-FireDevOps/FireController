@@ -22,13 +22,11 @@ import (
 // comments and settle it. Ordinary coverage limits do none of that.
 func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 	for _, tc := range []struct {
-		name, limit  string
-		missing, raw bool
+		name, limit string
+		missing     bool
 	}{
-		{"missing", "CodeRabbit's review lists 2 more findings than FireController could read. " + reviewprovider.HostedFindingsMissing, true, false},
-		// Raw text waits for a decision like any finding, and holds nothing else.
-		{"raw text", reviewprovider.HostedLayoutUnrecognised + "FireController imported the raw text of 1 finding in this CodeRabbit review.", false, true},
-		{"unavailable files", "CodeRabbit reported 1 file not fully reviewed because its changes were unavailable: a.go.", false, false},
+		{"missing", "CodeRabbit's review lists 2 more findings than FireController could read. " + reviewprovider.HostedFindingsMissing, true},
+		{"unavailable files", "CodeRabbit reported 1 file not fully reviewed because its changes were unavailable: a.go.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := completionNoticeStartedFixture(t, "hosted")
@@ -52,9 +50,6 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 			if err := f.store.DB().QueryRow(`SELECT body FROM inbox_messages`).Scan(&notice); err != nil || strings.Contains(notice, "review_hosted_unread_read") != tc.missing {
 				t.Fatal("completion notice", notice, err)
 			}
-			if strings.Contains(notice, "Layout not recognised") != tc.raw {
-				t.Fatal("the notice does not explain the raw text", notice)
-			}
 			held := func() bool {
 				t.Helper()
 				project, err := f.e.MergeGateProject(t.Context(), attemptProject)
@@ -65,11 +60,7 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				missing := slices.Contains(reasons, HostedFindingsMissingReason)
-				if !missing && !slices.Contains(reasons, "review_evidence_pending") {
-					t.Fatal("undecided findings do not hold the merge", reasons)
-				}
-				return missing
+				return slices.Contains(reasons, HostedFindingsMissingReason)
 			}
 			marked := func() bool {
 				t.Helper()
@@ -92,18 +83,8 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 			f.e.hostedUnreadReader = func(context.Context, *Engine, string, string) ([]HostedUnreadComment, error) {
 				return []HostedUnreadComment{}, nil
 			}
-			if _, err := f.e.ReadUnreadHosted(t.Context(), f.scope(t, attemptProject, f.admin, false), a.ID); (err == nil) != (tc.missing || tc.raw) {
+			if _, err := f.e.ReadUnreadHosted(t.Context(), f.scope(t, attemptProject, f.admin, false), a.ID); (err == nil) != tc.missing {
 				t.Fatal("raw comments", err)
-			}
-			alerted := func() (on bool) {
-				t.Helper()
-				if err := f.store.DB().QueryRow(`SELECT `+HostedLayoutUnknownSQL+` FROM review_operations o WHERE o.id=?`, a.OperationID).Scan(&on); err != nil {
-					t.Fatal(err)
-				}
-				return on
-			}
-			if alerted() != tc.raw {
-				t.Fatal("the operators' alert differs from the import")
 			}
 			release := func() error {
 				return f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -112,14 +93,14 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 				})
 			}
 			err = release()
-			if !tc.missing && !tc.raw {
+			if !tc.missing {
 				attemptCode(t, err, "hosted_unread_release_unavailable")
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if held() || marked() || alerted() {
+			if held() || marked() {
 				t.Fatal("the settled review still holds its PR", held(), marked())
 			}
 			attemptCode(t, release(), "hosted_unread_release_unavailable")
@@ -131,10 +112,17 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 	}
 }
 
-// A finding the reader really imported as raw text, with no severity and no
-// file, holds the merge until it is decided. Deciding the others, or closing
-// the layout alert, does not let the PR through.
-func TestUndecidedRawFindingHoldsMerge(t *testing.T) {
+// A review holding a finding the reader really imported as raw text, with no
+// severity and no file, holds the merge until that finding is decided and an
+// agent has compared the import with the review. Neither alone lets the PR through.
+func TestRawFindingHoldsMergeUntilDecidedAndCompared(t *testing.T) {
+	for _, comparedFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("compared first %t", comparedFirst), func(t *testing.T) { rawFindingHoldsMerge(t, comparedFirst) })
+	}
+}
+
+func rawFindingHoldsMerge(t *testing.T, comparedFirst bool) {
+	t.Helper()
 	raw := realRawFinding(t)
 	if raw.Kind != reviewprovider.HostedUnrecognisedKind || raw.Severity != "unknown" || raw.Path != "" {
 		t.Fatalf("the recording gave no raw finding: %+v", raw)
@@ -145,7 +133,7 @@ func TestUndecidedRawFindingHoldsMerge(t *testing.T) {
 		in.Review.Findings[index] = reviewprovider.ParsedFinding{Title: raw.Title, Detail: raw.Detail, Severity: raw.Severity}
 		review := in.Hosted.ReviewIDs[0]
 		in.Hosted.Sources[index] = HostedFindingSource{SourceKey: fmt.Sprintf("hosted-review:%d:%s:%s", review, raw.Kind, raw.Fingerprint), Fingerprint: raw.Fingerprint, Kind: raw.Kind, ReviewID: review}
-	}, reviewprovider.HostedLayoutUnrecognised+"FireController imported the raw text of 1 finding in this CodeRabbit review.")
+	}, reviewprovider.HostedLayoutUnrecognised+"FireController imported the raw text of 1 finding in this CodeRabbit review. "+reviewprovider.HostedFindingsMissing)
 	pull := projectionPull(2)
 	if _, err := f.e.PublishEvidence(t.Context(), a.ProjectID, evidence.ID, &pull); err != nil {
 		t.Fatal(err)
@@ -155,7 +143,7 @@ func TestUndecidedRawFindingHoldsMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	assessmentPolicy(t, f, 1, []string{"hosted"})
-	pending := func() bool {
+	held := func(want string) {
 		t.Helper()
 		project, err := f.e.MergeGateProject(t.Context(), attemptProject)
 		if err != nil {
@@ -165,26 +153,34 @@ func TestUndecidedRawFindingHoldsMerge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return slices.Contains(reasons, "review_evidence_pending")
+		for _, reason := range []string{HostedFindingsMissingReason, "review_evidence_pending"} {
+			if slices.Contains(reasons, reason) != (reason == want) {
+				t.Fatalf("merge reasons %q, want %q", reasons, want)
+			}
+		}
+	}
+	compare := func() {
+		t.Helper()
+		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := releaseUnreadHostedTx(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "principal_test"}, a.ID, hostedUnreadReleaseRequest{ExpectedRevision: a.Revision, OperationID: a.OperationID, Reason: "Compared with the review; nothing is missing."}, time.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	adjudicationDecide(t, f, evidence.ID, "first", 0, 0, "rejected")
 	adjudicationDecide(t, f, evidence.ID, "last", 1, 2, "rejected")
-	if !pending() {
-		t.Fatal("the PR can merge with an undecided raw finding")
+	held(HostedFindingsMissingReason)
+	if comparedFirst {
+		compare()
+		held("review_evidence_pending")
+		adjudicationDecide(t, f, evidence.ID, "raw", 2, index, "rejected")
+	} else {
+		adjudicationDecide(t, f, evidence.ID, "raw", 2, index, "rejected")
+		held(HostedFindingsMissingReason)
+		compare()
 	}
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := releaseUnreadHostedTx(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "principal_test"}, a.ID, hostedUnreadReleaseRequest{ExpectedRevision: a.Revision, OperationID: a.OperationID, Reason: "The reader is being fixed."}, time.Now())
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !pending() {
-		t.Fatal("closing the layout alert let an undecided raw finding through")
-	}
-	adjudicationDecide(t, f, evidence.ID, "raw", 2, index, "rejected")
-	if pending() {
-		t.Fatal("the decided review still holds the PR")
-	}
+	held("")
 }
 
 // realRawFinding reads a recorded review whose one marked item lost its location.

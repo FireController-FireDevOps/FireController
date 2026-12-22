@@ -661,11 +661,6 @@ func TestBlockedHostedImportAlertsWithinMinutes(t *testing.T) {
 	if open := check(); len(open) != 1 || !strings.Contains(open[0].Detail, "some of its findings could not be read") {
 		t.Fatal("want one alert for the partly read review", open)
 	}
-	// All imported, some as raw text: still a fault to fix, but nothing is lost.
-	exec(`UPDATE review_execution_evidence SET body_json=json_object('capture',json_object('review',json_object('coverage_limits',json_array(?)))) WHERE id='evidence-blocked'`, reviewprovider.HostedLayoutUnrecognised+"raw text of 1 finding.")
-	if open := check(); len(open) != 1 || !strings.Contains(open[0].Detail, "did not recognise") || !strings.Contains(open[0].Detail, "nothing is missing") {
-		t.Fatal("want one alert for the findings imported as raw text", open)
-	}
 	exec(`INSERT INTO review_hosted_unread_releases(attempt_id,project_id,operation_id,reason,actor_id,released_at)
  SELECT attempt_id,project_id,id,'Recorded by hand.','principal_test',updated_at FROM review_operations WHERE id='op-blocked'`)
 	if open := check(); len(open) != 0 {

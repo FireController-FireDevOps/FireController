@@ -1248,32 +1248,28 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 	}
 	missing, read, limits := hostedListedMissing(result), len(result.Findings), result.CoverageLimits
 	partly := publication.lenient && !result.Complete && !findingSizeLimitReason[result.Reason]
-	// The review's own list shows whether anything is still missing once the
-	// unread findings are imported as raw text. Only then do the warnings that
-	// findings may be missing fall away.
-	settled := (partly || result.Complete && (missing > 0 || publication.unconfirmed)) && decoder.recoverUnread(publication)
-	if !settled && (read == 0 || publication.unconfirmed) {
-		// Raw text alone proves nothing about a review whose list disagrees:
-		// it stays unread, with its raw comments kept for an agent.
-		result.Findings, result.CoverageLimits = result.Findings[:read], limits
-		if publication.unconfirmed {
-			result.Findings, result.Complete, result.Reason = []HostedFinding{}, false, "invalid_actionable_count"
-			result.Publication.State, result.Publication.Reason = "ambiguous", "invalid_actionable_count"
-			return result
+	if partly || result.Complete && (missing > 0 || publication.unconfirmed) {
+		// Raw text never shows that nothing is missing: its own warning holds
+		// the merge until an agent has compared the import with the review.
+		if agrees := decoder.recoverUnread(publication); !agrees && (read == 0 || publication.unconfirmed) {
+			// With nothing else read, and a list that disagrees, the review
+			// stays unread, with its raw comments kept for an agent.
+			result.Findings, result.CoverageLimits = result.Findings[:read], limits
+			if publication.unconfirmed {
+				result.Findings, result.Complete, result.Reason = []HostedFinding{}, false, "invalid_actionable_count"
+				result.Publication.State, result.Publication.Reason = "ambiguous", "invalid_actionable_count"
+				return result
+			}
 		}
 	}
 	for _, warning := range publication.Warnings {
-		if !settled || !strings.Contains(warning, HostedFindingsMissing) {
-			decoder.addCoverageLimit(warning)
-		}
+		decoder.addCoverageLimit(warning)
 	}
 	// A part FireController could not read, or a count that disagrees, does not
 	// discard the findings it did read: they import with a warning on the card.
 	// Size limits and an empty result (a clean claim) stay strict.
 	if partly && len(result.Findings) > 0 {
-		if !settled {
-			decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
-		}
+		decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
 		result.Complete = true
 	}
 	if result.Complete {

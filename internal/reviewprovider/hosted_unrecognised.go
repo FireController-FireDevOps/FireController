@@ -25,12 +25,9 @@ import (
 const HostedUnrecognisedKind = "unrecognised"
 
 // HostedLayoutUnrecognised opens the coverage limit of such an import. The
-// operators are alerted, because the reader needs a fix; the merge waits only
-// for a decision on the findings themselves.
+// limit also says findings may be missing, so the operators are alerted and the
+// merge is held until an agent has compared the review with the import.
 const HostedLayoutUnrecognised = "Layout not recognised: "
-
-// rawAnyMarker finds fingerprints wherever they stand, code and quotes included.
-var rawAnyMarker = regexp.MustCompile(`<!--[^>\n]*cr-comment[^>\n]*(?:>|$|\n)`)
 
 // rawCountedHeading heads a list under any name, such as "### Outside the diff
 // (2)", "### Architecture review (3)" and "### Additional findings (1)".
@@ -38,8 +35,6 @@ var rawCountedHeading = regexp.MustCompile(`^### [A-Z][^()]* \(([1-9][0-9]{0,2})
 
 var rawInlineCount = regexp.MustCompile(`^\*\*([1-9][0-9]{0,2}) actionable comments? inline\*\*`)
 
-// rawBadgeHeading is a collapsed block headed by a severity or category badge.
-var rawBadgeHeading = regexp.MustCompile(`^<summary>.*review-finding-badges.*</summary>`)
 var rawMarkerFingerprint = regexp.MustCompile(`<!--\s*cr-comment:v[0-9]+:([a-f0-9]{24})\s*-->`)
 
 type rawFinding struct {
@@ -49,8 +44,9 @@ type rawFinding struct {
 	severity          string
 }
 
-// recoverUnread imports what the decoders left out and reports whether every
-// finding the review lists is now held.
+// recoverUnread imports what the decoders left out and reports whether the
+// review's lists now declare as many findings as are held. That is no proof:
+// a list in an unknown layout is not counted. It never releases a merge.
 func (d *findingDecoder) recoverUnread(publication HostedPublication) bool {
 	var raws []rawFinding
 	for i := range publication.Roots {
@@ -86,57 +82,10 @@ func (d *findingDecoder) recoverUnread(publication HostedPublication) bool {
 		if added == 1 {
 			noun = "finding"
 		}
-		d.addCoverageLimit(fmt.Sprintf(HostedLayoutUnrecognised+"FireController imported the raw text of %d %s in this CodeRabbit review.", added, noun))
+		d.addCoverageLimit(fmt.Sprintf(HostedLayoutUnrecognised+"FireController imported the raw text of %d %s in this CodeRabbit review. "+HostedFindingsMissing, added, noun))
 	}
-	return d.holdsEverything(publication)
-}
-
-// holdsEverything reports that nothing in the review can be missing from the
-// import. It decides whether the merge is released, so any doubt is a no: the
-// counts must agree, body and inline findings apart, so that one kind never
-// makes up for the other, and every fingerprint must be a finding's own.
-func (d *findingDecoder) holdsEverything(publication HostedPublication) bool {
 	listed, ok := hostedListedFindings(publication)
-	if !ok || listed != d.batchFindings(publication) || hostedListedMissing(*d.inventory) > 0 {
-		return false
-	}
-	held := map[string]bool{}
-	for _, f := range d.inventory.Findings {
-		held[f.Fingerprint] = true
-	}
-	holds := func(body string) bool {
-		return !slices.ContainsFunc(rawAnyMarker.FindAllString(body, -1), func(marker string) bool {
-			m := rawMarkerFingerprint.FindStringSubmatch(marker)
-			return m == nil || !held[m[1]]
-		})
-	}
-	for _, root := range publication.Roots {
-		// A comment without a fingerprint may be a remark and no finding.
-		if !rawAnyMarker.MatchString(root.Body) || !holds(root.Body) {
-			return false
-		}
-	}
-	for _, review := range publication.EligibleReviews {
-		if !holds(review.Body) {
-			return false
-		}
-	}
-	for _, batch := range publication.Batches {
-		lines, sound := findingLines(batch.Body)
-		if !sound || !holds(batch.Body) {
-			return false
-		}
-		for _, l := range lines {
-			if !l.hidden && l.quote == 0 && rawBadgeHeading.MatchString(l.text) && hostedAnyListedCount(l) == 0 && !d.holdsLine(batch.ID, l.text) {
-				return false // A list whose heading gives no known count.
-			}
-		}
-	}
-	return true
-}
-
-func (d *findingDecoder) holdsLine(review int64, line string) bool {
-	return slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool { return f.ReviewID == review && strings.Contains(f.Detail, line) })
+	return ok && listed == d.batchFindings(publication)
 }
 
 func (d *findingDecoder) batchFindings(publication HostedPublication) int {
@@ -226,9 +175,19 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 	lines, _ := findingLines(body)
 	raws, first := []rawFinding{}, 0
 	severity, depth := "", 0
+	level, list := 0, 0 // Open collapsed blocks: now, and at the list's heading.
 	for i, l := range lines {
 		if l.code {
 			continue
+		}
+		if sections && !l.hidden && l.quote == 0 {
+			for _, tag := range rawBlockTag.FindAllString(findingPreStructuralText(l.text), -1) {
+				if tag != "</details" {
+					level++
+				} else if level--; level < list {
+					severity, list = "", level
+				}
+			}
 		}
 		closed := false // The list item that ends on this line.
 		if sections && l.quote == 0 {
@@ -246,7 +205,13 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 			// list or heading inside a finding never cuts off its beginning.
 			switch {
 			case hostedAnyListedCount(l) > 0:
-				first, severity, depth = i+1, rawBadgeSeverity(l.text), 0
+				first, severity, depth, list = i+1, rawHighestSeverity(l.text), 0, level
+			case depth == 0 && (strings.HasPrefix(l.text, "#") || strings.Contains(l.text, "<summary>") && rawHighestSeverity(l.text) != "" && (severity == "" || level <= list)):
+				// A heading without a known count still ends the list above it.
+				severity, list = rawHighestSeverity(l.text), level
+				if first == i && rawHeading.MatchString(l.text) {
+					first = i + 1
+				}
 			case first == i && (rawClosing.MatchString(l.text) || rawHeading.MatchString(l.text)):
 				first = i + 1
 			}
@@ -293,7 +258,7 @@ func (d *findingDecoder) unreadListed(review HostedReview) []rawFinding {
 		if len(items) != declared {
 			continue
 		}
-		severity := rawBadgeSeverity(lines[i].text)
+		severity := rawHighestSeverity(lines[i].text)
 		for _, item := range items {
 			if strings.Contains(item, "<!-- actionable-inline:") || strings.Contains(item, "<!-- cr-comment") || d.holdsText(review.ID, item) {
 				continue
@@ -372,6 +337,9 @@ var rawFacts = regexp.MustCompile(`^.* · (?:<strong>|\*\*).*$`)
 // rawFactsOnly is such a line with nothing but bold parts after its first.
 var rawFactsOnly = regexp.MustCompile(`^[^·]*(?: · (?:<strong>[^<>]+</strong>|\*\*[^*]+\*\*))+(?:</div>)?$`)
 var rawStatedSeverity = regexp.MustCompile(`\b(Critical|Major|Minor|Trivial)(?:\*\*|</strong>)(?: · |</div>|$)`)
+var rawBlockTag = regexp.MustCompile(`</?details\b`)
+var rawBoldSeverity = regexp.MustCompile(`(?:\*\*|<strong>)[^*<>]{0,8}\b(?:Critical|Major|Minor|Trivial)\b`)
+var rawSeverityWord = regexp.MustCompile(`\b(?:Critical|Major|Minor|Trivial)\b`)
 var rawSeverityRank = map[string]int{"info": 1, "low": 2, "high": 3, "critical": 4}
 var rawListTag = regexp.MustCompile(`</li>|<li(?: [^<>]*)?>`)
 var rawHeading = regexp.MustCompile(`^(?:#+ .*|\*\*Actionable comments posted.*|<summary>.*</summary>(?:<blockquote>)?)$`)
@@ -393,7 +361,24 @@ func rawBadgeSeverity(text string) string {
 
 // rawTextSeverity reads a severity only from where an item states its own: its
 // leading metadata or its facts line, which stands in its first three lines.
+// When the text also marks a higher one, that one counts.
 func rawTextSeverity(text string, lines []findingLine) string {
+	stated := rawStatedOwnSeverity(text, lines)
+	if stated == "" {
+		return ""
+	}
+	for _, l := range lines {
+		if l.hidden {
+			continue
+		}
+		if marked := rawHighestSeverity(strings.Join(rawBoldSeverity.FindAllString(l.text, -1), " ")); rawSeverityRank[marked] > rawSeverityRank[stated] {
+			stated = marked
+		}
+	}
+	return stated
+}
+
+func rawStatedOwnSeverity(text string, lines []findingLine) string {
 	if severity := HostedDisplaySeverity(text[:min(len(text), 4096)]); severity != "unknown" {
 		return severity
 	}
@@ -418,6 +403,17 @@ func rawTextSeverity(text string, lines []findingLine) string {
 		}
 	}
 	return ""
+}
+
+// rawHighestSeverity is the highest severity a text names, as a badge or in words.
+func rawHighestSeverity(text string) string {
+	highest := ""
+	for _, word := range rawSeverityWord.FindAllString(text, -1) {
+		if severity := findingSeverity(word); rawSeverityRank[severity] > rawSeverityRank[highest] {
+			highest = severity
+		}
+	}
+	return highest
 }
 
 func rawPlain(text string) string {
