@@ -2,9 +2,9 @@
 
 Executed proof, QA and validation records moved out of the [Public Review Checkpoints](../review-publication.md) contract. They describe what was checked at the time and are not part of the contract.
 
-## Functional proof
+## Historical functional verification criteria
 
-Prove strict render/match identity and bounds; malformed, conflicting, copied and duplicate comments; lost successful post responses and malformed success bodies; concurrent/key replay and source revision guards; immutable source counts despite later corrections/receiver changes; access/capability/repository changes at the final action boundary; transaction/event/receipt rollback; restart around intent/post/confirmation; no blind retry and separately authorized proven-unposted retry. Actual packaged API/CLI/official-SDK checks must demonstrate one comment after uncertain recovery, quiet local reads, responsive coordination and retained captures/imported history. Live provider operation and operational cutover remain separate proof.
+The verification plan called for strict render/match identity and bounds; malformed, conflicting, copied and duplicate comments; lost successful post responses and malformed success bodies; concurrent/key replay and source revision guards; immutable source counts despite later corrections/receiver changes; access/capability/repository changes at the final action boundary; transaction/event/receipt rollback; restart around intent/post/confirmation; no blind retry and separately authorized proven-unposted retry. Its packaged API/CLI/official-SDK criteria were one comment after uncertain recovery, quiet local reads, responsive coordination and retained captures/imported history. Executed results and their limits are recorded below; these criteria are not themselves proof. Live provider operation and operational cutover remain separate proof.
 
 ## Executed proof and limits
 

@@ -16,7 +16,7 @@ A valid outgoing route with an assigned receiving PR transfers the remaining fin
 
 ## Agent attention
 
-Readiness is a label, so open incoming routes are also put in the results agents already read. A client sending `X-FC-Incoming-Routes: 1` receives `incoming_routes_pending` on each CI-watch target and on a single-PR review watch, counted the same way as the policy assessment and omitted when zero, unknown or not requested. The count is read after the wait finishes and never changes the CI verdict or wake conditions. Bound CLI and MCP clients send the header and add `incoming_routes_action`, which names the count and the route list, decision and fix controls. In the browser queue an amber incoming-findings badge replaces Review closed while any are open.
+Open incoming routes are reported by the bound route list (`reviews routes --pr N`) and the policy assessment’s `incoming_routes_pending` field. In this checkout, CI-watch targets do not include this count, the single-PR review watch is not registered, and the browser queue does not display the later donor’s incoming-findings badge. Read the explicit route list or policy assessment before inferring readiness.
 
 ## Explicit unassigned responsibility
 

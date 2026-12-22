@@ -6,8 +6,10 @@ Executed proof, QA and validation records moved out of the [Provider observation
 
 ### Natural metadata compatibility qualification
 
-`--lifecycle-metadata-qualification` is a default-off diagnostic, mutually exclusive
-with metadata batching. It samples at most one naturally due two-PR cohort per
+The later integrated `--lifecycle-metadata-qualification` diagnostic was designed to default off
+and to be mutually exclusive with metadata batching. This source revision does not register that
+daemon flag; the following describes the historical qualification boundary, not an activation
+instruction. The diagnostic samples at most one naturally due two-PR cohort per
 account per process, retaining the existing project/account reservation. Event
 hints and existing CI subscribers do not initiate the sample. The actual bound
 provider credential, read admission and shared quota apply. The sample has a
