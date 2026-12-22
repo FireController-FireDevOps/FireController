@@ -505,7 +505,8 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 		return err
 	})
 	if err != nil {
-		return runChoice{state: "held", reason: runReason(err), sourceReason: runReason(err)}, nil
+		reason := e.sourceReason(r.ProjectID, err)
+		return runChoice{state: "held", reason: reason, sourceReason: reason}, nil
 	}
 	if repository.ID != repo || !repositoryPattern(repository.FullName) || repository.DefaultBranch == "" {
 		return runChoice{state: "held", reason: "repository_changed", sourceReason: "repository_changed"}, nil
@@ -630,11 +631,11 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 						return nil
 					})
 					if err != nil {
-						return sourceFailure(runReason(err)), nil
+						return sourceFailure(e.sourceReason(r.ProjectID, err)), nil
 					}
 				}
 				if result, fetched := windows[n]; fetched && result.err != nil {
-					return sourceFailure(runReason(result.err)), nil
+					return sourceFailure(e.sourceReason(r.ProjectID, result.err)), nil
 				}
 				// Local round completion is only a performance hint. It never skips
 				// current source resolution or the ordinary local/final admission checks.
@@ -667,7 +668,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 				reads.parentHint = nil
 
 				if err != nil {
-					return sourceFailure(runReason(err)), nil
+					return sourceFailure(e.sourceReason(r.ProjectID, err)), nil
 				}
 			}
 		}
@@ -686,7 +687,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 			}
 		}
 		if err = e.resolveRunParents(ctx, &source, reads, repo, c, r.Channel, choice.prefix); err != nil {
-			return sourceFailure(runReason(err)), nil
+			return sourceFailure(e.sourceReason(r.ProjectID, err)), nil
 		}
 		var target int64
 		var reason string
@@ -775,7 +776,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 					return err
 				})
 				if err != nil {
-					return sourceFailure(runReason(err)), nil
+					return sourceFailure(e.sourceReason(r.ProjectID, err)), nil
 				}
 				if !sameSelectionPull(reads.pulls[repository.FullName][target], live) {
 					e.syncedPulls.drop(repo, target)

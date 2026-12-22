@@ -3,6 +3,8 @@ package reviewexec
 import (
 	"context"
 	"errors"
+	"sync"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -14,6 +16,34 @@ func (runSourceBudgetExceeded) Error() string { return "selection source budget 
 func (runSourceBudgetExceeded) Unwrap() error { return context.DeadlineExceeded }
 
 var errRunSourceBudget error = runSourceBudgetExceeded{}
+
+// sourceLimits keeps the retry time GitHub gave each project's last limited
+// walk, so that no walk of the same facts starts before it. It lives in memory:
+// after a restart only the ordinary retry delays apply.
+type sourceLimits struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (l *sourceLimits) active(project string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return now.Before(l.until[project])
+}
+
+// sourceReason classifies a failed read of a walk and keeps a proven retry time.
+func (e *Engine) sourceReason(project string, err error) string {
+	var limited *reviewprovider.Error
+	if errors.As(err, &limited) && limited.Code == "provider_rate_limited" && limited.RetryTiming.State == "proven" {
+		e.sourceLimits.mu.Lock()
+		defer e.sourceLimits.mu.Unlock()
+		if e.sourceLimits.until == nil {
+			e.sourceLimits.until = map[string]time.Time{}
+		}
+		e.sourceLimits.until[project] = limited.RetryTiming.NotBefore
+	}
+	return runReason(err)
+}
 
 // Only finite classifications cross the retained selection boundary. Provider
 // messages, URLs, response bodies and arbitrary adapter details never do.

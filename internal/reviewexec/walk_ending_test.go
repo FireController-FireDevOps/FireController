@@ -4,16 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // walkEndCase is one way an automatic walk can end.
 type walkEndCase struct {
 	name string
 	end  func(*testing.T, *turnFixture, Run)
-	// final marks a provider failure that is not retried while the facts stay
-	// the same. After every other end, a ready PR must get another walk.
+	// final marks refused access or damaged data, which holds the lane until a
+	// fact changes. After every other end, a ready PR must get another walk.
 	final bool
 }
 
@@ -95,19 +98,25 @@ func walkEndCases() []walkEndCase {
 	for _, reason := range slices.Concat([]string{"source_obligations_pending", "routed_findings_pending", "external_hosted_pending", hostedCaptureAttentionHold,
 		"review_evidence_pending", "pull_scheduling_paused", "project_file_limit", "automatic_intent_retained", "pull_not_open", "predecessor_unfinished",
 		"pull_draft", "parent_moved", "parent_unavailable", "parent_identity_changed", "default_base_changed", "target_changed"},
-		automaticSourceHoldReasons[:], []string{"comparison_changed", "capability_unavailable", "a_new_reason"}) {
+		automaticSourceHoldReasons[:], []string{"source_unavailable", "observation_incomplete", "comparison_changed", "capability_unavailable", "a_new_reason"}) {
 		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason)})
 	}
-	for _, reason := range []string{"source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete",
+	for _, reason := range []string{"source_unauthorized", "source_not_found", "source_response_invalid",
 		"repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable"} {
 		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason), final: true})
+	}
+	for _, reason := range automaticSourceHoldReasons {
+		cases = append(cases, walkEndCase{name: "used up " + reason, end: func(t *testing.T, f *turnFixture, r Run) {
+			finish("held", reason)(t, f, r)
+			admissionSQL(t, f.attemptFixture, `UPDATE review_selections SET revision=21 WHERE id=?`, r.ID)
+		}})
 	}
 	return cases
 }
 
 // However a walk ends, and whatever the end before it was, a ready PR gets
-// another walk by itself: nothing here files a request or changes a PR. Only a
-// final provider failure holds the lane.
+// another walk by itself: nothing here files a request or changes a PR. Refused
+// access and damaged data hold the lane, but only until somebody pushes.
 func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 	cases := walkEndCases()
 	pair := func(channel string, first, second walkEndCase) {
@@ -141,9 +150,11 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 			last := next()
 			if second.final {
 				if last.ID != "" {
-					t.Fatal("a final provider failure was walked again")
+					t.Fatal("refused access or damaged data was walked again")
 				}
-				return
+				f.head[4] = strings.Repeat("e", 40)
+				f.observe(t, 4)
+				last = next()
 			}
 			if last.ID == "" {
 				t.Fatal("ready PRs are left without a walk")
@@ -174,7 +185,7 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 	}
 }
 
-// ageWalks moves every walk and request ten minutes into the past, in order.
+// ageWalks moves every walk and request forty minutes into the past, in order.
 func ageWalks(t *testing.T, f *turnFixture) {
 	t.Helper()
 	rows, err := f.store.DB().Query(`SELECT 'review_selections',id,created_at,updated_at FROM review_selections UNION ALL SELECT 'review_operations',id,created_at,updated_at FROM review_operations`)
@@ -198,7 +209,7 @@ func ageWalks(t *testing.T, f *turnFixture) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w[i] = at.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+			w[i] = at.Add(-40 * time.Minute).Format(time.RFC3339Nano)
 		}
 		admissionSQL(t, f.attemptFixture, `UPDATE `+w[0]+` SET created_at=?,updated_at=? WHERE id=?`, w[2], w[3], w[1])
 	}
@@ -232,4 +243,75 @@ func TestSupersededWalkRetryLeadsToAnotherWalk(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The same with a real timeout and a real cancellation: only the untouched PR
+// is asked for, and the cancelled one stays cancelled.
+func TestCancelledRequestDoesNotStrandTheReadyFront(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2, 4)
+	f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+		return reviewprovider.Repository{}, context.DeadlineExceeded
+	}
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("no first walk")
+	}
+	f.reader.repository = nil
+	later := f.ask(t, 4)
+	if _, err := f.e.ControlOperation(t.Context(), selectionScope(t, f.attemptFixture, attemptProject, f.writer, "write"), "cancel-later", later.ID, OperationControl{ExpectedRevision: 1, Action: "cancel"}); err != nil {
+		t.Fatal(err)
+	}
+	ageWalks(t, f)
+	f.now = time.Now()
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("the ready front is left without a walk")
+	}
+	if _, found := f.queued(t, 2); !found {
+		t.Fatal("the front PR filed no request")
+	}
+	if _, found := f.queued(t, 4); found {
+		t.Fatal("the cancelled request came back")
+	}
+}
+
+// A GitHub limit holds the walk until the time GitHub gave, however often
+// planning looks, and then the ready PR is asked for.
+func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		f := newTurnFixture(t, channel, 2, 4)
+		reset := time.Now().Add(20 * time.Minute)
+		reads := 0
+		f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+			reads++
+			return reviewprovider.Repository{}, reviewprovider.RetainedGitHubRateLimit("limited", 1200, reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: time.Now(), NotBefore: reset})
+		}
+		f.e.planNow.Store(true)
+		if !f.check(t) {
+			t.Fatal("no first walk")
+		}
+		if got := schedulingLatest(t, f.attemptFixture); got.Reason != "source_rate_limited" {
+			t.Fatal("not limited", got)
+		}
+		ageWalks(t, f)
+		for range 5 {
+			f.now = reset.Add(-time.Second)
+			f.e.planNow.Store(true)
+			if f.check(t) {
+				t.Fatal("walked before GitHub's retry time")
+			}
+		}
+		if reads != 1 {
+			t.Fatal("GitHub was asked again", reads)
+		}
+		f.reader.repository = nil
+		f.now = reset
+		f.e.planNow.Store(true)
+		if !f.check(t) {
+			t.Fatal("no walk after the limit ended")
+		}
+		if _, found := f.queued(t, 2); !found {
+			t.Fatal("the front PR filed no request")
+		}
+	})
 }

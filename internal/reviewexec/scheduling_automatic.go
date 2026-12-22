@@ -996,6 +996,10 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	}
 	plan := &automaticProjectPlan{scheduling: s, scope: scope, basis: basis}
 	if accepted || settled {
+		if e.sourceLimits.active(project, schedulingNow(ctx)) {
+			traceReason(ctx, "source_rate_limited")
+			return continuationPlan()
+		}
 		plan.retry, err = e.automaticSourceRetryCandidate(ctx, tx, project, basis, s.Revision, time.Now(), channel)
 		if err != nil {
 			return nil, err

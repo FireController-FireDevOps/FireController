@@ -33,15 +33,17 @@ The effective queue order, with Priority marks and stacks already applied, is th
 
 Planning does not normally repeat a walk for facts it already walked. When it does depends on how the last walk of those facts ended (`walkEnding`):
 
-| The last walk | Next walk of the same facts |
+| The last walk | What starts the next one |
 | --- | --- |
-| was interrupted: overtaken by a change (`selection_changed`, `comparison_changed`), refused by its binding (configuration, policy or authorization changed, `review_inflight`, `source_reader_unavailable`, `selection_superseded`), ended by a restore, by a local refusal (`automatic_scheduling_unavailable`), or for a reason not listed here | always |
-| was cut off by a restart | the same walk resumes |
-| judged the PRs, picked one, or found the queue complete | only while a PR may be ready but is unchecked, because something outside the planning basis was settled since |
-| failed on a time or source budget, a GitHub timeout or outage, or a local read | the same walk is retried up to twice, as [above](#review-scheduling); then not until the facts change. If a later request in the lane, even a cancelled one, supersedes those retries, a new walk follows instead |
-| failed otherwise: GitHub rate limit, authorization, missing or invalid response, incomplete observation, or damaged findings or evidence | not until the facts change |
+| was cut off by a restart | the same walk resumes at startup |
+| was overtaken: `selection_changed`, `comparison_changed`, `selection_superseded` | the usual delay |
+| was refused by its binding: `configuration_changed`, `policy_changed`, `authorization_changed`, `automation_authorization_changed`, `capability_unavailable`, `review_inflight`, `source_reader_unavailable`; or was ended by a restore, by `automatic_scheduling_unavailable` or for a reason not listed here | the usual delay |
+| picked a PR, found the queue complete, or judged the PRs: `pull_draft`, `parent_moved`, `parent_unavailable`, `parent_identity_changed`, `default_base_changed`, `target_changed`, `source_obligations_pending`, `routed_findings_pending`, `external_hosted_pending`, `hosted_capture_needs_attention`, `review_evidence_pending`, `pull_scheduling_paused`, `project_file_limit`, `automatic_intent_retained`, `pull_not_open`, `predecessor_unfinished` | the usual delay, once a PR may be ready but is unchecked, because something outside the planning basis was settled since |
+| failed in a way that is retried: `selection_budget_exhausted`, `source_budget_exhausted`, `source_fetch_timeout`, `source_provider_unavailable`, `source_rate_limited`, `local_read_unavailable` | the same walk is retried, as [above](#review-scheduling). If a later request in the lane, even a cancelled one, took over those retries, a new walk after the usual delay. If they are used up, a new walk after 30 minutes |
+| failed in another way that can pass: `source_unavailable`, `observation_incomplete` | a new walk after 30 minutes |
+| was refused access or found damaged data: `source_unauthorized`, `source_not_found`, `source_response_invalid`, `repository_changed`, `source_obligations_unavailable`, `routed_findings_unavailable`, `review_evidence_unavailable` | only a changed fact, such as a push or a queue or configuration change |
 
-Except for a resumed or retried walk, the next one starts after 30 seconds, then twice as long each time up to five minutes, even with no request waiting.
+The usual delay is 30 seconds, then twice as long each time up to five minutes, even with no request waiting. A proven GitHub retry time holds every walk of the same facts until then, without using up a retry. It is kept in memory, so after a restart only the delays above apply.
 
 A walk is overtaken when the queue order changed while it ran, or when the stored state of a PR it read changed and differs from what it read; it then files no request. A walk uses the lifecycle observer's cached read of a PR only while it matches the state stored when the walk began; otherwise it asks GitHub, so an old cached read neither decides a walk nor replaces newer stored state.
 
