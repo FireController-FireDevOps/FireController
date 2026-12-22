@@ -43,10 +43,12 @@ const (
 	// A review lane left on a fault stop (not a normal wait) is reported once
 	// it has stayed the PR lane's newest operation this long; stops older
 	// than faultStopMaxAge are history, not news.
-	faultStopAfter      = 15 * time.Minute
-	faultStopMaxAge     = 3 * 24 * time.Hour
-	diskWarnPercent     = 15
-	diskCriticalPercent = 5
+	faultStopAfter  = 15 * time.Minute
+	faultStopMaxAge = 3 * 24 * time.Hour
+	// Kubernetes starts deleting unused images, a staged release among them, at
+	// 20% free, and an offsite batch needs about as much. Warn before both.
+	diskWarnPercent     = 25
+	diskCriticalPercent = 15
 	memoryWarnPercent   = 85
 	memoryWarnTicks     = 3
 	memoryClearTicks    = 2
