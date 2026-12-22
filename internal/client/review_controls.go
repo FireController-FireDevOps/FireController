@@ -369,7 +369,7 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 			}
 			continue
 		}
-		if source == nil || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || !validExecutionIdentifier(source.Kind) || !oneReviewOf(source.Side, "", "LEFT", "RIGHT") || finding.Path == "" {
+		if source == nil || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || !validExecutionIdentifier(source.Kind) || !oneReviewOf(source.Side, "", "LEFT", "RIGHT") || finding.Path == "" && source.Kind != reviewprovider.HostedUnrecognisedKind {
 			return false
 		}
 		fingerprints[source.Fingerprint] = true
@@ -381,11 +381,19 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 				firstOutside = true
 			case source.Kind == "outside_diff" && source.ReviewID == hosted.ReviewIDs[1]:
 				latestOutside = true
+			case source.Kind == reviewprovider.HostedUnrecognisedKind:
+				firstInline, firstOutside, latestOutside = true, true, true
 			default:
 				return false
 			}
 		}
-		if source.Kind == "inline" {
+		if source.Kind == reviewprovider.HostedUnrecognisedKind && source.CommentID == 0 && finding.Path == "" {
+			if finding.StartLine != 0 || finding.EndLine != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":"+source.Kind+":"+source.Fingerprint {
+				return false
+			}
+			continue
+		}
+		if source.Kind == "inline" || source.Kind == reviewprovider.HostedUnrecognisedKind && source.CommentID != 0 {
 			if source.CommentID <= 0 || source.SourceKey != "hosted-comment:"+strconv.FormatInt(source.CommentID, 10)+":"+source.Fingerprint {
 				return false
 			}

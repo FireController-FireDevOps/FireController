@@ -37,6 +37,11 @@ func completionNoticeSchema(t *testing.T, f *attemptFixture) {
 
 func completionNoticeCapture(t *testing.T, f *attemptFixture, a Attempt, complete bool, limits ...string) (Attempt, Receipt) {
 	t.Helper()
+	return completionNoticeCaptureOf(t, f, a, complete, nil, limits...)
+}
+
+func completionNoticeCaptureOf(t *testing.T, f *attemptFixture, a Attempt, complete bool, edit func(*ReviewEvidenceInput), limits ...string) (Attempt, Receipt) {
+	t.Helper()
 	o, err := f.e.ReadOperation(t.Context(), evidenceReadScope(t, f, a.ProjectID, f.reader), a.OperationID)
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +80,9 @@ func completionNoticeCapture(t *testing.T, f *attemptFixture, a Attempt, complet
 	in.Review.CoverageLimits = append(in.Review.CoverageLimits, limits...)
 	if !complete {
 		in.Review.Outcome, in.Review.Complete = "failed", false
+	}
+	if edit != nil {
+		edit(&in)
 	}
 	r, err := f.e.RecordReviewEvidence(t.Context(), a.ProjectID, a.ID, in)
 	if err != nil {

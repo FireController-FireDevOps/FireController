@@ -37,6 +37,7 @@ type ReplayFinding struct {
 	// At is the file position, which pairs a finding whose text-derived
 	// provider key changed between builds.
 	At       string `json:"at"`
+	Mark     string `json:"mark,omitempty"`
 	Severity string `json:"severity,omitempty"`
 	Text     string `json:"text"`
 }
@@ -364,12 +365,18 @@ func replayFindings(input reviewexec.ReviewEvidenceInput) []ReplayFinding {
 		if input.Hosted != nil && i < len(input.Hosted.Sources) {
 			key = short(input.Hosted.Sources[i].SourceKey)
 		}
-		result = append(result, ReplayFinding{Key: key, At: short(finding.Path, strconv.FormatInt(finding.StartLine, 10)), Severity: finding.Severity, Text: short(finding.Path, finding.Title, finding.Detail)})
+		mark := ""
+		if input.Hosted != nil && i < len(input.Hosted.Sources) {
+			mark = short(input.Hosted.Sources[i].Fingerprint)
+		}
+		result = append(result, ReplayFinding{Key: key, Mark: mark, At: short(finding.Path, strconv.FormatInt(finding.StartLine, 10)), Severity: finding.Severity, Text: short(finding.Path, finding.Title, finding.Detail)})
 	}
 	return result
 }
 
-// replayPairs matches findings by provider key, then by file position.
+// replayPairs matches findings by provider key, then by CodeRabbit's own
+// fingerprint, then by file position. A finding once imported as raw text keeps
+// its fingerprint when a later build reads it properly.
 func replayPairs(before, after []ReplayFinding) (pairs [][2]ReplayFinding, lost []ReplayFinding) {
 	used := make([]bool, len(after))
 	take := func(match func(ReplayFinding) bool) (ReplayFinding, bool) {
@@ -390,7 +397,11 @@ func replayPairs(before, after []ReplayFinding) (pairs [][2]ReplayFinding, lost 
 		}
 	}
 	for _, finding := range unmatched {
-		if next, ok := take(func(f ReplayFinding) bool { return f.At == finding.At }); ok {
+		next, ok := take(func(f ReplayFinding) bool { return finding.Mark != "" && f.Mark == finding.Mark })
+		if !ok {
+			next, ok = take(func(f ReplayFinding) bool { return f.At == finding.At })
+		}
+		if ok {
 			pairs = append(pairs, [2]ReplayFinding{finding, next})
 		} else {
 			lost = append(lost, finding)
@@ -462,7 +473,7 @@ func CompareReplay(before, after []ReplayOutcome) ReplayComparison {
 			lose("coverage_reduced", fmt.Sprintf("%d -> %d limits", old.Limits, next.Limits))
 		case next.Proven && !old.Proven || len(next.Findings) > len(old.Findings) || next.Limits < old.Limits || next.Processing && !old.Processing:
 			result.Improved++
-		case old.State != next.State || !slices.Equal(old.Findings, next.Findings) || old.Until != next.Until:
+		case old.State != next.State || !slices.EqualFunc(old.Findings, next.Findings, func(a, b ReplayFinding) bool { a.Mark, b.Mark = "", ""; return a == b }) || old.Until != next.Until:
 			result.Changed++
 		}
 	}

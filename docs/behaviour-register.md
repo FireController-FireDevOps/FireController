@@ -69,10 +69,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B08 An unreadable CodeRabbit review is shown raw, never read by AI
 
-- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
+- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. A finding whose layout alone is unknown is imported as its raw text, marked "Layout not recognised", and decided like any other; an unreadable severity is said to be unknown, never guessed. Only what the review lists and the import could not find is recorded by hand. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
 - **Why:** an unread review used to hold its lane with nothing a person or agent could act on.
-- **Origin:** b8f35df7 (11 Dec 2026).
-- **Pinned by:** `internal/reviewexec/hosted_unread_comments_test.go`: `TestReadUnreadHostedShowsTheRawReview`; `internal/reviewruntime/hosted_unread_comments_test.go`.
+- **Origin:** b8f35df7 (11 Dec 2026); raw-text findings decided by the coordinator, 22 Dec 2026.
+- **Pinned by:** `internal/reviewexec/hosted_unread_comments_test.go`: `TestReadUnreadHostedShowsTheRawReview`; `internal/reviewruntime/hosted_unread_comments_test.go`; `internal/reviewprovider/hosted_unrecognised_test.go`; `internal/reviewexec/hosted_partly_read_test.go`.
 
 ### B09 Every controller fault carries a plain-lookup triage bundle
 
