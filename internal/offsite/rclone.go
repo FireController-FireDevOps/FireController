@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,10 @@ var notFound = errors.New("offsite object absent")
 type rclone struct {
 	c    Config
 	work string
+	// custody is the destination's locked lease file. Each rclone inherits it, so
+	// the destination stays busy until rclone has exited even when a hard kill
+	// takes this process first.
+	custody *os.File
 }
 type boundedOutput struct {
 	buffer   bytes.Buffer
@@ -66,6 +71,9 @@ func (r *rclone) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Dir = r.work
 	cmd.WaitDelay = 2 * time.Second
 	processGroup(cmd)
+	if r.custody != nil {
+		inheritCustody(cmd, r.custody)
+	}
 	// Provider options, alternate remotes and interactive password commands are
 	// not inherited from unrelated agent/session environment variables.
 	for _, key := range []string{"PATH", "SystemRoot", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
@@ -77,6 +85,9 @@ func (r *rclone) run(ctx context.Context, args ...string) ([]byte, error) {
 	out := &boundedOutput{limit: 32 << 10, stop: cancel}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
+	// The kernel ties the parent-death signal to the thread that started rclone.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	err := cmd.Run()
 	if out.exceeded {
 		return nil, failure("offsite_output_limit")

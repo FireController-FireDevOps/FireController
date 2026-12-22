@@ -189,6 +189,9 @@ func openSessionWithAdmission(c Config, t transport, admit func() error) (*sessi
 		s.close()
 		return nil, err
 	}
+	if r, ok := t.(*rclone); ok {
+		r.custody = s.lockFile
+	}
 	s.transport = t
 	return s, nil
 }

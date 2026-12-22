@@ -13,6 +13,7 @@ import (
 func lock(f *os.File) error { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) }
 func processGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	dieWithParent(cmd.SysProcAttr)
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if err == syscall.ESRCH {
@@ -20,4 +21,8 @@ func processGroup(cmd *exec.Cmd) {
 		}
 		return err
 	}
+}
+
+func inheritCustody(cmd *exec.Cmd, lease *os.File) {
+	cmd.ExtraFiles = append(cmd.ExtraFiles, lease)
 }
