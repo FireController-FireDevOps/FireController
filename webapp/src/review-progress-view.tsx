@@ -151,7 +151,7 @@ function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: 
   if (!stopReason && streakReachable)
     rest.push({
       text: value.dry >= value.taper ? 'Clean streak target met' : `Clean streak ${value.dry}/${value.taper}`,
-      detail: `${value.dry} reviews in a row with no accepted findings. This can end reviews once the minimum is met.`,
+      detail: `${value.dry} ${value.dry === 1 ? 'review' : 'reviews'} in a row with no accepted findings. This can end reviews once the minimum is met.`,
     });
   let awaitingResult: { text: string } | undefined;
   if (value.pending_execution !== undefined && value.pending_adjudication !== undefined) {
