@@ -54,6 +54,8 @@ func TestWakeLocationLastClaimWins(t *testing.T) {
 		{"kind": "routine", "host": "BENDESKTOP", "target": "trig_x"},
 		{"kind": "routine", "host": "", "target": "not-a-trigger"},
 		{"kind": "claude", "host": "BENDESKTOP", "target": "has space"},
+		{"kind": "codex", "host": "BENDESKTOP", "target": "$CODEX_THREAD_ID"},
+		{"kind": "claude", "host": "BENDESKTOP", "target": "CLAUDE_CODE_SESSION_ID"},
 		{"kind": "slack", "host": "h", "target": "t"},
 	} {
 		claim("bad-"+string(rune('a'+i)), bad, 400)

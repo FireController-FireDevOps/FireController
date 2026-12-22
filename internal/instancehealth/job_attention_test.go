@@ -108,7 +108,7 @@ func TestJobQuietAndLaunchAttention(t *testing.T) {
 	startup := project + "/workers/launches/" + launch.LaunchID + "/startup-receipt"
 	require(http.MethodPost, startup, token, creator, struct{}{}, nil, 404)
 	require(http.MethodPost, startup, token, launch.WorkerID, struct{}{}, nil, 409)
-	require(http.MethodPut, project+"/workers/"+launch.WorkerID+"/wake-location", token, launch.WorkerID, map[string]any{"kind": "codex", "host": "fixture", "target": "thread-fixture"}, nil, 200)
+	require(http.MethodPut, project+"/workers/"+launch.WorkerID+"/wake-location", token, launch.WorkerID, map[string]any{"kind": "codex", "host": "fixture", "target": "01a1fb81-dc7a-7f33-bdee-00000000000a"}, nil, 200)
 	require(http.MethodPost, startup, token, launch.WorkerID, struct{}{}, nil, 200)
 	require(http.MethodPatch, project+"/jobs/"+quiet.ID, token, creator, map[string]any{"expected_revision": 2, "status": "parked", "progress": map[string]any{"summary": "Resumed and handed over"}}, nil, 200)
 	tick(95 * time.Minute)

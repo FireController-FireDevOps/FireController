@@ -12,7 +12,7 @@ func TestLifecycleHostWakeClaimFlag(t *testing.T) {
 		{"claude", "--host-wake", false, false},
 		{"codex", "--host-wake=true", false, false},
 	} {
-		args := []string{"--kind", tc.kind, "--target", "thread", "--host", "desktop", "--key", "test"}
+		args := []string{"--kind", tc.kind, "--target", "01a1fb81-dc7a-7f33-bdee-000000000001", "--host", "desktop", "--key", "test"}
 		if tc.flag != "" {
 			args = append(args, tc.flag)
 		}

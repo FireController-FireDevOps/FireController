@@ -10,6 +10,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 // wakeLocation is where a worker's agent last said it lives, so a local wake
@@ -142,6 +143,10 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 		var req wakeLocationClaim
 		if err = core.ReadJSON(w, r, &req); err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if problem := workerspawn.WakeTargetProblem(req.Kind, req.Target); problem != "" {
+			core.WriteError(w, core.Fail("validation_failed", problem, 400))
 			return
 		}
 		if !validWakeClaim(req) {

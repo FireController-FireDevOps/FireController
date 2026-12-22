@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 // lifecycleInvocation covers manager-run project setup and lifecycle:
@@ -165,7 +166,8 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 		}
 		if operation == "workers wake-claim" {
 			in.claim = client.WakeLocationClaim{Kind: first("--kind"), Host: first("--host"), Target: first("--target"), HostWake: first("--host-wake") != ""}
-			if client.ValidateWakeLocationClaim(in.claim) != nil {
+			// The client refuses a target that is not a chat ID with its own message.
+			if workerspawn.WakeTargetProblem(in.claim.Kind, in.claim.Target) == "" && client.ValidateWakeLocationClaim(in.claim) != nil {
 				return nil, false
 			}
 		}

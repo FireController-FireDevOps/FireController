@@ -75,18 +75,18 @@ func TestHostWakeAttention(t *testing.T) {
 		}
 		var result client.HostWakeClaim
 		decodeResponse(t, r, &result)
-		if result.ClaimGeneration != generation || result.Kind != "codex" || result.WorkerID != scout || result.Target != "test-thread" {
+		if result.ClaimGeneration != generation || result.Kind != "codex" || result.WorkerID != scout || result.Target != "01a1fb81-dc7a-7f33-bdee-000000000001" {
 			t.Fatalf("claim %+v", result)
 		}
 	}
 	// A worker's own Codex claim is enrolled with no manager step, whatever
 	// host_wake says; a repeat by another client keeps that self-claim.
-	claim(writer, scout, "scout-self-claim", "BenDesktop", "test-thread", false, 200)
-	progressOK(t, a.callWorker("PUT", location(scout), manager, dispatch, "repeat-by-other", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "test-thread", "host_wake": true}), 200)
+	claim(writer, scout, "scout-self-claim", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000001", false, 200)
+	progressOK(t, a.callWorker("PUT", location(scout), manager, dispatch, "repeat-by-other", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "01a1fb81-dc7a-7f33-bdee-000000000001", "host_wake": true}), 200)
 	// A location set for another worker is never enrolled.
-	progressOK(t, a.callWorker("PUT", location(dispatch), writer, scout, "claimed-for-other", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "dispatch-thread"}), 200)
+	progressOK(t, a.callWorker("PUT", location(dispatch), writer, scout, "claimed-for-other", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "01a1fb81-dc7a-7f33-bdee-000000000002"}), 200)
 	other := a.createWorker(p, "Other Host")
-	claim(manager, other, "foreign-host", "OtherHost", "other-thread", true, 200)
+	claim(manager, other, "foreign-host", "OtherHost", "01a1fb81-dc7a-7f33-bdee-000000000003", true, 200)
 	backlog := func(token, host string, status int) client.HostWakeBacklogPage {
 		t.Helper()
 		r := a.call("GET", base+"/wake/backlog?host="+host, token, "", nil)
@@ -135,7 +135,7 @@ func TestHostWakeAttention(t *testing.T) {
 	generation := page1.Items[0].ClaimGeneration
 	check("BenDesktop", generation, 200)
 	check("WrongHost", generation, 404)
-	claim(manager, scout, "same-generation", "BenDesktop", "test-thread", false, 200)
+	claim(manager, scout, "same-generation", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000001", false, 200)
 	check("BenDesktop", generation, 200)
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "pause-host", pauseRequest(0, true, "Quiet")), 200)
 	check("BenDesktop", generation, 404)
@@ -172,7 +172,7 @@ func TestHostWakeAttention(t *testing.T) {
 	msg("discard-on-clear", scout)
 	progressOK(t, a.call("DELETE", location(scout), writer, "clear-host", struct{}{}), 200)
 	check("BenDesktop", generation, 404)
-	claim(manager, scout, "reclaim-host", "BenDesktop", "test-thread", true, 200)
+	claim(manager, scout, "reclaim-host", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000001", true, 200)
 	check("BenDesktop", generation, 404)
 	msg("after-reclaim", scout)
 	reclaimed := feed(p, manager, "BenDesktop", paused.NextCursor, 10, 200)
@@ -180,10 +180,10 @@ func TestHostWakeAttention(t *testing.T) {
 		t.Fatalf("reclaim delivered old attention: %+v", reclaimed)
 	}
 	check("BenDesktop", reclaimed.Items[0].ClaimGeneration, 200)
-	claim(writer, scout, "move-chat", "BenDesktop", "new-thread", false, 200)
+	claim(writer, scout, "move-chat", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000004", false, 200)
 	check("BenDesktop", reclaimed.Items[0].ClaimGeneration, 404)
 	retiring := a.createWorker(p, "Disposable")
-	claim(manager, retiring, "enroll-retired", "BenDesktop", "retiring-thread", true, 200)
+	claim(manager, retiring, "enroll-retired", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000005", true, 200)
 	retiringMsg := msg("retiring", retiring)
 	retiringPage := feed(p, manager, "BenDesktop", reclaimed.NextCursor, 10, 200)
 	if len(retiringPage.Items) != 1 || retiringPage.Items[0].WorkerID != retiring {
@@ -195,9 +195,9 @@ func TestHostWakeAttention(t *testing.T) {
 	if retired := feed(p, manager, "BenDesktop", reclaimed.NextCursor, 10, 200); len(retired.Items) != 0 {
 		t.Fatalf("retired worker appeared %+v", retired)
 	}
-	claim(manager, scout, "enroll-health", "BenDesktop", "health-thread", true, 200)
+	claim(manager, scout, "enroll-health", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000006", true, 200)
 	origin := a.createWorker(p, "Notice origin")
-	claim(manager, origin, "enroll-health-origin", "BenDesktop", "health-origin-thread", true, 200)
+	claim(manager, origin, "enroll-health-origin", "BenDesktop", "01a1fb81-dc7a-7f33-bdee-000000000007", true, 200)
 	healthHead := feed(p, manager, "BenDesktop", "", 10, 200)
 	publish := func(key string) {
 		t.Helper()
@@ -243,8 +243,8 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 	hash := sha256.Sum256([]byte(manager))
 	progressOK(t, a.call("POST", base+"/credentials", a.admin, "wake-stream-grant", map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "permissions": []string{"read", "write", "manage"}}), 200)
 	location := base + "/workers/" + scout + "/wake-location"
-	progressOK(t, a.callWorker("PUT", location, manager, scout, "self", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "test-thread"}), 200)
-	progressOK(t, a.callWorker("PUT", location, manager, dispatch, "enroll", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "test-thread", "host_wake": true}), 200)
+	progressOK(t, a.callWorker("PUT", location, manager, scout, "self", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
+	progressOK(t, a.callWorker("PUT", location, manager, dispatch, "enroll", map[string]any{"kind": "codex", "host": "BenDesktop", "target": "01a1fb81-dc7a-7f33-bdee-000000000001", "host_wake": true}), 200)
 	head := a.call("GET", base+"/wake/attention?host=BenDesktop", manager, "", nil)
 	progressOK(t, head, 200)
 	var snapshot client.HostWakeAttentionPage
@@ -307,7 +307,7 @@ func TestHostWakeStreamDeliversOnCommit(t *testing.T) {
 	for len(got.Items) == 0 {
 		got = next()
 	}
-	if len(got.Items) != 1 || got.Items[0].WorkerID != scout || got.Items[0].EventType != "message.sent" || got.Items[0].Target != "test-thread" || got.Items[0].JobID != "" {
+	if len(got.Items) != 1 || got.Items[0].WorkerID != scout || got.Items[0].EventType != "message.sent" || got.Items[0].Target != "01a1fb81-dc7a-7f33-bdee-000000000001" || got.Items[0].JobID != "" {
 		t.Fatalf("stream page %+v", got)
 	}
 	job := a.callWorker("POST", base+"/jobs", writer, dispatch, "ready-job-on-stream", map[string]any{"worker_id": scout, "title": "Private ready job"})
@@ -330,7 +330,7 @@ func TestHostWakeFiltersObsoleteJobsBeforePaging(t *testing.T) {
 	inbox.Register(a.mux, a.store)
 	base := "/api/v1/projects/" + project
 	progressOK(t, a.callWorker("PUT", base+"/workers/"+scout+"/wake-location", writer, scout, "wake-active-test-claim",
-		map[string]any{"kind": "codex", "host": "FixtureHost", "target": "fixture-chat"}), 200)
+		map[string]any{"kind": "codex", "host": "FixtureHost", "target": "01a1fb81-dc7a-7f33-bdee-000000000008"}), 200)
 	feed := func(cursor string) client.HostWakeAttentionPage {
 		t.Helper()
 		r := a.call("GET", base+"/wake/attention?host=FixtureHost&limit=1&cursor="+url.QueryEscape(cursor), a.admin, "", nil)

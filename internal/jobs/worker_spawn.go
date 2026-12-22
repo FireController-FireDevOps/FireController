@@ -154,17 +154,19 @@ func provisionWorkerLaunch(ctx context.Context, tx *sql.Tx, instance string, sco
 }
 
 func workerFirstMessage(scope core.Scope, result workerspawn.Receipt, req workerspawn.Request) string {
-	sessionVariable := "$CODEX_THREAD_ID"
+	// The launcher knows a Codex chat's ID before its first message. Claude Code
+	// assigns the session ID itself, so that chat reads its own.
+	target := fmt.Sprintf("target %q", workerspawn.ChatIDPlaceholder)
 	if req.Kind == "claude" {
-		sessionVariable = "$CLAUDE_CODE_SESSION_ID"
+		target = fmt.Sprintf("as target the session ID that %s prints in your shell (run it first; never send the variable name)", workerspawn.ChatIDCommand(req.Kind))
 	}
 	msg := fmt.Sprintf(`You are the FireController worker %q (%s) in project %s. On every FireController MCP call, use project %q and as_worker %q. Other workers' connectors or configuration entries in this environment are not yours.
 
-1. Run doctor and read your role brief. Claim wakes for this chat with worker_wake_location_claim. Use kind %s, target %s, and host %q.
+1. Run doctor and read your role brief. Claim wakes for this chat with worker_wake_location_claim. Use kind %s, host %q, and %s.
 2. After claiming wakes, call worker_startup_receipt for launch %s with an explicit idempotency key.
 3. Read job %s with job_read. Follow the assigned brief and record progress with job_update using the current revision and an explicit idempotency key.
 4. This chat opened in the project's main checkout. If the job requires repository edits, create your own worktree from inside this checkout and make the edits there.
-5. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, sessionVariable, result.Host, result.LaunchID, result.JobID)
+5. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, result.Host, target, result.LaunchID, result.JobID)
 	if scope.WorkerID != "" {
 		msg += fmt.Sprintf(" via inbox_send to the worker who spawned you (%s).", scope.WorkerID)
 	} else {

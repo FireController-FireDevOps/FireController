@@ -5,6 +5,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 func wakeLocationTool(name string) bool {
@@ -90,6 +91,12 @@ func wakeLocationArguments(name string, data json.RawMessage) (arguments, error)
 	if strictjson.Decode(cleaned, &in) != nil || !validKey(in.Key) {
 		return args, invalidArguments()
 	}
+	if problem := workerspawn.WakeTargetProblem(in.Kind, in.Target); problem != "" {
+		return args, &Diagnostic{
+			Code: "invalid_arguments", Message: problem, Action: "Claim again with that value. No request was sent.",
+			Details: map[string]any{"field": "target", "reason": "not_a_chat_id"},
+		}
+	}
 	args.wakeLocation = client.WakeLocationClaim{Kind: in.Kind, Host: in.Host, Target: in.Target, HostWake: in.HostWake}
 	if client.ValidateWakeLocationClaim(args.wakeLocation) != nil {
 		return args, invalidArguments()
@@ -124,13 +131,15 @@ func wakeLocationDefinitions() []definition {
 			"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 32},
 		}, "required": []string{"role"}, "additionalProperties": false}},
 		{"worker_wake_location_read", "Read where the selected same-project worker (default bound worker) last said its agent lives, so a local wake helper can wake that chat. Revision 0 means no claim.", map[string]any{"type": "object", "properties": map[string]any{"worker_id": worker}, "additionalProperties": false}},
-		{"worker_wake_location_claim", "Say where this worker's agent lives now so FireController messages and job assignments can wake this chat. Call it once at chat start. Codex: kind codex, target $CODEX_THREAD_ID, host from `hostname`. Claude Code: kind claude, target $CLAUDE_CODE_SESSION_ID, host from `hostname`. claude.ai session: kind routine, target the trig_ id of the routine pinned to this session, no host. A worker's own Codex claim or a host-spawned Claude Code claim is served to the machine's host wake helper. The legacy host_wake option is ignored. The newest claim wins and replaces any other chat; repeating the current claim is unchanged.", map[string]any{"type": "object", "properties": map[string]any{
+		{"worker_wake_location_claim", "Say where this worker's agent lives now so FireController messages and job assignments can wake this chat. Call it once at chat start. Codex: kind codex, target the ID your launch message gives or that `echo \"$CODEX_THREAD_ID\"` prints in your shell, host from `hostname`. Claude Code: kind claude, target the ID that `echo \"$CLAUDE_CODE_SESSION_ID\"` prints in your shell, host from `hostname`. Send the printed value, never the variable name. claude.ai session: kind routine, target the trig_ id of the routine pinned to this session, no host. A worker's own Codex claim or a host-spawned Claude Code claim is served to the machine's host wake helper. The legacy host_wake option is ignored. The newest claim wins and replaces any other chat; repeating the current claim is unchanged.", map[string]any{"type": "object", "properties": map[string]any{
 			"worker_id":       worker,
 			"idempotency_key": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"kind":            map[string]any{"type": "string", "enum": []string{"codex", "claude", "routine"}},
 			"host":            token(253),
-			"target":          token(200),
-			"host_wake":       map[string]any{"type": "boolean"},
+			// No pattern: a connector would refuse a placeholder with a bare
+			// pattern error and hide the message that says how to find the ID.
+			"target":    map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "The chat's real ID (a UUID) for codex and claude, or the trig_ ID for routine. Variables are not expanded here."},
+			"host_wake": map[string]any{"type": "boolean"},
 		}, "required": []string{"idempotency_key", "kind", "target"}, "additionalProperties": false}},
 	}
 }

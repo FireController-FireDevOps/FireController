@@ -22,7 +22,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	}
 	inbox.Register(a.mux, a.store)
 	base := "/api/v1/projects/" + p
-	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "test-thread"}), 200)
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
 	for i := 0; i < 3; i++ {
 		progressOK(t, a.callWorker("POST", base+"/messages", token, source, fmt.Sprintf("report-msg-%d", i), map[string]any{"recipient_worker_id": worker, "body": "PRIVATE MESSAGE BODY"}), 201)
 	}
@@ -32,7 +32,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	otherProject := a.createProject("report-other", "synthetic/report-other")
 	otherWorker := a.createWorker(otherProject, "PRIVATE OTHER PROJECT")
 	otherToken := a.grant(otherProject, "report-other-token", "read", "write")
-	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", otherToken, otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "private-target"}), 200)
+	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", otherToken, otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "01a1fb81-dc7a-7f33-bdee-00000000000b"}), 200)
 	reader := a.grant(p, "report-reader", "read")
 	manager := a.grant(p, "report-manager", "manage")
 	// Same credential can read the other project, but manages only this one.
@@ -43,7 +43,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 		t.Helper()
 		r := a.call("GET", base+"/wake/report"+query, manager, "", nil)
 		progressOK(t, r, 200)
-		if strings.Contains(r.Body.String(), "PRIVATE") || strings.Contains(r.Body.String(), "private-target") || strings.Contains(r.Body.String(), otherWorker) {
+		if strings.Contains(r.Body.String(), "PRIVATE") || strings.Contains(r.Body.String(), "01a1fb81-dc7a-7f33-bdee-00000000000b") || strings.Contains(r.Body.String(), otherWorker) {
 			t.Fatalf("private source exposed: %s", r.Body)
 		}
 		var value client.FleetWakeReport
@@ -56,7 +56,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 		t.Fatalf("report: %+v", value)
 	}
 	noisy := value.Items[0]
-	if noisy.Cause != "message.sent" || noisy.Count != 3 || noisy.SourceWorkerID != source || noisy.WorkerID != worker || !noisy.Configured || noisy.Target != "test-thread" || noisy.AttemptedCount != nil || noisy.DeliveredCount != nil || noisy.NextFireAt != nil {
+	if noisy.Cause != "message.sent" || noisy.Count != 3 || noisy.SourceWorkerID != source || noisy.WorkerID != worker || !noisy.Configured || noisy.Target != "01a1fb81-dc7a-7f33-bdee-000000000001" || noisy.AttemptedCount != nil || noisy.DeliveredCount != nil || noisy.NextFireAt != nil {
 		t.Fatalf("noisy row: %+v", noisy)
 	}
 	var parked, configured bool

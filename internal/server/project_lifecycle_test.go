@@ -171,7 +171,7 @@ func TestWorkerRestoreAndWakeClear(t *testing.T) {
 	project := f.project(t, "owner/one")
 	worker := f.worker(t, project, "Overseer")
 	base := "/api/v1/projects/" + project + "/workers/" + worker
-	require(t, request(f.handler, "PUT", base+"/wake-location", f.admin, "w1", worker, `{"kind":"codex","host":"h","target":"t"}`), 200)
+	require(t, request(f.handler, "PUT", base+"/wake-location", f.admin, "w1", worker, `{"kind":"codex","host":"h","target":"01a1fb81-dc7a-7f33-bdee-000000000001"}`), 200)
 	if cleared := require(t, request(f.handler, "DELETE", base+"/wake-location", f.admin, "w2", "", `{}`), 200); cleared["outcome"] != "cleared" {
 		t.Fatalf("clear: %v", cleared)
 	}

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 // WakeLocation is where a worker's agent last said it lives, read by a local
@@ -87,6 +89,9 @@ func (c *Client) ClaimWakeLocation(ctx context.Context, key string, claim WakeLo
 	}
 	if !validMutationKey(key) {
 		return WorkerPauseReceipt{}, mutationValidation()
+	}
+	if problem := workerspawn.WakeTargetProblem(claim.Kind, claim.Target); problem != "" {
+		return WorkerPauseReceipt{}, fail("validation_failed", problem, "Claim again with that value. No request was sent.", http.StatusBadRequest)
 	}
 	if err := ValidateWakeLocationClaim(claim); err != nil {
 		return WorkerPauseReceipt{}, err

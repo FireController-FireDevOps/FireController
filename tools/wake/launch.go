@@ -91,7 +91,7 @@ func launchCodexRPC(rpc *appServerRPC, req launchRequest) (launchedChat, error) 
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	input := []map[string]any{{"type": "text", "text": req.Message}}
+	input := []map[string]any{{"type": "text", "text": strings.ReplaceAll(req.Message, workerspawn.ChatIDPlaceholder, thread.ID)}}
 	if err := rpc.call("turn/start", map[string]any{"threadId": thread.ID, "input": input}, &turn); err != nil {
 		return thread, err
 	}
@@ -127,7 +127,7 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "backgrounded · "); ok {
 			id, _, _ := strings.Cut(rest, " ")
 			if err == nil && id != "" {
-				return launchedChat{ID: id}, nil
+				return launchedChat{ID: claudeSessionID(ctx, id)}, nil
 			}
 		}
 	}
@@ -135,6 +135,32 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 		err = errors.New("no session id in claude output")
 	}
 	return launchedChat{}, fmt.Errorf("%w: %s", err, text)
+}
+
+// claudeSessionID finds the full session ID behind the short one "claude --bg"
+// prints. The chat claims its wakes and confirms startup with the full ID, and
+// the service compares the two.
+func claudeSessionID(ctx context.Context, short string) string {
+	out, err := exec.CommandContext(ctx, claudeBinary(), "agents", "--json").Output()
+	if err != nil {
+		return short
+	}
+	return matchClaudeSession(out, short)
+}
+
+func matchClaudeSession(listing []byte, short string) string {
+	var sessions []struct {
+		ID        string `json:"id"`
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(listing, &sessions) == nil {
+		for _, session := range sessions {
+			if session.ID == short && workerspawn.Token(session.SessionID, 128) {
+				return session.SessionID
+			}
+		}
+	}
+	return short
 }
 
 func projectCheckoutSetting(project string) string {

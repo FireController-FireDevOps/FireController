@@ -250,7 +250,7 @@ func TestCodexLaunchStopsOnOtherSettings(t *testing.T) {
 			local, remote := net.Pipe()
 			_ = local.SetDeadline(time.Now().Add(3 * time.Second))
 			var params map[string]any
-			sent := false
+			sent, message := false, ""
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -274,6 +274,7 @@ func TestCodexLaunchStopsOnOtherSettings(t *testing.T) {
 						params, result = req.Params, `{"thread":{"id":"chat"},`+tc.reply+`}`
 					case "turn/start":
 						sent, result = true, `{"turn":{"id":"turn"}}`
+						message = req.Params["input"].([]any)[0].(map[string]any)["text"].(string)
 					}
 					p := []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, req.ID, result))
 					if _, err = remote.Write(append([]byte{0x81, byte(len(p))}, p...)); err != nil {
@@ -281,14 +282,28 @@ func TestCodexLaunchStopsOnOtherSettings(t *testing.T) {
 					}
 				}
 			}()
-			chat, err := launchCodexRPC(&appServerRPC{conn: local, reader: bufio.NewReader(local)}, launchRequest{Name: "Test", Message: "Task", Model: "asked", Effort: tc.effort})
+			chat, err := launchCodexRPC(&appServerRPC{conn: local, reader: bufio.NewReader(local)}, launchRequest{Name: "Test", Message: "Claim " + workerspawn.ChatIDPlaceholder, Model: "asked", Effort: tc.effort})
 			local.Close()
 			<-done
+			if sent && message != "Claim chat" {
+				t.Fatalf("first message kept the placeholder: %q", message)
+			}
 			_, configured := params["config"]
 			if sent != tc.sent || errors.Is(err, errLaunchSettings) == tc.sent || chat.ID != "chat" || params["model"] != "asked" ||
 				configured != (tc.effort != workerspawn.EffortNotApplicable) {
 				t.Fatalf("sent %v, chat %+v, params %v, err %v", sent, chat, params, err)
 			}
 		})
+	}
+}
+
+func TestClaudeLaunchReportsFullSessionID(t *testing.T) {
+	const full = "3eae55c0-e69f-462b-a8ee-a12d8976760c"
+	listing := []byte(`[{"id":"0bec5cfa","sessionId":"0bec5cfa-fafe-4a98-9548-6ef05dca1aa8"},{"id":"3eae55c0","sessionId":"` + full + `"}]`)
+	if got := matchClaudeSession(listing, "3eae55c0"); got != full {
+		t.Fatal(got)
+	}
+	if got := matchClaudeSession([]byte("unreadable"), "3eae55c0"); got != "3eae55c0" {
+		t.Fatal(got)
 	}
 }

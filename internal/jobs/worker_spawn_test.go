@@ -130,7 +130,7 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	finish := workerspawn.Finish{Host: "DevHost", Claim: acquired.key, ChatID: "claude-chat-id"}
+	finish := workerspawn.Finish{Host: "DevHost", Claim: acquired.key, ChatID: "01a1fb81-dc7a-7f33-bdee-000000000009"}
 	wrong := finish
 	wrong.Claim = "unrelated-claim"
 	progressOK(t, a.call("POST", launchPath+"/finish", a.admin, "finish-wrong", wrong), 409)
@@ -175,6 +175,11 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 	progressOK(t, original, 200)
 	var receipt workerspawn.Receipt
 	decodeResponse(t, original, &receipt)
+	var message string
+	if err := a.store.DB().QueryRow(`SELECT json_extract(launch_json,'$.message') FROM worker_launches WHERE id=?`, receipt.LaunchID).Scan(&message); err != nil ||
+		!strings.Contains(message, workerspawn.ChatIDPlaceholder) || strings.Contains(message, "$CODEX_THREAD_ID") {
+		t.Fatalf("Codex first message must leave the chat ID to the launcher: %v", err)
+	}
 	if receipt.JobID != jobID || receipt.WorkerID == initialWorker {
 		t.Fatal(receipt)
 	}
