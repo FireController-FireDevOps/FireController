@@ -105,9 +105,11 @@ class DevelopmentChecksTests(unittest.TestCase):
                             found.add(path)
                             if SELECT.docs_eligible(path):
                                 offenders.add((name, path))
-        # Reviewed matches that read a fixture copy, not the repository file.
-        fixture_reads = {("tools/release/test_package_clients.py", "docs/review-scheduling.md")}
-        self.assertEqual(offenders - fixture_reads, set(), "add these to CODE_READ_DOCS")
+        # Reviewed matches: a read of a fixture copy, and a size check that
+        # docs-check runs for documentation-only changes too.
+        reviewed = {("tools/release/test_package_clients.py", "docs/review-scheduling.md"),
+                    ("tools/check-agent-guide-size.mjs", "AGENTS.md")}
+        self.assertEqual(offenders - reviewed, set(), "add these to CODE_READ_DOCS")
         # The scan itself still sees the known reads, so it has not gone blind.
         self.assertTrue(SELECT.CODE_READ_DOCS <= found, found)
 

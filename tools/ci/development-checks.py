@@ -13,6 +13,7 @@ import subprocess
 # change to these runs the full suite. test_development_checks.py scans the
 # repository for relative Markdown reads and fails when one is missing here.
 CODE_READ_DOCS = frozenset({
+    "docs/alerts.md",
     "docs/mcp.md",
     "docs/permissions.md",
 })
