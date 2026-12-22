@@ -386,12 +386,6 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 22 Dec 2026 (a worker meant for a cheap model opened on the host's more expensive default).
 - **Pinned by.** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerLaunchReportsStartedSettings`; `internal/mcpadapter/multiproject_remote_http_test.go`: `TestRemoteWorkerSpawnAdvertisedFields`; `internal/cli/project_owner_test.go`: `TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash`; `tools/wake/verified_launch_test.go`: `TestLaunchRefusesMissingSettings`, `TestCodexLaunchStopsOnOtherSettings`.
 
-### A wrong wake address doesn't cut a worker off
-
-- **Rule.** When a worker claims a chat that does not exist on its machine, its wakes keep going to the last chat that worked and its coordinator is told once. Wakes that keep failing for 10 minutes raise one health issue, whichever login follows the worker, and the next wake that gets through clears it. [Worker wakes](worker-wake.md#wake-rule) owns the details.
-- **Origin.** 23 Dec 2026: a worker mistyped its chat ID while claiming again and went quiet with no alert.
-- **Pinned by.** `tools/wake/last_chat_test.go`; `internal/jobs/wake_location_missing_test.go`: `TestMissingWakeChatTellsTheCoordinatorOncePerClaim`; `internal/cli/project_lifecycle_host_wake_test.go`: `TestWakeClaimReadsTheChatItRunsIn`.
-
 ### Findings are listed by severity, then decision
 
 - **Rule.** An expanded review on a PR's page, and the single review page, list findings Critical, Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
