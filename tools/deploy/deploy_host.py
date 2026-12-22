@@ -1207,8 +1207,6 @@ def main(argv=None):
         staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS,
                                          selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK)
         log("helpers_staged", wrappers_updated=staged, seconds=round(time.monotonic() - started, 2))
-        switch_review_catalog(catalog, staged_catalog)
-
         instance = INSTANCE_FILE.read_text().strip()
         rollout_cmd = [sys.executable, "-I", str(payload / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
                        "--url", URL, "--instance-id", instance, "--credential-file", str(CREDENTIAL),
@@ -1237,6 +1235,7 @@ def main(argv=None):
                                      confirmed_crashloop=a.recover_crashloop and a.confirm_prior_outcome)
         try:
             rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
+            switch_review_catalog(catalog, staged_catalog)
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,
                                      timeout=a.drain_seconds + 600, pass_fds=lock_descriptors, env=rollout_env)
         except (OSError, subprocess.SubprocessError) as error:
