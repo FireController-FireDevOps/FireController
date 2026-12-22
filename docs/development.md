@@ -66,6 +66,7 @@ Stack PRs into `main` are slices of `develop`, and `develop` must contain every 
 - **A new normal wait** in review scheduling goes in `normalStopReasons` in `internal/reviewexec/held_faults.go`. Otherwise it counts as a fault, and its retries can spend reviews.
 - **Anything new that is stored** needs a limit or a clean-up in the same change.
 - **An index** must not use `julianday` on times with nanoseconds. SQLite versions round them differently, so another version's integrity check fails. Cut the text to milliseconds first: `julianday(substr(x,1,23))`.
+- **Bulk GitHub reads** (more than a few dozen calls) run one at a time and stop while a reserve of the hourly allowance is left. Agents and the server can share one GitHub login, and a drained allowance stops the server's own reads.
 
 ### Slow or refused reads
 
