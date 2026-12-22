@@ -21,7 +21,7 @@ def pairs(items):
     return result
 
 
-def verify(raw, expected_digest, expected_source):
+def verify(raw, expected_digest, expected_source, *, available_modules=None):
     if (not isinstance(raw, bytes) or len(raw) > MAX_ARCHIVE
             or not isinstance(expected_digest, str)
             or not re.fullmatch('[0-9a-f]{64}', expected_digest)
@@ -60,6 +60,12 @@ def verify(raw, expected_digest, expected_source):
     imports = inspect_sources({name[:-3]: body for name, body in files.items()})
     if manifest['sha256'] != hashes or manifest['local_imports'] != imports:
         raise Invalid('package contents disagree with manifest')
+    if available_modules is not None:
+        # Every provided module must have its local imports available as well,
+        # which transitively covers the host entry without executing it.
+        if not available_modules.issubset(imports) or any(
+                not set(imports[name]).issubset(available_modules) for name in available_modules):
+            raise Invalid('generation package host import closure is incomplete')
     # These are required follow-up obligations, not evidence supplied by a package.
     return {'source': expected_source, 'package_sha256': expected_digest,
             'verified_modules': len(files), 'static_imports_verified': True,
