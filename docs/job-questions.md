@@ -53,6 +53,18 @@ A sign-in lists at most eight projects. The inbox says when more questions wait 
 
 The open project updates live. Questions in other projects are read again once a minute.
 
+## On a phone
+
+In their inbox a user can turn on notifications for the device they are using. The app's icon then shows how many questions need an answer, and each new question sends one notification that opens the inbox. The user can stop the buzz and keep the number.
+
+- It works on an iPhone or iPad with iOS 26 or later, when the site is opened from its Home Screen icon. An older icon may need adding again. Other browsers and ordinary browser windows don't get the switch.
+- While the app is open the number is always current. While it is closed only a new question changes it, because Apple allows no update without a notification. So it can stay too high after questions are answered elsewhere, until the app is opened.
+- A follow-up on an existing question changes the number the next time the app opens or a new question arrives, without a notification of its own.
+- A notification is saved with its question and sent straight away. If Apple can't be reached it is tried again for an hour, then dropped, and the inbox says the last one failed. It isn't sent if the question was answered or withdrawn first.
+- The message is encrypted for that one device. It holds the agent's name, the project's name and the start of the question.
+- Only the login that turned a device on counts: once it is revoked or can't read the project, the device gets nothing. Signing out turns the device off. A sign-in that simply runs out leaves it on, so questions still arrive.
+- FireController sends only to Apple's push service (`*.push.apple.com`), so its host needs outbound HTTPS there. The signing key comes from the instance's own key; there is nothing to set up.
+
 ## API
 
 - `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?}`.
@@ -60,6 +72,9 @@ The open project updates live. Questions in other projects are read again once a
 - `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, project_user, needs_answer, waiting_for_agent, closed, elsewhere}`. `question_id` selects one question. `elsewhere` counts open questions in projects this sign-in doesn't list.
 - `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered` or `waiting_for_assignee`.
 - `POST /api/v1/projects/{project_id}/question-user` (browser session, project management) takes `{name}`, `{same_person: true}`, or `{}` for a login that already has a user.
+- `GET /api/v1/projects/{project_id}/question-devices` (browser session) returns `{key, devices}`: the key a browser subscribes with, and the user's devices.
+- `POST /api/v1/projects/{project_id}/question-devices` (browser session, project write) takes `{endpoint, p256dh, auth, silent}` from the browser's subscription. It adds the device or changes `silent`. A user can have ten.
+- `POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove` (browser session, project write) takes `{}`.
 
 A job read includes `questions` when the request has the header `X-FC-Job-Questions: 1`: every unsettled question and the newest five settled ones. Clients from before this feature refuse unknown fields, so they are not sent without it. Reads carry the newest six replies of a question, or three once it is settled on a job read, and `earlier_replies` counts the rest.
 

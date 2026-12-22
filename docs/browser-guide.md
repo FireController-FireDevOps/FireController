@@ -10,7 +10,7 @@ Anonymous `/public/{slug}` routes load only approved content, without a private 
 
 ## Home Screen icons
 
-The shared flame is supplied as an Apple touch PNG and 192/512-pixel manifest icons for mobile Home Screen shortcuts. Both project URLs use the same artwork. The manifest deliberately omits `start_url`, `id`, `scope` and `display`: it supplies icons without replacing the saved project URL or changing launch/navigation mode. No service worker, offline cache or push subscription is introduced. Existing saved shortcuts may need to be re-added to pick up new artwork.
+The shared flame is supplied as an Apple touch PNG and 192/512-pixel manifest icons for mobile Home Screen shortcuts. Both project URLs use the same artwork. The manifest deliberately omits `start_url`, `id`, `scope` and `display`: it supplies icons without replacing the saved project URL or changing launch/navigation mode. There is no service worker or offline cache. A user can turn on [notifications for job questions](job-questions.md#on-a-phone) from the Home Screen app. Existing saved shortcuts may need to be re-added to pick up new artwork.
 
 Source PNGs are generated from `webapp/src/flame-ember.svg` with `node webapp/generate-home-icons.mjs` using the existing Playwright Chromium tooling, then included by the ordinary browser build.
 

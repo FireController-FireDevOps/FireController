@@ -206,6 +206,19 @@ export interface MyQuestions {
   elsewhere: number;
 }
 
+export interface QuestionDevice {
+  id: string;
+  endpoint: string;
+  silent: boolean;
+  failed_at: string;
+  created_at: string;
+}
+
+export interface QuestionDevices {
+  key: string;
+  devices: QuestionDevice[];
+}
+
 export interface QuestionReceipt {
   id: string;
   job_id: string;
@@ -1480,6 +1493,8 @@ export const apiShapes = {
   PublicRound: { key: 's', found: 'i', accepted: 'i', routed: 'i', complete: 'b', observed_at: 's', duration_milliseconds: '~i' },
   PublicSnapshot: { slug: 's', generation: 's', revision: 'i', published_at: 's', cursor: 's', content: '@PublicContent' },
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
+  QuestionDevice: { id: 's', endpoint: 's', silent: 'b', failed_at: 's', created_at: 's' },
+  QuestionDevices: { key: 's', devices: '[]@QuestionDevice' },
   QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's' },
   QuestionUser: { id: 's', name: 's' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
@@ -1622,6 +1637,8 @@ export interface ApiShapeTypes {
   PublicRound: PublicRound;
   PublicSnapshot: PublicSnapshot;
   PullScheduling: PullScheduling;
+  QuestionDevice: QuestionDevice;
+  QuestionDevices: QuestionDevices;
   QuestionReceipt: QuestionReceipt;
   QuestionUser: QuestionUser;
   RetirementForward: RetirementForward;

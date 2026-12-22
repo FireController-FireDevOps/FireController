@@ -428,12 +428,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		deployWaitFile = filepath.Join(filepath.Dir(*restoreProofFile), "deploy-wait.json")
 	}
 	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), RefusedWebhooks: refusedWebhooks, Report: func(err error) { diagnosticError(stderr, err) }})
+	questions := jobs.NewQuestionPusher(store, nil, func(err error) { diagnosticError(stderr, err) })
 	if err = boot.ReportPrevious(ctx); err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}
 	index := search.New(store, *dataDir)
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
 			return instancehealth.ObserveWake(ctx, store, project, worker, detail)
@@ -627,6 +628,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	questionsDone := questions.Run(reviewCtx)
+	defer func() {
+		defer shutdown.phase("question_pushes")()
+		cancelReviews()
+		select {
+		case <-questionsDone:
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "The question notifications did not settle within the shutdown budget.")
+			exitCode = 3
+		}
+	}()
 	indexDone := index.Run(reviewCtx)
 	defer func() {
 		defer shutdown.phase("search_index")()
@@ -746,11 +758,11 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
-	jobs.Register(mux, store, jobs.WithPublicProjection(refreshJobPublication), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	jobs.Register(mux, store, jobs.WithPublicProjection(refreshJobPublication), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker), jobs.WithQuestionPusher(questions))
 	projectmap.Register(mux, store)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)

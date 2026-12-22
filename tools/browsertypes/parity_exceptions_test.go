@@ -22,6 +22,9 @@ var agentTypes = map[string]string{
 	"JobProgressEntry":              "ProgressHistoryEntry",
 	"JobChecklistSummary":           "JobChecklistSummary",
 	"JobWriter":                     "JobWriter",
+	"JobQuestionReply":              "JobQuestionReply",
+	"JobQuestion":                   "JobQuestion",
+	"QuestionReceipt":               "JobQuestionReceipt",
 	"Job":                           "Job",
 	"JobPublicSummary":              "JobShareableSummary",
 	"Checkpoint":                    "Checkpoint",
@@ -119,6 +122,11 @@ var websiteOnlyTypes = map[string]string{
 	"PageQuestion":         "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageConversation":     "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageQuestions":        "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
+	"QuestionUser":         "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"MyQuestion":           "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"MyQuestions":          "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"QuestionDevice":       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"QuestionDevices":      "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"ProjectMetadataEvent": "by design: tells an open page to refresh; agents have quiet waits",
 	"ProjectMetadataPage":  "by design: tells an open page to refresh; agents have quiet waits",
 	"DeliveryWorker":       "by design: one-page board of workers, jobs and pause, which agents read separately",
@@ -151,20 +159,26 @@ var fieldExceptions = map[string]string{
 }
 
 var websiteOnlyRoutes = map[string]string{
-	"GET ":                                   "by design: website sign-in and its project header; agents use a profile and project_list",
-	"GET browser-session":                    "by design: website sign-in and its project header; agents use a profile and project_list",
-	"DELETE browser-session":                 "by design: website sign-in and its project header; agents use a profile and project_list",
-	"POST browser-session*":                  "by design: website sign-in and its project header; agents use a profile and project_list",
-	"GET project-events/stream":              "by design: tells an open page to refresh; agents have quiet waits",
-	"GET page-questions":                     "by design: agents use the inbox (docs/page-questions.md)",
-	"POST page-questions":                    "by design: agents use the inbox (docs/page-questions.md)",
-	"GET delivery":                           "by design: one-page board of workers, jobs and pause, which agents read separately",
-	"GET jobs/{job_id}/checkpoints/latest":   "by design: superseded by job progress",
-	"GET reviews/queue-sorting":              "by design: agents read the review.queue_sort setting",
-	"GET reviews/routed-findings":            "by design: agents list routes and obligations separately",
-	"POST reviews/pulls/{pull_number}/merge": "by design: the user merges",
+	"GET ":                                                   "by design: website sign-in and its project header; agents use a profile and project_list",
+	"GET browser-session":                                    "by design: website sign-in and its project header; agents use a profile and project_list",
+	"DELETE browser-session":                                 "by design: website sign-in and its project header; agents use a profile and project_list",
+	"POST browser-session*":                                  "by design: website sign-in and its project header; agents use a profile and project_list",
+	"GET project-events/stream":                              "by design: tells an open page to refresh; agents have quiet waits",
+	"GET page-questions":                                     "by design: agents use the inbox (docs/page-questions.md)",
+	"POST page-questions":                                    "by design: agents use the inbox (docs/page-questions.md)",
+	"GET my-questions":                                       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST question-user":                                     "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST question-devices/{device_id}/remove":               "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"GET delivery":                                           "by design: one-page board of workers, jobs and pause, which agents read separately",
+	"GET jobs/{job_id}/checkpoints/latest":                   "by design: superseded by job progress",
+	"GET reviews/queue-sorting":                              "by design: agents read the review.queue_sort setting",
+	"GET reviews/routed-findings":                            "by design: agents list routes and obligations separately",
+	"POST reviews/pulls/{pull_number}/merge":                 "by design: the user merges",
 	"GET reviews/pulls/{number}/hosted-attempt/{attempt_id}": "gap: what each PR review lane is waiting for",
-	"GET workers/presence": "gap: whether a worker has an agent connected",
+	"GET workers/presence":                                   "gap: whether a worker has an agent connected",
 }
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
@@ -228,7 +242,7 @@ var oneSidedOperations = map[string]string{
 }
 
 // websitePrefixes are projectRoute calls that build or compare a path prefix.
-var websitePrefixes = []string{"reviews/", "{}/stream"}
+var websitePrefixes = []string{"reviews/", "jobs/", "{}/stream"}
 
 // dynamicAgentPaths name the routes of client methods that fill a fixed route
 // word from a value, which the test cannot read from the call.

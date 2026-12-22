@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -54,6 +55,9 @@ func registerQuestions(mux apiroutes.Registrar, store *core.Store, config regist
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/my-questions", myQuestions(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers", answerQuestion(store, config))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-user", setQuestionUser(store))
+	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/question-devices", listQuestionDevices(store))
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-devices", saveQuestionDevice(store))
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove", removeQuestionDevice(store))
 }
 
 type questionReply struct {
@@ -431,6 +435,7 @@ func askQuestion(store *core.Store, config registration) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		config.pusher.nudge()
 		core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
 	}
 }
@@ -472,6 +477,11 @@ func insertQuestion(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if _, err := tx.ExecContext(ctx, `INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,question,detail,options_json,recommended,held_step,blocker_id,state,revision,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`, scope.ProjectID, q.ID, jobID, scope.WorkerID, scope.PrincipalID, user.ID, req.Question, req.Detail, string(options),
 		req.Recommended, req.HeldStep, q.BlockerID, q.State, at, at); err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO question_pushes(project_id,question_id,device_id,due_at,created_at) SELECT ?,?,id,?,? FROM user_devices WHERE user_id=?`,
+		scope.ProjectID, q.ID, now, now, user.ID); err != nil {
 		return nil, err
 	}
 	if req.WholeJob {

@@ -93,6 +93,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/presentation/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/project-events/stream` | client | read | |
 | `GET /api/v1/projects/{project_id}/publication` | private | manager | |
+| `GET /api/v1/projects/{project_id}/question-devices` | private | read | |
 | `GET /api/v1/projects/{project_id}/reviews/activity` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/adoption-obligations` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/adoption-obligations/{id}` | client | read | |
@@ -215,6 +216,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/page-questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/publication/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/publication/unpublish` | private | manager | |
+| `POST /api/v1/projects/{project_id}/question-devices` | private | write | |
+| `POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove` | private | write | |
 | `POST /api/v1/projects/{project_id}/question-user` | private | manager | |
 | `POST /api/v1/projects/{project_id}/repository` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/restore` | private | manager | May act on an archived project. |

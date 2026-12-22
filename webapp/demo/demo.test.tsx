@@ -83,6 +83,7 @@ async function readEverything(at: DemoProject): Promise<void> {
   );
   if (workers.length) await keep(api.workerPresence(workers.map((item) => item.id)), 'WorkerPresence');
   await keep(api.projectRoles(), '[]ProjectRole');
+  await keep(api.myQuestions(), 'MyQuestions');
   for (const { id } of workers) {
     await api.worker(id);
     await keep(api.workerPrimary(id), 'WorkerPrimary');
@@ -333,6 +334,7 @@ function knownLabels(): string[] {
 
 // Values with no example, each with the reason.
 const unread: Record<string, string> = {
+  'QuestionReceipt.state': 'The demo saves nothing, so an answer never gets its receipt.',
   'MessageEvent.type': 'Nothing happens in the demo, so its event streams stay empty.',
 };
 const unshown: Record<string, string> = Object.fromEntries(

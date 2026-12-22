@@ -29,7 +29,7 @@ Rules marked **Decided** are in the [behavior register](behaviour-register.md) o
 6. **Decided. A job waiting on a person goes to the job's creator,** or the coordinator when the creator cannot be told, and never to the worker who recorded the wait.
 7. **Decided. Waiting work never becomes an operations alert because of its age.** Its owner is reminded, then it appears as stuck work on the project page.
 8. **Decided. Normal waits are silent.** A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
-9. **Decided. Only critical operations alerts go to the phone.**
+9. **Decided. Two things go to a phone:** critical operations alerts go to the operators' phone, and a new [job question](job-questions.md#on-a-phone) goes once to the devices its user turned on.
 10. **Decided. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out, or when a due retry does not run.
 11. **Decided. An alert must not disappear because its role is empty.** Tell the next lane up: coordinator, then operations. Waiting work without an owner follows rule 7 and shows on the project page.
 

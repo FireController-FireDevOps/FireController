@@ -91,11 +91,13 @@ import type {
   ReviewRouteEntry,
 } from './review-routed-findings';
 import type { AnswerInput, QuestionUserInput } from './job-questions';
+import type { QuestionDeviceInput } from './phone-notifications';
 import type {
   JobChanges,
   MyQuestions,
   PageQuestions,
   QuestionReceipt,
+  QuestionDevices,
   QuestionUser,
   SearchItem,
   SearchResults,
@@ -166,6 +168,9 @@ const serverErrorCodes = new Set([
   'too_many_replies',
   'job_completed',
   'not_your_question',
+  'no_login_user',
+  'too_many_devices',
+  'unsupported_device',
   'login_already_linked',
 ]);
 const questionStates = new Set(['open', 'replied', 'answered', 'withdrawn']);
@@ -1812,6 +1817,37 @@ export class Api {
       200,
       (value): value is QuestionReceipt =>
         conforms(value, 'QuestionReceipt') && value.id === input.questionId && questionStates.has(value.state),
+      signal,
+    );
+  }
+  async questionDevices(signal?: AbortSignal): Promise<QuestionDevices> {
+    const value = await this.finiteGet(this.projectRoute('question-devices'), signal);
+    if (!conforms(value, 'QuestionDevices') || !value.devices.every((device) => id(device.id)))
+      throw new ApiError('invalid_response', 'The service returned invalid devices.');
+    return value;
+  }
+  async changeQuestionDevice(input: QuestionDeviceInput, key: string, signal?: AbortSignal): Promise<{ id: string }> {
+    if (!mutationKey(key) || ('remove' in input && !id(input.remove)))
+      throw new ApiError('invalid_request', 'Use the original action key.');
+    if ('remove' in input)
+      return this.browserMutation(
+        this.projectRoute(`question-devices/${encodeURIComponent(input.remove)}/remove`),
+        'POST',
+        '',
+        key,
+        {},
+        200,
+        (value): value is { id: string } => record(value) && value.id === input.remove,
+        signal,
+      );
+    return this.browserMutation(
+      this.projectRoute('question-devices'),
+      'POST',
+      '',
+      key,
+      input,
+      200,
+      (value): value is { id: string } => conforms(value, 'QuestionDevice') && id(value.id),
       signal,
     );
   }

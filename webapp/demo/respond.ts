@@ -29,6 +29,7 @@ import {
   type DemoRun,
 } from './data/build';
 import settings from './data/settings.json';
+import { myQuestions, questionsOn } from './data/questions';
 import { publicProject, publicSnapshot } from './data/public';
 import { projects, switcherProjects } from './data/world';
 
@@ -137,6 +138,7 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     },
     notes: { items: notes.slice(0, 5), has_more: false },
     blockers: job.blockers ?? [],
+    questions: questionsOn(jobID(at, job.key)),
     quiet_timeout_seconds: 3600,
     ...(job.createdBy ? { created_by: job.createdBy } : {}),
     ...(job.instructionsBy ? { instructions_by: job.instructionsBy } : {}),
@@ -1188,6 +1190,10 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
     }
     case 'conversations':
       return threadPage(at, rest[0], query);
+    case 'my-questions':
+      return ok(myQuestions);
+    case 'question-devices':
+      return ok({ key: '', devices: [] });
     case 'page-questions':
       return ok(
         at.reads[`page-questions/${query.get('page')}/${query.get('page_id')}`] ?? {

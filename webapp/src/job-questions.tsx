@@ -6,6 +6,7 @@ import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { DetailJoin } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
+import { PhoneNotifications, showIconNumber } from './phone-notifications';
 import { RelativeTime } from './relative-time';
 import type { Job, JobQuestion, MyQuestion, MyQuestions, QuestionReceipt, QuestionUser } from './types';
 import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
@@ -30,13 +31,18 @@ export function myQuestionsQuery({ session, key }: Pick<WorkspaceValue, 'session
     queryFn: ({ signal }) => session.api.myQuestions(signalFor(session, signal)),
     staleTime: 60_000,
     refetchInterval: 60_000,
+    // A phone reopens the app where it was, with the number it last showed.
+    refetchOnWindowFocus: 'always',
   });
 }
 
 /** How many questions need the user's answer, shown on the inbox tab. */
 export function QuestionCount() {
   const query = useQuery(myQuestionsQuery(useWorkspace()));
-  const count = query.data?.needs_answer.length ?? 0;
+  const count = query.data ? query.data.needs_answer.length + query.data.elsewhere : undefined;
+  useEffect(() => {
+    if (count !== undefined) showIconNumber(count);
+  }, [count, query.dataUpdatedAt]);
   if (!count) return null;
   return (
     <span className="question-count">
@@ -426,6 +432,7 @@ export function UserInbox() {
             </p>
           )}
           <QuestionSection title="Waiting for the agent" items={value.waiting_for_agent} answered={answered} />
+          {value.user && <PhoneNotifications user={value.user} />}
           {value.closed.length > 0 && (
             <details open={anyUnconfirmed(workspace, value.closed) || undefined}>
               <summary>Answered and withdrawn</summary>

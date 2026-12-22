@@ -61,6 +61,8 @@ var roots = []root{
 	{TS: "QuestionUser", Pkg: "internal/jobs", Go: "questionUser"},
 	{TS: "MyQuestion", Pkg: "internal/jobs", Go: "myQuestion", Fields: map[string]string{"state": questionState, "job_status": "JobStatus"}},
 	{TS: "MyQuestions", Pkg: "internal/jobs", Go: "myQuestionList"},
+	{TS: "QuestionDevice", Pkg: "internal/jobs", Go: "questionDevice"},
+	{TS: "QuestionDevices", Pkg: "internal/jobs", Go: "questionDeviceList"},
 	{TS: "QuestionReceipt", Pkg: "internal/jobs", Go: "questionReceipt", Fields: map[string]string{"state": questionState}},
 	{TS: "Job", Pkg: "internal/jobs", Go: "currentJob", Fields: map[string]string{"status": "JobStatus"}},
 	{TS: "JobPublicSummary", Pkg: "internal/jobs", Go: "Summary"},

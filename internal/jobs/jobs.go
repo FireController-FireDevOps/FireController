@@ -34,6 +34,7 @@ var validStatuses = map[string]bool{
 type registration struct {
 	publicProjection func(context.Context, *sql.Tx, string, string) error
 	blockerCondition func(context.Context, *sql.Tx, core.Scope, string, bool) error
+	pusher           *QuestionPusher
 }
 
 type Option func(*registration)

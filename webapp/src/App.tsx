@@ -37,6 +37,7 @@ import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
+import { forgetDevice } from './phone-notifications';
 import './job-list.css';
 import { AskAboutThis } from './page-questions';
 import { EditorialMarkdown } from './editorial-markdown';
@@ -861,6 +862,7 @@ function PrivateApp() {
     setDisconnectBusy(true);
     setSwitchNotice('');
     try {
+      await forgetDevice(live.api).catch(() => {});
       await live.api.endBrowserSession(undefined, true);
       if (current.current?.api === live.api) {
         const home = projectHome(live.project);
