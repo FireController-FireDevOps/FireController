@@ -266,10 +266,11 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin.** Ben, 13 Dec 2026.
 - **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
 
-### B33 Derived-data backfills run online after startup
+### B33 Historical donor: derived-data backfills run online after startup
 
-- **Rule:** a schema step adds schema and a pending marker only. Filling derived data for existing rows runs after the daemon serves, in short resumable batches that share the writer with live traffic, and readers fall back to the source rows for keys not yet covered. Startup refuses a pending backfill the binary does not know.
+- **Historical donor rule:** a schema step adds schema and a pending marker only. Filling derived data for existing rows runs after the daemon serves, in short resumable batches that share the writer with live traffic, and readers fall back to the source rows for keys not yet covered. Startup refuses a pending backfill the binary does not know.
 - **Separate comparison-schema contract:** installing or repairing the comparison ledger runs its backfill in one exclusive startup transaction under the [per-domain migration budget](hosting.md#startup-schema-migrations). A failed retry starts the domain from the beginning; it cannot resume a partial result. See [the comparison ledger contract](reviews.md).
+- **Current route-policy schema contract:** installation backfills receiving-route facts from retained route authority before the daemon can serve. Failure rolls back the installation and blocks serving until it succeeds. See [the routing contract](review-routes.md#source-and-receiving-authority).
 - **Why:** a migration that walked all review history took ~9 minutes on 4 Dec 2026, overran the pod's 30 s per-domain startup deadline and caused an outage that rollback could not fix.
 - **Origin:** this change (19 Dec 2026), job_771d4e59.
 - **Pinned by (historical donor):** [`internal/core/backfill_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/internal/core/backfill_test.go): `TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect`, `TestBackfillResumesFromCursorAfterRestart`, `TestCheckBackfillsFailsClosedOnUnknownMarkers`; [`cmd/fcd/migrate_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/cmd/fcd/migrate_test.go): `TestMigrateRefusesUnknownPendingBackfill`.
@@ -318,11 +319,12 @@ Add an entry when Ben decides how something should behave. Keep it to: what the 
 - **Origin.** Ben, 14 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
 
-### Routed findings reach the receiving PR's worker
+### Historical donor: routed findings reach the receiving PR's worker
 
-- **Rule.** A finding routed to a PR sends that PR's review worker an inbox message when it is routed and again when it is accepted without a fix, even when that PR's own review lanes are closed and even when the worker made the change itself. See [PR inbox notifications](review-notifications.md#following-and-delivery).
+- **Historical donor rule.** A finding routed to a PR sends that PR's review worker an inbox message when it is routed and again when it is accepted without a fix, even when that PR's own review lanes are closed and even when the worker made the change itself. See [PR inbox notifications](review-notifications.md#following-and-delivery).
+- **Current checkout.** Routing records the route event but sends no implicit worker message. If someone needs to act, notify them explicitly. See [the current routing contract](review-routes.md#source-and-receiving-authority).
 - **Origin.** Ben, 18 Dec 2026 (PR #206 showed an incoming finding after its Hosted rounds were used up, and nothing told its fixer).
-- **Pinned by.** `TestIncomingRouteNotifiesReceivingPRWorker`.
+- **Pinned by (historical donor).** `TestIncomingRouteNotifiesReceivingPRWorker`.
 
 ### Queue rows keep their height on phones
 
