@@ -72,7 +72,7 @@ func validRetentionReport(value string) bool {
 		return false
 	}
 	switch *r.Error {
-	case "", "review_history_failed", "job_history_failed", "receipts_failed", "diagnostics_failed", "hosted_captures_failed", "review_internals_failed", "incremental_vacuum_failed":
+	case "", "review_history_failed", "job_history_failed", "receipts_failed", "named_ci_watches_failed", "diagnostics_failed", "hosted_captures_failed", "review_internals_failed", "incremental_vacuum_failed":
 	default:
 		return false
 	}

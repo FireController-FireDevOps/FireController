@@ -29,6 +29,15 @@ func TestRetentionReportAcceptsHostedCapturePrune(t *testing.T) {
 	}
 }
 
+// A pass that failed at any step must not stop the next start or backup.
+func TestRetentionReportAcceptsEveryStepFailure(t *testing.T) {
+	for _, step := range []string{"review_history", "job_history", "receipts", "named_ci_watches", "diagnostics", "hosted_captures", "review_internals", "incremental_vacuum"} {
+		if !validRetentionReport(`{"started_at":"2026-12-04T10:38:31Z","finished_at":"2026-12-04T10:38:36Z","dry_run":false,"deleted":{},"error":"` + step + `_failed"}`) {
+			t.Fatal("report refused after a failed step", step)
+		}
+	}
+}
+
 // Writer/validator drift guard (outage 4 Dec 2026): whatever a real
 // maintenance pass records must still pass the daemon's startup source
 // validation. Run a pass that reports every optional step, then validate the

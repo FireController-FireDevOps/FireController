@@ -148,7 +148,8 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, worker := r.PathValue("kind"), r.PathValue("worker_id")
 		var body reportRequest
-		if err := core.ReadJSONLimit(w, r, &body, 4096); err != nil {
+		// Room for a full detail even when every character is JSON-escaped.
+		if err := core.ReadJSONLimit(w, r, &body, 16<<10); err != nil {
 			core.WriteError(w, err)
 			return
 		}
