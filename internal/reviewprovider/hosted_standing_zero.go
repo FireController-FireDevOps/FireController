@@ -639,7 +639,7 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	}
 	if requireZero {
 		for index, line := range lines {
-			findingClaim := !line.hidden && (strings.Contains(line.text, "cr-comment") ||
+			findingClaim := !line.hidden && (hasFindingMarker(line.text) ||
 				strings.Contains(line.text, "Actionable comments posted") ||
 				standingFindingClaim.MatchString(line.text) && !historical.allows(index))
 			if findingClaim || standingActionableLayout(line) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -100,6 +101,92 @@ func TestHostedRealReviewsSurviveLayoutChanges(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A finding may quote CodeRabbit's own markup, above all in this repository.
+// FireController #226 (22 Dec 2026) lost six findings because one inline comment
+// wrote about the `cr-comment` marker. Whatever a finding says, every finding
+// must keep its title, severity and location.
+func TestHostedFindingTextNeverHidesFindings(t *testing.T) {
+	captures := loadRealHostedCaptures(t)
+	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compact realHostedCapture
+	if err := json.Unmarshal(raw, &compact); err != nil {
+		t.Fatal(err)
+	}
+	marker := regexp.MustCompile(`(?m)^((?:> ?)*)(<!-- cr-comment:v1:)`)
+	facts := func(got HostedFindingInventory) map[string]string {
+		result := map[string]string{}
+		for _, f := range got.Findings {
+			key := f.Fingerprint
+			if !strings.Contains(f.Detail, "cr-comment:v1:"+key) {
+				key = f.Title // The fingerprint of an unmarked item is its text.
+			}
+			result[key] = strings.Join([]string{f.Kind, f.Title, f.Severity, hostedFindingLocation(f)}, "|")
+		}
+		return result
+	}
+	for _, c := range append(captures, compact) {
+		want, err := ExtractHostedFindingsWithBaseline(c.Snapshot, c.Baseline, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+		if err != nil || !want.Complete || len(want.CoverageLimits) != 0 {
+			t.Fatalf("%s: original capture incomplete: %s", c.Source, want.Reason)
+		}
+		for _, text := range []string{
+			"A standalone `cr-comment` marker is refused.",
+			"A plain cr-comment mention.",
+			"The marker `<!-- cr-comment:v1:0123456789abcdef01234567 -->` names a finding.",
+			"An opener such as `<!--` hides the rest.",
+			"<div>The <code>&lt;!-- cr-comment:v1:0123456789abcdef01234567 --&gt;</code> marker names a finding.</div>",
+			"The `<details>` and `</blockquote>` tags close a block.",
+			"The heading says Additional comments, Duplicate comments or Outside diff range comments.",
+			"The `## Review comments` heading and the `actionable-inline:` list changed.",
+		} {
+			snapshot, changed := c.Snapshot, 0
+			add := func(body string) string {
+				changed += len(marker.FindAllString(body, -1))
+				return marker.ReplaceAllString(body, "${1}"+text+"\n${1}\n${1}${2}")
+			}
+			snapshot.Reviews = append([]HostedReview(nil), c.Snapshot.Reviews...)
+			for i := range snapshot.Reviews {
+				snapshot.Reviews[i].Body = add(snapshot.Reviews[i].Body)
+			}
+			snapshot.ReviewComments = append([]ReviewComment(nil), c.Snapshot.ReviewComments...)
+			for i := range snapshot.ReviewComments {
+				snapshot.ReviewComments[i].Body = add(snapshot.ReviewComments[i].Body)
+			}
+			got, err := ExtractHostedFindingsWithBaseline(snapshot, c.Baseline, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+			if err != nil || changed == 0 || !got.Complete || len(got.CoverageLimits) != 0 || !reflect.DeepEqual(facts(got), facts(want)) {
+				t.Errorf("%s, %q: changed=%d complete=%v reason=%s/%s findings=%d want %d limits=%v err=%v", c.Source, text, changed, got.Complete, got.Reason, got.Publication.Reason, len(got.Findings), len(want.Findings), got.CoverageLimits, err)
+			}
+		}
+	}
+}
+
+// One inline comment the reader cannot make out costs only itself: the
+// findings in the review body are still read (FireController #226).
+func TestHostedUnreadableInlineKeepsBodyFindings(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c realHostedCapture
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	want, err := ExtractHostedFindings(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+	if err != nil || !want.Complete {
+		t.Fatalf("original incomplete: %s", want.Reason)
+	}
+	publication := want.Publication
+	publication.lenient = true
+	publication.Roots = []ReviewComment{{ID: 1, ReviewID: publication.Batches[0].ID, Path: "a.go", Body: "**Broken**\n\n<!-- cr-comment:v1:short -->\n"}}
+	got := decodeHostedFindings(publication)
+	if !got.Complete || len(got.Findings) != len(want.Findings) || len(got.CoverageLimits) != 1 || !strings.Contains(got.CoverageLimits[0], "finding_fingerprint_invalid") {
+		t.Fatalf("complete=%v reason=%s findings=%d want %d limits=%v", got.Complete, got.Reason, len(got.Findings), len(want.Findings), got.CoverageLimits)
 	}
 }
 

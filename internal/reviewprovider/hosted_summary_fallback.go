@@ -93,7 +93,7 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 			}
 			continue
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			f.marker(i)
 			continue
 		}

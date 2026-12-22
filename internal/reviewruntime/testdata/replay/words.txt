@@ -32,6 +32,7 @@ action
 actionable
 actions
 active
+activity
 adapter
 additional
 addressed
@@ -65,6 +66,7 @@ are
 as
 ask
 assertive
+assessed
 assessment
 assets
 at
@@ -121,6 +123,7 @@ check
 checkbox
 checkboxes
 checkboxid
+checkpoint
 checkpoints
 checks
 choice
@@ -133,6 +136,7 @@ coderabbit
 coderabbitai
 codex
 cog
+collection
 color
 com
 comes
@@ -151,6 +155,7 @@ complex
 configuration
 configure
 conflicts
+connection
 consider
 content
 context
@@ -194,9 +199,11 @@ div
 dl
 do
 docs
+does
 dot
 draft
 due
+e
 each
 effort
 el
@@ -204,6 +211,7 @@ em
 email
 embedded
 empty
+enable
 end
 entry
 error
@@ -216,6 +224,7 @@ example
 exceeded
 exceeds
 excerpt
+excluded
 exempt
 expected
 explanation
@@ -225,11 +234,13 @@ failing
 failure
 failures
 false
+fc
 feature
 few
 ffbf
 file
 files
+filters
 final
 finding
 findings
@@ -247,6 +258,7 @@ flow
 follow
 following
 for
+format
 found
 fr
 from
@@ -269,6 +281,7 @@ hardening
 has
 head
 height
+history
 ho
 horizontal
 hosted
@@ -282,9 +295,11 @@ icons
 id
 identity
 if
+ignored
 img
 impact
 implications
+import
 important
 in
 included
@@ -372,6 +387,7 @@ middle
 mini
 minimal
 minor
+minus
 minute
 minutes
 missing
@@ -379,6 +395,7 @@ mode
 moderate
 more
 mutation
+n
 name
 named
 nbsp
@@ -426,6 +443,7 @@ partial
 passed
 patch
 path
+pathfiltersexcludedfiles
 paths
 pause
 paused
@@ -471,8 +489,10 @@ py
 quality
 query
 quick
+quot
 radiogroupid
 radius
+range
 rate
 rating
 re
@@ -520,6 +540,7 @@ revision
 risk
 rollback
 rollout
+routed
 row
 ru
 run
@@ -531,7 +552,9 @@ scalability
 scheme
 scope
 score
+second
 seconds
+section
 security
 see
 selected
@@ -648,13 +671,16 @@ wait
 walkthrough
 warning
 warnings
+was
 watch
+went
 were
 wh
 what
 whole
 width
 win
+window
 with
 within
 wombat61
@@ -663,6 +689,7 @@ won
 workflow
 workflows
 write
+wrong
 www
 x
 yaml

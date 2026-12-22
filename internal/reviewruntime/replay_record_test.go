@@ -507,8 +507,12 @@ func replaceTokens(line string, replace func(at int, token string) string) strin
 	return out.String() + line[from:]
 }
 
+// replayMarkerName is a marker the reader searches for by name. A finding that
+// writes about one keeps it, or the recording would hide what broke the reader.
+var replayMarkerName = regexp.MustCompile(`\b(?:cr-comment|actionable-inline)\b`)
+
 // reviewedText returns the words of a line that belong to a sentence, other
-// than three in a row the reader itself looks for.
+// than three in a row the reader itself looks for and its marker names.
 func (s *replayScrubber) reviewedText(line string) map[int]bool {
 	reviewed := map[int]bool{}
 	for _, span := range replaySentence.FindAllStringIndex(line, -1) {
@@ -523,6 +527,11 @@ func (s *replayScrubber) reviewedText(line string) map[int]bool {
 					delete(reviewed, span[0]+word[0])
 				}
 			}
+		}
+	}
+	for _, name := range replayMarkerName.FindAllStringIndex(line, -1) {
+		for at := name[0]; at < name[1]; at++ {
+			delete(reviewed, at)
 		}
 	}
 	return reviewed

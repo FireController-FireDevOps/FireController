@@ -379,14 +379,14 @@ func (d *findingDecoder) architecture(review HostedReview) {
 // findings, so its inline count is zero. Attached roots still fail the count,
 // and the finding decoder must still read every body finding.
 func bodyOnlyReview(body string) bool {
-	if !strings.Contains(body, hostedActionableLayoutMarker) || strings.Contains(body, "actionable-inline:") || strings.Contains(body, "actionable comment") || strings.Contains(body, "Actionable comments posted") {
+	if !strings.Contains(body, hostedActionableLayoutMarker) || strings.Contains(body, "<!-- actionable-inline:") || strings.Contains(body, "actionable comment") || strings.Contains(body, "Actionable comments posted") {
 		return false
 	}
 	rows, ok := architectureRows(body)
 	if !ok {
 		return false
 	}
-	outside, additional := 0, 0
+	outside, additional, marked := 0, 0, false
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if fallbackOutsideTheDiff.MatchString(line) {
@@ -395,10 +395,11 @@ func bodyOnlyReview(body string) bool {
 		if fallbackCompactAdditional.MatchString(line) {
 			additional++
 		}
+		marked = marked || hasFindingMarker(line)
 	}
 	// Body items carry cr-comment markers only inside a declared Outside the
 	// diff or compact Additional comments group.
-	if outside > 1 || outside == 0 && additional == 0 && strings.Contains(body, "cr-comment") {
+	if outside > 1 || outside == 0 && additional == 0 && marked {
 		return false
 	}
 	return len(rows) > 0 || outside == 1 || additional > 0

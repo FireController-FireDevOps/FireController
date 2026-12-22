@@ -133,9 +133,10 @@ func findingLines(body string) ([]findingLine, bool) {
 				comment = false
 				l.countText = l.text[at+3:]
 			}
-		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) {
+		} else if strings.Contains(preText, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) {
+			// A comment opener quoted in inline code is finding text, not a comment.
 			l.hidden = true
-			comment = !strings.Contains(trimmed[strings.Index(trimmed, "<!--")+4:], "-->")
+			comment = !strings.Contains(preText[strings.Index(preText, "<!--")+4:], "-->")
 			if !comment {
 				l.countText = submittedCountComment.ReplaceAllString(l.text, "")
 			} else {
@@ -160,6 +161,16 @@ func findingLines(body string) ([]findingLine, bool) {
 	}
 	return lines, fence == 0 && pre == 0 && !comment
 }
+
+// hasFindingMarker reports whether a visible line carries a fingerprint
+// comment, readable or damaged. A finding may write about the marker itself:
+// the bare word, or the marker quoted in inline code, is only its text
+// (FireController #226, 22 Dec 2026).
+func hasFindingMarker(text string) bool {
+	return strings.Contains(text, "cr-comment") && findingMarkerComment.MatchString(findingPreStructuralText(text))
+}
+
+var findingMarkerComment = regexp.MustCompile(`<!--.*cr-comment`)
 
 type findingDecoder struct {
 	inventory     *HostedFindingInventory
@@ -331,7 +342,7 @@ func findingTags(text string, details, quotes *int) {
 	if !strings.HasPrefix(text, "<") {
 		return
 	}
-	for _, tag := range findingHTML.FindAllString(text, -1) {
+	for _, tag := range findingHTML.FindAllString(findingPreStructuralText(text), -1) {
 		depth := details
 		if strings.Contains(tag, "blockquote") {
 			depth = quotes
@@ -419,7 +430,7 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		// raw but never supply findings; a visible marker there stays unsupported.
 		if after && !pending && l.footer {
 			for _, rest := range lines[i+1:] {
-				if !rest.hidden && strings.Contains(rest.text, "cr-comment") {
+				if !rest.hidden && hasFindingMarker(rest.text) {
 					d.fail("finding_format_unsupported")
 				}
 			}
@@ -428,8 +439,8 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		if l.hidden || l.quote != 0 {
 			continue
 		}
-		if findingQuotedHTML.MatchString(l.text) || blockquotes > 0 {
-			for _, tag := range findingQuotedHTML.FindAllString(l.text, -1) {
+		if tags := findingQuotedHTML.FindAllString(findingPreStructuralText(l.text), -1); len(tags) > 0 || blockquotes > 0 {
+			for _, tag := range tags {
 				if strings.HasPrefix(tag, "</") {
 					blockquotes--
 				} else {
@@ -450,7 +461,7 @@ func (d *findingDecoder) inline(root ReviewComment) {
 			// Nested prompts are retained as raw detail, but their examples do not
 			// supply source markers or other authoritative fields.
 			for j := i + 1; j < end; j++ {
-				if !lines[j].hidden && lines[j].quote == 0 && strings.Contains(lines[j].text, "cr-comment") && !findingKnownNested(findingNestedHeader(lines, i, end)) {
+				if !lines[j].hidden && lines[j].quote == 0 && hasFindingMarker(lines[j].text) && !findingKnownNested(findingNestedHeader(lines, i, end)) {
 					d.fail("finding_format_unsupported")
 				}
 			}
@@ -464,7 +475,7 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		if strings.HasPrefix(strings.ToLower(l.text), "<details") {
 			d.fail("finding_format_unsupported")
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			f := HostedFinding{Kind: "inline", ReviewID: root.ReviewID, CommentID: root.ID, Path: root.Path, Side: root.Side}
 			if root.OriginalStartLine != nil || root.OriginalLine != nil {
 				f.StartLine, f.EndLine = root.OriginalStartLine, root.OriginalLine
@@ -536,7 +547,7 @@ func (d *findingDecoder) outsideItem(body string, lines []findingLine, start, en
 		if depth > 1 && strings.HasPrefix(l.text, "<summary>") {
 			knownNested = findingKnownNested(l.text)
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			if depth == 1 && quotes == 1 {
 				if closed {
 					d.fail("finding_format_unsupported")
@@ -739,7 +750,7 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 					d.fail("finding_format_unsupported")
 				}
 				itemStart = l.start
-			} else if strings.Contains(l.text, "cr-comment") {
+			} else if hasFindingMarker(l.text) {
 				if kind == "additional" {
 					if !findingMarker.MatchString(l.text) || itemStart < 0 {
 						d.fail("finding_fingerprint_invalid")
@@ -763,7 +774,7 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 			} else if !findingSourceMetadata(l.text) && !strings.HasPrefix(l.text, "</") {
 				d.fail("finding_trailer_unsupported")
 			}
-		} else if strings.Contains(l.text, "cr-comment") && !knownNested {
+		} else if hasFindingMarker(l.text) && !knownNested {
 			d.fail("finding_format_unsupported")
 		}
 		findingTags(l.text, &depth, &quotes)
@@ -854,7 +865,7 @@ func (d *findingDecoder) followupOutside(body string, lines []findingLine, start
 				d.fail("finding_format_unsupported")
 			}
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			if depth == 1 && quotes == 1 && !closed && metadata && title && fields.path != "" && summaryTitle == fields.title && !fields.severityConflict {
 				finding := HostedFinding{Kind: "outside_diff", ReviewID: review.ID, Path: fields.path, StartLine: fields.start, EndLine: fields.end}
 				fields.apply(&finding)
@@ -925,9 +936,12 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	if !selected && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
 		return
 	}
-	if !d.inventory.Complete {
-		d.strictSummary(review, selected)
-		return
+	// Something unreadable elsewhere in the review, such as in one inline
+	// comment, keeps the import incomplete but never costs this body its own
+	// second reading.
+	if complete, reason := d.inventory.Complete, d.inventory.Reason; !complete {
+		d.inventory.Complete, d.inventory.Reason = true, ""
+		defer func() { d.inventory.Complete, d.inventory.Reason = false, reason }()
 	}
 	found := len(d.inventory.Findings)
 	seen := make(map[string]bool, len(d.seen))
@@ -1047,7 +1061,7 @@ func (d *findingDecoder) strictSummary(review HostedReview, selected bool) {
 					d.fail("summary_format_unsupported")
 				}
 				for j := i + 1; j < end; j++ {
-					if !lines[j].hidden && strings.Contains(lines[j].text, "cr-comment") {
+					if !lines[j].hidden && hasFindingMarker(lines[j].text) {
 						d.fail("finding_format_unsupported")
 					}
 				}
@@ -1055,7 +1069,7 @@ func (d *findingDecoder) strictSummary(review HostedReview, selected bool) {
 			i = end
 			continue
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			d.fail("finding_format_unsupported")
 			continue
 		}
@@ -1295,8 +1309,8 @@ var findingSizeLimitReason = map[string]bool{
 	"finding_inventory_limit": true,
 }
 
-// Inline code is literal text, not an HTML pre opener. This projection is used
-// only for pre tags: original lines, finding offsets and count evidence stay intact.
+// Inline code is literal text, not HTML. This projection is used only to find
+// tags, comments and fingerprint markers: original lines, finding offsets and count evidence stay intact.
 // Unmatched delimiters remain untouched rather than hiding unproven structure.
 func findingPreStructuralText(text string) string {
 	var out strings.Builder
