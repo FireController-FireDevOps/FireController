@@ -38,6 +38,8 @@ type Config struct {
 	RcloneConfig   string `json:"rclone_config"`
 	Remote         string `json:"remote"`
 	Keep           int    `json:"keep"`
+	KeepDaily      int    `json:"keep_daily,omitempty"`
+	KeepWeekly     int    `json:"keep_weekly,omitempty"`
 	Timeout        string `json:"timeout"`
 	MaxBundleBytes int64  `json:"max_bundle_bytes"`
 }
@@ -99,7 +101,7 @@ func loadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	if strictjson.Decode(b, &c) != nil || c.Version != 1 || !instanceID.MatchString(c.InstanceID) || !absolute(c.SourceRoot) || !absolute(c.StateDir) || !absolute(c.RcloneBinary) || !absolute(c.RcloneConfig) || !remoteName.MatchString(c.Remote) || strings.Contains(c.Remote, "//") || strings.HasSuffix(c.Remote, "/") || c.Keep < 1 || c.Keep > 100 || c.MaxBundleBytes < 1024 || c.MaxBundleBytes > maxBundleBytes {
+	if strictjson.Decode(b, &c) != nil || c.Version != 1 || !instanceID.MatchString(c.InstanceID) || !absolute(c.SourceRoot) || !absolute(c.StateDir) || !absolute(c.RcloneBinary) || !absolute(c.RcloneConfig) || !remoteName.MatchString(c.Remote) || strings.Contains(c.Remote, "//") || strings.HasSuffix(c.Remote, "/") || c.Keep < 1 || c.Keep > 100 || c.KeepDaily < 0 || c.KeepDaily > 100 || c.KeepWeekly < 0 || c.KeepWeekly > 100 || c.Keep+c.KeepDaily+c.KeepWeekly > 100 || c.MaxBundleBytes < 1024 || c.MaxBundleBytes > maxBundleBytes {
 		return c, failure("offsite_configuration_invalid")
 	}
 	d, err := time.ParseDuration(c.Timeout)

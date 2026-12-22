@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -663,7 +663,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		// Retry cleanup first. A deletion refusal or an exact keeper from an
 		// older schema leaves cleanup deferred until a fresh copy is verified.
 		var retentionErr error
-		if len(s.state.Owned) > c.Keep {
+		if len(expiredCopies(s.state, c)) > 0 {
 			retentionErr = s.prune(ctx, false)
 			if retentionErr != nil {
 				if saveErr := s.save(); saveErr != nil {
@@ -704,7 +704,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 				// Raising Keep can remove the need for earlier refused cleanup.
 				// Clear that warning only after successful source selection;
 				// failed or canceled work retains its original diagnostics.
-				if len(s.state.Owned) <= c.Keep {
+				if len(expiredCopies(s.state, c)) == 0 {
 					s.state.RetentionReason = ""
 				}
 				return Result{State: "unchanged", BackupID: selected.ID, SourceInstanceID: c.InstanceID, Retained: len(s.state.Owned)}, retentionErr
@@ -854,7 +854,8 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 	if ctx.Err() != nil {
 		return failure("offsite_cancelled")
 	}
-	if len(s.state.Owned) <= s.c.Keep {
+	expired := expiredCopies(s.state, s.c)
+	if len(expired) == 0 {
 		s.state.RetentionReason = ""
 		return nil
 	}
@@ -872,23 +873,7 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 	if !found {
 		return failure("offsite_retention_conflict")
 	}
-	sort.Slice(s.state.Owned, func(i, j int) bool {
-		a, b := s.state.Owned[i], s.state.Owned[j]
-		// Protect the exact successful publication, including after equal-
-		// sequence clock rollback. Older owned copies still use stable order.
-		if a == keeper || b == keeper {
-			return a == keeper && b != keeper
-		}
-		if a.EventSequence != b.EventSequence {
-			return a.EventSequence > b.EventSequence
-		}
-		at, _ := time.Parse(time.RFC3339Nano, a.SnapshotFinishedAt)
-		bt, _ := time.Parse(time.RFC3339Nano, b.SnapshotFinishedAt)
-		if at.Equal(bt) {
-			return a.ID > b.ID
-		}
-		return at.After(bt)
-	})
+	s.state.Owned = newestFirst(s.state)
 	if !newestVerified {
 		r := *s.state.LastSuccess
 		actual, e := s.remoteReceipt(ctx, r)
@@ -899,12 +884,10 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 			return err
 		}
 	}
-	for len(s.state.Owned) > s.c.Keep {
+	for _, r := range expired {
 		if ctx.Err() != nil {
 			return failure("offsite_cancelled")
 		}
-		index := len(s.state.Owned) - 1
-		r := s.state.Owned[index]
 		actual, e := s.remoteReceipt(ctx, r)
 		if e != nil && !errors.Is(e, notFound) {
 			return e
@@ -940,7 +923,7 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		if err = s.transport.remove(ctx, s.object(r, "receipt.json")); err != nil {
 			return retentionDeleteFailure(ctx, err)
 		}
-		s.state.Owned = s.state.Owned[:index]
+		s.state.Owned = slices.DeleteFunc(s.state.Owned, func(owned Receipt) bool { return owned == r })
 		if err = s.save(); err != nil {
 			return err
 		}
