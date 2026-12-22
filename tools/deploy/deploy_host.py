@@ -256,6 +256,9 @@ def _verify_helper_unit(unit, expected_argv, require_inactive):
         raise DeployError("first helper conversion requires " + unit + " to be inactive; retry after it exits")
 
 
+SNAPSHOT_COPY_TIMEOUT_SECONDS = 300
+
+
 def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
     """Publish a complete online backup before considering retention."""
     root.mkdir(mode=0o700, exist_ok=True)
@@ -269,7 +272,13 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
         try:
             dst = sqlite3.connect(str(target))
             try:
-                src.backup(dst)
+                deadline = time.monotonic() + SNAPSHOT_COPY_TIMEOUT_SECONDS
+
+                def check_copy_deadline(_status, _remaining, _total):
+                    if time.monotonic() >= deadline:
+                        raise DeployError("SQLite snapshot copy exceeded its time limit")
+
+                src.backup(dst, pages=256, progress=check_copy_deadline, sleep=0.1)
             finally:
                 dst.close()
         finally:
