@@ -176,6 +176,10 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 	raws, first := []rawFinding{}, 0
 	severity, depth := "", 0
 	level, list := 0, 0 // Open collapsed blocks: now, and at the list's heading.
+	// Other severities stated since the list's heading: those still in force,
+	// by the block they stand in, and the highest one since the last item.
+	var marks []rawMark
+	own := ""
 	for i, l := range lines {
 		if l.code {
 			continue
@@ -184,8 +188,11 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 			for _, tag := range rawBlockTag.FindAllString(findingPreStructuralText(l.text), -1) {
 				if tag != "</details" {
 					level++
-				} else if level--; level < list {
-					severity, list = "", level
+				} else {
+					if level--; level < list {
+						severity, list = "", level
+					}
+					marks = slices.DeleteFunc(marks, func(m rawMark) bool { return m.level > level })
 				}
 			}
 		}
@@ -206,9 +213,11 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 			switch {
 			case hostedAnyListedCount(l) > 0:
 				first, severity, depth, list = i+1, rawHighestSeverity(l.text), 0, level
+				marks, own = nil, ""
 			case depth == 0 && (strings.HasPrefix(l.text, "#") || strings.Contains(l.text, "<summary>") && rawHighestSeverity(l.text) != "" && (severity == "" || level <= list)):
 				// A heading without a known count still ends the list above it.
 				severity, list = rawHighestSeverity(l.text), level
+				marks, own = nil, ""
 				if first == i && rawHeading.MatchString(l.text) {
 					first = i + 1
 				}
@@ -216,9 +225,13 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 				first = i + 1
 			}
 		}
+		if marked := rawMarkSeverity(l); sections && marked != "" {
+			marks = append(marks, rawMark{marked, level})
+			own = rawHigherSeverity(own, marked)
+		}
 		if !hasFindingMarker(l.text) {
 			if closed {
-				first = i + 1 // An item without a fingerprint is not the next one's text.
+				first, own = i+1, "" // An item without a fingerprint is not the next one's text.
 			}
 			continue
 		}
@@ -226,14 +239,44 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 		if m := rawMarkerFingerprint.FindStringSubmatch(l.text); m != nil {
 			fingerprint = m[1]
 		}
-		from := first
-		first = i + 1
+		from, stated := first, rawHigherSeverity(severity, own)
+		for _, m := range marks {
+			stated = rawHigherSeverity(stated, m.severity)
+		}
+		first, own = i+1, ""
 		if fingerprint != "" && (d.seen[fingerprint] || d.holdsMarker(fingerprint)) {
 			continue
 		}
-		raws = append(raws, rawFinding{text: rawText(body, lines, from, i), fingerprint: fingerprint, severity: severity})
+		raws = append(raws, rawFinding{text: rawText(body, lines, from, i), fingerprint: fingerprint, severity: stated})
 	}
 	return raws
+}
+
+// rawMark is a severity stated below a list's heading, inside this many open
+// blocks. The items after it are at least that severe: a list whose end the
+// reader missed never lowers the next section's items.
+type rawMark struct {
+	severity string
+	level    int
+}
+
+// rawMarkSeverity reads a line that labels what follows: a block's summary, or
+// a line that holds nothing but a severity, as words or as a badge.
+func rawMarkSeverity(l findingLine) string {
+	if l.hidden {
+		return ""
+	}
+	if !strings.Contains(l.text, "<summary>") && !rawMarkOnly.MatchString(rawPlain(l.text)) {
+		return ""
+	}
+	return rawHighestSeverity(l.text)
+}
+
+func rawHigherSeverity(a, b string) string {
+	if rawSeverityRank[b] > rawSeverityRank[a] {
+		return b
+	}
+	return a
 }
 
 // unreadListed returns the unmarked items of listed groups that link to no
@@ -340,6 +383,7 @@ var rawStatedSeverity = regexp.MustCompile(`\b(Critical|Major|Minor|Trivial)(?:\
 var rawBlockTag = regexp.MustCompile(`</?details\b`)
 var rawBoldSeverity = regexp.MustCompile(`(?:\*\*|<strong>)[^*<>]{0,8}\b(?:Critical|Major|Minor|Trivial)\b`)
 var rawSeverityWord = regexp.MustCompile(`\b(?:Critical|Major|Minor|Trivial)\b`)
+var rawMarkOnly = regexp.MustCompile(`^(?i:[^\pL]|\b(?:critical|major|minor|trivial|severity|findings?|issues?|comments?|items?)\b)*$`)
 var rawSeverityRank = map[string]int{"info": 1, "low": 2, "high": 3, "critical": 4}
 var rawListTag = regexp.MustCompile(`</li>|<li(?: [^<>]*)?>`)
 var rawHeading = regexp.MustCompile(`^(?:#+ .*|\*\*Actionable comments posted.*|<summary>.*</summary>(?:<blockquote>)?)$`)
@@ -371,9 +415,8 @@ func rawTextSeverity(text string, lines []findingLine) string {
 		if l.hidden {
 			continue
 		}
-		if marked := rawHighestSeverity(strings.Join(rawBoldSeverity.FindAllString(l.text, -1), " ")); rawSeverityRank[marked] > rawSeverityRank[stated] {
-			stated = marked
-		}
+		stated = rawHigherSeverity(stated, rawHighestSeverity(strings.Join(rawBoldSeverity.FindAllString(l.text, -1), " ")))
+		stated = rawHigherSeverity(stated, rawMarkSeverity(l))
 	}
 	return stated
 }

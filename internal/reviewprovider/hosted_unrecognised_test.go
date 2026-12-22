@@ -342,3 +342,61 @@ func TestHostedDamagedRecordingsStayHeld(t *testing.T) {
 		}
 	}
 }
+
+// A list whose end the reader misses never lowers the next section's items:
+// any higher severity stated between the list's heading and an item counts.
+func TestHostedUnrecognisedKeepsTheHigherSeverity(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-review-outside-only-162.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badge := func(severity string) string {
+		return `<sub><picture><img alt="` + severity + `" src="x.svg" /></picture></sub>`
+	}
+	item := func(title, mark string) string {
+		return "<ol>\n<li><div><strong>" + title + "</strong></div>\n<div>In the daemon.</div>\n<!-- cr-comment:v1:" + strings.Repeat(mark, 24) + " --></li>\n</ol>\n\n"
+	}
+	block := func(summary, text string) string {
+		return "<details>\n<summary>" + summary + "</summary>\n\n" + text + "</details>\n\n"
+	}
+	open := "### Minor issues (1)\n\n" + item("First.", "a")
+	group := "&nbsp;&nbsp;" + badge("Minor") + " · 1"
+	for name, tc := range map[string]struct{ section, second, third string }{
+		"plain summary":      {open + block("🔴 Critical", item("Second.", "b")+item("Third.", "c")), "critical", "critical"},
+		"badge summary":      {open + block(badge("Critical")+" (2)", item("Second.", "b")+item("Third.", "c")), "critical", "critical"},
+		"quoted section":     {open + "> **Critical**\n>\n> **Second.**\n>\n> <!-- cr-comment:v1:" + strings.Repeat("b", 24) + " -->\n\n" + item("Third.", "c"), "critical", "critical"},
+		"badge line":         {open + badge("Critical") + " · 2\n\n" + item("Second.", "b") + item("Third.", "c"), "critical", "critical"},
+		"unclosed group":     {strings.Replace(block(group, item("First.", "a")), "</details>\n", "", 1) + block(badge("Critical")+" (2)", item("Second.", "b")+item("Third.", "c")), "critical", "critical"},
+		"item's own badge":   {open + block(badge("Critical")+" <strong>Second.</strong>", "<div>Text.</div>\n<!-- cr-comment:v1:"+strings.Repeat("b", 24)+" -->\n") + item("Third.", "c"), "critical", "low"},
+		"a lower one, later": {strings.Replace(open, "Minor", "Major", 1) + block(badge("Trivial")+" (2)", item("Second.", "b")+item("Third.", "c")), "high", "high"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := strings.Replace(string(raw), "### Outside the diff (2)", tc.section+"### Outside the diff (2)", 1)
+			got := hostedReviewInventory(t, body, "**Minor** · **Functional Correctness**\n\n**Inline one.**\n\nText.\n\n<!-- cr-comment:v1:"+strings.Repeat("e", 24)+" -->\n")
+			severities := map[string]string{}
+			for _, f := range got.Findings {
+				severities[f.Fingerprint] = f.Severity
+			}
+			if second, third := severities[strings.Repeat("b", 24)], severities[strings.Repeat("c", 24)]; second != tc.second || third != tc.third || !hostedReviewHeld(got) {
+				t.Errorf("second %q, third %q, held %v", second, third, hostedReviewHeld(got))
+			}
+		})
+	}
+}
+
+// The warning that holds the merge survives a review with too many others.
+func TestHostedFindingsMissingWarningIsNeverLeftOut(t *testing.T) {
+	hold := "Something is unread. " + HostedFindingsMissing
+	for at := range 20 {
+		d := findingDecoder{inventory: &HostedFindingInventory{}}
+		for i := range 20 {
+			if i == at {
+				d.addCoverageLimit(hold)
+			}
+			d.addCoverageLimit(fmt.Sprint("other ", i))
+		}
+		if limits := d.inventory.CoverageLimits; len(limits) != 16 || !slices.Contains(limits, hold) || !slices.Contains(limits, hostedCoverageMore) {
+			t.Error("after", at, "others:", limits)
+		}
+	}
+}
