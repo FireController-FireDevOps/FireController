@@ -6,7 +6,7 @@ If a guideline gets in the way of your goal, use your judgement and say what you
 
 ## Firm limits
 
-- **Stops:** a pause or stop from the user wins at once: no new pushes, deploys, PRs or review requests. Let a deploy already going live finish safely, then stop.
+- **Stops:** when the user says stop, stop what they're replying to at once and carry on with the rest. If unsure what they mean, pause and ask. Let a deploy already going live finish safely.
 - **Merging:** the user merges. Don't merge, or arm auto-merge, unless they ask you to for that PR. Close a PR only when they ask, or it's superseded and you record the replacement.
 - **Deploying:** deploy only tested, green `develop`, with `deploy.py`. Any worker may, without asking. Combine waiting changes into one deploy.
 - **Spending:** use only allowance we already pay for. Never turn on paid usage.
@@ -35,7 +35,7 @@ The user, and the project coordinator acting for them: the worker holding the pr
 ## Shipping
 
 - Work goes straight to `develop`: run `make test-changed`, then push. `make hooks` (once per clone) checks formatting on push; never skip it.
-- Run the batch gate on the exact commit before deploying. See [development](docs/development.md) and [hosting](docs/hosting.md).
+- Before deploying, run the batch gate on the exact commit ([development](docs/development.md), [hosting](docs/hosting.md)).
 - Database schema changes need an upgrade step for the live database ([how](docs/hosting.md#startup-schema-migrations)).
 - PRs into `main` are slices of `develop`: aim for 60 to 80 files, never over 100. The `develop` into `main` draft PR stays last. Fix review findings with new commits on the slice's branch; never rebase it: that has lost commits ([stack rules](docs/development.md#stack-and-develop)).
 - Don't push to a PR while its Hosted review is running: that can discard it.
