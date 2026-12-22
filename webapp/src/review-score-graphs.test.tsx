@@ -59,6 +59,22 @@ describe('review score graphs', () => {
     expect(points[3].smoothed).toBeCloseTo(3);
   });
 
+  it('plots rounds whose accepted findings are unchanged since capture', () => {
+    const split = severity(1, 2, 0);
+    const unchanged = {
+      ...run('current', '2026-12-05T00:00:00Z', split),
+      found: 3,
+      accepted: 3,
+      current_accepted: 3,
+      current_accepted_severity: split,
+    };
+    expect(roundScores([unchanged], 'cli', 21)).toMatchObject([{ round: 21, score: 7 }]);
+    const html = renderToStaticMarkup(
+      <ReviewScoreGraphs runs={[unchanged]} channelTotals={{ hosted: 0, cli: 21, subagent: 0, manual: 0 }} partial />,
+    );
+    expect(html).toContain('Latest round 21: 7');
+  });
+
   it('orders displayed rounds by full precision across mixed lanes and offsets', () => {
     const runs = [
       run('latest', '2026-12-03T12:00:00.500100001Z', severity(1, 0, 0)),

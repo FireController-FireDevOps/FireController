@@ -287,3 +287,42 @@ func TestCurrentFindingsDisplayOperationalReceiptNotPending(t *testing.T) {
 	}
 	assertCurrentFindingCounts(t, timeline.Items[0], 2, 1)
 }
+
+// Real rounds seldom change after capture, so their current split must arrive
+// with the count, and it must follow decisions that swap findings one for one.
+func TestTimelineSplitsEveryCurrentAcceptedCount(t *testing.T) {
+	f := newAPIFixture(t)
+	run := nativeUndecidedRun("accepted-round", 3)
+	run.Findings[0].Severity, run.Findings[1].Severity, run.Findings[2].Severity = "high", "medium", "low"
+	mustNativePublish(t, f, NativePublication{Pull: nativePull(1), Run: &run})
+	input := nativeAdjudicationInput(run)
+	decideNativeFinding(&input.Findings[0], "accepted")
+	decideNativeFinding(&input.Findings[1], "accepted")
+	decideNativeFinding(&input.Findings[2], "rejected")
+	input.Finalized, input.FrozenCounts = true, &NativeCounts{Found: 3, Accepted: 2}
+	if _, changed, err := applyNativeAdjudication(f, input); err != nil || !changed {
+		t.Fatal("finalization failed", changed, err)
+	}
+	split := func() RunSummary {
+		t.Helper()
+		var value RunsResponse
+		currentFindingsDisplayRead(t, f, "/pulls/1/runs?view=timeline", &value)
+		got := value.Items[0]
+		if got.CurrentAccepted == nil || *got.CurrentAccepted != 2 || got.CurrentAcceptedSeverity == nil || !got.CurrentAcceptedSeverity.Complete {
+			t.Fatalf("a current accepted count came without its split: %+v", got)
+		}
+		return got
+	}
+	unchanged := split()
+	if *unchanged.CurrentAcceptedSeverity != *unchanged.AcceptedSeverity || unchanged.CurrentAcceptedSeverity.Major != 1 {
+		t.Fatalf("unchanged round: current %+v, captured %+v", unchanged.CurrentAcceptedSeverity, unchanged.AcceptedSeverity)
+	}
+	decideNativeFinding(&input.Findings[0], "rejected")
+	decideNativeFinding(&input.Findings[2], "accepted")
+	if _, changed, err := applyNativeAdjudication(f, input); err != nil || !changed {
+		t.Fatal("swap failed", changed, err)
+	}
+	if swapped := split(); swapped.CurrentAcceptedSeverity.Major != 0 || swapped.AcceptedSeverity.Major != 1 {
+		t.Fatalf("swapped round: current %+v, captured %+v", swapped.CurrentAcceptedSeverity, swapped.AcceptedSeverity)
+	}
+}

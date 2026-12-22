@@ -226,8 +226,8 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 	if err != nil {
 		return err
 	}
-	changed := []RunSummary{}
-	changedIndex := []int{}
+	current := []RunSummary{}
+	currentIndex := []int{}
 	for i := range items {
 		partial := isPartialCLIResult(items[i])
 		// A partial run can reconcile all recorded accepted findings even if
@@ -238,21 +238,23 @@ func enrichTimelineSeverity(ctx context.Context, tx *sql.Tx, project, snapshot s
 		} else {
 			items[i].AcceptedSeverity = &AcceptedSeverity{Complete: false}
 		}
-		if items[i].CurrentAccepted != nil && *items[i].CurrentAccepted != items[i].Accepted {
-			changed = append(changed, items[i])
-			changedIndex = append(changedIndex, i)
+		if items[i].CurrentAccepted != nil {
+			current = append(current, items[i])
+			currentIndex = append(currentIndex, i)
 		}
 	}
-	if len(changed) == 0 {
+	if len(current) == 0 {
 		return nil
 	}
-	// Later decisions changed the accepted set: bucket the current version too.
-	_, current, currentBuckets, err := acceptedSeverityBuckets(ctx, tx, project, snapshot, number, changed, "r.version_revision")
+	// Every current accepted count comes with its own split. Later decisions can
+	// swap findings without changing the count, so equal counts prove nothing and
+	// the browser shows no split when this one is missing.
+	_, currentAccepted, currentBuckets, err := acceptedSeverityBuckets(ctx, tx, project, snapshot, number, current, "r.version_revision")
 	if err != nil {
 		return err
 	}
-	for j, i := range changedIndex {
-		if current[j] == *items[i].CurrentAccepted {
+	for j, i := range currentIndex {
+		if currentAccepted[j] == *items[i].CurrentAccepted {
 			currentBuckets[j].Complete = true
 			items[i].CurrentAcceptedSeverity = &currentBuckets[j]
 		}

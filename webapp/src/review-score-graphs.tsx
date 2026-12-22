@@ -13,6 +13,8 @@ export interface RoundScore {
   smoothed?: number;
 }
 
+// The service sends a current split with every current accepted count, changed
+// or not (enrichTimelineSeverity). A count without one can't be split.
 export function acceptedSeverityForDisplay(run: ReviewRunSummary): ReviewAcceptedSeverity | undefined {
   const current = run.current_accepted_severity;
   if (current?.complete) return current;
