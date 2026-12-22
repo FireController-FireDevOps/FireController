@@ -19,11 +19,13 @@ for example to share one turn with other projects. It is optional and is taken
 before this lock, never after it, so the two cannot block each other.
 """
 import contextlib
+import ctypes
 import fcntl
 import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -96,6 +98,12 @@ def enter_runner(command):
         os.execvpe(prefix[0], [*prefix, *command], {k: v for k, v in os.environ.items() if k != ENV_RUNNER})
 
 
+def _end_with_parent():
+    """A killed holder must not leave its place in the queue behind (Linux only)."""
+    with contextlib.suppress(AttributeError, OSError):
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+
+
 @contextlib.contextmanager
 def _runner_turn():
     """Keep a turn while this process does the work itself, as deploy.py does."""
@@ -103,7 +111,8 @@ def _runner_turn():
     if not prefix:
         yield
         return
-    with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as turn:
+    with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          preexec_fn=_end_with_parent) as turn:
         if turn.stdout.readline() != b"ready\n":
             raise SystemExit(turn.wait() or 1)
         previous = os.environ.pop(ENV_RUNNER)

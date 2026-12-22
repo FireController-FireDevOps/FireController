@@ -89,6 +89,20 @@ class MachineLockTest(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", held, str(TOOL.parent)], env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
         self.assertEqual((done.returncode, done.stdout, log.read_text()), (0, f"{runner} --quiet\n", "turn --quiet\n"))
 
+        # A holder killed while it waits takes its place in the queue with it.
+        waiting = Path(self.dir.name) / "waiting"
+        runner.write_text(f'#!/bin/sh\necho $$ > {waiting}.new\nmv {waiting}.new {waiting}\nexec sleep 20\n')
+        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)], env=self.env)
+        deadline = time.monotonic() + 10
+        while not waiting.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        queued = Path("/proc") / waiting.read_text().strip()
+        holder.kill()
+        holder.wait()
+        while queued.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(queued.exists())
+
         # A runner that gives up stops the work; a missing one does not.
         runner.write_text("#!/bin/sh\nexit 75\n")
         proc = self.run_tool("run", "--", "true")
