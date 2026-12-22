@@ -133,7 +133,12 @@ func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	}
 
 	evidenceHTTPRequire(t, browserAction("enable", "other-origin", "https://other.example"), 403, "forbidden")
+	// A deploy waiting for running reviews must not lock anyone out of merging.
+	f.e.deploymentDrain("begin")
 	action("enable", "enable", "armed", 200)
+	if got := f.e.deploymentDrain("cancel"); got.ActiveDispatches != 0 {
+		t.Fatal("a finished merge still holds the drain", got)
+	}
 	action("enable", "enable", "armed", 200)
 	action("disable", "disable", "disarmed", 200)
 	action("enable", "enable", "github_merge_unconfirmed", 409)

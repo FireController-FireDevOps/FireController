@@ -177,7 +177,7 @@ type Engine struct {
 	retainedCLICursor          map[string]string
 	configurationFailureNext   map[string]time.Time
 	deploymentMu               sync.Mutex
-	deploymentDraining         bool
+	deploymentDrainUntil       time.Time // zero: not draining
 	deploymentActive           int
 	runWake                    chan struct{}
 	runRunning                 atomic.Bool

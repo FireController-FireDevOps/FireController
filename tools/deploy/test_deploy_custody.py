@@ -40,6 +40,7 @@ h.image_references = lambda: {"localhost/firecontroller:" + sys.argv[3]: os.envi
 h.kubectl_json = lambda *args: {"spec": {"template": {"metadata": {}, "spec": {"containers": [
     {"name": "controller", "image": "localhost/firecontroller@sha256:" + "0" * 64}]}}}}
 h._settle_pending_rollout_locked = lambda *args: None
+h.require_free_space = lambda *args: None
 h.snapshot = lambda *args, **kwargs: root / "instance"
 h.rehearse_migration = lambda *args, **kwargs: {}
 h._install_helpers_locked = lambda *args, **kwargs: False
@@ -83,6 +84,9 @@ IMPORTER = '''
 import os, sys, time
 from pathlib import Path
 root = Path(os.environ["FIXTURE_DEPLOY_ROOT"])
+if "label" in sys.argv:
+    with (root / "labels").open("a") as labels:
+        labels.write(" ".join(sys.argv[-2:]) + "\\n")
 if "import" in sys.argv:
     expected = {(root / name).stat().st_ino for name in ("deploy.lock", "helper.lease", "phase.lock")}
     inherited = set()
@@ -227,6 +231,8 @@ class DeployCustody(unittest.TestCase):
         self.assertEqual((self.root / "import-received").read_bytes(), IMAGE_BYTES)
         self.assertTrue((self.root / "rollout").exists())
         self.assertEqual((self.stage / "assets.json").read_bytes(), ASSETS)
+        self.assertEqual((self.root / "labels").read_text().splitlines(),
+                         [name + " io.cri-containerd.pinned=pinned" for name in ("localhost/firecontroller:" + SOURCE, IMAGE)])
 
     def test_disconnect_waiting_for_phase_leaves_backup_and_releases_deploy_locks(self):
         with self.locks[2].open("r+") as phase:

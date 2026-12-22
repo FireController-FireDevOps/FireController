@@ -45,6 +45,7 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
         problem = None if ready else host.DeployError("not ready")
         with patch.object(host, "fence_deployment", return_value=live) as fence, \
                 patch.object(host, "verify", side_effect=problem) as verify, \
+                patch.object(host, "prior_still_serving", return_value=False), \
                 patch.object(host, "resume_admission") as resume, \
                 patch.object(host, "SETTLE_READY_SECONDS", 0), patch.object(host, "log"):
             self.calls = fence, verify, resume

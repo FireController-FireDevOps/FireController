@@ -31,7 +31,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge", e.pullMergeHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/external-hosted/{pull_number}/settlement", e.settleExternalHostedHTTP)
 	apiroutes.Private(mux).HandleFunc("DELETE /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("cancel"))
-	apiroutes.Private(mux).HandleFunc("GET /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("status"))
+	apiroutes.Private(mux).HandleFunc("GET /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("renew"))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("begin"))
 	adoptionholds.New(e.store).Register(mux)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/fronts", e.readFrontsHTTP)

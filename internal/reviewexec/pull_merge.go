@@ -168,9 +168,7 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		return "", core.Fail("github_merge_busy", "A merge action for this PR is already in progress.", http.StatusConflict)
 	}
 	defer e.pullMergeActive.Delete(lock)
-	if !e.beginDispatchWork() {
-		return "", core.Fail("github_merge_held", "GitHub actions are held during deployment drain.", http.StatusConflict)
-	}
+	e.beginMergeWork()
 	defer e.endDispatchWork()
 
 	// An exact retry observes GitHub without repeating a possible effect.

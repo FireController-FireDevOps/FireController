@@ -627,6 +627,75 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
             self.assertEqual(h._settle_pending_rollout_locked(self.selector, self.releases), "candidate")
         self.assertEqual(self._record(), g.make_record(new, old))
 
+    def _settle_unready_candidate(self, serving):
+        """The deployment names the new release, whose pod never became ready.
+        serving answers, per look, whether the previous release's pod still serves."""
+        old, new = self._prepare_process_generations()
+        images = {OLD: "localhost/firecontroller@sha256:" + "b" * 64, NEW: "localhost/firecontroller@sha256:" + "d" * 64}
+        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, images[OLD], NEW, new["sha256"], images[NEW])
+
+        def template(source, **labels):
+            return {"metadata": {"annotations": {"firecontroller.dev/source-commit": source}, "labels": {"app": "fc", **labels}},
+                    "spec": {"containers": [{"name": "controller", "image": images[source]}]}}
+
+        live = {"metadata": {"generation": 1}, "status": {"observedGeneration": 1},
+                "spec": {"selector": {"matchLabels": {"app": "fc"}}, "template": template(NEW)}}
+        looks, paused = iter(serving), []
+
+        def read(*args):
+            if args[1] == "deployment":
+                return json.loads(json.dumps(live))
+            if args[1] == "replicasets":
+                self.assertTrue(live["spec"].get("paused"))
+                return {"items": [{"spec": {"replicas": 1, "template": template(source, **{"pod-template-hash": source[:5]})}}
+                                  for source in (NEW, OLD)]}
+            return {"items": [{"metadata": {}, "status": {"phase": "Running", "containerStatuses": [
+                {"name": "controller", "ready": next(looks), "imageID": images[OLD]}]}}]}
+
+        def patch_live(command, **_):
+            for operation in json.loads(command[-1]):
+                field = operation["path"].removeprefix("/spec/")
+                if operation["op"] == "remove":
+                    del live["spec"][field]
+                else:
+                    live["spec"][field] = operation["value"]
+            paused.append(live["spec"].get("paused", False))
+
+        def ready(source, _):
+            if source == NEW:
+                raise h.DeployError("running controller is not the deployed image")
+
+        with patch.object(h, "fence_deployment", side_effect=lambda: read("get", "deployment")), \
+                patch.object(h, "kubectl_json", side_effect=read), patch.object(h.subprocess, "run", side_effect=patch_live), \
+                patch.object(h, "verify_when_ready", side_effect=ready), \
+                patch.object(h, "resume_admission") as resume, patch.object(h, "log"):
+            try:
+                outcome = h._settle_pending_rollout_locked(self.selector, self.releases)
+            except h.DeployError:
+                outcome = None
+        self.assertEqual(resume.called, outcome is not None)
+        self.assertEqual(self._record()["pending"] is None, outcome is not None)
+        return outcome, paused, live["spec"]["template"] == template(OLD)
+
+    def test_a_release_that_never_started_gives_way_to_the_one_still_serving(self):
+        self.assertEqual(self._settle_unready_candidate([True, True]), ("prior", [True, False], True))
+
+    def test_the_old_release_never_returns_once_it_stopped_serving(self):
+        # The new release may have migrated the database by then.
+        self.assertEqual(self._settle_unready_candidate([False]), (None, [], False))
+
+    def test_the_old_release_never_returns_when_it_stops_during_the_check(self):
+        self.assertEqual(self._settle_unready_candidate([True, False]), (None, [True, False], False))
+
+    def test_a_deploy_refuses_a_disk_it_would_nearly_fill(self):
+        with tempfile.NamedTemporaryFile() as database:
+            database.truncate(1000)
+            disk = SimpleNamespace(total=100_000, free=15_000, used=85_000)
+            with patch.object(h.shutil, "disk_usage", return_value=disk):
+                h.require_free_space(("/",), 1000, Path(database.name))
+                with self.assertRaisesRegex(h.DeployError, "not enough free space"):
+                    h.require_free_space(("/",), 1001, Path(database.name))
+
     def test_rollback_waits_for_execed_helper_then_selects_previous(self):
         old, new = self._prepare_process_generations()
         g.write_record(self.selector, new, old)

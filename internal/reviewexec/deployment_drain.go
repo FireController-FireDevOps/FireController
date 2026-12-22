@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -16,15 +17,34 @@ type DeploymentDrain struct {
 	ActiveDispatches int  `json:"active_dispatches"`
 }
 
+// deploymentDrainLife ends a drain whose deploy was killed: the rollout helper
+// reads the status while it waits, and each read renews it. It outlasts the
+// switch and the settling of a failed one, which don't read it.
+const deploymentDrainLife = 10 * time.Minute
+
+// drainingLocked requires deploymentMu.
+func (e *Engine) drainingLocked() bool { return time.Now().Before(e.deploymentDrainUntil) }
+
 func (e *Engine) beginDispatchWork() bool {
 	e.deploymentMu.Lock()
 	defer e.deploymentMu.Unlock()
-	if e.deploymentDraining {
+	if e.drainingLocked() {
 		return false
 	}
 	e.deploymentActive++
 	return true
 }
+
+// beginMergeWork is never refused: a drain waits for a merge already under way,
+// but a person can merge until the switch itself. Shutdown lets the request
+// finish, and its durable reservation makes a retry observe GitHub instead of
+// repeating the merge, so no pause is needed for safety.
+func (e *Engine) beginMergeWork() {
+	e.deploymentMu.Lock()
+	defer e.deploymentMu.Unlock()
+	e.deploymentActive++
+}
+
 func (e *Engine) endDispatchWork() {
 	e.deploymentMu.Lock()
 	defer e.deploymentMu.Unlock()
@@ -35,11 +55,15 @@ func (e *Engine) deploymentDrain(action string) DeploymentDrain {
 	defer e.deploymentMu.Unlock()
 	switch action {
 	case "begin":
-		e.deploymentDraining = true
+		e.deploymentDrainUntil = time.Now().Add(deploymentDrainLife)
+	case "renew":
+		if e.drainingLocked() {
+			e.deploymentDrainUntil = time.Now().Add(deploymentDrainLife)
+		}
 	case "cancel":
-		e.deploymentDraining = false
+		e.deploymentDrainUntil = time.Time{}
 	}
-	return DeploymentDrain{e.deploymentDraining, e.deploymentActive}
+	return DeploymentDrain{e.drainingLocked(), e.deploymentActive}
 }
 
 func (e *Engine) deploymentDrainHTTP(action string) http.HandlerFunc {

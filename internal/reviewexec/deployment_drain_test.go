@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -99,4 +100,32 @@ func TestDeploymentDrainRequiresGlobalAdminAndHasExplicitCancellation(t *testing
 	if w := f.request("POST", path, f.admin, "", "{}"); w.Code != 401 {
 		t.Fatal("revoked operator started drain", w.Code)
 	}
+}
+
+// A killed deploy never lifts its drain, so nothing may stay paused for good.
+func TestDeploymentDrainExpiresWithoutItsDeploy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &Engine{}
+		dispatches := func() bool {
+			if !e.beginDispatchWork() {
+				return false
+			}
+			e.endDispatchWork()
+			return true
+		}
+		e.deploymentDrain("begin")
+		for range 3 {
+			time.Sleep(deploymentDrainLife - time.Second)
+			if got := e.deploymentDrain("renew"); !got.Draining || dispatches() {
+				t.Fatal("a waiting deploy lost its drain", got)
+			}
+		}
+		// Ordinary status reads by the service itself must not keep it alive.
+		time.Sleep(deploymentDrainLife - time.Second)
+		e.deploymentDrain("status")
+		time.Sleep(time.Second)
+		if got := e.deploymentDrain("renew"); got.Draining || !dispatches() {
+			t.Fatal("reviews stay paused after a killed deploy", got)
+		}
+	})
 }

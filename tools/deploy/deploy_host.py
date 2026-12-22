@@ -896,6 +896,54 @@ def resume_admission():
             raise DeployError("the running controller still refuses new review work")
 
 
+def prior_still_serving(deployment, image):
+    """Whether the previous release's pod is still up and ready.
+
+    A rolling replacement keeps it until the new pod is ready, and it holds the
+    daemon lock, so while it serves the new release has not opened the database."""
+    selector = ",".join(k + "=" + v for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+    digest = image.split("@", 1)[1]
+    return any(p["status"].get("phase") == "Running" and not p["metadata"].get("deletionTimestamp")
+               and any(c["name"] == "controller" and c.get("ready") and digest in c.get("imageID", "")
+                       for c in p["status"].get("containerStatuses", []))
+               for p in kubectl_json("get", "pods", "-l", selector)["items"])
+
+
+def return_to_prior(pending, prior):
+    """Point the deployment back at the release whose pod never stopped serving.
+
+    An old image can't open a database the new release migrated. While the
+    rollout is paused Kubernetes can't stop the old pod, so once it is seen
+    serving after the pause, the new release can't get the daemon lock before
+    the old template is back."""
+    image = pending["old_image"]
+
+    def patch(*operations):
+        subprocess.run(KUBECTL + ["patch", "deployment", DEPLOYMENT, "--type", "json", "-p", json.dumps(operations)],
+                       check=True, capture_output=True, text=True, timeout=60)
+
+    patch({"op": "add", "path": "/spec/paused", "value": True})
+    operations = [{"op": "remove", "path": "/spec/paused"}]
+    try:
+        deadline = time.monotonic() + 30
+        while (deployment := kubectl_json("get", "deployment", DEPLOYMENT))["status"].get("observedGeneration") != deployment["metadata"]["generation"]:
+            if time.monotonic() >= deadline:
+                raise DeployError("Kubernetes did not confirm the paused rollout")
+            time.sleep(1)
+        if not prior_still_serving(deployment, image):
+            raise DeployError("the previous release stopped serving, so the new one may have changed the database")
+        labels = ",".join(k + "=" + v for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        template = next((r["spec"]["template"] for r in kubectl_json("get", "replicasets", "-l", labels)["items"]
+                         if r["spec"].get("replicas") and (controller_source({"spec": r["spec"]}), controller_image({"spec": r["spec"]})) == (prior["source"], image)), None)
+        if template is None:
+            raise DeployError("the previous release's pod template is gone")
+        template["metadata"]["labels"].pop("pod-template-hash", None)
+        operations.append({"op": "replace", "path": "/spec/template", "value": template})
+    finally:
+        patch(*operations)
+    verify_when_ready(prior["source"], image)
+
+
 def verify_when_ready(source, image):
     """An interrupted rollout may still be starting its pod."""
     deadline = time.monotonic() + SETTLE_READY_SECONDS
@@ -934,7 +982,15 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
     if recover_crashloop:
         log("rollout_hold_kept_for_crashloop_recovery", source=source, image=image)
         return "crashloop"
-    verify_when_ready(source, image)
+    prior = pending.get("prior_controller", record["current"])
+    try:
+        verify_when_ready(source, image)
+    except DeployError:
+        # The new release never became ready, for example because its image is gone.
+        if live != pending["candidate"] or image == pending["old_image"] or not prior_still_serving(deployment, pending["old_image"]):
+            raise
+        return_to_prior(pending, prior)
+        live, source, image = prior, prior["source"], pending["old_image"]
     catalog_restored = False
     outcome = "candidate" if live == pending["candidate"] else "prior"
     try:
@@ -1212,9 +1268,29 @@ def import_image(stream, size, source, image, fds):
         # An imported OCI index needs the explicit digest alias for CRI.
         subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "tag", "--force", tag, image],
                        check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+        # Kubernetes' image clean-up deletes unused images on a full disk, and a
+        # staged image is unused until the switch. prune_after_deploy still removes it.
+        for name in (tag, image):
+            subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "label", name, "io.cri-containerd.pinned=pinned"],
+                           check=True, stdout=subprocess.DEVNULL, timeout=60, pass_fds=fds)
     except BaseException:
         cleanup_failed_import(before, tag, image, fds)
         raise
+
+
+FREE_SPACE_RESERVE = 0.10  # of the disk, left free at the deploy's peak
+
+
+def require_free_space(paths, upload_bytes, database):
+    """Refuse before the upload when the deploy's peak would nearly fill a disk:
+    the upload, its unpacked image, the snapshot and the rehearsal's copy."""
+    need = 3 * upload_bytes + 2 * database.stat().st_size
+    for path in paths:
+        disk = shutil.disk_usage(path)
+        if disk.free - need < FREE_SPACE_RESERVE * disk.total:
+            raise DeployError("not enough free space for a deploy on the disk of %s: %.1f GB free, %.1f GB needed plus a %.1f GB reserve; "
+                              "live service unchanged. Free space there, then retry."
+                              % (path, disk.free / 1e9, need / 1e9, FREE_SPACE_RESERVE * disk.total / 1e9))
 
 
 def receive_release(a, stream, work, fds):
@@ -1328,16 +1404,18 @@ def main(argv=None):
                                                         backup_cancellation=cancellation))
         lock_descriptors = tuple(lock.fileno() for lock in (deploy_lock, helper_lock, backup_lock))
         payload = HERE
+        if INSTANCE_FILE is None or URL is None:
+            raise DeployError("deploy settings must give url and instance_file")
+        # Before the upload, so a drain left by the last run ends as soon as possible.
+        _settle_pending_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, a.recover_crashloop)
         if receive:
             prune_abandoned_receipts(HERE)
+            require_free_space((HERE, SNAPSHOTS.parent), a.package_bytes + a.assets_bytes + a.image_bytes, DATA_DB)
             work = HERE / "bulk"
             work.mkdir(mode=0o700)
             held.callback(shutil.rmtree, work)
             stream = held.enter_context(open(input_fd, "rb", buffering=0, closefd=False))
             payload = receive_release(a, stream, work, lock_descriptors)
-        if INSTANCE_FILE is None or URL is None:
-            raise DeployError("deploy settings must give url and instance_file")
-        _settle_pending_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, a.recover_crashloop)
         before = kubectl_json("get", "deployment", DEPLOYMENT)
         old_source = controller_source(before)
         old_image = controller_image(before)

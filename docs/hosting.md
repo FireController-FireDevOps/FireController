@@ -95,7 +95,7 @@ A deploy, managed backup, retention pass or restore test can stop at any point: 
 | Work | Recorded before it starts | Settled by the next run |
 | --- | --- | --- |
 | Pre-deploy snapshot | hidden `.<label>.partial` directory | removed; only a finished snapshot gets its final name |
-| Rollout | `pending` in the helper selector: both releases and any review catalog switch | the release that is live and ready is the outcome. Its helper is selected. If the new release never arrived, its catalog switch is undone and staged again for the retry, and the drain is lifted |
+| Rollout | `pending` in the helper selector: both releases and any review catalog switch | the release that is live and ready is the outcome. Its helper is selected. If the new release never became ready while the old pod kept serving, the deployment is pointed back at the old release. If the new release never arrived, its catalog switch is undone and staged again for the retry, and the drain is lifted |
 | Postflight and skills plugin | a receipt per finished step | steps without a receipt run again |
 | Managed backup | the bundle ID, in the database | staging is removed; a published bundle whose bytes match its manifest is registered |
 | Managed deletion | the bundle row is `deleting` | the listed files that remain are removed; an untouched bundle returns to `retained` |
