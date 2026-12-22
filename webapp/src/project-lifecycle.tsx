@@ -206,6 +206,7 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
           </option>
         ))}
       </select>
+      {level === 'manage' && <small>Manage also lets it give others access, and archive or delete this project.</small>}
       <button type="submit" disabled={action.busy || level === current}>
         {action.busy ? 'Saving…' : 'Save'}
       </button>

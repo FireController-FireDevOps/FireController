@@ -78,7 +78,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " (--token-sha256 HASH | --credential-file PATH) (--permission read [--permission write] | --permission manage) [--connector-worker WORKER_ID] --key KEY"
 		out.Required = []string{"exactly one --token-sha256 (64 lowercase hex) or --credential-file (existing private absolute path)", "--permission (repeat for unique read/write/manage)", "--key KEY"}
 		out.Optional = []string{"--connector-worker WORKER_ID (select one active worker for an immutable connector binding)"}
-		out.Semantics = append(out.Semantics, "Project writer; create one distinct non-admin project credential grant. Only a SHA-256 digest is sent. An explicitly selected owner-private credential file is hashed locally; use a high-entropy token of 32-256 printable nonspace ASCII bytes after surrounding whitespace is trimmed. No raw token is accepted as an argument or printed. manage implies read/write. Existing credentials use update instead.")
+		out.Semantics = append(out.Semantics, "Project writer; create one distinct non-admin project credential grant. Only a SHA-256 digest is sent. An explicitly selected owner-private credential file is hashed locally; use a high-entropy token of 32-256 printable nonspace ASCII bytes after surrounding whitespace is trimmed. No raw token is accepted as an argument or printed. manage implies read/write. Manage also lets it give others access, and archive or delete this project. Existing credentials use update instead.")
 		out.Documentation = "docs/local-api.md"
 	case "credentials revoke":
 		out.Usage += " CREDENTIAL_ID --key KEY"
@@ -89,7 +89,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " CREDENTIAL_ID --file PERMISSIONS_JSON --key KEY"
 		out.Required = []string{"CREDENTIAL_ID", "--file (owner-private absolute JSON path)", "--key KEY"}
 		out.FileExample = map[string]any{"expected_permissions": []string{"read", "write"}, "permissions": []string{"read", "write", "manage"}}
-		out.Semantics = append(out.Semantics, "Project writer; exact permission-set guard on one active non-admin credential's grant. Preserves credential, token, principal and worker binding. Changes no other project. manage implies read/write.")
+		out.Semantics = append(out.Semantics, "Project writer; exact permission-set guard on one active non-admin credential's grant. Preserves credential, token, principal and worker binding. Changes no other project. manage implies read/write. Manage also lets it give others access, and archive or delete this project.")
 		out.Documentation = "docs/local-api.md"
 	default:
 		return operationHelpResponse{}, false
