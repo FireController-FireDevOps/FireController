@@ -165,7 +165,7 @@ def ensure_generation_lease(selector, phase_lock):
         raise GenerationError("could not provision helper generation lease: " + str(error)) from error
 
 
-def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False, on_backup_acquired=None):
+def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False, on_backup_acquired=None, wait=True):
     path = validate_generation_lease(selector, phase_gid)
     flags = os.O_RDWR if exclusive or backup_exclusion else os.O_RDONLY
     flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -184,7 +184,7 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exc
             fcntl.fcntl(fd, F_OFD_SETLKW, region)
             if on_backup_acquired is not None:
                 on_backup_acquired()
-        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if wait else fcntl.LOCK_NB))
         selector_gid = _selector_group(selector)
         if phase_gid is not None and selector_gid != phase_gid:
             raise GenerationError("generation selector group differs from the backup phase lock")
@@ -200,9 +200,9 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exc
         raise
 
 
-def acquire_generation_shared(selector, *, backup_exclusion=False):
+def acquire_generation_shared(selector, *, backup_exclusion=False, wait=True):
     """Take shared custody before selector access; caller retains fd through exec."""
-    return _acquire_generation_lease(selector, exclusive=False, backup_exclusion=backup_exclusion)
+    return _acquire_generation_lease(selector, exclusive=False, backup_exclusion=backup_exclusion, wait=wait)
 
 
 def acquire_generation_exclusive(selector, phase_gid=None):
@@ -644,7 +644,13 @@ def launch(role, selector, releases, encoded_argv, *, report_deploy_cancel=False
     # Shared custody starts before selector inspection and survives os.execv.
     # A deploy/rollback holding the exclusive lease can therefore switch only
     # after every launched helper has exited.
-    lease_fd = acquire_generation_shared(selector, backup_exclusion=(role == "batch"))
+    try:
+        lease_fd = acquire_generation_shared(selector, backup_exclusion=(role == "batch"), wait=(role != "health"))
+    except BlockingIOError:
+        # The report runs every minute, so skip it rather than wait out a
+        # deploy and fail. A report left too old raises its own alert.
+        print("deploy in progress; previous backup health reports kept", flush=True)
+        return 0
     try:
         record = read_record(selector)
         if record["pending"] is not None:

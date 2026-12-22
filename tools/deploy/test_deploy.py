@@ -518,6 +518,17 @@ class DropIns(unittest.TestCase):
             child.kill()
         child.communicate(timeout=5)
 
+    def test_health_report_skips_a_deploy_instead_of_timing_out(self):
+        self._prepare_process_generations()
+        lease_fd = g.acquire_generation_exclusive(self.selector)
+        try:
+            with patch.object(g.os, "execv") as execute, contextlib.redirect_stdout(io.StringIO()) as shown:
+                self.assertEqual(g.launch("health", self.selector, self.releases, ""), 0)
+        finally:
+            os.close(lease_fd)
+        execute.assert_not_called()
+        self.assertIn("previous backup health reports kept", shown.getvalue())
+
     def test_helper_started_under_exclusive_custody_reads_only_after_switch(self):
         old, new = self._prepare_process_generations()
         attempt = self.root / "lock-attempted"
