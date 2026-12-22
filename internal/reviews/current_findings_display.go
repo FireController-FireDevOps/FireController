@@ -4,6 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // Display-only current obligations are distinct from immutable finalized source
@@ -20,7 +24,30 @@ func attachRunDisplay(ctx context.Context, tx *sql.Tx, project, snapshot string,
 	if err := attachRunFiles(ctx, tx, project, groups...); err != nil {
 		return err
 	}
+	if err := attachMissingFindings(ctx, tx, project, groups...); err != nil {
+		return err
+	}
 	return attachCurrentFindings(ctx, tx, project, snapshot, false, groups...)
+}
+
+// attachMissingFindings marks native Hosted runs whose import warned that
+// findings may be missing and that no agent has settled.
+func attachMissingFindings(ctx context.Context, tx *sql.Tx, project string, groups ...[]RunSummary) error {
+	for _, group := range groups {
+		for i := range group {
+			run := &group[i]
+			if run.Source != nativeSource || run.Channel != "hosted" || !slices.ContainsFunc(run.CoverageLimits, func(limit string) bool {
+				return strings.Contains(limit, reviewprovider.HostedFindingsMissing)
+			}) {
+				continue
+			}
+			// Such runs are rare, so one indexed read each is enough.
+			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM review_execution_evidence e JOIN review_hosted_unread_releases r ON r.attempt_id=e.attempt_id WHERE e.id=? AND e.project_id=?)`, run.SourceRunID, project).Scan(&run.MissingFindings); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // The ordinary timeline exposes the retained undecided count without opting

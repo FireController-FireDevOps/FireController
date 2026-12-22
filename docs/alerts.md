@@ -62,6 +62,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `hosted_chat_limit_unparsed`, `hosted_allowance_reply_unsupported` | CodeRabbit's reply about limits has wording FireController cannot read (a `controller_fault`) | Operations | As `controller_fault` | An operator resolves it | The reader needs a code fix |
 | `stuck_review_operation` | A review has made no progress for 2 hours, or 1 hour for a posted Hosted review with no confirmed running check | Operations, and the project page | Operator reminders; never critical | It moves or ends | The review engine is stuck, not the PR |
 | `stuck_review_operation` | A finished Hosted review could not be imported for 5 minutes, or at once if its request has already ended | Operations, and the project page. The PR owner has `review-capture-attention` | Operator reminders; critical after 3 hours | It is recovered or released | The reader needs a code fix |
+| `stuck_review_operation` | A Hosted review was imported on an open PR, but some of its findings could not be read | Operations, and the project page. The PR owner reads it in `review-ready` | Operator reminders; critical after 3 hours | It is released, or the PR closes | The reader needs a code fix. The PR's merge is held meanwhile |
 | `stuck_review_operation` | A review stopped on a fault and automatic retries ran out or did not run | Operations and PR owner, and the project page | Operator reminders to operations, never critical; owner reminders to the PR owner | A newer review runs, or the stop is 3 days old | Operations fixes the cause; the owner has to ask for the review again |
 | `branch_ci_failed` | A [watched branch](instance-health.md#watched-branch-ci) is red | Contact; operations if there is none | Owner reminders; for operations, operator reminders, critical after 1 hour | The branch is green or no longer watched | A red shared branch is the project's work |
 | `branch_ci_failed` | A [scheduled workflow](instance-health.md#watched-branch-ci) failed its latest scheduled run on a watched branch | Contact; operations if there is none | A message when it opens, then one a day, at most three; for operations, operator reminders | The workflow passes, is disabled or deleted, or its branch is no longer watched | Nobody is waiting on a scheduled run, so its failure is easy to miss |
@@ -91,9 +92,3 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop.
 
 These also reach an inbox or wake a worker, but they are messages rather than alerts: messages between workers, [page questions](page-questions.md) to the contact, and jobs becoming ready for their assignee.
-
-## Coming changes
-
-These are being built and are not in the table above.
-
-- A Hosted review that lists more findings than FireController could read alerts operations.

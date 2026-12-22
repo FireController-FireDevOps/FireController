@@ -101,6 +101,7 @@ func checkRunDetailCapacity(detail RunDetailResponse, paged bool) error {
 	detail.Run.CurrentAccepted, detail.Run.CurrentRouted, detail.Run.CurrentPendingFixes = &count, &count, &count
 	detail.Run.DisplayStartAt, detail.Run.DisplayRequestAt = timestamp, timestamp
 	detail.Run.Files = &files
+	detail.Run.MissingFindings = true
 	for i := range detail.Findings {
 		detail.Findings[i].DisplaySeverity = "critical"
 	}

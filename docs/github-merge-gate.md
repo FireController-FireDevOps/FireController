@@ -16,7 +16,7 @@ A PR queued [by its author](review-execution.md#queueing-prs-by-author) with its
 
 When FireController review evidence holds a front PR, the GitHub status description names the PR and the specific reason in plain language. This also applies when the final proof recheck finds a hold. A failed evidence read gets a generic read-error message. Descriptions fit GitHub's 140-character limit and are shortened at a UTF-8 character boundary when needed.
 
-The gate reports `pending` while it waits for required CI, review rounds, running reviews, or review results. It reports `failure` for a failed required CI check, an open finding routed to the PR or a source obligation, or a review configuration or policy error. A GitHub rule requiring this status blocks on either state. The gate confirms a blocking `pending` status before its first success on a comparison.
+The gate reports `pending` while it waits for required CI, review rounds, running reviews, review results, or an agent to settle a Hosted review with [findings that could not be read](review-execution.md#unread-hosted-reviews-hold-their-lane). It reports `failure` for a failed required CI check, an open finding routed to the PR or a source obligation, or a review configuration or policy error. A GitHub rule requiring this status blocks on either state. The gate confirms a blocking `pending` status before its first success on a comparison.
 
 ## Configuration
 

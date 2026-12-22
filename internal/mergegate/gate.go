@@ -128,6 +128,8 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 			message = "required reviews are still due"
 		case "review_evidence_pending":
 			message = "a review result still needs to be recorded"
+		case reviewexec.HostedFindingsMissingReason:
+			message = "some CodeRabbit findings could not be read"
 		case "review_operation_pending":
 			message = "a review is running or queued"
 		case "routed_findings_pending":

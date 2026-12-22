@@ -354,6 +354,7 @@ export function runDisplayFingerprint(run: ReviewRunSummary, head: string): stri
     run.finalized,
     run.attributable,
     run.retained_undecided,
+    run.missing_findings,
     run.current_accepted,
     run.current_pending_fixes,
     run.current_routed,
@@ -1958,11 +1959,9 @@ export function reviewRunPillStatus(run: ReviewRunSummary, closedPull = false): 
     if (!run.complete || !run.attributable) return 'Incomplete';
     if (!run.finalized) return adjudicate;
   }
-  return run.current_pending_fixes === undefined
-    ? 'Reviewed'
-    : run.current_pending_fixes > 0
-      ? 'Fixes pending'
-      : 'Finished';
+  if ((run.current_pending_fixes ?? 0) > 0) return 'Fixes pending';
+  if (run.missing_findings && !closedPull) return 'Incomplete';
+  return run.current_pending_fixes === undefined ? 'Reviewed' : 'Finished';
 }
 function CompactRunPill({
   run,
@@ -1995,6 +1994,7 @@ function CompactRunPill({
         : 'Counts from retained findings. No completed round'
       : !run.complete && 'Incomplete record',
     !partial && !run.attributable && 'Attribution unconfirmed',
+    run.missing_findings && 'Some CodeRabbit findings could not be read',
     (!head || !run.head_sha) && 'Head association unknown',
   ]
     .filter(Boolean)
@@ -2023,6 +2023,7 @@ function CompactRunPill({
         run.complete &&
         run.attributable &&
         run.finalized &&
+        !run.missing_findings &&
         run.current_accepted === 0 &&
         run.current_pending_fixes === 0
       }

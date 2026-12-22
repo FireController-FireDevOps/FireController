@@ -300,6 +300,13 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 		if pending {
 			out.Reasons = append(out.Reasons, "review_evidence_pending")
 		}
+		partly, err := hostedPartlyReadExists(ctx, tx, scope.ProjectID, number)
+		if err != nil {
+			return err
+		}
+		if partly {
+			out.Reasons = append(out.Reasons, HostedFindingsMissingReason)
+		}
 		if roundsPending {
 			out.Reasons = append(out.Reasons, "review_rounds_pending")
 		}

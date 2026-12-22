@@ -159,6 +159,9 @@ type RunSummary struct {
 	DisplayStartAt          string            `json:"display_start_at,omitempty"`
 	DisplayRequestAt        string            `json:"display_request_at,omitempty"`
 	RetainedUndecided       *int64            `json:"retained_undecided,omitempty"`
+	// MissingFindings marks a Hosted review that may have findings FireController
+	// could not read, until an agent settles it.
+	MissingFindings bool `json:"missing_findings,omitempty"`
 	// Files is the count the round's PR checkpoint comment states.
 	Files            *int64            `json:"files,omitempty"`
 	AcceptedSeverity *AcceptedSeverity `json:"accepted_severity,omitempty"`

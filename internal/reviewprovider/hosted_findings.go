@@ -1236,17 +1236,22 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 	// discard the findings it did read: they import with a warning on the card.
 	// Size limits and an empty result (a clean claim) stay strict.
 	if publication.lenient && !result.Complete && len(result.Findings) > 0 && !findingSizeLimitReason[result.Reason] {
-		decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. Check the PR on GitHub for any finding missing here.")
+		decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
 		result.Complete = true
 	}
 	if result.Complete {
 		result.Reason = "finding_inventory_complete"
 		if missing := hostedListedMissing(result); missing > 0 {
-			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review lists %d more findings than FireController could read. Check the PR on GitHub for any finding missing here.", missing))
+			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review lists %d more findings than FireController could read. "+HostedFindingsMissing, missing))
 		}
 	}
 	return result
 }
+
+// HostedFindingsMissing ends every warning that findings may be missing from an
+// import. Such a review alerts the operators and holds its PR's merge until an
+// agent settles it.
+const HostedFindingsMissing = "Check the PR on GitHub for any finding missing here."
 
 var hostedListedGroup = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*</picture></sub> · ([1-9][0-9]{0,2})</summary>(?:<blockquote>)?$`)
 

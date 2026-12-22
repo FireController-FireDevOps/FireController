@@ -14,18 +14,20 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // HostedUnreadReleaseDomain records an agent's decision to release the lane
-// hold of a finished Hosted review that could not be imported. The review is
-// not recovered; its findings stay unread and the reason is kept.
+// hold of a finished Hosted review that could not be imported, or the merge
+// hold of one that was only partly read. The review is not recovered; its findings stay unread and the reason is kept.
 const HostedUnreadReleaseDomain = "review_hosted_unread_releases"
 
 // HostedUnreadReleaseValidSQL is true for a release row r whose operation o is
 // the same project's Hosted operation of attempt r.attempt_id that ended
-// failed / hosted_finished_incomplete, or was recovered after the release.
+// failed / hosted_finished_incomplete, was recovered after the release, or
+// completed with findings possibly missing.
 const HostedUnreadReleaseValidSQL = `(o.id=r.operation_id AND o.project_id=r.project_id AND o.attempt_id=r.attempt_id AND o.channel='hosted'
-AND (o.state='failed' AND o.reason='` + HostedFinishedIncompleteReason + `' OR o.state='completed' AND o.reason='hosted_retained_evidence_recovered')
+AND (o.state='failed' AND o.reason='` + HostedFinishedIncompleteReason + `' OR o.state='completed' AND (o.reason='hosted_retained_evidence_recovered' OR ` + hostedMissingEvidence + `))
 AND julianday(r.released_at) IS NOT NULL)`
 
 // hostedUnreadUndecidedFor is true for review_operations row o (named by
@@ -50,6 +52,39 @@ func hostedPullClosedFor(o string) string {
 }
 
 var hostedUnreadUndecided = hostedUnreadUndecidedFor("o")
+
+// hostedMissingEvidence is true when the result of review_operations row o was
+// imported with a warning that CodeRabbit findings may be missing from it.
+const hostedMissingEvidence = `EXISTS(SELECT 1 FROM review_execution_evidence e WHERE e.attempt_id=o.attempt_id AND e.operation_id=o.id
+ AND instr(json_extract(e.body_json,'$.capture.review.coverage_limits'),'` + reviewprovider.HostedFindingsMissing + `')>0)`
+
+// HostedPartlyReadSQL is true for review_operations row o when it is a
+// completed Hosted review imported with findings possibly missing, which no
+// agent has settled with the release above. It holds the PR's merge, not its
+// lane: the findings that were read are adjudicated as usual.
+const HostedPartlyReadSQL = `(o.channel='hosted' AND o.state='completed'
+ AND NOT EXISTS(SELECT 1 FROM review_hosted_unread_releases rel WHERE rel.attempt_id=o.attempt_id)
+ AND ` + hostedMissingEvidence + `)`
+
+func hostedPartlyReadExists(ctx context.Context, q EvidenceQuery, project string, number int64) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.pull_number=? AND `+HostedPartlyReadSQL+`)`, project, number).Scan(&exists)
+	return exists, err
+}
+
+// hostedSettleable reports whether operation o is a Hosted review whose unread
+// findings an agent can read by hand and settle.
+func hostedSettleable(ctx context.Context, q EvidenceQuery, o Operation) (bool, error) {
+	if o.Channel != "hosted" {
+		return false, nil
+	}
+	if o.State == "failed" && o.Reason == HostedFinishedIncompleteReason {
+		return true, nil
+	}
+	var partly bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND o.state='completed' AND `+hostedMissingEvidence+`)`, o.ID).Scan(&partly)
+	return partly, err
+}
 
 // HostedUnreadUndecidedSQL and HostedPullClosedSQL let instance health report
 // the same unread Hosted reviews that hold a lane.
@@ -112,7 +147,7 @@ func (e *Engine) releaseUnreadHostedHTTP(w http.ResponseWriter, r *http.Request)
 }
 
 func unreadReleaseUnavailable() error {
-	return core.Fail("hosted_unread_release_unavailable", "Only an unrecovered failed / hosted_finished_incomplete Hosted review that is not already released can be released.", 409)
+	return core.Fail("hosted_unread_release_unavailable", "Only a Hosted review that is failed / hosted_finished_incomplete, or completed with a warning that findings may be missing, and that is not already released can be released.", 409)
 }
 
 func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, request hostedUnreadReleaseRequest, now time.Time) (hostedUnreadReleaseReceipt, error) {
@@ -120,7 +155,11 @@ func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id
 	if err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}
-	if a.State != "failed" || o.State != "failed" || o.Reason != HostedFinishedIncompleteReason || o.ID != request.OperationID || o.AttemptID != a.ID || a.Revision != request.ExpectedRevision {
+	settleable, err := hostedSettleable(ctx, tx, o)
+	if err != nil {
+		return hostedUnreadReleaseReceipt{}, err
+	}
+	if !settleable || a.State != o.State || o.ID != request.OperationID || o.AttemptID != a.ID || a.Revision != request.ExpectedRevision {
 		return hostedUnreadReleaseReceipt{}, unreadReleaseUnavailable()
 	}
 	var exists bool

@@ -173,6 +173,13 @@ func (m *Monitor) Check(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	partly := []string{}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		partly, err = partlyReadReviews(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
 	m.stuckCheckMu.Lock()
 	nextStuckAfter := m.stuckAfterCursor
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -185,7 +192,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 			return err
 		}
 		nextStuckAfter = next
-		stuck, err := stuckOperations(ctx, tx, now, limits, candidates)
+		stuck, err := stuckOperations(ctx, tx, now, limits, candidates, partly)
 		if err != nil {
 			return err
 		}
@@ -671,8 +678,30 @@ const stuckOperationSource = `WITH candidates(id) AS MATERIALIZED (
 ) SELECT `
 const stuckOperationFrom = ` FROM candidates c CROSS JOIN review_operations o ON o.id=c.id JOIN projects p ON p.id=o.project_id`
 
+// partlyReadReviews lists recent completed Hosted reviews on open PRs that may
+// have findings FireController could not read. It parses stored results, so it
+// runs outside the write transaction; stuckOperations rechecks each by ID.
+func partlyReadReviews(ctx context.Context, tx *sql.Tx, now time.Time) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT o.id FROM review_operations o
+ WHERE o.channel='hosted' AND o.state='completed' AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND `+reviewexec.HostedPartlyReadSQL+`
+ ORDER BY o.updated_at DESC,o.id LIMIT ?`, stamp(now.Add(-faultStopMaxAge)), stuckLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // stuckOperations rechecks indexed candidate and open-operation IDs.
-func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, candidates string) (finding, error) {
+func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, candidates string, partly []string) (finding, error) {
 	f := finding{kind: "stuck_review_operation", ok: true}
 	// Keep the indexed prefilter broad enough for either independently
 	// configured bound; enforce the exact lane/state bound on each candidate.
@@ -735,6 +764,29 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	unread.Close()
+	recent, err := json.Marshal(partly)
+	if err != nil {
+		return f, err
+	}
+	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+ WHERE `+reviewexec.HostedPartlyReadSQL+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
+ ORDER BY o.created_at,o.id`, string(recent))
+	if err != nil {
+		return f, err
+	}
+	defer missing.Close()
+	for missing.Next() {
+		var id, project, updated string
+		var pull int64
+		if err = missing.Scan(&id, &project, &pull, &updated); err != nil {
+			return f, err
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
+	}
+	if err = missing.Err(); err != nil {
+		return f, err
+	}
+	missing.Close()
 	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at`+stuckOperationFrom+`
  WHERE (`+reviewexec.FaultStopSQL("o")+` OR `+reviewexec.FaultRetryOverdueSQL("o")+`) AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
  AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))

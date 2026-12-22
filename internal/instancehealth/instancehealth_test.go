@@ -25,6 +25,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/logring"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
@@ -651,6 +652,19 @@ func TestBlockedHostedImportAlertsWithinMinutes(t *testing.T) {
 	exec(`UPDATE review_operations SET state='completed',reason='hosted_evidence_recovered' WHERE id='op-blocked'`)
 	if open := check(); len(open) != 0 {
 		t.Fatal("the recovered import did not clear", open)
+	}
+	// Imported, but with findings that could not be read: the same one alert
+	// until an agent settles it.
+	exec(`INSERT INTO review_execution_evidence(id,attempt_id,operation_id,project_id,body_json,fingerprint)
+ SELECT 'evidence-blocked',attempt_id,id,project_id,json_object('capture',json_object('review',json_object('coverage_limits',json_array(?)))),'' FROM review_operations WHERE id='op-blocked'`, "Part unread. "+reviewprovider.HostedFindingsMissing)
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-blocked'`, now.Format(time.RFC3339Nano))
+	if open := check(); len(open) != 1 || !strings.Contains(open[0].Detail, "some of its findings could not be read") {
+		t.Fatal("want one alert for the partly read review", open)
+	}
+	exec(`INSERT INTO review_hosted_unread_releases(attempt_id,project_id,operation_id,reason,actor_id,released_at)
+ SELECT attempt_id,project_id,id,'Recorded by hand.','principal_test',updated_at FROM review_operations WHERE id='op-blocked'`)
+	if open := check(); len(open) != 0 {
+		t.Fatal("the settled review did not clear", open)
 	}
 }
 

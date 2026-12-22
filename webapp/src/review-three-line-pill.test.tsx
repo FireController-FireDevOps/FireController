@@ -166,6 +166,15 @@ describe('three-line review state pills', () => {
     expect(reviewRunPillStatus({ ...completed, finalized: false }, true)).toBe('Closed with PR');
     expect(reviewRunPillStatus({ ...completed, attributable: false })).toBe('Incomplete');
   });
+  it('does not show a review with unread findings as an ordinary finished run', () => {
+    const missing = { ...completed, missing_findings: true };
+    expect(reviewRunPillStatus(missing)).toBe('Incomplete');
+    expect(reviewRunPillStatus({ ...missing, current_pending_fixes: 1 })).toBe('Fixes pending');
+    expect(reviewRunPillStatus(missing, true)).toBe('Finished');
+    const html = markup([missing]);
+    expect(html).toContain('review-pill-status">Incomplete');
+    expect(html).toContain('Some CodeRabbit findings could not be read');
+  });
   it('keeps confirmed running counts, elapsed time and status as distinct lines', () => {
     const evidence = {
       attempt_id: attempt.source_attempt_id,

@@ -524,7 +524,7 @@ func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 					result.State, result.Reason = "ambiguous", "invalid_actionable_count"
 					return result, nil
 				}
-				result.Warnings = append(result.Warnings, fmt.Sprintf("FireController could not confirm CodeRabbit's inline finding count; it imported the %d inline comments attached to the review. Check the PR on GitHub for any finding missing here.", len(result.Roots)))
+				result.Warnings = append(result.Warnings, fmt.Sprintf("FireController could not confirm CodeRabbit's inline finding count; it imported the %d inline comments attached to the review. "+HostedFindingsMissing, len(result.Roots)))
 			}
 		}
 		count = len(result.Roots)
@@ -545,7 +545,7 @@ func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 			result.State, result.Reason = "ambiguous", "root_count_mismatch"
 			return result, nil
 		}
-		result.Warnings = append(result.Warnings, fmt.Sprintf("CodeRabbit's summary counted %d inline findings but %d inline comments are attached to the review; FireController imported the attached comments. Check the PR on GitHub for any finding missing here.", count, len(result.Roots)))
+		result.Warnings = append(result.Warnings, fmt.Sprintf("CodeRabbit's summary counted %d inline findings but %d inline comments are attached to the review; FireController imported the attached comments. "+HostedFindingsMissing, count, len(result.Roots)))
 	}
 	result.State, result.Reason = "attributed", "publication_inventory_attributed"
 	return result, nil

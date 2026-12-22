@@ -140,6 +140,13 @@ OR (o.state='held' AND EXISTS(SELECT 1 FROM review_execution_reservations r WHER
 	if active {
 		return "review_operation_pending", nil
 	}
+	partly, err := hostedPartlyReadExists(ctx, tx, projectID, number)
+	if err != nil {
+		return "", err
+	}
+	if partly {
+		return HostedFindingsMissingReason, nil
+	}
 	for _, channel := range []string{"cli", "hosted"} {
 		state, err := channelProgress(ctx, tx, projectID, project.RepositoryID, number, channel)
 		if err != nil {

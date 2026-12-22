@@ -35,7 +35,7 @@ func completionNoticeSchema(t *testing.T, f *attemptFixture) {
 	f.handler = mux
 }
 
-func completionNoticeCapture(t *testing.T, f *attemptFixture, a Attempt, complete bool) (Attempt, Receipt) {
+func completionNoticeCapture(t *testing.T, f *attemptFixture, a Attempt, complete bool, limits ...string) (Attempt, Receipt) {
 	t.Helper()
 	o, err := f.e.ReadOperation(t.Context(), evidenceReadScope(t, f, a.ProjectID, f.reader), a.OperationID)
 	if err != nil {
@@ -72,6 +72,7 @@ func completionNoticeCapture(t *testing.T, f *attemptFixture, a Attempt, complet
 		}
 		in.Hosted, in.Review = metadata, parsed
 	}
+	in.Review.CoverageLimits = append(in.Review.CoverageLimits, limits...)
 	if !complete {
 		in.Review.Outcome, in.Review.Complete = "failed", false
 	}

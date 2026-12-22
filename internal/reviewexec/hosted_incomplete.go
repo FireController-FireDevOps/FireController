@@ -11,6 +11,10 @@ import (
 
 const HostedFinishedIncompleteReason = "hosted_finished_incomplete"
 
+// HostedFindingsMissingReason holds a PR's merge while a completed Hosted
+// review may have findings that FireController could not read.
+const HostedFindingsMissingReason = "hosted_findings_missing"
+
 // A Hosted review that finished but could not be imported is an unread review
 // of this PR. It holds the PR's Hosted lane on every head, for automatic and
 // explicit requests alike, until an agent decides: recover its result (then
