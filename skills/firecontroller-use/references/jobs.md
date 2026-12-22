@@ -35,7 +35,7 @@ Use `jobs history JOB_ID --revision N` or `job_history` with `job_id` and `revis
 
 ## Fold in new directions, don't append them
 
-When the human changes how a job is done, edit the brief so it reads as the current rules: change the rule the direction affects, and delete what it supersedes. Do not append dated "OWNER DECISION" or "DIRECT DIRECTION" paragraphs; history already keeps who said what and when. Remove a hold once it is lifted, an approval once it is used, and a temporary rule once its end condition passes. If a rule is still worth its provenance, one short clause (for example "Ben, 9 Dec") is enough.
+When the human changes how a job is done, edit the brief so it reads as the current rules: change the rule the direction affects, and delete what it supersedes. Do not append dated "OWNER DECISION" or "DIRECT DIRECTION" paragraphs; history records the worker's edit and when it occurred, not necessarily the human who gave an instruction outside the job. Remove a hold once it is lifted, an approval once it is used, and a temporary rule once its end condition passes. If a rule is still worth its provenance, one short clause (for example "Ben, 9 Dec") is enough.
 
 Put each direction where it belongs:
 

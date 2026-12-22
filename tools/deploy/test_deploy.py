@@ -1550,6 +1550,54 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(active.exists() and newest.exists() and pinned.exists())
 
+    def test_partial_archive_extraction_only_removes_its_private_staging(self):
+        current = self.root / "current"
+        current.symlink_to(self.release(OLD, 0).name)
+        unrelated = self.root / ("." + NEW + ".unrelated")
+        unrelated.mkdir(mode=0o700)
+        (unrelated / "keep").write_text("existing work")
+        archive = self.home / "local-clients" / deploy.LOCAL_CLIENT_ARCHIVE
+        archive.parent.mkdir()
+        archive.touch()
+        archive.with_name(archive.name + ".sha256").write_text("fixture\n")
+        staging_paths = []
+
+        def partial_extract(staging, *, filter):
+            self.assertEqual(filter, "data")
+            staging_paths.append(staging)
+            (staging / "partly-extracted").write_text("synthetic client")
+            raise deploy.tarfile.ReadError("truncated fixture")
+
+        with patch.object(deploy.tarfile, "open") as opener, patch.object(deploy, "install_fctl") as fctl:
+            opener.return_value.__enter__.return_value.extractall.side_effect = partial_extract
+            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, {"clients": {"root": str(self.root)}}))
+            fctl.assert_not_called()
+        self.assertEqual(len(staging_paths), 1)
+        self.assertEqual(staging_paths[0].parent, self.root)
+        self.assertFalse(staging_paths[0].exists())
+        self.assertFalse((self.root / NEW).exists())
+        self.assertEqual(current.readlink(), Path(OLD))
+        self.assertEqual((unrelated / "keep").read_text(), "existing work")
+
+    def test_successful_archive_refresh_keeps_the_renamed_release(self):
+        current = self.root / "current"
+        current.symlink_to(self.release(OLD, 0).name)
+        archive = self.home / "local-clients" / deploy.LOCAL_CLIENT_ARCHIVE
+        archive.parent.mkdir()
+        payload = b"synthetic client"
+        with deploy.tarfile.open(archive, "w:gz") as bundle:
+            member = deploy.tarfile.TarInfo("client")
+            member.size = len(payload)
+            bundle.addfile(member, io.BytesIO(payload))
+        archive.with_name(archive.name + ".sha256").write_text("fixture\n")
+
+        with patch.object(deploy, "install_fctl"), patch.object(deploy, "repin_launchers", return_value=[]), \
+                patch.object(deploy, "skill_scopes", return_value=[]), patch.object(deploy, "prune_releases", return_value=0):
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, {"clients": {"root": str(self.root)}}))
+        self.assertEqual(current.readlink(), Path(NEW))
+        self.assertEqual((self.root / NEW / "client").read_bytes(), payload)
+        self.assertFalse(any(self.root.glob("." + NEW + ".*")))
+
     def test_skips_machine_without_clients(self):
         settings = {"clients": {"root": str(self.root)}}
         with patch.object(deploy, "run") as build, patch.object(deploy, "_refresh_local_clients") as inner:

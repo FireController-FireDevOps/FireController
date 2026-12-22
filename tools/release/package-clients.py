@@ -106,11 +106,52 @@ def installed_skill_guidance(files, revision, *, published_source=None):
             changed = link(raw[1:-1] if angled else raw)
             return match.group(1) + ("<" + changed + ">" if angled else changed)
 
+        def code_spans(text):
+            # Pair only whole backtick runs of the same length within a paragraph.
+            # Backslashes escape an opener's first backtick, but not a closer.
+            runs = list(re.finditer(r"`+|\r?\n[ \t]*\r?\n", text))
+            next_by_length, closers = {}, {}
+            for index in range(len(runs) - 1, -1, -1):
+                run = runs[index]
+                if run[0][0] != "`":
+                    next_by_length.clear()
+                    continue
+                left = run.start()
+                while left > 0 and text[left - 1] == "\\":
+                    left -= 1
+                length = len(run[0])
+                opener_length = length - ((run.start() - left) % 2)
+                if opener_length and opener_length in next_by_length:
+                    closers[index] = next_by_length[opener_length]
+                next_by_length[length] = index
+            index = 0
+            while index < len(runs):
+                closer = closers.get(index)
+                if closer is None:
+                    index += 1
+                else:
+                    yield runs[index].start(), runs[closer].end()
+                    index = closer + 1
+
         def rewrite_prose(lines):
-            text = "".join(lines)
+            def rewrite_links(pattern, text):
+                spans = iter(code_spans(text))
+                span = next(spans, None)
+
+                def replace_prose(match):
+                    nonlocal span
+                    position = match.start(2)
+                    while span is not None and position >= span[1]:
+                        span = next(spans, None)
+                    if span is not None and position >= span[0]:
+                        return match[0]
+                    return replace(match)
+
+                return re.sub(pattern, replace_prose, text)
+
+            text = rewrite_links(r"(\]\(\s*)(<[^>\n]+>|[^\s)]+)", "".join(lines))
             # Footnote markers are labels, not link reference definitions.
-            text = re.sub(r"(\]\(\s*)(<[^>\n]+>|[^\s)]+)", replace, text)
-            return re.sub(r"(?m)^(\s{0,3}\[(?!\^)[^]\n]+\]:\s*)(<[^>\n]+>|\S+)", replace, text)
+            return rewrite_links(r"(?m)^(\s{0,3}\[(?!\^)[^]\n]+\]:\s*)(<[^>\n]+>|\S+)", text)
 
         result, prose, fence = [], [], None
         for line in body.decode("utf-8").splitlines(keepends=True):
@@ -599,6 +640,13 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
             if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
                 raise ValueError("account plugin " + key + " conflicts between manifest layouts")
             openai[key] = existing[key]
+    # The portable layout already receives the legacy top-level value. Refuse
+    # ambiguous duplicate policy instead of choosing one of two declarations.
+    if "publicationPolicy" in openai and "publicationPolicy" in existing:
+        top_policy = json.dumps(openai["publicationPolicy"], sort_keys=True)
+        nested_policy = json.dumps(existing["publicationPolicy"], sort_keys=True)
+        if top_policy != nested_policy:
+            raise ValueError("account plugin publicationPolicy conflicts between manifest layouts")
     if "interface" in base:
         openai["interface"] = base["interface"]
     if "interface" in existing:
