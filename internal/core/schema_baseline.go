@@ -1492,15 +1492,16 @@ const reviewCIResultsTableSQL = `CREATE TABLE review_ci_results (
 
 // ReviewCINoticesStep upgrades review_notifications v1 to v2. PRs that are open
 // at the upgrade count as announced on their current head, so the first pass
-// does not repeat every result. Remove it after it is live.
+// does not repeat every result. CROSS JOIN starts from the current PRs; SQLite
+// otherwise reads every stored PR version. Remove it after it is live.
 var ReviewCINoticesStep = []string{
 	reviewCIWaitsTableSQL,
 	reviewCIResultsTableSQL,
 	`INSERT INTO review_ci_results(project_id,pull_number,head_sha,result,base_sha,sent_at)
  SELECT c.project_id,c.number,v.head_sha,r.value,v.base_sha,strftime('%Y-%m-%dT%H:%M:%SZ','now')
  FROM review_current_pulls c
- JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
- JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
  CROSS JOIN json_each('["success","failure"]') r
  WHERE v.state='open' AND length(v.head_sha)=40`,
 }
