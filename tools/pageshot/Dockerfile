@@ -17,10 +17,13 @@ FROM ${NODE_IMAGE}
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers HOME=/tmp
 COPY --from=packages /out/ /app/webapp/node_modules/
 RUN node /app/webapp/node_modules/playwright/cli.js install --with-deps --only-shell chromium \
+    && apt-get install -y --no-install-recommends tini \
     && rm -rf /var/lib/apt/lists/* /opt/browsers/ffmpeg-* /usr/local/lib/node_modules /root/.npm
 COPY tools/pageshot/capture.mjs tools/pageshot/service.mjs /app/tools/pageshot/
 COPY LICENSE NOTICE /usr/share/doc/firecontroller/
 USER 65532:65532
 EXPOSE 8090
 ENV FC_PAGE_PICTURE_HOST=0.0.0.0
+# The browser leaves helper processes behind; tini, as process 1, clears them.
+ENTRYPOINT ["tini", "--"]
 CMD ["node", "/app/tools/pageshot/service.mjs"]
