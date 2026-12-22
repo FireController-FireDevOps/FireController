@@ -12,7 +12,12 @@ jobs:
   rerun-ci:
     # Keep the same-repository boundary. After a fork retarget, synchronize
     # the PR head to trigger ordinary CI, rather than rerunning an old check.
-    if: github.event.changes.base != null && github.event.pull_request.head.repo.full_name == github.repository
+    # The draft develop-into-stack PR runs no CI by design (ci.yml), so its
+    # retargets need none either.
+    if: >-
+      github.event.changes.base != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !(github.event.pull_request.draft && github.head_ref == 'develop')
     uses: ./.github/workflows/rerun-ci-on-base-change.yml
     permissions:
       pull-requests: read
