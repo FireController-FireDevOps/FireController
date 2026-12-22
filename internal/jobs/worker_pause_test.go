@@ -424,7 +424,7 @@ func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
 	}
 	write("POST", "/jobs", "unclaimed", job("active", worker), "no_wake_location")
 	write("POST", "/jobs", "own", job("active", other), "")
-	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "claim", map[string]any{"kind": "codex", "host": "fixture", "target": "chat"}), 200)
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "claim", map[string]any{"kind": "codex", "host": "fixture", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
 	write("POST", "/jobs", "reachable", job("active", worker), "")
 	progressOK(t, a.call("PUT", pausePath(p, worker), token, "pause", pauseRequest(0, true, "away")), 200)
 	write("POST", "/jobs", "paused", job("parked", worker), "paused")

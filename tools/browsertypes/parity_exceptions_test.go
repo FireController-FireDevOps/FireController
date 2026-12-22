@@ -265,6 +265,8 @@ var unshownFields = map[string]string{
 	"ReviewActivityEvidence.check_stopped":          "gap: sent to the website but unused; show it or drop it",
 	"ReviewActivityEvidence.publication_retained":   "gap: sent to the website but unused; show it or drop it",
 	"ReviewSourceRetry.timing_state":                "gap: sent to the website but unused; show it or drop it",
+	"ReviewPullSummary.priority_promoted":           "gap: sent to the website but unused; show it or drop it",
+	"ReviewSourceReadiness.merge_gate_hold":         "gap: sent to the website but unused; show it or drop it",
 	"ReviewSourceCISummary.selected_commit_sha":     "gap: sent to the website but unused; show it or drop it",
 	"ReviewSourceCISummary.merge_state":             "gap: sent to the website but unused; show it or drop it",
 	"ReviewSourceCISummary.satisfied":               "gap: sent to the website but unused; show it or drop it",
