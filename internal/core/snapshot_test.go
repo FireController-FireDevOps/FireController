@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSnapshotSelfContainedDuringTransactionalWrites(t *testing.T) {
@@ -189,5 +191,29 @@ func TestSnapshotRefusesExistingUnsafeAndCanceledDestinations(t *testing.T) {
 	}
 	if _, err = os.Lstat(failed); !os.IsNotExist(err) {
 		t.Fatal("failed snapshot retained its partial destination", err)
+	}
+}
+
+func TestWriteOutLeavesAGrowingFileUnchanged(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stop := writeOut(file)
+	want := make([]byte, 20<<20)
+	for i := range want {
+		want[i] = byte(i >> 12)
+	}
+	for at := 0; at < len(want); at += 1 << 20 {
+		if _, err := file.WriteAt(want[at:at+1<<20], int64(at)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop()
+	got, err := os.ReadFile(file.Name())
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("write-out changed the file: %v", err)
 	}
 }

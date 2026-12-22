@@ -158,7 +158,7 @@ func hashPrivateBuffer(ctx context.Context, path string, limit int64, buffer []b
 		return Artifact{}, invalid()
 	}
 	h := sha256.New()
-	n, err := io.CopyBuffer(h, contextReader{ctx, io.LimitReader(f, before.Size())}, buffer)
+	n, err := io.CopyBuffer(h, contextReader{ctx, io.LimitReader(&core.UncachedReader{File: f}, before.Size())}, buffer)
 	if err != nil {
 		return Artifact{}, unavailable()
 	}

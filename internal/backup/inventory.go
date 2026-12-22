@@ -446,6 +446,12 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	return nil
 }
 func validateSnapshot(ctx context.Context, dataDir string, m Manifest) error {
+	// The copy is not read again soon; its pages would only crowd out the live
+	// database's.
+	if file, err := os.Open(filepath.Join(dataDir, "firecontroller.sqlite")); err == nil {
+		defer file.Close()
+		defer core.DropCached(file)
+	}
 	return validateSnapshotContent(ctx, dataDir, m, false)
 }
 
