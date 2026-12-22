@@ -436,7 +436,7 @@ func notifyIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, ke
 		}
 		return notify(ctx, tx, ops, issue, key, body)
 	}
-	if issue.Kind == branchCIKind && key == "open" {
+	if issue.Kind == branchCIKind && key == "open" && !scheduledIssue(issue) {
 		// With the contact feed on, its red-branch notice already told this
 		// contact; the condition adds only the reminders.
 		// The feed skips an operator of the operations home project.
@@ -462,6 +462,9 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 	}
 	if issue.Kind == jobBlockedKind {
 		return fmt.Sprintf("%s %s FireController reminds you after one hour, then every four hours until the condition clears.", lead, issue.Detail)
+	}
+	if scheduledIssue(issue) {
+		return short(fmt.Sprintf("FireController: %s You are this project's contact, so this is yours, not an operator alert. It repeats daily up to %d times, and clears itself once the workflow passes or is disabled. Condition %s.", issue.Detail, maxReminders, issue.ID), 2000)
 	}
 	if issue.Kind == branchCIKind {
 		return short(fmt.Sprintf("FireController: %s You are this project's contact, so this is yours, not an operator alert. It repeats after one hour, then every four hours, and clears itself once the branch is green. Condition %s.", issue.Detail, issue.ID), 2000)
@@ -578,6 +581,12 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 		every := cadence[1]
 		if issue.Reminders == 0 {
 			every = cadence[0]
+		}
+		if scheduledIssue(issue) {
+			if issue.Reminders >= maxReminders {
+				continue
+			}
+			every = scheduledReminder
 		}
 		last := issue.NotifiedAt
 		if issue.LastReminderAt > last {

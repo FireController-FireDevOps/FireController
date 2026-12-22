@@ -22,6 +22,23 @@ type fakeBranches struct {
 	parents      map[string]string
 	lastBranch   string
 	actionsCalls map[string]int
+	scheduled    map[string]reviewprovider.ScheduledRunPage // by branch; empty and complete when unset
+	settled      map[string]bool                            // by workflow file
+}
+
+func (f *fakeBranches) ScheduledRuns(_ context.Context, _ string, _ int64, branch string) (reviewprovider.ScheduledRunPage, error) {
+	if page, ok := f.scheduled[branch]; ok {
+		return page, nil
+	}
+	return reviewprovider.ScheduledRunPage{Complete: true}, nil
+}
+
+func (f *fakeBranches) ScheduleSettled(_ context.Context, _ string, _ int64, _, file string, _ time.Time) (bool, error) {
+	settled, ok := f.settled[file]
+	if !ok {
+		return false, nil
+	}
+	return settled, nil
 }
 
 func (f *fakeBranches) FirstParent(_ context.Context, _, sha string) (string, error) {

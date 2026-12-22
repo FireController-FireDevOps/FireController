@@ -34,6 +34,8 @@ type BranchCIReader interface {
 	CIResults(ctx context.Context, repository, head string) (reviewprovider.CIResultInventory, error)
 	ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error)
 	FirstParent(ctx context.Context, repository, sha string) (string, error)
+	ScheduledRuns(ctx context.Context, repository string, repositoryID int64, branch string) (reviewprovider.ScheduledRunPage, error)
+	ScheduleSettled(ctx context.Context, repository string, repositoryID int64, branch, file string, failedAt time.Time) (bool, error)
 }
 
 // branchCIRecoveryDepth bounds the walk back from a still-running head of a
@@ -227,6 +229,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	states, stored := map[string]branchState{}, map[string]string{}
 	redHeads := map[string]string{}
 	contacts := map[string]string{}
+	var scheduled []string // open scheduled-workflow subjects
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		if watches, unreadable, err = core.WatchedBranchRoster(ctx, tx); err != nil {
@@ -235,6 +238,16 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		for _, w := range watches {
 			if contacts[w.ProjectID], err = inbox.RoleHolder(ctx, tx, w.ProjectID, inbox.RoleContact); err != nil {
 				return err
+			}
+		}
+		scheduled = nil
+		open, err := openIssues(ctx, tx, branchCIKind)
+		if err != nil {
+			return err
+		}
+		for _, issue := range open {
+			if scheduledIssue(issue) {
+				scheduled = append(scheduled, issue.Subject)
 			}
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT key,value FROM metadata WHERE key LIKE 'instance\_health:branch\_ci:%' ESCAPE '\'`)
@@ -262,7 +275,8 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	if len(unreadable) != 0 {
 		m.config.Report(core.Fail("storage_unavailable", "Stored watched branches are unavailable for some projects.", 500))
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	// Verdicts are applied only after every branch was read; judged records
 	// the head each was judged on, so a branch that moved meanwhile is kept.
@@ -373,6 +387,14 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			}
 		}
 		f.problems = kept
+	}
+	// Scheduled runs get their own budget: slow push reads must not hide them.
+	scheduledCtx, stop := context.WithTimeout(parent, time.Minute)
+	defer stop()
+	for _, w := range watches {
+		for _, branch := range w.Branches {
+			m.scheduledCI(scheduledCtx, w, branch, contacts[w.ProjectID], scheduled, &f)
+		}
 	}
 	f.branches = &branchFindings{watches: watches, states: states, stored: stored, redHeads: redHeads, unreadable: unreadable}
 	f.ok = true
