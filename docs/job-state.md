@@ -34,6 +34,8 @@ A clear creates one job revision recording the blocker, reason or source proof, 
 
 A person or text blocker on active work opens one owned notice to the creator or current project coordinator, excluding the setter. Adding more person-facing waits shares the original reminder schedule. Clearing the remaining person-facing waits, parking or completing the job withdraws the notice. Automatic waits alone stay quiet. See [owned conditions](instance-health.md#owned-conditions).
 
+A [question to the user](job-questions.md) that holds the whole job adds its own linked wait. It sends no notice to the creator, and only settling the question clears it.
+
 ## Quiet work
 
 An active job with zero live blockers becomes quiet after two hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.

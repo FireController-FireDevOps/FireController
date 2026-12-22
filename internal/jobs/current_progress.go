@@ -397,6 +397,7 @@ type currentJob struct {
 	QuietTimeoutSeconds int                `json:"quiet_timeout_seconds"`
 	CreatedBy           *jobWriter         `json:"created_by,omitempty"`
 	InstructionsBy      *jobWriter         `json:"instructions_by,omitempty"`
+	Questions           *[]jobQuestion     `json:"questions,omitempty"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {

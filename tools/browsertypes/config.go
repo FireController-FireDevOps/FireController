@@ -32,6 +32,7 @@ const (
 	ciState       = "'unknown'|'pending'|'success'|'failure'|'not_required'"
 	severity      = "'info'|'low'|'medium'|'high'|'critical'|'unknown'"
 	messageOrigin = "'controller'"
+	questionState = "'open'|'replied'|'answered'|'withdrawn'"
 )
 
 var roots = []root{
@@ -55,6 +56,12 @@ var roots = []root{
 	{TS: "JobProgressEntry", Pkg: "internal/jobs", Go: "progressEntry"},
 	{TS: "JobChecklistSummary", Pkg: "internal/jobs", Go: "remainingChecklist"},
 	{TS: "JobWriter", Pkg: "internal/jobs", Go: "jobWriter", Fields: map[string]string{"writer": "'coordinator'|'other_worker'|'unknown'"}},
+	{TS: "JobQuestionReply", Pkg: "internal/jobs", Go: "questionReply", Fields: map[string]string{"writer": "'user'|'worker'"}},
+	{TS: "JobQuestion", Pkg: "internal/jobs", Go: "jobQuestion", Fields: map[string]string{"state": questionState}},
+	{TS: "QuestionUser", Pkg: "internal/jobs", Go: "questionUser"},
+	{TS: "MyQuestion", Pkg: "internal/jobs", Go: "myQuestion", Fields: map[string]string{"state": questionState, "job_status": "JobStatus"}},
+	{TS: "MyQuestions", Pkg: "internal/jobs", Go: "myQuestionList"},
+	{TS: "QuestionReceipt", Pkg: "internal/jobs", Go: "questionReceipt", Fields: map[string]string{"state": questionState}},
 	{TS: "Job", Pkg: "internal/jobs", Go: "currentJob", Fields: map[string]string{"status": "JobStatus"}},
 	{TS: "JobPublicSummary", Pkg: "internal/jobs", Go: "Summary"},
 	{TS: "Checkpoint", Pkg: "internal/jobs", Go: "fullCheckpoint"},

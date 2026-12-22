@@ -26,7 +26,23 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 			t.Fatal("expected retained progress missing", table, err)
 		}
 	}
-	tables := []string{"jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
+	at := "2026-12-22T00:00:00Z"
+	for _, row := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO users(id,name,created_at,actor_id) VALUES('user_kept','Sam',?,?)`, []any{at, f.principal}},
+		{`INSERT INTO user_logins(principal_id,user_id,linked_at) VALUES(?,'user_kept',?)`, []any{f.principal, at}},
+		{`INSERT INTO project_users(project_id,user_id,set_at,actor_id) VALUES(?,'user_kept',?,?)`, []any{f.project, at, f.principal}},
+		{`INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,question,detail,options_json,recommended,held_step,blocker_id,state,revision,created_at,updated_at)
+			VALUES(?,'question_kept',?,?,?,'user_kept','Which <look>?','','["A","B"]','A','Pick it','','answered',2,?,?)`, []any{f.project, jobID, f.worker, f.principal, at, at}},
+		{`INSERT INTO job_question_replies(project_id,question_id,writer,user_id,worker_id,actor_id,body,message_id,created_at) VALUES(?,'question_kept','user','user_kept','',?,'A','',?)`, []any{f.project, f.principal, at}},
+	} {
+		if _, err := f.store.DB().Exec(row.query, row.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tables := []string{"users", "user_logins", "project_users", "job_questions", "job_question_replies", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
 	original := map[string][][]any{}
 	for _, name := range tables {
 		original[name] = restoreRows(t, f.store.DB(), `SELECT * FROM `+name)

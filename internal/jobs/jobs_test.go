@@ -257,7 +257,7 @@ type jobValue struct {
 	Revision  int64  `json:"revision"`
 }
 
-func setupAPI(t *testing.T) *testAPI {
+func setupAPI(t *testing.T, options ...jobs.Option) *testAPI {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -285,7 +285,7 @@ func setupAPI(t *testing.T) *testAPI {
 	// Mounting server's exact patterns onto one shared mux preserves all public
 	// admin/bootstrap routes while keeping the jobs API composition under test.
 	a.mux.Handle("/", base)
-	jobs.Register(a.mux, store)
+	jobs.Register(a.mux, store, options...)
 	return a
 }
 

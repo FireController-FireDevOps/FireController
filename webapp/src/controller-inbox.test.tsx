@@ -53,7 +53,7 @@ function render(message: Message, inbox = false, writes = true, flags = { seen: 
   } as unknown as Session;
   try {
     const html = renderToStaticMarkup(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/projects/project_one/inbox?worker_id=worker_one']}>
         <QueryClientProvider client={client}>
           <WorkspaceContext.Provider
             value={{ session, key, home: '/projects/project_one', selectWorker: vi.fn(), fail: vi.fn(), ready: true }}

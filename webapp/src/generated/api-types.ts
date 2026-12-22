@@ -137,6 +137,83 @@ export interface JobWriter {
   worker_id?: string;
 }
 
+export interface JobQuestionReply {
+  writer: 'user'|'worker';
+  name: string;
+  body: string;
+  created_at: string;
+  delivered: boolean;
+}
+
+export interface JobQuestion {
+  id: string;
+  job_id: string;
+  worker_id: string;
+  worker_name: string;
+  user_name: string;
+  question: string;
+  detail: string;
+  options: string[];
+  recommended: string;
+  held_step: string;
+  blocker_id: string;
+  state: 'open'|'replied'|'answered'|'withdrawn';
+  withdraw_reason: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  replies: JobQuestionReply[];
+  earlier_replies: number;
+}
+
+export interface QuestionUser {
+  id: string;
+  name: string;
+}
+
+export interface MyQuestion {
+  id: string;
+  job_id: string;
+  worker_id: string;
+  worker_name: string;
+  user_name: string;
+  question: string;
+  detail: string;
+  options: string[];
+  recommended: string;
+  held_step: string;
+  blocker_id: string;
+  state: 'open'|'replied'|'answered'|'withdrawn';
+  withdraw_reason: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  replies: JobQuestionReply[];
+  earlier_replies: number;
+  project_id: string;
+  project_handle: string;
+  project_name: string;
+  job_title: string;
+  job_status: JobStatus;
+}
+
+export interface MyQuestions {
+  user: QuestionUser | null;
+  project_user: QuestionUser | null;
+  needs_answer: MyQuestion[];
+  waiting_for_agent: MyQuestion[];
+  closed: MyQuestion[];
+  elsewhere: number;
+}
+
+export interface QuestionReceipt {
+  id: string;
+  job_id: string;
+  revision: number;
+  state: 'open'|'replied'|'answered'|'withdrawn';
+  outcome: string;
+}
+
 export interface Job {
   id: string;
   project_id: string;
@@ -154,6 +231,7 @@ export interface Job {
   quiet_timeout_seconds: number;
   created_by?: JobWriter;
   instructions_by?: JobWriter;
+  questions?: JobQuestion[];
 }
 
 export interface JobPublicSummary {
@@ -1343,7 +1421,7 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
@@ -1352,6 +1430,8 @@ export const apiShapes = {
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
   JobProgressEntry: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', progress: '@JobProgress', created_at: 's' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
+  JobQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i' },
+  JobQuestionReply: { writer: 's', name: 's', body: 's', created_at: 's', delivered: 'b' },
   JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b' },
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
@@ -1361,6 +1441,8 @@ export const apiShapes = {
   Message: { kind: 's', question_state: '?s', close_reason: '?s', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
+  MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
+  MyQuestions: { user: '~@QuestionUser', project_user: '~@QuestionUser', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', elsewhere: 'i' },
   NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
   NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
   NextReviews: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@NextReviewChannel' },
@@ -1398,6 +1480,8 @@ export const apiShapes = {
   PublicRound: { key: 's', found: 'i', accepted: 'i', routed: 'i', complete: 'b', observed_at: 's', duration_milliseconds: '~i' },
   PublicSnapshot: { slug: 's', generation: 's', revision: 'i', published_at: 's', cursor: 's', content: '@PublicContent' },
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
+  QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's' },
+  QuestionUser: { id: 's', name: 's' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
   ReviewAcceptedSeverity: { critical: 'i', major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
   ReviewActivityEvidence: { attempt_id: 's', head_sha: 's', kind: 's', observed_at: 's', process_started_at: '?s', comment_updated_at: '?s', source_comment_id: '?i', provider_run_id: '?s', trigger_id: '?s', check_run_id: '?i', check_started_at: '?s', check_finished_at: '?s', check_stopped: '?b', publication_retained: '?b', ended_without_result_at: '?s' },
@@ -1488,6 +1572,8 @@ export interface ApiShapeTypes {
   JobProgress: JobProgress;
   JobProgressEntry: JobProgressEntry;
   JobPublicSummary: JobPublicSummary;
+  JobQuestion: JobQuestion;
+  JobQuestionReply: JobQuestionReply;
   JobSummary: JobSummary;
   JobUpdate: JobUpdate;
   JobWorkstream: JobWorkstream;
@@ -1497,6 +1583,8 @@ export interface ApiShapeTypes {
   Message: Message;
   MessageEvent: MessageEvent;
   MessageEventPage: MessageEventPage;
+  MyQuestion: MyQuestion;
+  MyQuestions: MyQuestions;
   NextReviewChannel: NextReviewChannel;
   NextReviewSourceProgress: NextReviewSourceProgress;
   NextReviews: NextReviews;
@@ -1534,6 +1622,8 @@ export interface ApiShapeTypes {
   PublicRound: PublicRound;
   PublicSnapshot: PublicSnapshot;
   PullScheduling: PullScheduling;
+  QuestionReceipt: QuestionReceipt;
+  QuestionUser: QuestionUser;
   RetirementForward: RetirementForward;
   ReviewAcceptedSeverity: ReviewAcceptedSeverity;
   ReviewActivityEvidence: ReviewActivityEvidence;

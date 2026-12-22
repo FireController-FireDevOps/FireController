@@ -17,13 +17,17 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 	done := createBlockedTestJob(t, a, base, "Completed prerequisite", "")
 	dependent := createBlockedTestJob(t, a, base, "Dependent job", "")
 	progressOK(t, a.call("PATCH", base+"/"+done, a.admin, "complete", map[string]any{"expected_revision": 1, "status": "completed"}), 200)
-	for _, statement := range []string{
+	questionTables := []string{
+		`DROP TABLE job_question_replies`, `DROP TABLE job_questions`,
+		`DROP TABLE project_users`, `DROP TABLE user_logins`, `DROP TABLE users`,
+	}
+	for _, statement := range append([]string{
 		`DROP TABLE job_typed_blockers`,
 		`DROP TABLE job_wait_clocks`,
 		`DROP TABLE worker_startup_receipts`,
 		`CREATE TABLE job_blockers(project_id TEXT,job_id TEXT,blocker_job_id TEXT)`,
 		`UPDATE metadata SET value='14' WHERE key='schema:jobs'`,
-	} {
+	}, questionTables...) {
 		if _, err := a.store.DB().Exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -69,8 +73,10 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 	if _, err := a.store.DB().Exec(`DELETE FROM job_progress_history WHERE project_id=? AND job_id=? AND actor_id='service-job-schema'`, project, dependent); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.store.DB().Exec(`UPDATE metadata SET value='15' WHERE key='schema:jobs'`); err != nil {
-		t.Fatal(err)
+	for _, statement := range append([]string{`UPDATE metadata SET value='15' WHERE key='schema:jobs'`}, questionTables...) {
+		if _, err := a.store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := progressSnapshot(t, a); err == nil {
 		t.Fatal("v15 mismatch was accepted by the backup validator")

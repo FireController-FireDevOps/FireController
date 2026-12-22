@@ -83,6 +83,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
 | `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds or what_changed field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
+| `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options and recommended. [Asks the user](job-questions.md) and returns a compact receipt. |
+| `job_question_update` | Required job_id, question_id, expected_revision, idempotency_key and action (accept, follow_up or withdraw); text for the last two. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
 | `job_primary_history` | Optional same-project worker_id/limit/cursor; one page of the selected worker’s focus history, without switching actor identity. |
 | `job_checklist_read` | Required job_id; current ordered checklist, its independent checklist revision and current job revision. |

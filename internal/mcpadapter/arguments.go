@@ -195,6 +195,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if name == "job_summary_read" || name == "job_summary_set" {
 		return jobSummaryArguments(name, data)
 	}
+	if jobQuestionTool(name) {
+		return jobQuestionArguments(name, data)
+	}
 	if jobProgressTool(name) {
 		return jobProgressArguments(name, data)
 	}
@@ -338,7 +341,7 @@ func mutationTool(name string) bool {
 	if name == "review_queue_add" || name == "review_queue_move" || name == "review_queue_remove" || name == "review_queue_restore" || name == "review_queue_reorder" || name == "review_start" || name == "review_rounds_configure" {
 		return true
 	}
-	if name == "job_summary_set" || name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" || name == "job_checklist_item_update" {
+	if name == "job_summary_set" || name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" || name == "job_checklist_item_update" || jobQuestionTool(name) {
 		return true
 	}
 	switch name {

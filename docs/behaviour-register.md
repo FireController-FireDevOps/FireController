@@ -391,3 +391,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** An expanded review on a PR's page, and the single review page, list findings Critical, Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
 - **Origin.** The user, 22 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
+
+### Agents' questions go to the user's own inbox
+
+- **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
+- **Origin.** The user, 23 Dec 2026.
+- **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).

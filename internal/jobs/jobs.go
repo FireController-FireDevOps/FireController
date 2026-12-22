@@ -81,6 +81,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/jobs/{job_id}/checklist", replaceChecklist(store))
 	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}", updateChecklistItem(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist/history", checklistHistory(store))
+	registerQuestions(mux, store, config)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints/latest", latestCheckpoint(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints", checkpointHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/primary-job", getPrimaryJob(store))
@@ -145,6 +146,8 @@ type editRequest struct {
 	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
 	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
 	WhatChanged         *whatChanged      `json:"what_changed,omitempty"`
+	// question is set only by the job question code, never by a request.
+	question *questionWait
 }
 
 type receipt struct {
@@ -419,6 +422,9 @@ func getJob(store *core.Store) http.HandlerFunc {
 			if err == nil && wantsJobWriters(r) {
 				item.CreatedBy, item.InstructionsBy, err = readJobWriters(ctx, tx, item.job)
 			}
+			if err == nil && wantsJobQuestions(r) {
+				item.Questions, err = readJobQuestions(ctx, tx, scope.ProjectID, item.ID)
+			}
 			return err
 		})
 		if err != nil {
@@ -513,7 +519,11 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	entries := before
 	switch {
 	case req.AddBlocker != nil:
-		if err = addJobBlocker(ctx, tx, next, before, *req.AddBlocker); err != nil {
+		id := core.NewID("blocker")
+		if req.question != nil {
+			id = req.question.blockerID
+		}
+		if err = addJobBlocker(ctx, tx, next, before, *req.AddBlocker, id); err != nil {
 			return receipt{}, err
 		}
 		if entries, err = readBlockers(ctx, tx, scope.ProjectID, jobID); err != nil {
@@ -543,6 +553,11 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		next.Status = "blocked"
 	} else if finalClear && req.Status == nil && next.Status == "blocked" {
 		next.Status = "active"
+	}
+	if current.Status != "completed" && next.Status == "completed" {
+		if err := checkNoOpenQuestions(ctx, tx, scope.ProjectID, jobID); err != nil {
+			return receipt{}, err
+		}
 	}
 	previousTimeout, err := readQuietTimeout(ctx, tx, scope.ProjectID, jobID)
 	if err != nil {
@@ -640,10 +655,19 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if err := appendAssignmentEvents(ctx, tx, scope, current.WorkerID, next); err != nil {
 		return receipt{}, err
 	}
-	if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
-		return receipt{}, err
+	if current.WorkerID != next.WorkerID {
+		if err := deliverPendingReplies(ctx, tx, scope, next); err != nil {
+			return receipt{}, err
+		}
 	}
-	if finalClear && next.Status == "active" {
+	// An answer that also makes the job ready is one notice, not two or three.
+	told := req.question != nil && req.question.assigneeTold
+	if !told {
+		if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
+			return receipt{}, err
+		}
+	}
+	if finalClear && next.Status == "active" && !told {
 		if err := recordUnblockMessage(ctx, tx, scope, next, resolution); err != nil {
 			return receipt{}, err
 		}

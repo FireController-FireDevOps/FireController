@@ -141,7 +141,7 @@ function renderConversation(
   } as Session;
   try {
     return renderToStaticMarkup(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[`${home}/inbox?worker_id=${worker.id}`]}>
         <QueryClientProvider client={client}>
           <WorkspaceContext.Provider
             value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: true }}

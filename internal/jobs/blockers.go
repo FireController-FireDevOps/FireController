@@ -19,8 +19,9 @@ func invalidBlocker(message string) error {
 }
 
 func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobblocker.Entry, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,target_job,target_pull,target_worker,detail
-		FROM job_typed_blockers WHERE project_id=? AND job_id=? ORDER BY id LIMIT ?`, project, job, jobblocker.MaxEntries+2)
+	rows, err := tx.QueryContext(ctx, `SELECT b.id,b.kind,b.target_job,b.target_pull,b.target_worker,b.detail,
+		COALESCE((SELECT q.id FROM job_questions q WHERE q.project_id=b.project_id AND q.job_id=b.job_id AND q.blocker_id=b.id),'')
+		FROM job_typed_blockers b WHERE b.project_id=? AND b.job_id=? ORDER BY b.id LIMIT ?`, project, job, jobblocker.MaxEntries+2)
 	if err != nil {
 		return nil, err
 	}
@@ -28,7 +29,7 @@ func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobbl
 	out := []jobblocker.Entry{}
 	for rows.Next() {
 		var b jobblocker.Entry
-		if err := rows.Scan(&b.ID, &b.Kind, &b.JobID, &b.PullNumber, &b.WorkerID, &b.Text); err != nil {
+		if err := rows.Scan(&b.ID, &b.Kind, &b.JobID, &b.PullNumber, &b.WorkerID, &b.Text, &b.QuestionID); err != nil {
 			return nil, err
 		}
 		// The conversion can retain twenty old job links and one text wait.
@@ -77,7 +78,7 @@ func jobBlockerRepository(ctx context.Context, tx *sql.Tx, j job, in jobblocker.
 	}
 }
 
-func addJobBlocker(ctx context.Context, tx *sql.Tx, j job, before []jobblocker.Entry, in jobblocker.Input) error {
+func addJobBlocker(ctx context.Context, tx *sql.Tx, j job, before []jobblocker.Entry, in jobblocker.Input, id string) error {
 	if j.Status == "completed" {
 		return invalidBlocker("Reopen the job before adding a blocker.")
 	}
@@ -93,7 +94,7 @@ func addJobBlocker(ctx context.Context, tx *sql.Tx, j job, before []jobblocker.E
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO job_typed_blockers
 		(project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail) VALUES(?,?,?,?,?,?,?,?,?)`,
-		j.ProjectID, j.ID, core.NewID("blocker"), in.Kind, in.JobID, in.PullNumber, in.WorkerID, repository, in.Text)
+		j.ProjectID, j.ID, id, in.Kind, in.JobID, in.PullNumber, in.WorkerID, repository, in.Text)
 	return err
 }
 
@@ -109,9 +110,11 @@ func recordUnblockMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, j j
 	return err
 }
 
+// hasOwnerWait reports a wait the creator or coordinator hears about. A question's
+// own wait is not one: the user already has the question.
 func hasOwnerWait(j job, entries []jobblocker.Entry) bool {
 	return (j.Status == "active" || j.Status == "blocked") && slices.ContainsFunc(entries, func(b jobblocker.Entry) bool {
-		return b.Kind == jobblocker.Person || b.Kind == jobblocker.Text
+		return b.QuestionID == "" && (b.Kind == jobblocker.Person || b.Kind == jobblocker.Text)
 	})
 }
 
@@ -157,6 +160,9 @@ func releaseDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, comple
 }
 
 func manualBlockerResolution(entry jobblocker.Entry, request jobblocker.Clear) (*jobblocker.Resolution, error) {
+	if entry.QuestionID != "" {
+		return nil, core.Fail("question_wait", "This wait belongs to question "+entry.QuestionID+". Accept its answer or withdraw the question; that clears the wait.", http.StatusConflict)
+	}
 	result := &jobblocker.Resolution{Blocker: entry, Outcome: "cleared", Evidence: request.Reason}
 	if entry.Kind == jobblocker.Person {
 		if strings.TrimSpace(request.Reason) == "" {

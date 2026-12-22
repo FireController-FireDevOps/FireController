@@ -90,7 +90,16 @@ import type {
   ReviewRoutedFindingDetail,
   ReviewRouteEntry,
 } from './review-routed-findings';
-import type { JobChanges, PageQuestions, SearchItem, SearchResults } from './types';
+import type { AnswerInput, QuestionUserInput } from './job-questions';
+import type {
+  JobChanges,
+  MyQuestions,
+  PageQuestions,
+  QuestionReceipt,
+  QuestionUser,
+  SearchItem,
+  SearchResults,
+} from './types';
 import type { QuestionPage } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
@@ -151,7 +160,15 @@ const serverErrorCodes = new Set([
   'no_role_holder',
   'review_conflict',
   'pull_scheduling_paused',
+  'no_project_user',
+  'question_settled',
+  'question_revision_conflict',
+  'too_many_replies',
+  'job_completed',
+  'not_your_question',
+  'login_already_linked',
 ]);
+const questionStates = new Set(['open', 'replied', 'answered', 'withdrawn']);
 
 export type ProjectRecord = {
   id: string;
@@ -726,7 +743,8 @@ function validJob(value: unknown, projectId: string): value is Job {
     conforms(value, 'Job') &&
     value.project_id === projectId &&
     jobStatuses.has(value.status) &&
-    validNotePage(value.notes, 5, projectId, { job_id: value.id })
+    validNotePage(value.notes, 5, projectId, { job_id: value.id }) &&
+    (value.questions ?? []).every((question) => questionStates.has(question.state) && question.job_id === value.id)
   );
 }
 function validProgressEntry(value: unknown, project: string, job: string): value is JobProgressEntry {
@@ -1755,6 +1773,61 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned invalid page questions.');
     return value;
+  }
+  async myQuestions(signal?: AbortSignal): Promise<MyQuestions> {
+    const value = await this.finiteGet(this.projectRoute('my-questions'), signal);
+    if (
+      !conforms(value, 'MyQuestions') ||
+      ![...value.needs_answer, ...value.waiting_for_agent, ...value.closed].every(
+        (question) =>
+          id(question.id) &&
+          id(question.job_id) &&
+          id(question.project_id) &&
+          questionStates.has(question.state) &&
+          jobStatuses.has(question.job_status),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid questions.');
+    return value;
+  }
+  async answerQuestion(input: AnswerInput, key: string, signal?: AbortSignal): Promise<QuestionReceipt> {
+    const reply = input.reply ?? '';
+    if (
+      !id(input.projectId) ||
+      !id(input.questionId) ||
+      !(input.option ? !reply : reply.trim() !== '' && boundedContentText(reply, 4 << 10)) ||
+      !mutationKey(key)
+    )
+      throw new ApiError('invalid_request', 'Pick one option or write a reply of at most 4 KiB.');
+    return this.browserMutation(
+      this.projectRoute(`my-questions/${encodeURIComponent(input.questionId)}/answers`),
+      'POST',
+      '',
+      key,
+      {
+        project_id: input.projectId,
+        expected_revision: input.expectedRevision,
+        ...(input.option ? { option: input.option } : { reply }),
+      },
+      200,
+      (value): value is QuestionReceipt =>
+        conforms(value, 'QuestionReceipt') && value.id === input.questionId && questionStates.has(value.state),
+      signal,
+    );
+  }
+  async setQuestionUser(input: QuestionUserInput, key: string, signal?: AbortSignal): Promise<QuestionUser> {
+    if (!mutationKey(key)) throw new ApiError('invalid_request', 'Use the original action key.');
+    return this.browserMutation(
+      this.projectRoute('question-user'),
+      'POST',
+      '',
+      key,
+      input,
+      200,
+      (value): value is QuestionUser => conforms(value, 'QuestionUser') && id(value.id),
+      signal,
+      true,
+    );
   }
   async markMessageSeen(
     worker: string,
@@ -3951,6 +4024,7 @@ export class Api {
   private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
+    if (path.startsWith(this.projectRoute('jobs/'))) headers.set('X-FC-Job-Questions', '1');
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
     if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {
       headers.set('X-FC-Queue-Topology', 'v1');

@@ -78,6 +78,9 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 3 && parts[0] == "workers" && browserSessionIdentity.MatchString(parts[1]) && (parts[2] == "retire" || parts[2] == "rename") {
 		return true
 	}
+	if strings.HasPrefix(r.URL.Path, base) && len(parts) == 3 && parts[0] == "my-questions" && parts[2] == "answers" {
+		return browserSessionIdentity.MatchString(parts[1])
+	}
 	return strings.HasPrefix(r.URL.Path, base) && len(parts) == 3 && parts[0] == "messages" && browserSessionIdentity.MatchString(parts[1]) && (parts[2] == "seen" || parts[2] == "ack")
 }
 
@@ -99,7 +102,7 @@ func browserManagerRoute(r *http.Request, project string) bool {
 		return r.URL.Path == root || inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1])
 	case http.MethodPost:
 		switch {
-		case r.URL.Path == base+"archive", r.URL.Path == base+"restore", r.URL.Path == base+"workers":
+		case r.URL.Path == base+"archive", r.URL.Path == base+"restore", r.URL.Path == base+"workers", r.URL.Path == base+"question-user":
 			return true
 		case inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1]):
 			return true

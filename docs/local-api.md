@@ -185,6 +185,8 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Page questions](page-questions.md) owns `GET /page-questions` (project read) and `POST /page-questions` (project write): questions asked from a PR or job page, and their replies.
 
+[Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
+
 ## Project search
 
 [Project search](search.md) owns `GET /search`: words in the project's jobs, notes and review findings, with ordinary project read access and no provider work.

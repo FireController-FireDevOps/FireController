@@ -90,6 +90,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `job_quiet` | An active job has had no progress for 2 hours | Job: assignee first, then the creator from the first reminder on. If the assignee is paused: coordinator, or the creator without a reachable coordinator. Also the project page | Owner reminders | Progress, a recorded wait, or the job is no longer active | The assignee can move it or say what it waits on; if not, the creator can check on it or reassign it. A paused assignee cannot, so the coordinator moves the job |
 | `worker_startup_missing` | A newly launched worker did not report in on time | Job: launcher, then creator; also the project page | Owner reminders | It reports in, or the job is parked or done | The launcher can start it again |
 | `job-unblocked` | A job's last wait cleared | Job: assignee | Once | Acknowledged | The assignee can continue |
+| `job-question` | The user answered a [question on a job](job-questions.md) | Job: assignee, or the next one when nobody has the job | Once per answer | Acknowledged | The assignee is waiting for it |
 | `roles-vacated` | A retired worker held project roles | Coordinator; operations if there is none, such as when the coordinator itself retired | Once | Acknowledged | The coordinator assigns the roles |
 | `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Coordinator | Once | Acknowledged | The coordinator tidies up the chat |
 

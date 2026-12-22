@@ -38,6 +38,9 @@ type Entry struct {
 	PullNumber int64  `json:"pull_number,omitempty"`
 	WorkerID   string `json:"worker_id,omitempty"`
 	Text       string `json:"text,omitempty"`
+	// QuestionID is the job question that owns this wait. It is not on the
+	// wire: job reads show the question itself, with its blocker_id.
+	QuestionID string `json:"-"`
 }
 
 func (e Entry) Target() Input {

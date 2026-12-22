@@ -106,6 +106,8 @@ type arguments struct {
 	patch                      client.UpdateJobRequest
 	checklist                  client.ReplaceChecklistRequest
 	checklistItem              client.UpdateChecklistItemRequest
+	ask                        client.AskJobQuestionRequest
+	question                   client.UpdateJobQuestionRequest
 	itemID                     string
 	primary                    client.ReplacePrimaryJobRequest
 	pause                      client.ReplaceWorkerPauseRequest
@@ -176,6 +178,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, roundControlDefinitions()...)
 	definitions = append(definitions, reviewRunDefinitions()...)
 	definitions = append(definitions, jobProgressDefinitions()...)
+	definitions = append(definitions, jobQuestionDefinitions()...)
 	definitions = append(definitions, jobSummaryDefinitions()...)
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
@@ -230,7 +233,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			panic("mcpadapter: mismatched read-only annotation for " + tool.name)
 		}
 		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
-		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || tool.name == jobQuestionUpdateTool || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		destructive = destructive || tool.name == "review_queue_reorder" || tool.name == "review_finding_correct_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			defer func() { updates.Apply(response) }()
@@ -596,6 +599,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ReplaceJobChecklist(ctx, args.key, args.id, args.checklist)
 				case "job_checklist_item_update":
 					value, err = service.UpdateJobChecklistItem(ctx, args.key, args.id, args.itemID, args.checklistItem)
+				case jobQuestionAskTool:
+					value, err = service.AskJobQuestion(ctx, args.key, args.id, args.ask)
+				case jobQuestionUpdateTool:
+					value, err = service.UpdateJobQuestion(ctx, args.key, args.id, args.itemID, args.question)
 				case "job_checklist_history":
 					value, err = service.JobChecklistHistory(ctx, args.id, options)
 				case "outbox_list":

@@ -165,6 +165,12 @@ try {
       },
     });
   };
+  // Inbox opens on the user's own questions; agents' inboxes are listed below.
+  const openBuilderInbox = async () => {
+    await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Inbox',exact:true}).click();
+    await page.getByText('Agents’ inboxes',{exact:true}).click();
+    await page.getByRole('button',{name:'Select worker Builder',exact:true}).click();
+  };
   let fixtureWrites = 0;
   const write = async (method, path, body, status = 200, sender = config.worker) => {
     const response = await fetch(config.origin + prefix + path, {
@@ -622,7 +628,7 @@ try {
   workerHistoryAfter = await page.evaluate(() => history.state.idx);
   checkpoint = 'worker-inbox-history';
   need(Number.isInteger(workerHistoryBefore) && workerHistoryAfter === workerHistoryBefore + 1);
-  need(new URL(page.url()).pathname === home + '/inbox' && new URL(page.url()).search === '');
+  need(new URL(page.url()).pathname === home + '/inbox' && new URL(page.url()).search === '?worker_id=' + config.worker);
   need(JSON.parse(await page.evaluate(key => sessionStorage.getItem(key),bindingKey)).selectedworkerID === config.worker);
   checkpoint = 'worker-inbox-back';
   await page.goBack();
@@ -630,8 +636,7 @@ try {
   await page.getByRole('heading',{name:'Delivery',exact:true}).waitFor();
   need(await page.evaluate(() => history.state.idx) === workerHistoryBefore);
   checkpoint = 'inbox-nav-click';
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Inbox',exact:true}).click();
-  await page.getByRole('button',{name:'Select worker Builder',exact:true}).click();
+  await openBuilderInbox();
   checkpoint = 'inbox-worker-selected';
   await page.getByRole('heading',{name:'Builder inbox',exact:true}).waitFor();
   checkpoint = 'worker-inbox-workers-nav';
@@ -652,7 +657,7 @@ try {
   await page.getByRole('button',{name:'Open Builder inbox',exact:true}).waitFor();
   need(await page.evaluate(() => history.state.idx) === workerHistoryBefore);
   checkpoint = 'worker-inbox-return';
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Inbox',exact:true}).click();
+  await openBuilderInbox();
   await page.getByRole('heading',{name:'Builder inbox',exact:true}).waitFor();
   checkpoint = 'inbox-heading';
   need(await page.locator('.sidebar').count() === 1);
@@ -928,7 +933,7 @@ try {
   await page.getByRole('link', {name:'Read revision 1', exact:true}).click();
   await page.getByRole('heading', {name:'Captured note revision 1', exact:true}).waitFor();
   await page.getByText('reminder · pending', {exact:true}).waitFor();
-  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Inbox', exact:true}).click();
+  await openBuilderInbox();
   await page.getByRole('heading', {name:'Builder inbox', exact:true}).waitFor();
   need(await selectedWorker() === config.worker);
   checkpoint = 'worker-create';
@@ -1665,9 +1670,8 @@ try {
   need(actionWrites===0 && forbiddenWrites===0);
 
   checkpoint = 'inbox-route';
-  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Inbox',exact:true}).click();
+  await openBuilderInbox();
   checkpoint = 'inbox-button';
-  await page.getByRole('button', {name:'Select worker Builder',exact:true}).click();
   checkpoint = 'incoming-write';
   const incoming = await write('POST','/messages',{recipient_worker_id:config.worker,body:'Action incoming <literal>',reply_to_message_id:''},201,config.other_worker);
   const row = page.locator('.inbox-list > li').filter({hasText:'Action incoming <literal>'});
@@ -1788,7 +1792,7 @@ try {
   need(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 
   beginPhase('explicit-actions-uncertain'); checkpoint = 'compose';
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Inbox',exact:true}).click();
+  await openBuilderInbox();
   await page.getByRole('button',{name:'New message',exact:true}).click();
   await page.getByLabel('Recipient worker ID',{exact:true}).fill(config.other_worker);
   await page.getByLabel('Message',{exact:true}).fill('Uncertain browser message');
@@ -1811,7 +1815,7 @@ try {
   await page.getByRole('button',{name:'Send message',exact:true}).click();
   await committedSend; checkpoint = 'switch-view';
   await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Workers',exact:true}).click();
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Inbox',exact:true}).click();
+  await openBuilderInbox();
   releaseSend(); checkpoint = 'retry-ready';
   const retry = page.getByRole('button',{name:'Retry exact send',exact:true});
   // The retained action must expose retry after remount without a manual

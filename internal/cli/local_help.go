@@ -52,7 +52,7 @@ func localHelp() helpResponse {
 				{"inbox send --to WORKER_ID --body TEXT --key KEY", "Send as the bound worker; explicit recoverable key."},
 			}},
 			{"guarded changes and archives", []helpCommand{
-				{"jobs update | checklist-item | checklist-set | summary-set", "Explicit keys/guards; operation --help gives fields."},
+				{"jobs update | checklist-item | checklist-set | summary-set | ask | question", "Explicit keys/guards; --help gives fields."},
 				{"map update ENTRY_ID --expect-revision N --file CHANGES_JSON --key KEY", "Change selected Project fields; preserve omissions."},
 				{"publication prepare --file CHANGES_JSON --output NEW_PRIVATE_FILE", "Manager preview; private file, no publication."},
 				{"jobs history | progress-history | revision", "Private archives; operation --help gives syntax. No automatic pagination."},

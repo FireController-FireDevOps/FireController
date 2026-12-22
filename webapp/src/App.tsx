@@ -36,6 +36,7 @@ import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamP
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
+import { JobQuestions, QuestionCount, UserInbox } from './job-questions';
 import { AskAboutThis } from './page-questions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
@@ -692,7 +693,8 @@ function PrivateApp() {
       worker &&
       ((old.worker?.id ?? '') !== worker.id || !projectMatches(old.project, conversationMatch?.params.projectId))
     ) {
-      navigate(`${projectHome(old.project)}/inbox`);
+      const inbox = `${projectHome(old.project)}/inbox?worker_id=${encodeURIComponent(worker.id)}`;
+      navigate(inbox, { replace: location.pathname + location.search === inbox });
     }
   }
   // This lifetime is project-bound: selecting an inbox worker replaces only
@@ -975,7 +977,7 @@ function PrivateApp() {
         )
       ) : session || restoring || resumable ? (
         <OpeningProject
-          sidebar={Boolean(matchPath('/projects/:projectId/inbox/*', location.pathname))}
+          sidebar={workerInboxOpen(location.pathname, location.search)}
           busy={Boolean(session) || restoring || connecting}
           notice={notice}
           retry={() => setReconnect((value) => value + 1)}
@@ -1499,7 +1501,7 @@ export function Workspace({
   );
   const reviewsSelected = legacyQueueLink || openedQueue || pathname.startsWith(`${reviewsPath}/`);
   const publicPreview = pathname === `${home}/project` && new URLSearchParams(location.search).get('view') === 'public';
-  const inboxArea = pathname === `${home}/inbox` || pathname.startsWith(`${home}/inbox/`);
+  const inboxArea = workerInboxOpen(pathname, location.search);
   const [live, setLive] = useState<LiveStatus>('connecting');
   const [ready, setReady] = useState(false);
   const [feedError, setFeedError] = useState<unknown>(null);
@@ -1622,7 +1624,10 @@ export function Workspace({
             </Link>
             <NavLink to={`${home}/jobs`}>{jobsHeading}</NavLink>
             <NavLink to={`${home}/workers`}>{workersHeading}</NavLink>
-            <NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink>
+            <NavLink to={`${home}/inbox`}>
+              {inboxHeading}
+              <QuestionCount />
+            </NavLink>
             <NavLink to={`${home}/changes`}>What changed</NavLink>
             <NavLink to={`${home}/search`}>Search</NavLink>
             {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
@@ -1636,7 +1641,7 @@ export function Workspace({
               to the original worker and view to retry before reloading or disconnecting.
             </p>
           )}
-          {matchPath('/projects/:projectId/inbox', pathname) && <InboxHeading />}
+          {matchPath('/projects/:projectId/inbox', pathname) && <InboxHeading worker={inboxArea} />}
           <div className={inboxArea ? 'workspace-grid' : 'project-main'}>
             {inboxArea && (
               <aside className="sidebar">
@@ -2025,6 +2030,7 @@ export function JobDetail() {
                 · Revision {job.revision}
               </p>
             </div>
+            <JobQuestions key={`questions-${jobId}`} job={job} />
             <AskAboutThis key={`ask-${jobId}`} page="job" pageId={jobId} />
             <ContextualNotes key={`notes-${jobId}`} jobId={jobId} initialPage={job.notes} />
             <JobSummaryPanel jobId={jobId} jobRevision={job.revision} />
@@ -2047,7 +2053,11 @@ export function JobDetail() {
               </dl>
             </section>
             <JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} />
-            <JobBlockersContent blockers={job.blockers} />
+            <JobBlockersContent
+              blockers={job.blockers.filter(
+                (blocker) => !job.questions?.some((question) => question.blocker_id === blocker.id),
+              )}
+            />
             <JobProgressPanel
               key={jobId}
               jobId={jobId}
@@ -2358,6 +2368,13 @@ export function inboxWorkerSelector(params: URLSearchParams): string | undefined
   if (!values.length) return '';
   return values.length === 1 && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(values[0]) ? values[0] : undefined;
 }
+/** An inbox link without a worker opens the user's own inbox. */
+function workerInboxOpen(pathname: string, search: string): boolean {
+  return Boolean(
+    matchPath('/projects/:projectId/inbox/:conversationId', pathname) ||
+    (matchPath('/projects/:projectId/inbox', pathname) && new URLSearchParams(search).has('worker_id')),
+  );
+}
 export function Inbox() {
   const [params] = useSearchParams();
   const workerId = inboxWorkerSelector(params);
@@ -2390,12 +2407,27 @@ export function Inbox() {
         {null}
       </ReadState>
     );
-  return <SelectedInbox />;
+  if (workerId) return <SelectedInbox />;
+  return (
+    <>
+      <UserInbox />
+      <details className="agent-inboxes">
+        <summary>Agents’ inboxes</summary>
+        <WorkerList compact />
+      </details>
+    </>
+  );
 }
-function InboxHeading() {
+function InboxHeading({ worker: forWorker }: { worker: boolean }) {
   const presentation = usePresentation();
   const label = useProjectHeading('inbox');
   const worker = useSelectedInboxWorker();
+  if (!forWorker)
+    return (
+      <div className="page-heading tab-heading">
+        <h2>{label}</h2>
+      </div>
+    );
   return (
     <div className="page-heading tab-heading">
       <h2>{worker ? (presentation?.headings.inbox ? `${worker.name} · ${label}` : `${worker.name} inbox`) : label}</h2>
@@ -2552,7 +2584,10 @@ function Conversation() {
   const worker = useSelectedInboxWorker();
   return (
     <>
-      <Link className="back-link" to={`${home}/inbox`}>
+      <Link
+        className="back-link"
+        to={`${home}/inbox${session.worker ? `?worker_id=${encodeURIComponent(session.worker.id)}` : ''}`}
+      >
         ← Worker inbox
       </Link>
       <div className="page-heading">

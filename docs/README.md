@@ -58,6 +58,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
 - [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
 - [Page questions](page-questions.md): "Ask about this" on PR and job pages, answered by the project coordinator through the inbox.
+- [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
 - [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
 - [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.

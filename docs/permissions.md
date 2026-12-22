@@ -80,6 +80,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/message-events/stream` | client | read | A host query parameter requires a native project-management bearer. |
 | `GET /api/v1/projects/{project_id}/messages/{message_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/messages/{message_id}/delivery` | client | read | |
+| `GET /api/v1/projects/{project_id}/my-questions` | private | read | |
 | `GET /api/v1/projects/{project_id}/notes` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history` | client | read | |
@@ -173,6 +174,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/public/projects/{slug}/history/{revision}` | public | public | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}` | client | write | |
+| `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/notes/{note_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
@@ -199,6 +201,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
+| `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/import` | private | manager | |
 | `POST /api/v1/projects/{project_id}/map/import/preview` | private | manager | |
@@ -207,10 +210,12 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/messages/seen` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/ack` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/seen` | client | write | |
+| `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` | private | write | |
 | `POST /api/v1/projects/{project_id}/notes` | client | write | |
 | `POST /api/v1/projects/{project_id}/page-questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/publication/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/publication/unpublish` | private | manager | |
+| `POST /api/v1/projects/{project_id}/question-user` | private | manager | |
 | `POST /api/v1/projects/{project_id}/repository` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/restore` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/reviews/actions-job-log/observe` | client | read | |
@@ -355,6 +360,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_primary_read` | read | |
 | `job_primary_replace` | write | |
 | `job_progress_history` | read | |
+| `job_question_ask` | write | |
+| `job_question_update` | write | |
 | `job_read` | read | |
 | `job_revision_read` | read | |
 | `job_status_read` | read | |

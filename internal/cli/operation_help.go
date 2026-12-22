@@ -127,7 +127,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/worker-focus.md"
 	case "jobs help":
 		out.Usage = "<bound launcher> jobs help"
-		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help"}
+		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
 		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
 		out.Example = "<bound launcher> jobs history --help"
 		out.Documentation = "docs/development.md"
@@ -578,6 +578,19 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Set only one existing item's completion. Use checklist revision from the current job read; no job revision or full checklist input is required. Other items, text and order remain unchanged.", "Unrelated job progress does not invalidate the checklist guard. A stale checklist revision is refused even if the boolean already matches; a current-revision no-op adds no history.", "For a dash-prefixed item ID, put options first, then -- JOB_ID ITEM_ID.", recovery}
 		out.Example = "<bound launcher> jobs checklist-item JOB_ID verify --done true --expect-checklist-revision 2 --key checklist-verify-1"
 		out.Documentation = "docs/job-progress.md"
+	case "jobs ask":
+		out.Usage = "<bound launcher> jobs ask JOB_ID --question TEXT --held-step TEXT|--whole-job --key KEY [--detail TEXT] [--option TEXT ...] [--recommended TEXT]"
+		out.Required = []string{"JOB_ID", "--question TEXT", "exactly one of --held-step TEXT or --whole-job", "--key KEY"}
+		out.Optional = []string{"--detail TEXT", "--option TEXT (two to four)", "--recommended TEXT (repeats one option)"}
+		out.Semantics = []string{"Ask the user something only they can decide. It goes to their inbox on the website; the answer comes back to the job's assignee as a message.", "--held-step names the one step that waits: carry on with the rest. --whole-job blocks the job until the question is settled.", "Picking an option settles the question. A typed answer waits until you accept it with jobs question.", recovery}
+		out.Example = "<bound launcher> jobs ask JOB_ID --question \"Which name should the page use?\" --option Home --option Overview --recommended Home --held-step \"Rename the page\" --key ask-page-name-1"
+		out.Documentation = "docs/job-questions.md"
+	case "jobs question":
+		out.Usage = "<bound launcher> jobs question JOB_ID QUESTION_ID --expect-revision N --accept|--follow-up TEXT|--withdraw REASON --key KEY"
+		out.Required = []string{"JOB_ID", "QUESTION_ID", "--expect-revision N (the question's revision)", "exactly one of --accept, --follow-up TEXT or --withdraw REASON", "--key KEY"}
+		out.Semantics = []string{"Accept a typed answer, ask again, or withdraw the question. Accepting or withdrawing ends its wait. Questions are in jobs read.", recovery}
+		out.Example = "<bound launcher> jobs question JOB_ID QUESTION_ID --expect-revision 2 --accept --key accept-page-name-1"
+		out.Documentation = "docs/job-questions.md"
 	case "jobs create":
 		out.Usage = "<bound launcher> jobs create --title TEXT --key KEY [options]"
 		out.Required = []string{"--title TEXT", "--key KEY"}

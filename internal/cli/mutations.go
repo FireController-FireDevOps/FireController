@@ -19,6 +19,8 @@ type mutationInvocation struct {
 	id                       string
 	itemID                   string
 	checklistItem            client.UpdateChecklistItemRequest
+	ask                      client.AskJobQuestionRequest
+	question                 client.UpdateJobQuestionRequest
 	create                   client.CreateJobRequest
 	send                     client.SendMessageRequest
 	patch                    client.UpdateJobRequest
@@ -58,7 +60,7 @@ func isMutation(command, operation string) bool {
 	if command == "jobs" && (operation == "primary-set" || operation == "primary-clear") {
 		return true
 	}
-	if command == "jobs" && (operation == "update" || operation == "checklist-set" || operation == "checklist-item") {
+	if command == "jobs" && (operation == "update" || operation == "checklist-set" || operation == "checklist-item" || operation == "ask" || operation == "question") {
 		return true
 	}
 	switch command + " " + operation {
@@ -74,6 +76,9 @@ func isMutation(command, operation string) bool {
 // keys make retries recoverable across separate CLI processes without a global
 // retry identity or silently regenerated key.
 func parseMutation(command, operation string, args []string) (*mutationInvocation, bool) {
+	if command == "jobs" && (operation == "ask" || operation == "question") {
+		return parseJobQuestion(operation, args)
+	}
 	if command == "jobs" && operation == "checklist-item" {
 		return parseChecklistItem(args)
 	}
@@ -252,6 +257,10 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 		return service.UpdateJob(ctx, call.key, call.id, call.patch)
 	case "jobs checklist-item":
 		return service.UpdateJobChecklistItem(ctx, call.key, call.id, call.itemID, call.checklistItem)
+	case "jobs ask":
+		return service.AskJobQuestion(ctx, call.key, call.id, call.ask)
+	case "jobs question":
+		return service.UpdateJobQuestion(ctx, call.key, call.id, call.itemID, call.question)
 	case "jobs checklist-set":
 		return service.ReplaceJobChecklist(ctx, call.key, call.id, call.checklist)
 	case "inbox send":

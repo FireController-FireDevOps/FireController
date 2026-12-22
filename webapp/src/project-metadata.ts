@@ -179,6 +179,7 @@ export async function refreshProjectMetadata(
       'job-progress-history',
       'inbox',
       'thread',
+      'my-questions',
     ])
       add(domain);
     add('reviews', 'current');
@@ -268,6 +269,12 @@ export async function refreshProjectMetadata(
       add('note-history', id);
     } else if (type === 'page_question.changed') {
       add('page-questions');
+    } else if (type === 'job.question_changed') {
+      add('job', id);
+      add('my-questions');
+    } else if (type === 'project.question_user_changed') {
+      add('job');
+      add('my-questions');
     } else if (type === 'review.activity_observed') {
       add('reviews', 'current', 'round-progress');
     } else if (type === 'review.scheduling_updated' || type === 'review.pull_scheduling_updated') {

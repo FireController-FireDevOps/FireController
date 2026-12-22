@@ -133,6 +133,7 @@ type Job struct {
 	QuietTimeoutSeconds int                 `json:"quiet_timeout_seconds"`
 	CreatedBy           *JobWriter          `json:"created_by,omitempty"`
 	InstructionsBy      *JobWriter          `json:"instructions_by,omitempty"`
+	Questions           []JobQuestion       `json:"questions,omitempty"`
 }
 
 // JobWriter says who created a job or last changed its brief: the project's

@@ -122,7 +122,7 @@ func InsertPreparedJob(ctx context.Context, tx *sql.Tx, projectID, jobID string,
 		return err
 	}
 	if strings.TrimSpace(p.Blocker) != "" && current.Status != "completed" {
-		if err = addJobBlocker(ctx, tx, current, nil, jobblocker.Input{Kind: jobblocker.Text, Text: p.Blocker}); err != nil {
+		if err = addJobBlocker(ctx, tx, current, nil, jobblocker.Input{Kind: jobblocker.Text, Text: p.Blocker}, core.NewID("blocker")); err != nil {
 			return err
 		}
 		if current.Status == "active" {
