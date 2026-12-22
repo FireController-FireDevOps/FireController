@@ -37,7 +37,7 @@ Read [job writing](references/jobs.md) when creating, substantially rewriting or
 
 ## Coordinate and recover safely
 
-Use `inbox list --unacknowledged` or `inbox_list` with `unacknowledged: true` for pending messages. To include recorded Controller notice subjects, set `attention: true` on `inbox_list` when the connection advertises it. Read full bodies with `inbox thread CONVERSATION_ID` or `inbox_thread`; reading does not change receipts. Explicit `inbox seen MESSAGE_ID --key KEY` or `inbox_seen` marks seen; `inbox ack MESSAGE_ID --key KEY` or `inbox_ack` also acknowledges. See [coordination details](references/coordination.md).
+Use `inbox list --unacknowledged` or `inbox_list` with `unacknowledged: true` for pending messages. To include recorded Controller notice subjects, use `inbox list --unacknowledged --attention` or set `attention: true` on `inbox_list` when the connection advertises it. Read full bodies with `inbox thread CONVERSATION_ID` or `inbox_thread`; reading does not change receipts. Explicit `inbox seen MESSAGE_ID --key KEY` or `inbox_seen` marks seen; `inbox ack MESSAGE_ID --key KEY` or `inbox_ack` also acknowledges. See [coordination details](references/coordination.md).
 
 A person-facing blocker records a wait but does not send a notice or reminder. If someone must act, send an explicit message. Verify an active recipient from the current assignee or a responsibility record. Put questions in the message body and pass that exact `recipient_worker_id` to `inbox_send`; aliases are not supported. Read replies in the thread. Delivery does not guarantee a host wake.
 

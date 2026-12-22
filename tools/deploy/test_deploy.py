@@ -1785,7 +1785,7 @@ class LocalClientRefresh(unittest.TestCase):
         unrelated = self.root / ("." + NEW + ".unrelated")
         unrelated.mkdir(mode=0o700)
         (unrelated / "keep").write_text("existing work")
-        archive = self.home / "local-clients" / deploy.LOCAL_CLIENT_ARCHIVE
+        archive = self.home / "local-clients" / deploy.local_client_archive()
         archive.parent.mkdir()
         archive.touch()
         archive.with_name(archive.name + ".sha256").write_text("fixture\n")
@@ -1811,7 +1811,7 @@ class LocalClientRefresh(unittest.TestCase):
     def test_successful_archive_refresh_keeps_the_renamed_release(self):
         current = self.root / "current"
         current.symlink_to(self.release(OLD, 0).name)
-        archive = self.home / "local-clients" / deploy.LOCAL_CLIENT_ARCHIVE
+        archive = self.home / "local-clients" / deploy.local_client_archive()
         archive.parent.mkdir()
         payload = b"synthetic client"
         with deploy.tarfile.open(archive, "w:gz") as bundle:
@@ -1853,6 +1853,62 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertEqual([args[-1] for _, args, _ in calls[1:4]], ["./cmd/fc", "./cmd/fcd", "./cmd/fcmcp"])
         self.assertTrue(all(cwd == tree for _, _, cwd in calls[1:]))
         self.assertTrue((tmp / "local-clients").is_dir())
+
+    def test_native_platform_is_used_for_build_and_archive(self):
+        for system, machine, target in (
+                ("Linux", "x86_64", "linux-amd64"),
+                ("Linux", "aarch64", "linux-arm64"),
+                ("Darwin", "arm64", "darwin-arm64")):
+            with self.subTest(target=target), \
+                    patch.object(deploy.platform, "system", return_value=system), \
+                    patch.object(deploy.platform, "machine", return_value=machine), \
+                    patch.object(Path, "is_symlink", return_value=True), \
+                    patch.object(Path, "rename"), \
+                    patch.object(deploy.tempfile, "TemporaryDirectory") as temp, \
+                    patch.object(deploy, "find_go", return_value="/bin/go"), \
+                    patch.object(deploy, "install_local_browser_assets"), \
+                    patch.object(deploy, "run") as run:
+                temp.return_value.__enter__.return_value = str(self.home / "work")
+                settings = {"clients": {"root": str(self.root)}}
+                deploy.prepare_local_clients(NEW, self.home, settings)
+                self.assertEqual(run.call_count, 4)
+                for call in run.call_args_list:
+                    env = call.kwargs["env"]
+                    self.assertEqual((env["GOOS"], env["GOARCH"]), tuple(target.split("-")))
+                self.assertEqual(run.call_args.args[0][3], target)
+                self.assertEqual(deploy.local_client_archive(), "firecontroller-" + target + ".tar.gz")
+
+    def test_unsupported_installed_platform_refuses_before_build_or_refresh(self):
+        settings = {"clients": {"root": str(self.root)}}
+        with patch.object(deploy.platform, "system", return_value="Darwin"), \
+                patch.object(deploy.platform, "machine", return_value="x86_64"), \
+                patch.object(Path, "is_symlink", return_value=True), \
+                patch.object(deploy, "find_go", return_value="/bin/go"), \
+                patch.object(deploy, "install_local_browser_assets") as assets, \
+                patch.object(deploy, "run") as run, \
+                patch.object(deploy, "_refresh_local_clients") as refresh:
+            deploy.prepare_local_clients(NEW, self.home, settings)
+            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, settings))
+            assets.assert_not_called()
+            run.assert_not_called()
+            refresh.assert_not_called()
+
+    def test_failed_skill_install_prevents_pruning_predecessor(self):
+        current = self.root / "current"
+        archive = self.home / "archive.tar.gz"
+        scope = {"client": "codex", "scope_root": str(self.home), "managed": True}
+        with patch.object(Path, "exists", return_value=True), \
+                patch.object(Path, "is_symlink", return_value=False), \
+                patch.object(Path, "read_text", return_value="fixture-checksum"), \
+                patch.object(Path, "symlink_to"), patch.object(deploy.os, "replace"), \
+                patch.object(deploy, "install_fctl"), \
+                patch.object(deploy, "repin_launchers", return_value=[]), \
+                patch.object(deploy, "skill_scopes", return_value=[scope]), \
+                patch.object(deploy.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="fixture failure")), \
+                patch.object(deploy, "prune_releases") as prune:
+            with self.assertRaisesRegex(deploy.LocalClientRefreshIncomplete, "install skills: skills not installed for codex"):
+                deploy._refresh_local_clients(NEW, {"keep": 1}, self.root, current, archive)
+            prune.assert_not_called()
 
     def test_postflight_without_assets_exports_the_pinned_revision(self):
         tree = self.home / "tree"

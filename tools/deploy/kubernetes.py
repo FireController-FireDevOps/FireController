@@ -312,17 +312,25 @@ def managed_option_preflight(desired_args):
     return shlex.join(["/fcd", *options, "--help"]) + " >/dev/null 2>&1"
 
 
+# Project names can occupy 1200 JSON bytes after Go's HTML escaping. Seven
+# complete project rows plus a 4096-byte cursor fit the 16 KiB operator cap.
+IDLE_PROJECT_PAGE_SIZE = 7
+IDLE_PROJECT_LIMIT = 32 * 128  # Keep the prior total project budget.
+
+
 def require_no_pending_reviews(api):
     """Drain counts local dispatches only; separately reject retained remote work."""
-    base = "/api/v1/projects?limit=32&include_archived=true"
+    base = f"/api/v1/projects?limit={IDLE_PROJECT_PAGE_SIZE}&include_archived=true"
     path = base
     project_ids = []
     seen_projects = set()
     seen_cursors = set()
-    for _ in range(128):
+    for _ in range((IDLE_PROJECT_LIMIT + IDLE_PROJECT_PAGE_SIZE - 1) // IDLE_PROJECT_PAGE_SIZE):
         page = api("GET", path)
         if (not isinstance(page, dict) or not isinstance(page.get("has_more"), bool)
-                or not isinstance(page.get("items"), list) or len(page["items"]) > 32):
+                or not isinstance(page.get("items"), list)
+                or len(page["items"]) > IDLE_PROJECT_PAGE_SIZE
+                or len(project_ids) + len(page["items"]) > IDLE_PROJECT_LIMIT):
             raise RuntimeError("could not verify the complete project set before replacement")
         for project in page["items"]:
             project_id = project.get("id") if isinstance(project, dict) else None

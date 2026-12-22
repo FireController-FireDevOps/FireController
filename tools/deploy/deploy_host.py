@@ -1131,7 +1131,8 @@ def main(argv=None):
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--backup-max-bytes", type=int)
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
-    p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
+    p.add_argument("--instance-health-mode", choices=["enable", "disable"],
+                   help="set or remove the instance health file flags; omission enables when both staged host files exist or health push is already configured; enable requires both files; to keep disabled, unstage health-push.url and deploy with --instance-health-mode disable")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
     p.add_argument("--confirm-prior-outcome", action="store_true",
                    help="confirm the pending replacement ended and the recorded prior image is authoritative")
