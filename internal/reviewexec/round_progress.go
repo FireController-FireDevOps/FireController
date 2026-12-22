@@ -123,7 +123,7 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 			}
 		}
 		if capability, ok := e.capabilities[queueConfig.CapabilityID]; ok && view.hostedCooldown {
-			until, err := hostedSharedCooldownUntil(ctx, tx, scope.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
+			until, err := hostedCooldownUntil(ctx, tx, scope.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
 			if err != nil {
 				return err
 			}

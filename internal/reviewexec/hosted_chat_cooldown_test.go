@@ -28,6 +28,9 @@ func assertChatHold(t *testing.T, err error) {
 func TestHostedChatCooldownSharedGateRestartExpiryAndScope(t *testing.T) {
 	f, a, in := cooldownObservationFixture(t)
 	in.Observation.Reason = reviewprovider.HostedChatCooldownReason
+	// Another project's review is already being prepared when the limit is met.
+	f.configure(t, otherAttemptProject, "test-capability", 0, false)
+	other := f.start(t, otherAttemptProject, f.enqueue(t, otherAttemptProject, "chat-other-target", "hosted", 2, 1))
 	if err := f.e.RecordHostedCooldown(t.Context(), attemptProject, a.ID, 1, in); err != nil {
 		t.Fatal(err)
 	}
@@ -72,8 +75,6 @@ func TestHostedChatCooldownSharedGateRestartExpiryAndScope(t *testing.T) {
 		}
 	}
 	// Another repository in the SAME configured account cannot spend a probe.
-	f.configure(t, otherAttemptProject, "test-capability", 0, false)
-	other := f.start(t, otherAttemptProject, f.enqueue(t, otherAttemptProject, "chat-other-target", "hosted", 2, 1))
 	before := attemptCount(t, f.store, `SELECT count(*) FROM review_hosted_allowance_queries`)
 	_, created, err := f.e.BeginHostedAllowanceQuery(t.Context(), otherAttemptProject, other.ID, 1, attemptAnchor(otherAttemptProject, 2), q.PostingActor, q.ProviderActor)
 	assertChatHold(t, err)

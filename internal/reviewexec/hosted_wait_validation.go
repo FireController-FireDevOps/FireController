@@ -89,6 +89,7 @@ func validateOperationWaitHistory(ctx context.Context, tx *sql.Tx, o Operation) 
 	foundUnusedRetry := false
 	unusedRetries := 0
 	foundIntent := false
+	foundChat := false
 	for _, id := range ids {
 		a, err := readAttempt(ctx, tx, o.ProjectID, id)
 		if err != nil {
@@ -146,6 +147,7 @@ func validateOperationWaitHistory(ctx context.Context, tx *sql.Tx, o Operation) 
 			}
 			if o.Channel == "hosted" && original.Reason == hostedChatGateHold {
 				// Each chat-limit retry waited out a real CodeRabbit cooldown.
+				foundChat = true
 				continue
 			}
 			if retryableUnusedPreparationReason(o.Channel, original.Reason) {
@@ -233,7 +235,7 @@ func validateOperationWaitHistory(ctx context.Context, tx *sql.Tx, o Operation) 
 			return waitUnavailable()
 		}
 	}
-	if !foundCurrent || o.Reason == sourceGateReason && !foundGate || o.Reason == CLICapacityBusyReason && !foundBusy || o.Wait == nil && !foundBusy && !foundDraft && !foundGate && !foundSource && !foundUnusedRetry && unusedRetries == 0 && !foundIntent {
+	if !foundCurrent || o.Reason == sourceGateReason && !foundGate || o.Reason == CLICapacityBusyReason && !foundBusy || o.Wait == nil && !foundBusy && !foundDraft && !foundGate && !foundSource && !foundUnusedRetry && unusedRetries == 0 && !foundIntent && !foundChat {
 		return waitUnavailable()
 	}
 	if hasBaseline && (baselineDeadline.IsZero() || !baselineDeadline.Equal(firstDeadline) || lastDeadline.UTC().Format(time.RFC3339Nano) != o.Wait.RetryNotBefore) {
