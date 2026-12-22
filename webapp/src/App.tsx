@@ -58,6 +58,7 @@ import {
 } from './browser-session';
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { applyPresentationRoot } from './presentation';
+import { ChangesPage } from './changes-page';
 import { SearchPage } from './search-page';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshOwnedMetadataView, refreshSessionProjectQueries } from './project-metadata';
@@ -1621,6 +1622,7 @@ export function Workspace({
             <NavLink to={`${home}/jobs`}>{jobsHeading}</NavLink>
             <NavLink to={`${home}/workers`}>{workersHeading}</NavLink>
             <NavLink to={`${home}/inbox`}>{inboxHeading}</NavLink>
+            <NavLink to={`${home}/changes`}>What changed</NavLink>
             <NavLink to={`${home}/search`}>Search</NavLink>
             {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
             {session.api.browserCapabilities.allow_writes && <NavLink to={`${home}/settings`}>Settings</NavLink>}
@@ -1674,6 +1676,7 @@ export function Workspace({
                 <Route path="/projects/:projectId/project" element={<ProjectPage />} />
                 <Route path="/projects/:projectId/published/history/:revision" element={<ProjectPublishedHistory />} />
                 <Route path="/projects/:projectId/jobs" element={<Jobs />} />
+                <Route path="/projects/:projectId/changes" element={<ChangesPage />} />
                 <Route path="/projects/:projectId/search" element={<SearchPage />} />
                 <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
                 <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />

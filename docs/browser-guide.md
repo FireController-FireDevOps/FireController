@@ -50,6 +50,8 @@ Anonymous routes are `/public/{slug}` and `/public/{slug}/history/{revision}?gen
 
 The worker picker and incoming-feed sidebar belong to Inbox and conversation views. Selecting a roster worker opens its inbox; worker changes cancel the previous inbox requests/subscription and clear their cache without changing credentials, assignments or server state. Jobs defaults to Open and All workers, with its own worker/status filters independent of the inbox selection. Delivery and other project-wide pages do not gain that inbox sidebar. Project-scoped read access permits conversation reads within the project, as documented by the API.
 
+What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. See [job summaries](job-summaries.md#what-changed).
+
 Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 
 Jobs retains the selected status and optional worker filter in its URL. Opening a job and choosing **Back to jobs**, using browser Back/Forward, or reloading preserves those filters. Direct job links without filters return to the default open-jobs view for all workers; inbox actor selection does not filter that list.

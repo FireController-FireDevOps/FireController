@@ -16,7 +16,7 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds":
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
 		return operation == "checklist-set"
@@ -98,6 +98,14 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 				value := v
 				*dst = &value
 			}
+		}
+		title, titled := values["--what-changed"]
+		body, detailed := values["--what-changed-detail"]
+		if titled != detailed {
+			return nil, false
+		}
+		if titled {
+			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body}
 		}
 		progress := &client.ProgressPatch{}
 		for flag, dst := range map[string]**string{"--progress": &progress.Summary, "--next": &progress.Next} {

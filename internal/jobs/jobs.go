@@ -67,6 +67,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/delivery", delivery(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}", getJob(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/status", getJobStatus(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/changes", listChanges(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary", getSummary(store))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary", replaceSummary(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history", summaryHistory(store))
@@ -143,6 +144,7 @@ type editRequest struct {
 	AddBlocker          *jobblocker.Input `json:"add_blocker,omitempty"`
 	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
 	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
+	WhatChanged         *whatChanged      `json:"what_changed,omitempty"`
 }
 
 type receipt struct {
@@ -549,7 +551,14 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
-	if next == current && len(before) == len(entries) && !progressChanged && timeout == previousTimeout {
+	note, noteChanged := Summary{}, false
+	if req.WhatChanged != nil {
+		if note, err = ReadSummary(ctx, tx, scope.ProjectID, jobID); err != nil {
+			return receipt{}, err
+		}
+		noteChanged = note.Title != req.WhatChanged.Title || note.Body != req.WhatChanged.Body
+	}
+	if next == current && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !noteChanged {
 		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
 	}
 	if current.Revision == math.MaxInt64 {
@@ -580,6 +589,11 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	}
 	if progressChanged {
 		if err := storeProgress(ctx, tx, next, nextProgress, core.NewID("job_progress"), scope.PrincipalID, scope.WorkerID, next.UpdatedAt); err != nil {
+			return receipt{}, err
+		}
+	}
+	if noteChanged {
+		if err := storeSummary(ctx, tx, scope, note.Revision+1, next.Revision, jobID, req.WhatChanged.Title, req.WhatChanged.Body, next.UpdatedAt); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -796,7 +810,7 @@ func validateEdit(req editRequest) error {
 	if req.ExpectedRevision < 1 {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
-	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil {
+	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil && req.WhatChanged == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -811,6 +825,9 @@ func validateEdit(req editRequest) error {
 	if req.AddBlocker != nil && (req.ClearBlocker != nil || !req.AddBlocker.Valid()) ||
 		req.ClearBlocker != nil && !req.ClearBlocker.Valid() {
 		return invalidBlocker("Supply one valid blocker to add or clear.")
+	}
+	if req.WhatChanged != nil && !validSummary(req.WhatChanged.Title, req.WhatChanged.Body) {
+		return core.Fail("validation_failed", "what_changed needs a title up to 240 bytes and a body up to 2000 bytes, or both empty to clear.", http.StatusBadRequest)
 	}
 	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
 		return invalidBlocker("Use quiet_timeout_seconds from 0 through 2592000.")

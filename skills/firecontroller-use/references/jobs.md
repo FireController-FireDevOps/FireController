@@ -13,7 +13,7 @@ Read when creating, substantially rewriting or cleaning up a job. Routine update
 - **Checklist, optional:** distinct unfinished steps worth checking off. It is not another copy of the brief.
 - **Attached note, optional:** a distinct unresolved reminder or source record. Resolve a reminder when handled; substantial separate work becomes another job. Do not move every technical paragraph into notes merely to make the card shorter.
 
-A shareable job summary is optional audience-facing prose with an independent publication boundary. Ordinary job work does not require another human-facing summary or a publication-maintenance step. Delivery reads current progress for its overview; detailed instructions remain on the full job.
+A shareable job summary is optional audience-facing prose with an independent publication boundary. When a change that people will notice goes live, describe it with `what_changed` on `job_update` (CLI `--what-changed` and `--what-changed-detail`): one short title and one to three plain sentences about what is different for them, without IDs, commits, tests or review progress. The website's What changed page shows it. Skip it for internal work. Delivery reads current progress for its overview; detailed instructions remain on the full job.
 
 ## Make the current position easy to understand
 

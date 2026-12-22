@@ -118,6 +118,27 @@ func validSummaryRevision(v SummaryRevision) bool {
 	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
 }
 
+// whatChanged writes the job's summary in the same request as a job edit, so an
+// agent can say what a finished job changed as it completes it.
+type whatChanged struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, jobRevision int64, id, title, body, at string) error {
+	if !ValidSummaryWorkerID(scope.WorkerID) {
+		return core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
+	}
+	args := []any{scope.ProjectID, id, revision, jobRevision, title, body, scope.PrincipalID, scope.WorkerID, at}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET revision=excluded.revision,job_revision=excluded.job_revision,title=excluded.title,body=excluded.body,actor_id=excluded.actor_id,worker_id=excluded.worker_id,created_at=excluded.created_at`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, args...); err != nil {
+		return err
+	}
+	return core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision})
+}
+
 func getSummary(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
@@ -189,21 +210,8 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 			if current.Title == req.Title && current.Body == req.Body {
 				return receipt, nil
 			}
-			if !ValidSummaryWorkerID(scope.WorkerID) {
-				return nil, core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
-			}
 			revision := current.Revision + 1
-			at := timestamp()
-			args := []any{scope.ProjectID, id, revision, current.JobRevision, req.Title, req.Body, scope.PrincipalID, scope.WorkerID, at}
-			_, err = tx.ExecContext(ctx, `INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET revision=excluded.revision,job_revision=excluded.job_revision,title=excluded.title,body=excluded.body,actor_id=excluded.actor_id,worker_id=excluded.worker_id,created_at=excluded.created_at`, args...)
-			if err != nil {
-				return nil, err
-			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, args...)
-			if err != nil {
-				return nil, err
-			}
-			if err = core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision}); err != nil {
+			if err = storeSummary(ctx, tx, scope, revision, current.JobRevision, id, req.Title, req.Body, timestamp()); err != nil {
 				return nil, err
 			}
 			receipt.Revision = revision

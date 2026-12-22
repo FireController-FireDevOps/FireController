@@ -1,0 +1,26 @@
+.change-day {
+  margin-bottom: 18px;
+}
+.change-day .section-heading h3 {
+  margin: 0;
+}
+.change-day .job-list li {
+  padding: 15px 18px;
+}
+.change-day h4 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.35;
+}
+.change-body {
+  margin: 5px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.change-detail {
+  margin: 6px 0 0;
+  font-size: 0.75rem;
+  color: var(--fc-surface_muted, #817983);
+}

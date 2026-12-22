@@ -122,7 +122,7 @@ func jobProgressDefinitions() []definition {
 	}
 	item := schema(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "text": text(1024), "done": map[string]any{"type": "boolean"}}, "id", "text", "done")
 	return []definition{
-		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
+		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
 		{"job_progress_history", "Read one explicit current-progress archive page, newest first; no automatic continuation or source-archive fanout.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_checklist_read", "Read the current ordered checklist and current job revision; an empty initial checklist has revision zero.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_checklist_replace", "Replace the ordered checklist using explicit job/checklist revision guards and key; stable item IDs preserve identity across completion, reopen and reorder. Does not edit the brief.", schema(map[string]any{"job_id": id, "idempotency_key": key, "expected_job_revision": revision, "expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}, "items": map[string]any{"type": "array", "maxItems": 100, "items": item}}, "job_id", "idempotency_key", "expected_job_revision", "expected_revision", "items")},
@@ -147,6 +147,9 @@ func jobUpdateSchema() map[string]any {
 	properties["clear_blocker"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id"},
 		"properties": map[string]any{"id": text(128), "reason": text(jobblocker.MaxTextBytes)}}
 	properties["quiet_timeout_seconds"] = map[string]any{"type": "integer", "minimum": 0, "maximum": jobblocker.MaxQuietSeconds}
+	properties["what_changed"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"title", "body"},
+		"description": "Once a change people will notice is live, say in plain words what is different for them: no IDs, commits or review progress. It appears on the What changed page and is stored as the job's shareable summary. A new title adds an entry, the same title corrects it, both empty withdraws them.",
+		"properties":  map[string]any{"title": map[string]any{"type": "string", "maxLength": 240}, "body": map[string]any{"type": "string", "maxLength": 2000}}}
 	// Keep the root a plain typed object. Some hosts flatten an anyOf of
 	// required-field alternatives into permissive object unions, hiding every
 	// useful field. Runtime admission still requires at least one actual edit.

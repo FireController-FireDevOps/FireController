@@ -32,6 +32,13 @@ type UpdateJobRequest struct {
 	AddBlocker          *jobblocker.Input `json:"add_blocker,omitempty"`
 	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
 	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
+	WhatChanged         *WhatChanged      `json:"what_changed,omitempty"`
+}
+
+// WhatChanged is the job's shareable summary, written with a job edit.
+type WhatChanged struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 type SendMessageRequest struct {

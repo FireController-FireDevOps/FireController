@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"math"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func jobUpdateDiagnostic(field, requirement string) *Diagnostic {
@@ -20,7 +23,7 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed":
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -61,6 +64,12 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 		}
 		if rule.name == "status" && value != "active" && value != "parked" && value != "blocked" && value != "completed" {
 			return jobUpdateDiagnostic("status", "Use active, parked, blocked or completed.")
+		}
+	}
+	if raw, present := fields["what_changed"]; present {
+		var note client.WhatChanged
+		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
+			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes and body of at most 2000, or both empty to clear.")
 		}
 	}
 	if raw, present := fields["progress"]; present {

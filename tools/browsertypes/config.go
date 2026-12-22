@@ -155,6 +155,9 @@ var roots = []root{
 	{TS: "ReviewAnchor", Pkg: "internal/reviewexec", Go: "Anchor"},
 	{TS: "ReviewPolicyAssessmentChannel", Pkg: "internal/reviewexec", Go: "PolicyAssessmentChannel", Fields: map[string]string{"channel": "'cli'|'hosted'"}},
 	{TS: "ReviewPolicyAssessment", Pkg: "internal/reviewexec", Go: "PolicyAssessment", Fields: map[string]string{"source": "'captured_comparison'", "state": "'sufficient'|'held'|'unconfigured'"}},
+	// What changed.
+	{TS: "JobChange", Pkg: "internal/jobs", Go: "Change"},
+	{TS: "JobChanges", Pkg: "internal/jobs", Go: "Changes"},
 	// Search.
 	{TS: "SearchCounts", Pkg: "internal/search", Go: "Counts"},
 	{TS: "SearchItem", Pkg: "internal/search", Go: "Item", Fields: map[string]string{"kind": "'job'|'note'|'finding'"}},

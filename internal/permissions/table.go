@@ -77,6 +77,7 @@ var httpRoutes = map[string]Route{
 	"GET /api/v1/projects/{project_id}/presentation/history/{revision}":                     {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/project-events/stream":                               {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/publication":                                         {Class: "private", Rule: Rule{Level: Manager}},
+	"GET /api/v1/projects/{project_id}/changes":                                             {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/search":                                              {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/reviews/activity":                                    {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/reviews/adoption-obligations":                        {Class: "client", Rule: Rule{Level: Read}},

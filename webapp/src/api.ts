@@ -90,7 +90,7 @@ import type {
   ReviewRoutedFindingDetail,
   ReviewRouteEntry,
 } from './review-routed-findings';
-import type { SearchItem, SearchResults } from './types';
+import type { JobChanges, SearchItem, SearchResults } from './types';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
 
@@ -3203,6 +3203,16 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned invalid current review fronts.');
     return value as ReviewFronts;
+  }
+  async changes(signal?: AbortSignal): Promise<JobChanges> {
+    const value = await this.finiteGet(this.projectRoute('changes'), signal);
+    if (
+      !conforms(value, 'JobChanges') ||
+      value.project_id !== this.projectId ||
+      !value.items.every((item) => idPattern.test(item.job_id))
+    )
+      throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
+    return value;
   }
   async search(
     options: PageOptions & { query: string; kind?: SearchItem['kind'] },

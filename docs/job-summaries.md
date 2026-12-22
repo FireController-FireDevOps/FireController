@@ -25,6 +25,16 @@ fc jobs summary-set JOB_ID --expect-revision JOB_REVISION --expect-summary-revis
 
 `--body` is the alternative to `--body-file`; supply exactly one. Body files follow the [note input rules](notes.md#agent-interfaces), including owner-only permissions on POSIX (for example, mode `0600`). MCP exposes `job_summary_read` and `job_summary_set` with the same guards. These calls neither publish content nor perform provider work. Keep the exact request and key for uncertain recovery, as with other guarded mutations.
 
+## What changed
+
+The website's What changed page is a daily digest built from these summaries. It uses no AI and shows no review results. Agents write each entry in the same request that updates the job: `what_changed` with `title` and `body` on the [job edit](job-state.md#one-working-record), or CLI `jobs update --what-changed TITLE --what-changed-detail TEXT`. Write it once the change is live, in plain words for the people who use the project, and leave out work they won't notice.
+
+- A new title adds an entry, dated when it was written. A later edit under the same title corrects the text and keeps the date.
+- Both fields empty withdraw all of that job's entries. Entries stay in the job's summary history, so replacing the current summary does not remove earlier ones.
+- `job_summary_set` writes the same record and appears the same way.
+
+`GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}`, newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day.
+
 ## Publication and derived facts
 
 An authenticated manifest's `job_refs` select an exact summary revision and an explicitly chosen public key. Public output contains that selected prose and the enrolled job's current status, without source IDs, private brief, checkpoint or note content. A later private or summary edit leaves the selected prose intact. A selected worker lane can derive its headline and milestones from enrolled jobs currently assigned to it; its public label is explicitly selected. Assignment/status changes refresh that optional projection transactionally; unchanged public content emits no public activity. A projection failure retains the last good publication and a private diagnostic without inventing a successful update.

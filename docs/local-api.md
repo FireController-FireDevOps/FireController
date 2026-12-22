@@ -177,6 +177,10 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Deferred notes](notes.md) own `POST /notes`, `GET /notes`, `GET` and `PATCH /notes/{note_id}`, `GET /notes/{note_id}/history` and `GET /notes/{note_id}/history/{revision}`. Routes use the existing project prefix and authorization. Current/list reads do not load archives; compact history and selected full revisions require explicit reads. Status-only patches do not require resubmitting the body. Notes never consume themselves or change jobs, focus, pause or messages.
 
+## What changed
+
+[Job summaries](job-summaries.md#what-changed) owns `GET /changes`: the notes agents wrote about changes people will notice, newest first, with ordinary project read access.
+
 ## Project search
 
 [Project search](search.md) owns `GET /search`: words in the project's jobs, notes and review findings, with ordinary project read access and no provider work.

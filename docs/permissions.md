@@ -38,6 +38,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/backup-health` | client | read | |
 | `GET /api/v1/projects/{project_id}/browser-session` | private | read | Requires the selected current browser session. |
+| `GET /api/v1/projects/{project_id}/changes` | client | read | |
 | `GET /api/v1/projects/{project_id}/conversations/{conversation_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/coordination/imports` | private | manager | |
 | `GET /api/v1/projects/{project_id}/credentials` | private | manager | |
