@@ -524,7 +524,7 @@
   color: var(--fc-parked_text, #82704c);
 }
 .review-pill-finished .review-pill-status {
-  opacity: 0.45;
+  opacity: 0.8;
 }
 @media (min-width: 651px) {
   .review-round-pills.review-round-slots {
@@ -859,14 +859,14 @@
 .review-round-slots > .review-round-pill {
   padding-inline: 3px;
 }
-.review-round-slots > .review-round-pill .review-pill-status {
-  font-size: 0.55rem;
+/* Six slots beside each other leave no room for the usual caption size here. */
+@media (min-width: 651px) and (max-width: 800px) {
+  .review-round-slots > .review-round-pill .review-pill-status {
+    font-size: 0.55rem;
+  }
 }
 @media (max-width: 760px) {
   .review-round-pills > .review-round-pill {
     padding-inline: 3px;
-  }
-  .review-round-pills > .review-round-pill .review-pill-status {
-    font-size: 0.55rem;
   }
 }
