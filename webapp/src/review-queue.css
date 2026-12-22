@@ -547,7 +547,7 @@
 /* Each private review pill has counts, its own retained state, then age. */
 .review-pill-status {
   display: block;
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   font-weight: 650;
   line-height: 1.2;
   max-width: 100%;

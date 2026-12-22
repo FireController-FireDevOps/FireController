@@ -856,17 +856,12 @@
   word-break: normal;
   letter-spacing: -0.025em;
 }
-.review-round-slots > .review-round-pill {
+.review-round-pills > .review-round-pill {
   padding-inline: 3px;
 }
 /* Six slots beside each other leave no room for the usual caption size here. */
 @media (min-width: 651px) and (max-width: 800px) {
   .review-round-slots > .review-round-pill .review-pill-status {
     font-size: 0.55rem;
-  }
-}
-@media (max-width: 760px) {
-  .review-round-pills > .review-round-pill {
-    padding-inline: 3px;
   }
 }

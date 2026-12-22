@@ -2874,6 +2874,8 @@ select {
   overflow-wrap: anywhere;
 }
 .worker-row > .worker-row-state {
+  font-size: 0.85rem;
+  color: var(--fc-surface_muted, #7c7372);
   margin-left: -12px;
 }
 .worker-list .worker-row > button {

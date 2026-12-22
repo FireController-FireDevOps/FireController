@@ -130,7 +130,7 @@ function SettingsSections({ manager }: { manager: boolean }) {
         </nav>
         <label className="settings-picker">
           Section
-          <select value={current} onChange={(event) => setParams({ section: event.target.value })}>
+          <select aria-label="Section" value={current} onChange={(event) => setParams({ section: event.target.value })}>
             {sections.map(({ slug, title }) => (
               <option key={slug} value={slug}>
                 {title}
