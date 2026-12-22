@@ -124,6 +124,9 @@ func queueCodex(ctx context.Context, thread, text string) error {
 		log.Printf("codex: unarchived chat %s to deliver its wake", thread)
 		out, err = exec.CommandContext(ctx, "codex", "queue", "--thread", thread, "--message", text).CombinedOutput()
 	}
+	if err != nil && bytes.Contains(out, []byte("no rollout found for thread id")) {
+		return fmt.Errorf("codex queue: %w", errNoChat)
+	}
 	if err != nil {
 		return fmt.Errorf("codex queue: %w", err)
 	}
@@ -221,6 +224,9 @@ func deliverClaude(ctx context.Context, sessionID, text string) error {
 		if job, ok := findClaudeBackgroundJob(sessionID); ok {
 			return resumeClaudeBackground(ctx, job, text)
 		}
+		if !claudeSessionSaved(sessionID) {
+			return fmt.Errorf("claude: %w", errNoChat)
+		}
 		return err
 	}
 	// A busy session is woken anyway: Claude Code hands an incoming message to
@@ -249,6 +255,13 @@ func deliverClaude(ctx context.Context, sessionID, text string) error {
 		return fmt.Errorf("%w: Claude Code session %d rejected the wake", errPermanent, session.PID)
 	}
 	return nil
+}
+
+// claudeSessionSaved reports whether this machine holds a transcript for the
+// session, so it existed here even when it is not running now.
+func claudeSessionSaved(sessionID string) bool {
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(claudeSessionsDir()), "projects", "*", sessionID+".jsonl"))
+	return len(files) > 0
 }
 
 // deliverRoutine fires a claude.ai routine pinned to a session.

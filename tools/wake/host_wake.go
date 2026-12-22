@@ -260,7 +260,8 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 					return nil, nil
 				}
 			}
-			worker := &Worker{Name: claim.WorkerID, key: key}
+			worker := &Worker{Name: claim.WorkerID, key: key, id: claim.WorkerID}
+			worker.manager, _ = service.(wakeReporter)
 			n := newNotifier(config, worker, cursors)
 			n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
 				return hostWakeLocation(ctx, service, config.Host, claim)

@@ -76,6 +76,10 @@ type Worker struct {
 	active     int
 
 	client atomic.Pointer[client.Client]
+	// manager is set for a worker followed through a manager login, which then
+	// reports for worker id; client stays empty.
+	manager wakeReporter
+	id      string
 }
 
 type profileRef struct{ file, name string }

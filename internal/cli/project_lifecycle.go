@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -23,7 +24,7 @@ import (
 //	credentials add CREDENTIAL_ID --permission P... [--worker W]... [--project ID] --key KEY
 //	workers restore WORKER_ID [--project ID] --key KEY
 //	workers wake-clear [WORKER_ID] --key KEY
-//	workers wake-claim [WORKER_ID] --kind K [--host H] --target T [--host-wake] --key KEY
+//	workers wake-claim [WORKER_ID] [--kind K] [--host H] [--target T] [--host-wake] --key KEY
 //
 // --project addresses another project the same credential manages, such as
 // one just created; it sends no acting worker there.
@@ -166,6 +167,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 		}
 		if operation == "workers wake-claim" {
 			in.claim = client.WakeLocationClaim{Kind: first("--kind"), Host: first("--host"), Target: first("--target"), HostWake: first("--host-wake") != ""}
+			fillWakeClaim(&in.claim)
 			// The client refuses a target that is not a chat ID with its own message.
 			if workerspawn.WakeTargetProblem(in.claim.Kind, in.claim.Target) == "" && client.ValidateWakeLocationClaim(in.claim) != nil {
 				return nil, false
@@ -183,6 +185,29 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 		}
 	}
 	return in, true
+}
+
+// fillWakeClaim takes what a claim leaves out from the chat it runs in. Codex
+// and Claude Code both put the chat's own ID in its shell environment, so an
+// agent need not copy it. A shell holding both IDs, such as one runtime started
+// from the other, must name the kind.
+func fillWakeClaim(claim *client.WakeLocationClaim) {
+	ids := map[string]string{"codex": os.Getenv("CODEX_THREAD_ID"), "claude": os.Getenv("CLAUDE_CODE_SESSION_ID")}
+	if claim.Kind == "" && claim.Target == "" {
+		if (ids["codex"] == "") == (ids["claude"] == "") {
+			return
+		}
+		claim.Kind = "codex"
+		if ids["codex"] == "" {
+			claim.Kind = "claude"
+		}
+	}
+	if claim.Target == "" {
+		claim.Target = ids[claim.Kind]
+	}
+	if claim.Host == "" && (claim.Kind == "codex" || claim.Kind == "claude") {
+		claim.Host, _ = os.Hostname()
+	}
 }
 
 func executeLifecycle(ctx, parent context.Context, c *client.Client, in *lifecycleInvocation, stdout, stderr io.Writer) int {
@@ -305,9 +330,9 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 		out.Required, out.Optional = []string{"WORKER_ID", "--key KEY"}, []string{project}
 		out.Semantics = append(out.Semantics, "Project writer: undo a worker retirement if no active worker has its name.")
 	case "workers wake-claim":
-		out.Usage += " [WORKER_ID] --kind codex|claude|routine [--host HOST] --target TARGET [--host-wake] [--project PROJECT_ID] --key KEY"
-		out.Required, out.Optional = []string{"--kind codex|claude|routine", "--target (Codex thread ID, Claude Code session ID, or trig_ routine ID)", "--key KEY"}, []string{"--host HOST (hostname; required for codex and claude, omitted for routine)", "WORKER_ID (default: the bound worker; required with --project)", "--host-wake (accepted and ignored: a worker's own Codex claim is served to host wake helpers automatically)", project}
-		out.Semantics = []string{"Project writer: say which chat this worker's agent lives in, so the local wake helper wakes it. The newest claim wins. See docs/worker-wake.md."}
+		out.Usage += " [WORKER_ID] [--kind codex|claude|routine] [--host HOST] [--target TARGET] [--host-wake] [--project PROJECT_ID] --key KEY"
+		out.Required, out.Optional = []string{"--key KEY"}, []string{"--kind codex|claude|routine and --target (default: the Codex or Claude Code chat this command runs in; a routine needs both, with its trig_ ID)", "--host HOST (default: this machine's hostname; omitted for routine)", "WORKER_ID (default: the bound worker; required with --project)", "--host-wake (accepted and ignored: a worker's own Codex claim is served to host wake helpers automatically)", project}
+		out.Semantics = []string{"Project writer: say which chat this worker's agent lives in, so the local wake helper wakes it. Run it in that chat's own shell with only --key and it reads the chat ID itself. The newest claim wins. See docs/worker-wake.md."}
 		out.Documentation = "docs/worker-wake.md"
 	case "workers wake-clear":
 		out.Usage += " [WORKER_ID] [--project PROJECT_ID] --key KEY"

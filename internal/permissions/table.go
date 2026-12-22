@@ -269,6 +269,7 @@ var httpRoutes = map[string]Route{
 	"POST /api/v1/projects/{project_id}/workers":                                            {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt":       {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/workers/spawn":                                      {Class: "client", Rule: Rule{Level: Write}},
+	"POST /api/v1/projects/{project_id}/workers/{worker_id}/wake-location/missing":          {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/workers/{worker_id}/rename":                         {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/workers/{worker_id}/restore":                        {Class: "client", Rule: Rule{Level: Write}},
 	"POST /api/v1/projects/{project_id}/workers/{worker_id}/retire":                         {Class: "client", Rule: Rule{Level: Write}},

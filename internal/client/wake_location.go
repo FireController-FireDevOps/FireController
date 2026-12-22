@@ -106,6 +106,30 @@ func (c *Client) ClaimWakeLocation(ctx context.Context, key string, claim WakeLo
 	return value, nil
 }
 
+// ReportMissingWakeChat says that a worker's claimed chat does not exist on the
+// claimed host, so its coordinator can have it claim again. lastTarget is the
+// chat that still gets its wakes, if any.
+func (c *Client) ReportMissingWakeChat(ctx context.Context, key, worker string, claim WakeLocationClaim, lastTarget string) error {
+	if worker == "" {
+		worker = c.identity.WorkerID
+	}
+	if !validMutationKey(key) || !validID(worker) || claim.Kind == "routine" || ValidateWakeLocationClaim(claim) != nil || lastTarget != "" && !wakeToken(lastTarget, 200) {
+		return mutationValidation()
+	}
+	body := map[string]string{"kind": claim.Kind, "host": claim.Host, "target": claim.Target}
+	if lastTarget != "" {
+		body["last_target"] = lastTarget
+	}
+	var value WorkerPauseReceipt
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("workers", worker, "wake-location", "missing"), key, body, http.StatusOK, &value); err != nil {
+		return err
+	}
+	if value.ID != worker || value.Outcome != "reported" && value.Outcome != "unchanged" {
+		return unknownMutation("invalid_response", "The service returned an invalid missing-chat receipt; its outcome is unknown.", http.StatusOK)
+	}
+	return nil
+}
+
 // HostWakeClaim is a body-free chat target enrolled for one host.
 type HostWakeClaim struct {
 	WorkerID        string `json:"worker_id"`

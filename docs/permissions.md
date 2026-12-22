@@ -284,6 +284,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/restore` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/retire` | client | write | |
+| `POST /api/v1/projects/{project_id}/workers/{worker_id}/wake-location/missing` | client | write | |
 | `PUT /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers` | private | read | Requires a current browser sign-in and management of the selected project. |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` | private | manager | |

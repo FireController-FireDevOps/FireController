@@ -69,6 +69,7 @@ type notifier struct {
 	lastRoutineAttempt time.Time
 	loggedHoldUntil    time.Time
 	lastHostProbe      string
+	missingReported    string // claimed chat already reported as missing
 }
 
 func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
@@ -311,6 +312,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 				n.observe(held)
 				return routineWakeRecheck
 			}
+			openProblems.wakeIdle(n.worker)
 			return 0
 		}
 		if n.hostLookup != nil {
@@ -318,16 +320,17 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			location, err = n.hostLookup(readCtx)
 			cancel()
 			if err != nil {
+				// The claim changed or could not be read: no wake was tried.
 				n.finish(batch, !errors.Is(err, errUnclaimed))
-				n.reportDelivery(location, batch, err)
+				log.Printf("worker %s: wake held, claim not confirmed: %v", n.worker.name(), describe(err))
 				return routineWakeRecheck
 			}
 		}
 		n.lastWake = n.now()
 		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		err = n.send(callCtx, n.config, location, message)
+		location, err = n.sendWake(callCtx, location, message)
 		cancel()
-		if err == nil || permanent(err) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errBusy) {
+		if err == nil || permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errBusy) {
 			break
 		}
 		if attempt == 3 {
@@ -343,8 +346,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 	if reminder && (err == nil || permanent(err)) {
 		n.recordReminder()
 	}
-	busy := errors.Is(err, errBusy)
-	retain := busy || (n.hostReady != nil && err != nil && !permanent(err) && !errors.Is(err, errUnclaimed) && !errors.Is(err, errElsewhere))
+	retain := err != nil && !permanent(err) && !errors.Is(err, errUnclaimed) && !errors.Is(err, errElsewhere)
 	if retain {
 		n.finish(batch, true)
 	} else {
@@ -353,7 +355,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			n.observe(heldBatch)
 		}
 	}
-	n.reportDelivery(location, deliveredBatch, err)
+	n.reportDelivery(location, deliveredBatch, err, retain)
 	if retain || !heldBatch.empty() {
 		return max(n.localInterval(), routineWakeRecheck)
 	}
@@ -434,7 +436,7 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 	retry := err != nil && !errors.Is(err, errElsewhere)
 	n.finish(batch, retry)
 	if ctx.Err() == nil {
-		n.reportDelivery(location, batch, err)
+		n.reportDelivery(location, batch, err, retry && !permanent(err))
 	}
 	if retry {
 		// At zero interval still back off on provider failures.
@@ -450,11 +452,12 @@ func (n *notifier) recordRoutineAttempt() {
 	}
 }
 
-func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch, err error) {
+func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch, err error, retrying bool) {
 	w := n.worker
 	switch {
 	case errors.Is(err, errBusy):
 		log.Printf("worker %s: wake held: %v", w.name(), err)
+		openProblems.wakeIdle(w)
 		if location.Kind == "codex" && n.hostLookup == nil {
 			n.watchCodex(location.Target)
 		}
@@ -464,18 +467,15 @@ func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch,
 		log.Printf("worker %s: %v", w.name(), err)
 	case err != nil:
 		log.Printf("worker %s: wake not delivered: %v", w.name(), err)
-		if n.hostLookup == nil {
-			openProblems.raise(w, "wake_failed", err.Error())
-		}
+		openProblems.wakeFailed(w, n.now(), retrying, err.Error())
 	default:
 		if location.Kind == "routine" {
 			log.Printf("worker %s: woke routine (%d messages, %d jobs, %s)", w.name(), batch.messages, batch.jobs, w.key)
 		} else {
 			log.Printf("worker %s: woke %s %s (%d messages, %d jobs)", w.name(), location.Kind, location.Target, batch.messages, batch.jobs)
 		}
-		if n.hostLookup == nil {
-			openProblems.resolve(w, "wake_failed")
-		}
+		n.saveLastChat(location)
+		openProblems.wakeDelivered(w)
 		if location.Kind == "codex" && n.hostLookup == nil {
 			n.watchCodex(location.Target)
 		}
