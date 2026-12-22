@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
@@ -19,6 +20,7 @@ type allowanceBotRefreshProvider struct {
 	*runtimeAllowanceProvider
 	phase    int
 	cooldown bool
+	reading  time.Duration // How long a history read takes, on a synthetic clock.
 }
 
 func (p *allowanceBotRefreshProvider) PostIssueComment(ctx context.Context, repo string, pull int64, body string) (reviewprovider.IssueComment, error) {
@@ -30,6 +32,7 @@ func (p *allowanceBotRefreshProvider) PostIssueComment(ctx context.Context, repo
 	return query, nil
 }
 func (p *allowanceBotRefreshProvider) IssueComments(ctx context.Context, repo string, pull int64) ([]reviewprovider.IssueComment, error) {
+	time.Sleep(p.reading)
 	if p.phase == 2 {
 		p.comments[1].Body = "Build report after refresh."
 		p.comments[1].UpdatedAt = time.Now().UTC()
@@ -158,9 +161,11 @@ func TestHostedAllowanceCurrentReplyDoesNotRequireOldBotReportIndex(t *testing.T
 
 func TestHostedAllowanceBotReportStillRejectsCorruptAndForeignCurrentSources(t *testing.T) {
 	for _, mode := range []string{"repository id", "repository name", "pull", "operation", "head", "poster", "provider", "posting window", "query id", "hidden command", "input start", "input finish", "input observed", "input anchor", "input intent", "byte count", "capture checksum"} {
-		t.Run(mode, func(t *testing.T) {
+		// A steady clock: when the PC's clock is set back a second midway, every
+		// capture is rightly refused as older than its own query.
+		run := func(t *testing.T) {
 			f := newRuntimeAllowanceFixture(t)
-			p := &allowanceBotRefreshProvider{runtimeAllowanceProvider: f.provider, phase: 1}
+			p := &allowanceBotRefreshProvider{runtimeAllowanceProvider: f.provider, phase: 1, reading: time.Second}
 			_ = observeBotRefresh(t, f, p)
 			// Retain another source capture; current source must still satisfy its
 			// exact anchor, actor, query and indexed-reference checks.
@@ -219,7 +224,7 @@ func TestHostedAllowanceBotReportStillRejectsCorruptAndForeignCurrentSources(t *
 				case "input finish":
 					indexed.Input.FinishedAt = source.FinishedAt.Add(time.Nanosecond).Format(time.RFC3339Nano)
 				case "input observed":
-					indexed.Input.ObservedAt = source.FinishedAt.Format(time.RFC3339Nano)
+					indexed.Input.ObservedAt = source.StartedAt.Format(time.RFC3339Nano)
 				case "input anchor":
 					indexed.Input.ExpectedAnchor.PatchSHA256 = strings.Repeat("f", 64)
 				case "input intent":
@@ -249,7 +254,8 @@ func TestHostedAllowanceBotReportStillRejectsCorruptAndForeignCurrentSources(t *
 				t.Fatal("source validation added provider calls", p.posts, p.reads)
 			}
 			f.assertNotAdmitted(t)
-		})
+		}
+		t.Run(mode, func(t *testing.T) { synctest.Test(t, run) })
 	}
 }
 
