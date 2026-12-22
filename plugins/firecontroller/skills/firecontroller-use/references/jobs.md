@@ -31,7 +31,7 @@ The full job can retain a short, clearly labelled resume section identifying sav
 
 A current job must be usable without retrieving an old job revision for missing standing instructions. Bring still-relevant scope, constraints and unresolved obligations into the current brief, checklist or attached record; use an existing authoritative document for genuinely separate maintained detail. Do not hide the current task behind “read revision X.”
 
-Use `jobs revision JOB_ID REVISION` / `job_revision_read` only for explicit historical comparison or provenance; `jobs history` / `job_history` discovers unknown revisions. Historical evidence does not revive superseded instructions or approval gates. Replace outdated current progress and brief text: automatic history preserves prior versions. Do not turn job history into a document store or a substitute for the current working record.
+Use `jobs revision JOB_ID REVISION` / `job_revision_read` only for explicit historical comparison or provenance; `jobs history` / `job_history` discovers unknown revisions. Historical evidence does not revive superseded instructions or approval gates. Replace outdated current progress and brief text: prior versions are subject to [database retention](docs/database-retention.md). Exact lookups can return `not_found` after the configured horizon has passed and at least 20 newer revisions exist. Keep evidence that needs to outlast job history in the appropriate authoritative record. Do not turn job history into a document store or a substitute for the current working record.
 
 ## Fold in new directions, don't append them
 
