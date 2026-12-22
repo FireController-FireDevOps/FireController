@@ -587,7 +587,11 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
         openai["apps"] = existing["apps"]
     # The portable manifest replaces the compatibility settings. Preserve the
     # supported nested metadata without promoting arbitrary extension fields.
-    for key in ("onboardingSkill", "review", "publication"):
+    if "onboardingSkill" in existing:
+        if "onboardingSkill" in openai and openai["onboardingSkill"] != existing["onboardingSkill"]:
+            raise ValueError("account plugin onboarding skill conflicts between manifest layouts")
+        openai["onboardingSkill"] = existing["onboardingSkill"]
+    for key in ("review", "publication"):
         if key in existing:
             openai[key] = existing[key]
     if "interface" in base:
