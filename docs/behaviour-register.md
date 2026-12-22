@@ -38,9 +38,10 @@ Record behaviour approved through the applicable pull-request review, including 
 
 - **Rule:** ordinary timestamps in the website show relative ages ("5m ago", "Requested 3m"), never clock times; the precise time is on hover or in source details. Raw kinds, IDs and timestamps stay out of the banner.
 - **Why:** a relative age answers "how long has this been waiting" at a glance, in any time zone.
-- **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026). Contract: [browser experience](browser-experience.md).
+- **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026).
 - **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps".
-- **Gap:** no test checks that other pages (queue cards, lanes, jobs) use relative ages rather than clock times.
+- **Current checkout:** review attempt badges, review-round ages and the health banner use relative ages; worker activity, inbox and conversation messages, coordination views and map records still display locale-formatted clock times. This is an implementation gap, not a change to the rule above.
+- **Gap:** no test establishes the relative-age rule across the remaining views.
 
 ### B06 "More" review rounds count beyond pending work
 
@@ -92,10 +93,11 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B14 Hosted dispatch is serial until CodeRabbit confirms the run, then moves on
 
-- **Rule:** automatic Hosted dispatch starts nothing else until CodeRabbit has visibly started the current review (its check run or progress comment for that review's trigger), so the front PR gets the slot on a one-per-hour plan. Once it is confirmed running, the next PR in queue order may ask whether another review can start. A stated CodeRabbit cooldown on any Hosted request of the project holds the whole lane until it ends; a chat cooldown holds every lane on the account and its stopped request retries by itself afterwards.
+- **Rule:** automatic Hosted dispatch preserves repository queue order: an earlier eligible queued request retains its turn even while its timer is not due. A provider review's visible start is not itself an allowance reply for the next request. A request whose own query meets an independently proven CodeRabbit cooldown retains its original operation with the stated retry deadline. After that deadline it waits its turn behind earlier PRs and other admission holds. This checkout does not promise an automatic retry for a request stopped before posting by an account chat cooldown; inspect the [retained operation](review-operations.md#discovery-and-compact-status) to see whether it has a timer.
 - **Why:** paid and trial plans allow more than one review at a time; serial one-at-a-time reviews waste them, while a one-per-hour plan must not spam allowance queries.
 - **Origin:** Ben, 12 Dec 2026.
-- **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
+- **Current checkout:** the [automatic Hosted scheduling contract](review-scheduling.md#automatic-hosted-requests) retains the lane hold while an operation is active, even after confirmed provider activity. The heading records the decided behavior, not a promise that this checkout releases the lane at confirmation.
+- **Pinned by (canonical integration, not present in this checkout):** [`internal/reviewexec/hosted_confirmed_running_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/internal/reviewexec/hosted_confirmed_running_test.go): `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`; [`internal/reviewexec/reservation_scope_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/internal/reviewexec/reservation_scope_test.go): `TestReservationScopeHostedConfirmedRunReleasesAccount`.
 
 ### B15 One request provisions a worker and queues its chat
 
@@ -110,9 +112,10 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### B17 A proven-ended CLI attempt releases its PR when its capture cannot be decoded
 
-- **Rule.** FireController releases the PR reservation after durable process-exit proof and a definitive decoder refusal on the original retained bytes. It keeps the raw capture, original accounting and an audit of the settlement. A transient read refusal keeps the hold. The settlement grants zero review credit.
+- **Rule (historical donor).** FireController releases the PR reservation after durable process-exit proof and a definitive decoder refusal on the original retained bytes. It keeps the raw capture, original accounting and an audit of the settlement. A transient read refusal keeps the hold. The settlement grants zero review credit.
+- **Current checkout.** A retained CLI parser refusal can remain uncertain as `capture_invalid`, retaining the PR reservation even after process exit is recorded. The restart settlement selector does not settle that reason; raw recovery may re-evaluate the original capture but does not promise automatic release after a definitive decoder refusal. See the [CLI recovery boundary](review-execution.md#cli-adapter). No incomplete capture earns review credit.
 - **Origin.** Ben, 12 Dec 2026.
-- **Pinned by.** `TestUnreadableCLISettlementRequiresExitAndPreservesCustody` and `TestCLICaptureRecoveryDistinguishesDecoderAndReadRefusals`.
+- **Pinned by (historical donor).** `TestUnreadableCLISettlementRequiresExitAndPreservesCustody` and `TestCLICaptureRecoveryDistinguishesDecoderAndReadRefusals`.
 
 ### B18 Oversized PRs hold before a review attempt
 
@@ -240,9 +243,10 @@ Record behaviour approved through the applicable pull-request review, including 
 
 ### A running Hosted review survives source movement
 
-- **Rule.** A confirmed running review stays visible on its original head through parent movement, head movement and restart. After local abandonment it is shown as Abandoned, distinct from a pending review or a verified provider stop. A readable result or proven provider stop replaces its pill. If a later CodeRabbit check on the same PR succeeds and its review is imported, the still-running older check is shown as Ended without result and releases its lane. A later result can still replace the ended pill and earn its original round. A running check with a late result is informational. A validated late result earns its granted round and contributes to taper even after restacking, with one credit for an original request and its replacement.
+- **Rule (historical donor).** A confirmed running review stays visible on its original head through parent movement, head movement and restart. After local abandonment it is shown as Abandoned, distinct from a pending review or a verified provider stop. A readable result or proven provider stop replaces its pill. If a later CodeRabbit check on the same PR succeeds and its review is imported, the still-running older check is shown as Ended without result and releases its lane. A later result can still replace the ended pill and earn its original round. A running check with a late result is informational. A validated late result earns its granted round and contributes to taper even after restacking, with one credit for an original request and its replacement.
 - **Origin.** Ben, 13 Dec 2026, after FireController PR #174. In FireController #174, check 150976203550 stayed in progress on `9bc05bb` after check 150999706536 succeeded on `b770ece` and review 6318905701 was imported. On FireController #173, checks 150944546255 and 150968086711 demonstrate the same-head sequence on `53f61712`. FireMUD #3544 check 150280129862 explicitly concluded `cancelled`, which proves that the original provider check stopped.
-- **Pinned by.** `TestStuckHostedActiveAlertsAfterAnHour`, `TestRecoverHostedUnpublishedTriggerSupersededByNewHead`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestHostedOldRunningCheckEndsAfterNewerImportedReview`, `TestHostedNewerExternalPublicationReleasesActiveReservationAndKeepsLateCredit` and the abandoned Hosted attempt case in `webapp/src/review-three-line-pill.test.tsx`.
+- **Current checkout.** Importing a later Hosted result does not settle the older active attempt or release its reservation. The observed provider check may cease to reflect the latest run, but the [Hosted settlement contract](hosted-settlement.md) keeps reservation release and review credit separate from check-observation states. An older attempt remains subject to its own exact recovery or supported settlement; do not infer release from a newer import.
+- **Pinned by (historical donor).** `TestStuckHostedActiveAlertsAfterAnHour`, `TestRecoverHostedUnpublishedTriggerSupersededByNewHead`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestHostedOldRunningCheckEndsAfterNewerImportedReview`, `TestHostedNewerExternalPublicationReleasesActiveReservationAndKeepsLateCredit` and the abandoned Hosted attempt case in `webapp/src/review-three-line-pill.test.tsx`.
 
 ### The CI pill uses one required-check window
 
@@ -262,7 +266,8 @@ Record behaviour approved through the applicable pull-request review, including 
 
 - **Rule.** After a new commit, each lane keeps the previous head's progress box, dimmed, until the new head's progress arrives. On phones the CI pill drops "Required" and the branch (the hover detail keeps both), and each lane shows only its latest 3 review tiles; the run count and Review history cover the rest. Scroll anchoring stays on.
 - **Origin.** Ben, 18 Dec 2026 (PR rows jumped on mobile when lane boxes, CI wording and a fourth tile came and went).
-- **Pinned by.** `review-progress.test.tsx` (stale box) and the queue strip test in `review-queue-presentation.test.tsx` (CI wording markup). The 3-tile cut is CSS in `review-queue.css`, checked at 390 px with the row-shift fixture replay.
+- **Current checkout.** The queue renders up to six loaded review tiles per lane on phones (two rows of three); the run count and Review history cover the rest. `ReviewRunsView` does not request live progress for queue rows in this checkout, and retained progress for a changed comparison is discarded rather than shown dimmed. These are implementation differences, not changes to the decided rule above.
+- **Pinned by (canonical integration).** [review-progress.test.tsx](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/webapp/src/review-progress.test.tsx) (stale box) and the queue strip test in [review-queue-presentation.test.tsx](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/webapp/src/review-queue-presentation.test.tsx) (CI wording markup). The 3-tile cut is CSS in [review-queue.css](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/webapp/src/review-queue.css), checked at 390 px with the row-shift fixture replay. The current checkout's six-tile preview is enforced by `webapp/src/review-pill-capacity.ts` and the `ReviewLane` slice in `webapp/src/App.tsx`; `webapp/src/review-pill-capacity.test.ts` pins that capacity.
 
 ### Edit popups open as a centered dialog
 
