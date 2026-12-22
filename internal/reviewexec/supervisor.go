@@ -275,7 +275,7 @@ func (e *Engine) pendingSchedulingCandidatesWithQuotaBudget(ctx context.Context,
 	}
 	cancelQuota()
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	args = append(args, stamp, stamp, stamp, stamp)
+	args = append(args, stamp, stamp, stamp, stamp, stamp)
 	// Only matching retained bindings can be skipped as busy. Missing/changed
 	// capabilities remain candidates for StartAttempt's normal hold handling.
 	// Every CLI request of a login-list capability uses its pool row,
@@ -291,6 +291,7 @@ func (e *Engine) pendingSchedulingCandidatesWithQuotaBudget(ctx context.Context,
 AND NOT (o.channel='cli' AND COALESCE(i.cli_quota_held,0)=1)
 AND NOT EXISTS (SELECT 1 FROM review_pull_scheduling s WHERE s.project_id=o.project_id AND s.pull_number=o.pull_number AND s.paused=1)
 AND NOT EXISTS (SELECT 1 FROM review_operation_waits w WHERE w.operation_id=o.id AND (w.paused=1 OR (o.channel='hosted' AND w.retry_not_before<>'' AND julianday(w.retry_not_before)>julianday(?))))
+AND NOT (o.channel='hosted' AND EXISTS (` + hostedSharedCooldownSQL("o.project_id", "i.provider", "i.account", "?") + `))
 AND NOT EXISTS (SELECT 1 FROM source_limited WHERE source_group=i.source_group)
 AND NOT EXISTS (SELECT 1 FROM review_source_retries sr WHERE sr.operation_id=o.id AND julianday(sr.retry_not_before)>julianday(?))
 AND (li.not_before IS NULL OR li.not_before='' OR julianday(li.not_before) IS NULL OR julianday(li.not_before)<=julianday(?))
@@ -368,7 +369,7 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 		} else if !ready {
 			return Operation{}, false, nil
 		}
-		if waiting, err := e.cancelledHostedCooldownPending(ctx, tx, o, c, e.sampleExecutionTime()); err != nil {
+		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, o, c); err != nil {
 			return o, false, err
 		} else if waiting {
 			return Operation{}, false, nil

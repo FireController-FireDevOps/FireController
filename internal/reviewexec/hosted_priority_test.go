@@ -75,9 +75,9 @@ func TestHostedPriorityCooldownAndAtomicClaims(t *testing.T) {
 	lower := f.enqueue(t, attemptProject, "lower-first", "hosted", 4, 1)
 	lowerDue := priorityCooldown(t, f, lower, 4, 3*time.Minute)
 	head := f.enqueue(t, attemptProject, "head-second", "hosted", 2, 1)
-	headDue := priorityCooldown(t, f, head, 2, 3*time.Minute+5*time.Second)
 	now := lowerDue
 	f.e.schedulingNow = func() time.Time { return now }
+	headDue := priorityCooldown(t, f, head, 2, 3*time.Minute+5*time.Second)
 	priorityPending(t, f)
 	if a, err := f.e.StartAttempt(t.Context(), attemptProject, lower.ID); err != nil || a.ID != "" {
 		t.Fatal("lower passed future head", a, err)
@@ -182,12 +182,15 @@ func TestHostedReplacementHonorsCancelledCooldownForSameHead(t *testing.T) {
 	f.start(t, attemptProject, Receipt{ID: replacement.OperationID})
 }
 
-func TestCancelledHostedCooldownAllowsChangedHead(t *testing.T) {
+// A new commit does not refill the allowance: until 22 Dec 2026 it forgot the
+// wait and asked CodeRabbit again.
+func TestCancelledHostedCooldownHoldsChangedHead(t *testing.T) {
 	f := newAttemptFixture(t)
 	f.configure(t, attemptProject, "test-capability", 0, false)
 	first := f.enqueue(t, attemptProject, "old-head", "hosted", 2, 1)
 	due := priorityCooldown(t, f, first, 2, 3*time.Minute)
-	f.e.schedulingNow = func() time.Time { return due.Add(-time.Second) }
+	now := due.Add(-time.Second)
+	f.e.schedulingNow = func() time.Time { return now }
 	timerControl(t, f, first.ID, "cancel", "withdraw-old-head")
 	raw, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "new-head", Request{
 		ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: strings.Repeat("c", 40),
@@ -196,6 +199,8 @@ func TestCancelledHostedCooldownAllowsChangedHead(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &changed) != nil {
 		t.Fatal("enqueue changed head", err)
 	}
+	priorityPending(t, f)
+	now = due
 	priorityPending(t, f, changed.ID)
 	f.start(t, attemptProject, changed)
 }

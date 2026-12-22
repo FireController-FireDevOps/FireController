@@ -63,10 +63,13 @@ type RoundProgressItem struct {
 }
 
 type RoundProgress struct {
-	HostedLaneHold *HostedLaneHold     `json:"hosted_lane_hold,omitempty"`
-	ProjectID      string              `json:"project_id"`
-	EvaluatedAt    string              `json:"evaluated_at"`
-	Items          []RoundProgressItem `json:"items"`
+	HostedLaneHold *HostedLaneHold `json:"hosted_lane_hold,omitempty"`
+	// HostedCooldownUntil is when the project's known CodeRabbit cooldown ends.
+	// No Hosted review of any PR in the project starts before it.
+	HostedCooldownUntil string              `json:"hosted_cooldown_until,omitempty"`
+	ProjectID           string              `json:"project_id"`
+	EvaluatedAt         string              `json:"evaluated_at"`
+	Items               []RoundProgressItem `json:"items"`
 }
 
 func validRoundProgressNumbers(numbers []int64) bool {
@@ -96,7 +99,7 @@ func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, 
 }
 
 type roundProgressView struct {
-	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, activity, sourceRetry, sourceRetryTiming, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes bool
+	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, hostedCooldown, activity, sourceRetry, sourceRetryTiming, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes bool
 }
 
 func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, view roundProgressView) (RoundProgress, error) {
@@ -109,7 +112,7 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		var queueConfig Configuration
 		var queueRevision int64
-		if view.queueDetails {
+		if view.queueDetails || view.hostedCooldown {
 			queueConfig, queueRevision, _ = readConfiguration(ctx, tx, scope.ProjectID)
 		}
 		if view.hostedLaneHold && queueRevision > 0 {
@@ -117,6 +120,15 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 			out.HostedLaneHold, err = e.readHostedLaneHold(ctx, tx, scope.ProjectID, queueConfig.CapabilityID)
 			if err != nil {
 				return err
+			}
+		}
+		if capability, ok := e.capabilities[queueConfig.CapabilityID]; ok && view.hostedCooldown {
+			until, err := hostedSharedCooldownUntil(ctx, tx, scope.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
+			if err != nil {
+				return err
+			}
+			if !until.IsZero() {
+				out.HostedCooldownUntil = until.UTC().Format(time.RFC3339Nano)
 			}
 		}
 		var incoming map[int64]*int64

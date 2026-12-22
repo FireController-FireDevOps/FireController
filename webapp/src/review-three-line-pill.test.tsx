@@ -83,6 +83,7 @@ function markup(
   position?: { text: string; description?: string; waitingOn?: number },
   hostedLaneHold?: HostedLaneHold,
   pauseReason?: string,
+  hostedCooldownUntil?: string,
 ) {
   archive.items = runs;
   const client = new QueryClient();
@@ -118,7 +119,12 @@ function markup(
               }}
               progress={
                 channelProgress
-                  ? ({ pull_number: 78, channels: [channelProgress], hostedLaneHold } as ReviewProgressItem)
+                  ? ({
+                      pull_number: 78,
+                      channels: [channelProgress],
+                      hostedLaneHold,
+                      hostedCooldownUntil,
+                    } as ReviewProgressItem)
                   : undefined
               }
             />
@@ -1099,6 +1105,30 @@ describe('queue position, provider retry, and current decisions are independent'
     const unknown = markup([], [], { ...hosted, queue: { ahead: [138], more: true } });
     expect(unknown).toContain('>Queued</span>');
     expect(unknown).not.toContain('in Hosted queue');
+  });
+
+  it('shows the project’s known Hosted rate limit on a card without its own wait', () => {
+    const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
+    const queued = {
+      ...progress,
+      channel: 'hosted' as const,
+      pending: 1,
+      pending_execution: 1,
+      queue: { ahead_count: 0 },
+    };
+    const card = (value: ReviewRoundProgress, at?: string, position?: { text: string }, paused?: string) =>
+      markup([], [], value, position, undefined, paused, at);
+    expect(card(queued, until)).toMatch(/1st in Hosted queue[\s\S]*Rate limit · retry in 42m · Clean streak/u);
+    expect(card({ ...queued, pending: 0, pending_execution: 0 }, until, { text: 'Up next' })).toContain(
+      'Rate limit · retry in 42m',
+    );
+    // Its own wait stays, once; a paused, CLI or ended wait shows nothing.
+    const own = { ...queued, wait: { paused: false, retry_not_before: until } };
+    expect(card(own, until)).toBe(card(own));
+    expect(card(queued)).not.toContain('Rate limit');
+    expect(card(queued, until, undefined, 'Fix in progress')).not.toContain('Rate limit');
+    expect(card({ ...queued, channel: 'cli' }, until)).not.toContain('Rate limit');
+    expect(card(queued, new Date(Date.now() - 1000).toISOString())).not.toContain('Rate limit');
   });
 
   it('puts the Hosted queue position and retry on the round summary line during adjudication', () => {

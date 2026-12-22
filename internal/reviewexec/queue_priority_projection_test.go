@@ -13,6 +13,7 @@ func TestHostedCooldownQueuePriorityProjection(t *testing.T) {
 	lower := f.enqueue(t, attemptProject, "display-later-first", "hosted", 4, 1)
 	due := priorityCooldown(t, f, lower, 4, 3*time.Minute)
 	head := f.enqueue(t, attemptProject, "display-head-second", "hosted", 2, 1)
+	f.e.schedulingNow = func() time.Time { return due }
 	priorityCooldown(t, f, head, 2, 4*time.Minute)
 	f.e.schedulingNow = func() time.Time { return due.Add(-time.Minute) }
 	path := roundProgressPath(attemptProject) + "?pull_numbers=4,2&view=stages"

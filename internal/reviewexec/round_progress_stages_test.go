@@ -212,8 +212,9 @@ func TestRoundProgressStagesCancelledWaitRetainsExactUnusedBaseline(t *testing.T
 }
 
 func TestRoundProgressStagesCancelledWaitRejectsUnrelatedAttemptBinding(t *testing.T) {
-	f, a, _, _ := queuedCooldown(t)
+	f, a, in, now := queuedCooldown(t)
 	timerControl(t, f, a.OperationID, "cancel", "cancel-bound-wait")
+	*now = in.Observation.RetryNotBefore
 	unrelated := f.start(t, attemptProject, f.enqueue(t, attemptProject, "unrelated-wait-attempt", "hosted", 4, 1))
 	admissionSQL(t, f, `UPDATE review_operation_waits SET baseline_attempt_id=? WHERE operation_id=?`, unrelated.ID, a.OperationID)
 	if _, err := f.e.ReadRoundProgressStages(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), []int64{2}); err == nil {

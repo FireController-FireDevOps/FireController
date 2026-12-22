@@ -151,18 +151,18 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 				return nil
 			}
 		}
-		if waiting, err := e.cancelledHostedCooldownPending(ctx, tx, op, original, e.sampleExecutionTime()); err != nil {
-			return err
-		} else if waiting {
-			cause = "hosted_prior_cooldown"
-			return nil
-		}
 		earlier, err := e.earlierQueuedReviewIntent(ctx, tx, op, latest, latestRevision)
 		if err != nil {
 			return err
 		}
 		if earlier != nil {
 			cause = "queue_order"
+			return nil
+		}
+		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, op, original); err != nil {
+			return err
+		} else if waiting {
+			cause = "hosted_prior_cooldown"
 			return nil
 		}
 		cause = "awaiting_scheduler"

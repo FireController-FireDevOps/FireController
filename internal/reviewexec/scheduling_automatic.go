@@ -713,14 +713,6 @@ func hostedLaneFreeRunSQL(o string) string {
 	return `(` + hostedStaleRunSQL(o) + ` OR (` + o + `.channel='hosted' AND ` + o + `.state IN ('active','uncertain') AND ` + hostedConfirmedRunningSQL(o+`.attempt_id`) + `))`
 }
 
-// hostedCooldownFloorSQL reports a stated CodeRabbit cooldown still running on
-// any Hosted request of the project (two ? parameters: project, now). The
-// limit belongs to the account, not the PR: without this floor each other PR
-// in the queue asked again and was told to wait (FireMUD 11 Dec 2026: two to
-// four wasted query pairs after every review). It starts from the waits still
-// ahead of now, not from every operation of the project.
-const hostedCooldownFloorSQL = `SELECT EXISTS(SELECT 1 FROM review_operation_waits w INDEXED BY review_waits_live_retry CROSS JOIN review_operations o ON o.id=w.operation_id WHERE o.project_id=?1 AND o.channel='hosted' AND o.state='queued' AND w.retry_not_before<>'' AND rtrim(w.retry_not_before,'Z')>rtrim(?2,'Z'))`
-
 func (e *Engine) coordinateAutomaticHosted(ctx context.Context, readers map[string]TargetReader) (bool, error) {
 	e.automaticMu.Lock()
 	defer e.automaticMu.Unlock()
@@ -837,14 +829,6 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		return nil, nil
 	}
 	if channel == "hosted" {
-		var cooling bool
-		if err = tx.QueryRowContext(ctx, hostedCooldownFloorSQL, project, e.sampleExecutionTime().UTC().Format(time.RFC3339Nano)).Scan(&cooling); err != nil {
-			return nil, err
-		}
-		if cooling {
-			traceReason(ctx, "hosted_cooldown_wait")
-			return nil, nil
-		}
 		// Every request would only meet CodeRabbit's chat limit again, and an
 		// automatic attempt that meets it counts its commit as tried.
 		if until, err := hostedChatCooldownUntil(ctx, tx, capability.Provider, capability.Account, e.sampleExecutionTime().UTC()); err != nil {
@@ -857,6 +841,26 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	c.Queue, err = orderedConfiguredQueue(ctx, tx, project, c)
 	if err != nil {
 		return nil, err
+	}
+	// Nothing starts during a stated cooldown, but the front PR still files its
+	// request, so queue order decides who asks first when the cooldown ends.
+	// Later PRs file none until then.
+	cooling, plannable := false, c.Queue
+	if channel == "hosted" {
+		until, err := hostedSharedCooldownUntil(ctx, tx, project, capability.Provider, capability.Account, e.sampleExecutionTime())
+		if err != nil {
+			return nil, err
+		}
+		if cooling = !until.IsZero(); cooling {
+			plannable, err = queueAheadOfHostedRequests(ctx, tx, project, c.Queue)
+			if err != nil {
+				return nil, err
+			}
+			if len(plannable) == 0 {
+				traceReason(ctx, "hosted_cooldown_wait")
+				return nil, nil
+			}
+		}
 	}
 	unpaused := false
 	for _, pull := range c.Queue {
@@ -911,7 +915,7 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	// Ordinary eligible work keeps priority. A receipt that meets a transient
 	// earlier PR retains its same selection for a delayed guarded recheck.
 	continuationPlan := func() (*automaticProjectPlan, error) {
-		if channel != "hosted" {
+		if channel != "hosted" || cooling {
 			return nil, nil
 		}
 		cRetry, err := e.pendingHostedContinuation(ctx, tx, project, c)
@@ -954,6 +958,13 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	if err != nil {
 		return nil, err
 	}
+	if candidates && cooling {
+		prefix := c
+		prefix.Queue = plannable
+		if _, candidates, err = automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel); err != nil {
+			return nil, err
+		}
+	}
 	if !candidates {
 		return continuationPlan()
 	}
@@ -971,9 +982,9 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		if err = tx.QueryRowContext(ctx, `SELECT pull_number FROM review_automatic_selections WHERE project_id=? AND settled_basis_sha256=? ORDER BY rowid DESC LIMIT 1`, project, basis).Scan(&selected); err != nil {
 			return nil, err
 		}
-		if position := slices.Index(c.Queue, selected); selected > 0 && position >= 0 && position+1 < len(c.Queue) {
+		if position := slices.Index(c.Queue, selected); selected > 0 && position >= 0 && position+1 < len(plannable) {
 			tail := c
-			tail.Queue = c.Queue[position+1:]
+			tail.Queue = plannable[position+1:]
 			_, unseen, err := automaticPlanningBasisChannel(ctx, tx, project, tail, "", channel)
 			if err != nil {
 				return nil, err

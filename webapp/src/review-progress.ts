@@ -87,12 +87,15 @@ export interface ReviewProgressItem {
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
   hostedLaneHold?: HostedLaneHold;
+  hostedCooldownUntil?: string;
 }
 export interface ReviewProgress {
   project_id: string;
   evaluated_at: string;
   items: ReviewProgressItem[];
   hosted_lane_hold?: HostedLaneHold;
+  /** When the project's known CodeRabbit rate limit ends; no Hosted review starts before it. */
+  hosted_cooldown_until?: string;
 }
 
 export function progressPulls(value: unknown): value is number[] {
@@ -367,9 +370,11 @@ export function validReviewProgress(
       'evaluated_at',
       'items',
       ...(Object.hasOwn(value, 'hosted_lane_hold') ? ['hosted_lane_hold'] : []),
+      ...(Object.hasOwn(value, 'hosted_cooldown_until') ? ['hosted_cooldown_until'] : []),
     ]) ||
     value.project_id !== project ||
     !sessionExpiry(value.evaluated_at) ||
+    (Object.hasOwn(value, 'hosted_cooldown_until') && !sessionExpiry(value.hosted_cooldown_until)) ||
     !Array.isArray(value.items) ||
     value.items.length !== pulls.length
   )

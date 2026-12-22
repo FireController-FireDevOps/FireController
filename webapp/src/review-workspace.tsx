@@ -2363,6 +2363,7 @@ function ReviewLane({
   progress,
   progressFailed,
   hostedLaneHold,
+  hostedCooldownUntil,
   total,
   positionHint,
   parentBaseMoved,
@@ -2408,6 +2409,7 @@ function ReviewLane({
   /** This lane is held behind an earlier PR in the stack (scheduler fact). */
   stackWait?: ReviewPullStackWait;
   hostedLaneHold?: HostedLaneHold;
+  hostedCooldownUntil?: string;
   pauseReason?: string;
   readingAnchor?: string;
   updateFailed?: boolean;
@@ -2627,9 +2629,22 @@ function ReviewLane({
     (!!badge &&
       !notScheduled &&
       laneLabelText(badge.text, { waitingOn, parent: parentPullNumber }).startsWith('Waiting · #'));
+  // CodeRabbit's limit is the project's: a card without its own wait still
+  // names the known one, whichever PR was told about it.
+  const sharedWait =
+    channel === 'hosted' &&
+    hostedCooldownUntil &&
+    Date.parse(hostedCooldownUntil) > Date.now() &&
+    !waiting &&
+    !waitingOnHosted &&
+    !paused &&
+    badge &&
+    ['Queued', 'Up next', 'Queue position'].includes(badge.text)
+      ? { paused: false, retry_not_before: hostedCooldownUntil }
+      : undefined;
   const laneTone: ReviewLaneTone = paused
     ? 'muted'
-    : waitingOnPull
+    : waitingOnPull || sharedWait
       ? 'waiting'
       : notScheduled
         ? ['Quota wait', 'Rate limit'].includes(notScheduled.text)
@@ -2715,11 +2730,12 @@ function ReviewLane({
     const text = queueLabel(progress?.queue);
     after.push({ text, detail: queueDescription ?? text });
   }
-  const retryNow = useReviewWaitNow(waitIsProviderRetry ? waiting?.retry_not_before : undefined);
-  if (waitIsProviderRetry && waiting) {
+  const rateLimit = waitIsProviderRetry ? waiting : sharedWait;
+  const retryNow = useReviewWaitNow(rateLimit?.retry_not_before);
+  if (rateLimit) {
     after.push({
-      text: operationWaitLabel(waiting, retryNow, channel),
-      detail: [operationWaitDescription(waiting, retryNow, channel), showNextQueue ? undefined : queueDescription]
+      text: operationWaitLabel(rateLimit, retryNow, channel),
+      detail: [operationWaitDescription(rateLimit, retryNow, channel), showNextQueue ? undefined : queueDescription]
         .filter(Boolean)
         .join(' '),
     });
@@ -3100,6 +3116,7 @@ export function ReviewRunsView({
       progressFailed={progressFailed}
       incomingRoutes={progress?.incoming_routes_pending}
       hostedLaneHold={progress?.hostedLaneHold}
+      hostedCooldownUntil={progress?.hostedCooldownUntil}
       positionHint={positions[channel]}
       controls={laneControls?.[channel]}
     />

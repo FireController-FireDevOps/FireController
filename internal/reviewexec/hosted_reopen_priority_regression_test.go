@@ -29,10 +29,9 @@ func TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown(t *testin
 	// An unchanged tick does not prefetch another round or another successor.
 	schedulingGenerate(t, f, false)
 	roundGrant(t, f, 2, "hosted", 1, 1, 2, "reopen-earlier")
-	// The later PR's stated cooldown is the account's: the reopened earlier
-	// PR waits for it to end, then takes priority.
-	schedulingGenerate(t, f, false)
-	f.e.schedulingNow = func() time.Time { return due.Add(time.Millisecond) }
+	// The later PR's stated cooldown holds the project: the reopened earlier PR
+	// lines up during it, asks nothing, and takes priority when it ends.
+	f.e.schedulingNow = func() time.Time { return due.Add(-time.Minute) }
 	schedulingGenerate(t, f, true)
 	selectionNext(t, f, &refreshTestReader{})
 	earlier := schedulingLatest(t, f)
@@ -50,6 +49,10 @@ func TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown(t *testin
 	schedulingGenerate(t, f, false)
 	if got := attemptCount(t, f.store, `SELECT count(*) FROM review_operations WHERE project_id='exec-project-one' AND channel='hosted'`); got != 2 {
 		t.Fatal("duplicate automatic request", got)
+	}
+	priorityPending(t, f)
+	if a, err := f.e.StartAttempt(t.Context(), attemptProject, head.ID); err != nil || a.ID != "" {
+		t.Fatal("earlier request asked during the known cooldown", a, err)
 	}
 	f.e.schedulingNow = func() time.Time { return due }
 	priorityPending(t, f, head.ID)

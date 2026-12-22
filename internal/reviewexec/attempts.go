@@ -173,7 +173,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		} else if !ready {
 			return nil
 		}
-		if waiting, err := e.cancelledHostedCooldownPending(ctx, tx, o, c, now); err != nil {
+		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, o, c); err != nil {
 			return err
 		} else if waiting {
 			return nil

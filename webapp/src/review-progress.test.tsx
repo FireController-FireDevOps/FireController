@@ -170,6 +170,20 @@ describe('current round progress', () => {
       await expect(api.reviewProgress([31])).rejects.toMatchObject({ code: 'invalid_response' });
     }
   });
+  it('accepts the project’s Hosted rate limit time and refuses a malformed one', async () => {
+    const api = await connected();
+    const response = { ...result, hosted_cooldown_until: '2026-12-22T08:00:00.5Z' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(response)),
+    );
+    expect(await api.reviewProgress([31])).toEqual(response);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...result, hosted_cooldown_until: 'soon' })),
+    );
+    await expect(api.reviewProgress([31])).rejects.toMatchObject({ code: 'invalid_response' });
+  });
   it('retains the ordinary deadline and cancellation without a second request', async () => {
     const api = await connected();
     vi.useFakeTimers();

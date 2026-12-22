@@ -77,8 +77,15 @@ export function retainedReviewProgress(
   previous: RetainedProgress | undefined,
 ): ReviewProgress | undefined {
   const hold = (value: ReviewProgress) =>
-    value.hosted_lane_hold
-      ? { ...value, items: value.items.map((item) => ({ ...item, hostedLaneHold: value.hosted_lane_hold })) }
+    value.hosted_lane_hold || value.hosted_cooldown_until
+      ? {
+          ...value,
+          items: value.items.map((item) => ({
+            ...item,
+            ...(value.hosted_lane_hold ? { hostedLaneHold: value.hosted_lane_hold } : {}),
+            ...(value.hosted_cooldown_until ? { hostedCooldownUntil: value.hosted_cooldown_until } : {}),
+          })),
+        }
       : value;
   if (current) return hold(current);
   if (previous?.scope !== scope) return undefined;
