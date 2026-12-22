@@ -50,7 +50,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** ordinary timestamps in the website show relative ages ("5m ago", "Requested 3m"), never clock times; the precise time is on hover or in source details. Raw kinds, IDs and timestamps stay out of the banner.
 - **Why:** a relative age answers "how long has this been waiting" at a glance, in any time zone.
 - **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026). Contract: [browser experience](browser-experience.md).
-- **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps".
+- **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps"; `webapp/src/controller-inbox.test.tsx`: "shows how long ago a message was sent, with the exact time on hover".
 - **Gap:** no test checks that other pages (queue cards, lanes, jobs) use relative ages rather than clock times.
 
 ### B06 "More" review rounds count beyond pending work

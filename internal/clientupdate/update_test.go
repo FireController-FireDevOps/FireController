@@ -414,6 +414,34 @@ func TestOldReleasesStayOnlyWhileUsed(t *testing.T) {
 	}
 }
 
+func TestLocalBundleDefersPruningUntilSelectedReleaseFinishes(t *testing.T) {
+	f := setup(t)
+	for n := range keepReleases + 1 {
+		time.Sleep(5 * time.Millisecond)
+		bundle := f.local(newRelease(fmt.Sprintf("%040d", n)))
+		bundle.DeferPrune = true
+		if _, err := f.Install(t.Context(), bundle, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRelease := filepath.Join(f.Root, revisionA)
+	if _, err := os.Stat(oldRelease); err != nil {
+		t.Fatal("deferred prune removed the predecessor", err)
+	}
+	if _, err := f.Prune(t.Context(), revisionA); err == nil {
+		t.Fatal("pruned despite a different selected revision")
+	}
+	if _, err := os.Stat(oldRelease); err != nil {
+		t.Fatal("mismatched completion removed the predecessor", err)
+	}
+	if _, err := f.Prune(t.Context(), f.Current()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldRelease); !os.IsNotExist(err) {
+		t.Fatal("normally eligible predecessor was not pruned", err)
+	}
+}
+
 func TestMachinesWithoutClientsAreLeftAlone(t *testing.T) {
 	i := Installation{Root: filepath.Join(t.TempDir(), "clients"), Home: t.TempDir()}
 	f := &fixture{t: t, Installation: i}

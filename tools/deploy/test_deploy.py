@@ -102,6 +102,11 @@ class RolloutArgumentValidation(unittest.TestCase):
             (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
             (["--drain-seconds", "3601"], "drain seconds"),
             (["--drain-seconds", "-1"], "drain seconds"),
+            (["--backup-max-bytes", "0"], "managed backup byte budget"),
+            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
+            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
+            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
+            (["--backup-max-bytes", "1", "--backup-max-bytes", "0"], "managed backup byte budget"),
         )
         for argv, message in cases:
             for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
@@ -131,7 +136,9 @@ class RolloutArgumentValidation(unittest.TestCase):
         class ReachedSettings(Exception):
             pass
 
-        for argv in ([], ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
+        for argv in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
+                     ["--backup-max-bytes", "0", "--backup-max-bytes", "1"],
+                     ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
                           "--detach-coderabbit-mount", "a" + "-" * 61 + "z", "--require-idle",
                           "--drain-seconds", "3600"]):
             for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
@@ -162,6 +169,46 @@ class LocalImageStore(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "containerd image store"):
             deploy.build(SimpleNamespace(managed_coderabbit_cli=False, settings_values={}), NEW, Path(directory))
         docker.assert_not_called()
+
+
+class GoSDKDiscovery(unittest.TestCase):
+    def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for name, layout in (
+                ("go1.9", "bin/go"),
+                ("go1.27.5", "go/bin/go"),
+                ("go1.27.10", "bin/go"),
+                ("go1.28beta12", "bin/go"),
+                ("go1.28rc2", "bin/go"),
+                ("go1.28rc10", "bin/go"),
+                ("go1.28.0", "bin/go"),
+                ("go-custom", "bin/go"),
+            ):
+                candidate = home / "sdk" / name / layout
+                candidate.parent.mkdir(parents=True)
+                candidate.touch()
+            (home / "sdk" / "go1.99").mkdir()
+            with patch.object(deploy.Path, "home", return_value=home), patch.object(deploy.shutil, "which") as which:
+                which.return_value = "/synthetic/path/go"
+                self.assertEqual(deploy.find_go({"go": "/synthetic/override/go"}), "/synthetic/override/go")
+                which.assert_not_called()
+                self.assertEqual(deploy.find_go(), "/synthetic/path/go")
+                which.return_value = None
+                for expected in (
+                    "go1.28.0/bin/go",
+                    "go1.28rc10/bin/go",
+                    "go1.28rc2/bin/go",
+                    "go1.28beta12/bin/go",
+                    "go1.27.10/bin/go",
+                    "go1.27.5/go/bin/go",
+                    "go1.9/bin/go",
+                    "go-custom/bin/go",
+                ):
+                    candidate = home / "sdk" / expected
+                    self.assertEqual(deploy.find_go(), str(candidate))
+                    candidate.unlink()
+                self.assertIsNone(deploy.find_go())
 
 
 class DropIns(unittest.TestCase):
@@ -1934,7 +1981,7 @@ class LocalClientRefresh(unittest.TestCase):
         folder = self.home / deploy.CLIENT_BUNDLES
         folder.mkdir()
         archive = folder / ("firecontroller-%s.tar.gz" % deploy.local_platform())
-        program = ("#!/bin/sh\nprintf '%%s\\n' \"$@\" >%s/called\nexit %d\n" % (self.home, exit_code)).encode()
+        program = ("#!/bin/sh\nprintf '%%s\\n' \"$@\" >%s/called-$2\nexit %d\n" % (self.home, exit_code)).encode()
         with tarfile.open(archive, "w:gz") as out:
             info = tarfile.TarInfo("bin/fc")
             info.mode, info.size = 0o755, len(program)
@@ -1951,11 +1998,39 @@ class LocalClientRefresh(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 archive = self.bundle(exit_code)
                 self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), exit_code == 0)
-                self.assertEqual((self.home / "called").read_text().splitlines(),
+                self.assertEqual((self.home / "called-update").read_text().splitlines(),
                                  ["clients", "update", "--root", str(self.root), "--bundle", str(archive),
-                                  "--sha256", "d" * 64, "--source", NEW])
+                                  "--sha256", "d" * 64, "--source", NEW, "--defer-prune"])
+                prune = self.home / "called-prune"
+                if exit_code == 0:
+                    self.assertEqual(prune.read_text().splitlines(),
+                                     ["clients", "prune", "--root", str(self.root), "--source", NEW])
+                    prune.unlink()
+                else:
+                    self.assertFalse(prune.exists())
                 self.assertEqual(repin.called, exit_code == 0)
                 shutil.rmtree(archive.parent)
+
+    def test_failed_skill_install_does_not_prune_local_releases(self):
+        settings = {"clients": {"root": str(self.root), "platforms": [deploy.local_platform()]}}
+        scope = {"client": "codex", "scope_root": str(self.home), "managed": True}
+        calls = []
+        for failure in (True, False):
+            with self.subTest(failure=failure), \
+                    patch.object(Path, "is_symlink", return_value=True), \
+                    patch.object(Path, "read_text", return_value=json.dumps(
+                        {"bundles": [{"platform": deploy.local_platform(), "sha256": "d" * 64}]})), \
+                    patch.object(deploy.tempfile, "TemporaryDirectory") as temp, \
+                    patch.object(deploy.tarfile, "open"), \
+                    patch.object(deploy, "repin_launchers", return_value=[]), \
+                    patch.object(deploy, "skill_scopes", return_value=[scope]), \
+                    patch.object(deploy, "run", side_effect=lambda args: calls.append(args[2])), \
+                    patch.object(deploy.subprocess, "run", side_effect=lambda *args, **kwargs: (
+                        calls.append("skills") or SimpleNamespace(returncode=int(failure), stderr="fixture"))):
+                temp.return_value.__enter__.return_value = str(self.home / "work")
+                calls.clear()
+                self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), not failure)
+                self.assertEqual(calls, ["update", "skills"] if failure else ["update", "skills", "prune"])
 
     def test_only_an_installed_and_offered_platform_is_refreshed(self):
         offered = {"clients": {"root": str(self.root)}}

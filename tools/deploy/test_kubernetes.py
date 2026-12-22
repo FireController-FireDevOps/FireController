@@ -16,6 +16,148 @@ deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)
 
 
+class ProjectEnumerationTests(unittest.TestCase):
+    def test_checks_every_page_with_opaque_cursor(self):
+        first, second = "project_" + "a" * 32, "project_" + "b" * 32
+        api = mock.Mock(side_effect=[
+            {"items": [{"id": first}], "has_more": True, "cursor": "a+b=="},
+            {"items": [{"id": second}], "has_more": False},
+            {"project_id": first, "items": [], "has_more": False},
+            {"project_id": second, "items": [], "has_more": False},
+        ])
+        deployment.require_no_pending_reviews(api)
+        base = "/api/v1/projects?limit=7&include_archived=true"
+        self.assertEqual(api.call_args_list, [
+            mock.call("GET", base),
+            mock.call("GET", base + "&cursor=a%2Bb%3D%3D"),
+            mock.call("GET", f"/api/v1/projects/{first}/reviews/operations?status=pending&limit=1"),
+            mock.call("GET", f"/api/v1/projects/{second}/reviews/operations?status=pending&limit=1"),
+        ])
+
+    def test_empty_complete_project_set_is_not_verified_idle(self):
+        api = mock.Mock(return_value={"items": [], "has_more": False})
+        with self.assertRaisesRegex(RuntimeError, "complete project set"):
+            deployment.require_no_pending_reviews(api)
+        api.assert_called_once_with("GET", "/api/v1/projects?limit=7&include_archived=true")
+
+    def test_maximum_escaped_project_names_fit_every_page_and_all_projects_are_checked(self):
+        projects = [
+            {"id": f"project_{index:032x}", "handle": f"project-{index:055x}",
+             "name": "&" * 200, "github_repository_id": 9223372036854775807 - index,
+             "repository": "a" * 39 + "/" + "b" * 100,
+             "archived_at": "2026-12-22T12:34:56.123456789Z"}
+            for index in range(32)
+        ]
+        checked = []
+        offsets = {"": 0}
+        pages = []
+
+        def api(method, path):
+            self.assertEqual(method, "GET")
+            if path.startswith("/api/v1/projects?"):
+                self.assertEqual(checked, [])
+                query = deployment.urllib.parse.parse_qs(deployment.urllib.parse.urlsplit(path).query)
+                self.assertEqual(query["include_archived"], ["true"])
+                size = int(query["limit"][0])
+                offset = offsets[query.get("cursor", [""])[0]]
+                end = min(len(projects), offset + size)
+                page = {"items": projects[offset:end], "has_more": end < len(projects)}
+                if page["has_more"]:
+                    cursor = f"{end:04096d}"
+                    offsets[cursor] = end
+                    page["cursor"] = cursor
+                # Go encoding/json escapes '&' to six ASCII bytes; a signed
+                # cursor uses a JSON-safe alphabet and may be up to 4096 bytes.
+                body = json.dumps(page, separators=(",", ":")).replace("&", "\\u0026").encode()
+                self.assertLessEqual(len(body), 16384)
+                pages.append(len(page["items"]))
+                return json.loads(body)
+            project = path.split("/")[4]
+            self.assertTrue(path.endswith("/reviews/operations?status=pending&limit=1"))
+            checked.append(project)
+            return {"project_id": project, "items": [], "has_more": False}
+
+        deployment.require_no_pending_reviews(api)
+        self.assertEqual(pages, [7, 7, 7, 7, 4])
+        self.assertEqual(checked, [project["id"] for project in projects])
+
+    def test_retained_total_project_budget_refuses_before_operation_reads(self):
+        offset = 0
+
+        def api(method, path):
+            nonlocal offset
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/api/v1/projects?"))
+            end = min(offset + 7, 33)
+            items = [{"id": f"project_{index:032x}"} for index in range(offset, end)]
+            offset = end
+            page = {"items": items, "has_more": offset < 33}
+            if page["has_more"]:
+                page["cursor"] = str(offset)
+            return page
+
+        with self.assertRaisesRegex(RuntimeError, "complete project set"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(offset, 33)
+
+    def test_pending_operation_on_last_page_blocks_replacement(self):
+        first, second = "project_" + "a" * 32, "project_" + "b" * 32
+        api = mock.Mock(side_effect=[
+            {"items": [{"id": first}], "has_more": True, "cursor": "next"},
+            {"items": [{"id": second}], "has_more": False},
+            {"project_id": first, "items": [], "has_more": False},
+            {"project_id": second, "items": [{"id": "pending"}], "has_more": False},
+        ])
+        with self.assertRaisesRegex(RuntimeError, "pending review work"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(api.call_count, 4)
+
+    def test_invalid_continuation_stops_before_operation_reads(self):
+        first = "project_" + "a" * 32
+        api = mock.Mock(side_effect=[
+            {"items": [{"id": first}], "has_more": True, "cursor": "next"},
+            {"items": [], "has_more": True},
+        ])
+        with self.assertRaisesRegex(RuntimeError, "project continuation"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(api.call_count, 2)
+
+    def test_page_cap_never_silently_shortens_project_inventory(self):
+        calls = 0
+
+        def api(method, path):
+            nonlocal calls
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/api/v1/projects?"))
+            calls += 1
+            return {"items": [{"id": f"project_{calls:032x}"}],
+                    "has_more": True, "cursor": str(calls)}
+
+        with self.assertRaisesRegex(RuntimeError, "page limit"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(calls, 5)
+
+    def test_malformed_or_duplicate_inventory_is_not_verified_idle(self):
+        project = {"id": "project_" + "a" * 32}
+        for pages in (
+            [{"items": [project], "has_more": 1}],
+            [{"items": [project] * 8, "has_more": False}],
+            [{"items": [{"id": "unexpected"}], "has_more": False}],
+            [{"items": [project], "has_more": False, "cursor": "unexpected"}],
+            [{"items": [], "has_more": True, "cursor": "next"}],
+            [{"items": [project], "has_more": True, "cursor": "next"},
+             {"items": [project], "has_more": False}],
+            [{"items": [project], "has_more": True, "cursor": "next"},
+             {"items": [{"id": "project_" + "b" * 32}], "has_more": True, "cursor": "next"}],
+            [{"items": [project], "has_more": True, "cursor": "x" * 4097}],
+        ):
+            with self.subTest(pages=pages):
+                api = mock.Mock(side_effect=pages)
+                with self.assertRaises(RuntimeError):
+                    deployment.require_no_pending_reviews(api)
+                self.assertEqual(api.call_count, len(pages))
+
+
 class CrashLoopRecoveryTests(unittest.TestCase):
     def test_only_confirmed_crashloop_with_unavailable_api_can_replace(self):
         pod = {"metadata": {"ownerReferences": [{"kind": "ReplicaSet", "controller": True, "uid": "fixture-rs"}]},
@@ -55,6 +197,50 @@ class RetentionArgumentTests(unittest.TestCase):
 
 
 class BackupBudgetArgumentTests(unittest.TestCase):
+    def test_cli_budget_preflight_refuses_before_credentials_or_commands(self):
+        base = ["kubernetes.py", "--image", "example/controller@sha256:" + "a" * 64,
+                "--source-revision", "b" * 40, "--url", "https://controller.example",
+                "--instance-id", "fixture", "--credential-file", "/not-read"]
+        for options, message in (
+            (["--backup-max-bytes", "0"], "managed backup byte budget"),
+            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
+            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
+            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
+            (["--backup-max-bytes", "1", "--backup-max-bytes", "0"], "managed backup byte budget"),
+        ):
+            with (self.subTest(options=options), mock.patch("sys.argv", base + options),
+                  mock.patch.object(deployment, "rollout_custody_fds", return_value=()),
+                  mock.patch.object(Path, "read_text", side_effect=AssertionError("credential read")) as read,
+                  mock.patch.object(deployment.subprocess, "run") as run,
+                  mock.patch.object(deployment.urllib.request, "build_opener") as opener,
+                  mock.patch("sys.stderr", new_callable=io.StringIO) as stderr):
+                with self.assertRaises(SystemExit) as refused:
+                    deployment.main()
+                self.assertEqual(refused.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                read.assert_not_called()
+                run.assert_not_called()
+                opener.assert_not_called()
+
+    def test_cli_budget_default_and_boundary_values_pass_preflight(self):
+        class ReachedCredential(Exception):
+            pass
+
+        base = ["kubernetes.py", "--image", "example/controller@sha256:" + "a" * 64,
+                "--source-revision", "b" * 40, "--url", "https://controller.example",
+                "--instance-id", "fixture", "--credential-file", "/not-read"]
+        for options in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
+                        ["--backup-max-bytes", "0", "--backup-max-bytes", "1"]):
+            with (self.subTest(options=options), mock.patch("sys.argv", base + options),
+                  mock.patch.object(deployment, "rollout_custody_fds", return_value=()),
+                  mock.patch.object(Path, "read_text", side_effect=ReachedCredential),
+                  mock.patch.object(deployment.subprocess, "run") as run,
+                  mock.patch.object(deployment.urllib.request, "build_opener") as opener):
+                with self.assertRaises(ReachedCredential):
+                    deployment.main()
+                run.assert_not_called()
+                opener.assert_not_called()
+
     def test_sets_one_budget_and_preserves_unrelated_args(self):
         now = ["--backup-destination", "/managed-backups", "--backup-max-bytes", "5368709120",
                "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m"]

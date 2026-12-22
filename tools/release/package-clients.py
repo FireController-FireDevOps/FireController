@@ -42,6 +42,8 @@ def git_repository_env():
         "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
     ):
         env.pop(key, None)
+    # Exact revision reads must use the stored Git objects, not local replacements.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 
@@ -171,17 +173,23 @@ def installed_skill_guidance(files, revision, *, published_source=None):
     return result
 
 
-def build_target(metadata):
-    """Read the target from Go build settings without executing the binary."""
-    target = {}
+def build_settings(metadata, keys, ambiguous_message):
+    """Read selected exact Go build settings, rejecting ambiguous keys."""
+    settings = {}
     for line in metadata.splitlines():
         if not line.startswith("\tbuild\t"):
             continue
-        key, _, value = line.removeprefix("\tbuild\t").partition("=")
-        if key in ("GOOS", "GOARCH"):
-            if key in target:
-                raise ValueError("binary has ambiguous Go build target")
-            target[key] = value
+        key, separator, value = line.removeprefix("\tbuild\t").partition("=")
+        if key in keys:
+            if key in settings or not separator:
+                raise ValueError(ambiguous_message)
+            settings[key] = value
+    return settings
+
+
+def build_target(metadata):
+    """Read the target from Go build settings without executing the binary."""
+    target = build_settings(metadata, ("GOOS", "GOARCH"), "binary has ambiguous Go build target")
     return target.get("GOOS"), target.get("GOARCH")
 
 
@@ -195,8 +203,10 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target, nam
             snapshot = Path(temporary) / filename
             snapshot.write_bytes(body)
             metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True)
-            if "vcs.revision=" + revision + "\n" not in metadata or "vcs.modified=false\n" not in metadata:
-                raise ValueError("binary does not identify a clean build of the selected revision: " + name)
+            vcs_error = "binary does not identify a clean build of the selected revision: " + name
+            vcs = build_settings(metadata, ("vcs.revision", "vcs.modified"), vcs_error)
+            if vcs.get("vcs.revision") != revision or vcs.get("vcs.modified") != "false":
+                raise ValueError(vcs_error)
             if build_target(metadata) != expected_target:
                 raise ValueError("binary does not identify the selected Go build target: " + name)
             binaries[filename] = body
@@ -284,14 +294,37 @@ def build_server_bundles(revision, output, platforms):
     (output / "manifest.json").write_text(json.dumps({"source_revision": revision, "bundles": bundles}, indent=2) + "\n")
 
 
+def _fsync_staged_file(path):
+    # The completed private stage is writable by its publisher. Reopen only
+    # to flush the closed writer's bytes, never to regenerate the content.
+    with path.open("r+b") as stream:
+        os.fsync(stream.fileno())
+
+
+def _fsync_publication_directory(directory):
+    # Standard Python has no portable directory fsync on Windows. Preserve
+    # its no-clobber publication contract without claiming crash durability.
+    if os.name != "posix":
+        return
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def publish_release_pair(staged, archive, staged_checksum, checksum_path):
     if os.path.lexists(archive):
         raise FileExistsError(archive)
+    _fsync_staged_file(staged)
+    _fsync_staged_file(staged_checksum)
     staged_stat = staged.stat()
     checksum_stat = staged_checksum.stat()
     try:
         os.link(staged_checksum, checksum_path)
+        _fsync_publication_directory(checksum_path.parent)
         os.link(staged, archive)
+        _fsync_publication_directory(archive.parent)
     except BaseException:
         # An interrupted link may have committed. In that case the archive
         # is the completion marker and its checksum must stay available.
@@ -697,40 +730,39 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     if not isinstance(extensions, dict) or not isinstance(extensions.get("com.openai", {}), dict):
         raise ValueError("base manifest extensions.com.openai must be an object")
     existing = extensions.get("com.openai", {})
-    openai = {key: base[key] for key in ("apps", "hooks", "requires_local_executor", "publicationPolicy", "id", "onboardingSkill") if key in base}
-    if "apps" in existing:
-        if "apps" in openai and openai["apps"] != existing["apps"]:
-            raise ValueError("account plugin app metadata conflicts between manifest layouts")
-        openai["apps"] = existing["apps"]
-    # The portable manifest replaces the compatibility settings. Preserve the
-    # supported nested metadata without promoting arbitrary extension fields.
-    if "onboardingSkill" in existing:
-        if "onboardingSkill" in openai and openai["onboardingSkill"] != existing["onboardingSkill"]:
-            raise ValueError("account plugin onboarding skill conflicts between manifest layouts")
-        openai["onboardingSkill"] = existing["onboardingSkill"]
+    # One list for the fields supported in both layouts. Do not promote
+    # arbitrary legacy extension data into the authoritative portable object.
+    shared = (
+        ("apps", "app metadata"),
+        ("onboardingSkill", "onboarding skill"),
+        ("hooks", "hooks"),
+        ("requires_local_executor", "requires_local_executor"),
+        ("id", "id"),
+        ("publicationPolicy", "publicationPolicy"),
+        ("interface", "interface metadata"),
+    )
+    openai = {}
+    for key, label in shared:
+        if key in base:
+            openai[key] = base[key]
+        if key in existing:
+            if key in openai:
+                top, nested = openai[key], existing[key]
+                # Retain the existing per-field equality contract.
+                if key == "publicationPolicy":
+                    conflict = json.dumps(top, sort_keys=True) != json.dumps(nested, sort_keys=True)
+                elif key in ("hooks", "requires_local_executor", "id"):
+                    conflict = type(top) is not type(nested) or top != nested
+                else:
+                    conflict = top != nested
+                if conflict:
+                    raise ValueError("account plugin " + label + " conflicts between manifest layouts")
+            openai[key] = existing[key]
+    # These are supported only in the portable extension; other unknown
+    # metadata remains in the unchanged compatibility manifest.
     for key in ("review", "publication"):
         if key in existing:
             openai[key] = existing[key]
-    for key in ("hooks", "requires_local_executor"):
-        if key in existing:
-            if key in openai and (type(openai[key]) is not type(existing[key]) or openai[key] != existing[key]):
-                raise ValueError("account plugin " + key + " conflicts between manifest layouts")
-            openai[key] = existing[key]
-    # Preserve an existing declaration under the same portable key, and
-    # refuse ambiguous duplicates rather than picking one of two policies.
-    if "publicationPolicy" in existing:
-        if "publicationPolicy" in openai:
-            top_policy = json.dumps(openai["publicationPolicy"], sort_keys=True)
-            nested_policy = json.dumps(existing["publicationPolicy"], sort_keys=True)
-            if top_policy != nested_policy:
-                raise ValueError("account plugin publicationPolicy conflicts between manifest layouts")
-        openai["publicationPolicy"] = existing["publicationPolicy"]
-    if "interface" in base:
-        openai["interface"] = base["interface"]
-    if "interface" in existing:
-        if "interface" in openai and openai["interface"] != existing["interface"]:
-            raise ValueError("account plugin interface metadata conflicts between manifest layouts")
-        openai["interface"] = existing["interface"]
     root = {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}
     for key in ("name", "description", "author", "homepage", "repository", "license", "keywords"):
         if key in base:
@@ -765,7 +797,9 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
                 out.addfile(info, io.BytesIO(body))
         if compare_sha256 is not None:
             return hashlib.sha256(pending.read_bytes()).hexdigest() == compare_sha256
+        _fsync_staged_file(pending)
         os.link(pending, output)
+        _fsync_publication_directory(output.parent)
     print(json.dumps({"archive": str(output), "name": base["name"], "version": version, "source_revision": revision}))
 
 

@@ -2705,7 +2705,7 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
             <MessageWorkerLabel id={item.sender_worker_id} labels={labels} />
           )}
         </strong>
-        <RelativeTime value={item.created_at} />
+        <RelativeTime value={item.created_at} label="Sent" />
       </div>
       <Link
         className="message-preview"
@@ -2778,7 +2778,7 @@ export function ConversationMessages({ id }: { id: string }) {
                     to <MessageWorkerLabel id={message.recipient_worker_id} labels={labels} />
                   </span>
                 </strong>
-                <RelativeTime value={message.created_at} />
+                <RelativeTime value={message.created_at} label="Sent" />
               </div>
               <p className="item-meta">
                 <MessageKindLabel message={message} />

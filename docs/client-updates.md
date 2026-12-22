@@ -59,6 +59,8 @@ The machine follows the service exactly, including back to an older release. Bef
 
 Then `current` moves in one step. If a check fails, the machine stays on the release it has.
 
+On the deploying workstation, local bundle refresh defers normal pruning until launcher repinning and every configured skill install succeed. If that follow-up fails, the same refresh does not prune; retry the incomplete postflight. This is not a retention promise across independent automatic updates, which retain their normal newest-three and launcher-reference policy.
+
 Running programs keep the files they opened. An open chat uses its old `fcmcp` until it reconnects, and its next tool result carries the [`client_update` notice](agent-client.md).
 
 ## The wake helper

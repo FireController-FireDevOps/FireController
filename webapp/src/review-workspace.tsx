@@ -459,6 +459,11 @@ function PartialPending({ count }: { count?: number }) {
     </>
   );
 }
+function currentFixInventoryText(run: ReviewRunSummary): string {
+  return run.current_pending_fixes === undefined || run.current_accepted === undefined
+    ? 'Current fix inventory unavailable'
+    : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending`;
+}
 function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: string; head: string }) {
   const { home } = useWorkspace();
   const highlight = useSemanticHighlight(runDisplayFingerprint(run, head));
@@ -476,14 +481,7 @@ function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: str
         <small>found</small>
       </strong>
       <span>{partial ? 'Partial review' : reviewLabel(run.outcome)}</span>
-      <span
-        className="review-pill-status"
-        title={
-          run.current_pending_fixes === undefined
-            ? 'Current fix inventory unavailable'
-            : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending`
-        }
-      >
+      <span className="review-pill-status" title={currentFixInventoryText(run)}>
         {reviewRunPillStatus(run)}
       </span>
       <small title={acceptedChangedText(run)}>
@@ -2058,7 +2056,7 @@ function CompactRunPill({
   ]
     .filter(Boolean)
     .join('. ');
-  const description = `${reviewRoundCountText(run.found, accepted, routed)} (found / accepted / routed). ${partial ? 'Partial review' : reviewLabel(run.outcome)}. ${start ? `${start.label} ${time(start.value)}` : 'Start time unknown'}.${run.finished_at ? ` ${endLabel} ${time(run.finished_at)}.` : ''}${warnings ? ` ${warnings}.` : ''} ${run.current_pending_fixes === undefined ? 'Current fix inventory unavailable.' : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending.`}`;
+  const description = `${reviewRoundCountText(run.found, accepted, routed)} (found / accepted / routed). ${partial ? 'Partial review' : reviewLabel(run.outcome)}. ${start ? `${start.label} ${time(start.value)}` : 'Start time unknown'}.${run.finished_at ? ` ${endLabel} ${time(run.finished_at)}.` : ''}${warnings ? ` ${warnings}.` : ''} ${currentFixInventoryText(run)}.`;
   const status = reviewRunPillStatus(run, closedPull);
   return (
     <ReviewRoundPillDisplay
@@ -3359,15 +3357,7 @@ export function ReviewHistoryRow({
           </span>
           <span className={`review-history-kind review-history-kind-${run.channel}`}>{round}</span>
           <span className="review-history-age" id={`${findingsID}-summary`}>
-            <span
-              title={
-                run.current_pending_fixes === undefined
-                  ? 'Current fix inventory unavailable'
-                  : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending`
-              }
-            >
-              {reviewRunPillStatus(run)}
-            </span>
+            <span title={currentFixInventoryText(run)}>{reviewRunPillStatus(run)}</span>
             <DetailGap />
             {age ? <RelativeTime value={age.value} label={age.label} /> : <span title="Start time unknown">—</span>}
             {duration && (

@@ -16,7 +16,8 @@ import (
 //
 //	clients status [--root DIR]
 //	clients update [--create] [--root DIR]
-//	clients update --bundle FILE --sha256 HEX --source REVISION [--create] [--root DIR]
+//	clients update --bundle FILE --sha256 HEX --source REVISION [--create] [--defer-prune] [--root DIR]
+//	clients prune --source REVISION [--root DIR]
 //	clients auto-update on|off [--root DIR]
 type clientsInvocation struct {
 	operation, root string
@@ -29,6 +30,8 @@ func parseClients(operation string, args []string) (*clientsInvocation, bool) {
 	values := map[string]*string{"--root": &in.root}
 	switch operation {
 	case "status":
+	case "prune":
+		values["--source"] = &in.bundle.SourceRevision
 	case "update":
 		values["--bundle"], values["--sha256"], values["--source"] = &in.bundle.Archive, &in.bundle.SHA256, &in.bundle.SourceRevision
 	case "auto-update":
@@ -46,6 +49,10 @@ func parseClients(operation string, args []string) (*clientsInvocation, bool) {
 	for i := 0; i < len(args); i++ {
 		if operation == "update" && args[i] == "--create" && !in.create {
 			in.create = true
+			continue
+		}
+		if operation == "update" && args[i] == "--defer-prune" && !in.bundle.DeferPrune {
+			in.bundle.DeferPrune = true
 			continue
 		}
 		flag, value, assigned := strings.Cut(args[i], "=")
@@ -66,7 +73,13 @@ func parseClients(operation string, args []string) (*clientsInvocation, bool) {
 		*target = value
 	}
 	local := in.bundle.Archive != ""
-	if local != (in.bundle.SHA256 != "") || local != (in.bundle.SourceRevision != "") || in.root != "" && !filepath.IsAbs(in.root) {
+	if in.root != "" && !filepath.IsAbs(in.root) {
+		return nil, false
+	}
+	if operation == "prune" {
+		return in, in.bundle.SourceRevision != ""
+	}
+	if local != (in.bundle.SHA256 != "") || local != (in.bundle.SourceRevision != "") || in.bundle.DeferPrune && (!local || in.create) {
 		return nil, false
 	}
 	return in, true
@@ -98,6 +111,12 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 		}
 	}
 	switch in.operation {
+	case "prune":
+		result, err := installation.Prune(ctx, in.bundle.SourceRevision)
+		if err != nil {
+			return reportClients(ctx, stderr, err)
+		}
+		return emit(stdout, stderr, result)
 	case "update":
 		var result clientupdate.Result
 		if in.bundle.Archive != "" {

@@ -22,7 +22,7 @@ var discoveryGroups = map[string]string{
 	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
 	"health":                    "list read stuck backups resolve settings test-push report",
-	"clients":                   "status update auto-update",
+	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
@@ -112,8 +112,12 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		semantics = "Read this machine's installed clients, wake helper, automatic-update choice and last failure. No service access."
 		out.Documentation = "docs/client-updates.md"
 	case "clients update":
-		args = "[--bundle FILE --sha256 HEX --source REVISION] [--create] [--root DIR]"
-		semantics = "Move this machine's fc, fcmcp and installed fc-wake to the release the service offers, or to a local bundle. The release is checked and tried before it is selected; a failure leaves the current one. --create starts a new installation. Running chats keep their fcmcp until they reconnect."
+		args = "[--bundle FILE --sha256 HEX --source REVISION] [--defer-prune] [--create] [--root DIR]"
+		semantics = "Move this machine's fc, fcmcp and installed fc-wake to the release the service offers, or to a local bundle. The release is checked and tried before it is selected; a failure leaves the current one. --create starts a new installation. Running chats keep their fcmcp until they reconnect. --defer-prune is only for local bundles on an existing installation and leaves normal pruning to the follow-up caller."
+		out.Documentation = "docs/client-updates.md"
+	case "clients prune":
+		args = "--source REVISION [--root DIR]"
+		semantics = "Finish local bundle follow-up by pruning normally eligible releases after skills have been installed. Refuses if the selected release does not match the named source."
 		out.Documentation = "docs/client-updates.md"
 	case "clients auto-update":
 		args = "on|off [--root DIR]"

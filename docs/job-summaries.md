@@ -4,7 +4,7 @@
 
 ## Purpose and authority
 
-A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until an administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal belongs to the administrator controls.
+A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until a project manager or instance administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal requires a project manager or instance administrator.
 
 ## API
 

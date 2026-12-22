@@ -125,6 +125,8 @@ def main(argv=None):
         p.error("detaching CodeRabbit requires an exact volume name")
     if not 0 <= a.drain_seconds <= 3600:
         p.error("drain seconds must be from 0 through 3600")
+    if a.backup_max_bytes is not None and not 0 < a.backup_max_bytes <= (1 << 40):
+        p.error("managed backup byte budget must be from 1 through 1099511627776")
     pinned = os.environ.get(PINNED_ENV)
     if pinned:
         tmp = Path(os.environ[WORK_ENV])
@@ -759,7 +761,16 @@ def find_go(settings=None):
     found = shutil.which("go")
     if found:
         return found
-    for sdk in sorted(Path.home().glob("sdk/go*"), reverse=True):
+    def sdk_version(sdk):
+        match = re.fullmatch(r"go([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:(beta|rc)([0-9]+))?", sdk.name)
+        if match is None:
+            # Keep custom or unversioned layouts as a legacy fallback.
+            return (0, 0, 0, 0, 0, 0, sdk.name)
+        major, minor, patch, stage, serial = match.groups()
+        return (1, int(major), int(minor), int(patch or 0),
+                {"beta": 0, "rc": 1, None: 2}[stage], int(serial or 0), sdk.name)
+
+    for sdk in sorted(Path.home().glob("sdk/go*"), key=sdk_version, reverse=True):
         # Tarballs extract into go/; golang.org/dl installs into the SDK root.
         for candidate in (sdk / "go/bin/go", sdk / "bin/go"):
             if candidate.is_file():
@@ -893,32 +904,34 @@ def refresh_local_clients(source, tmp, settings):
             with tarfile.open(archive) as bundle:
                 bundle.extract("bin/fc", work, filter="data")
             run([str(Path(work) / "bin/fc"), "clients", "update", "--root", str(root), "--bundle", str(archive),
-                 "--sha256", checksum, "--source", source])
-        # Older releases stay only while a launcher names them.
-        step = "repin launchers"
-        repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
-            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
-        if repinned:
-            print("launchers moved to current:", ", ".join(repinned), flush=True)
-        step = "install skills"
-        skipped = []
-        for scope in skill_scopes(clients, current):
-            command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
-                       "--sha256", checksum, "--source", source, "--client", scope["client"],
-                       "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
-            if scope.get("managed"):
-                command.extend(["--managed-current", str(current)])
-            result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
-            if result.returncode != 0:
-                print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
-                skipped.append(scope["client"])
-            else:
-                print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
-        print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
-              "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
-        if skipped:
-            raise ValueError("skills not installed for " + ", ".join(skipped))
-        return True
+                 "--sha256", checksum, "--source", source, "--defer-prune"])
+            # Keep predecessor releases until launcher and skill follow-up succeeds.
+            step = "repin launchers"
+            repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
+                "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
+            if repinned:
+                print("launchers moved to current:", ", ".join(repinned), flush=True)
+            step = "install skills"
+            skipped = []
+            for scope in skill_scopes(clients, current):
+                command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
+                           "--sha256", checksum, "--source", source, "--client", scope["client"],
+                           "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
+                if scope.get("managed"):
+                    command.extend(["--managed-current", str(current)])
+                result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+                if result.returncode != 0:
+                    print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
+                    skipped.append(scope["client"])
+                else:
+                    print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
+            print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
+                  "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
+            if skipped:
+                raise ValueError("skills not installed for " + ", ".join(skipped))
+            step = "prune old releases"
+            run([str(Path(work) / "bin/fc"), "clients", "prune", "--root", str(root), "--source", source])
+            return True
     except (OSError, KeyError, StopIteration, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
         print("local client refresh incomplete (%s): %s" % (step, error), flush=True)
         return False

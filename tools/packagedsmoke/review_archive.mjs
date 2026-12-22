@@ -148,7 +148,8 @@ try {
           return {head:rect(element),row:rect(element.querySelector('.review-queue-row')),identity:rect(identity),project:rect(project),container:rect(container),square:getComputedStyle(container).borderTopLeftRadius === '0px' && getComputedStyle(element).borderTopLeftRadius === '0px',roundedPills:[...element.querySelectorAll('.review-round-pill')].every(pill=>parseFloat(getComputedStyle(pill).borderTopLeftRadius)>0),link:rect(link),linkText:link.textContent,linkChildren:link.childElementCount,linkWeight:linkStyle.fontWeight,linkFamily:linkStyle.fontFamily,linkDecoration:linkStyle.textDecorationLine,joined:getComputedStyle(container).gap === 'normal' || getComputedStyle(container).gap === '0px',twoTone:getComputedStyle(element).backgroundColor !== getComputedStyle(container).backgroundColor || getComputedStyle(element).backgroundImage !== 'none',groups:[...element.querySelectorAll('.review-lane')].map(rect),pills:[...element.querySelectorAll('a.review-round-pill')].filter(pill=>pill.getClientRects().length>0).map(pill=>({pill:rect(pill),stats:rect(pill.querySelector('strong')),date:rect(pill.querySelector('time')),statsLines:lineCount(pill.querySelector('strong')),dateLines:lineCount(pill.querySelector('time')),text:pill.querySelector('strong').textContent,dateText:pill.querySelector('time').textContent}))};
         });
         if(config.proof_directory){await fs.mkdir(config.proof_directory,{recursive:true,mode:0o700});await fs.writeFile(config.proof_directory+'/merge-head-geometry.json',JSON.stringify({width,head:geometry.head,row:geometry.row,link:geometry.link,weight:geometry.linkWeight,family:geometry.linkFamily,pills:geometry.pills.map(item=>({pill:item.pill,stats:item.stats,date:item.date,statsLines:item.statsLines,dateLines:item.dateLines}))}),{mode:0o600});}
-        need(geometry.groups.length === 2 && geometry.pills.length === Math.min(count,capacity));
+        // Phones keep six pills in the page and show the latest three.
+        need(geometry.groups.length === 2 && geometry.pills.length === Math.min(count,width <= 650 ? 3 : capacity));
         need(geometry.joined && geometry.twoTone && geometry.square && geometry.roundedPills);
         need(Math.abs((geometry.project.top+geometry.project.bottom)-(geometry.identity.top+geometry.identity.bottom)) <= 2);
         need(geometry.linkText === 'Review queue ↗' && geometry.linkChildren === 0 && geometry.linkWeight === '700' && geometry.linkFamily === 'ui-sans-serif, system-ui, sans-serif' && geometry.linkDecoration.includes('underline'));
@@ -335,13 +336,11 @@ try {
   await expect(attention).toContainText('Synthetic routed follow-up');
   const attentionToggle = attention.getByRole('button',{name:'Synthetic routed follow-up',exact:true});
   await expect(attentionToggle).toHaveAttribute('aria-expanded','false');
-  await expect(attention.getByText('Unassigned work remains unresolved and trackable. It does not block source reviews; merging still requires manual approval.',{exact:true})).toBeHidden();
-  await attentionToggle.click();
-  await expect(attentionToggle).toHaveAttribute('aria-expanded','true');
   await expect(attention.getByText('Unassigned work remains unresolved and trackable. It does not block source reviews; merging still requires manual approval.',{exact:true})).toBeVisible();
   await attentionToggle.click();
+  await expect(attentionToggle).toHaveAttribute('aria-expanded','true');
+  await attentionToggle.click();
   await expect(attentionToggle).toHaveAttribute('aria-expanded','false');
-  await expect(attention.locator('.review-routed-attention-reason')).toBeHidden();
   await current.page.setViewportSize({width:1440,height:900});
   const projectTabs = current.page.getByRole('navigation', {name:'Project navigation'});
   await projectTabs.getByRole('link', {name:'Delivery',exact:true}).click();
@@ -640,7 +639,8 @@ try {
   await page.route(queueRoute, serveQueue);
   await page.route(reviewsPath, serveRuns);
   const row = pull => queue.locator(`#review-pr-${pull}`);
-  const previewLinks = (pull, channel) => row(pull).getByRole('link', {name: new RegExp(`^Open ${channel} run `, 'u')});
+  // This phase checks which rounds are loaded; phones show only the latest three.
+  const previewLinks = (pull, channel) => row(pull).getByRole('link', {name: new RegExp(`^Open ${channel} run `, 'u'), includeHidden: true});
   let initialPreviewReads, totalPreviewReads;
   try {
     await page.setViewportSize({width:390,height:700});
