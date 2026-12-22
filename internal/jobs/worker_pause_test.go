@@ -384,6 +384,7 @@ func TestWorkerPauseRestartPreservesSelectionAndReplay(t *testing.T) {
 // Giving work to a worker nothing will wake is accepted, and the receipt says so.
 func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
 	a, p, token, worker, other, _, _ := primaryFixture(t)
+	a.askNotice = true
 	base := "/api/v1/projects/" + p
 	type result struct {
 		ID     string `json:"id"`
@@ -439,4 +440,12 @@ func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
 	edit("park", map[string]any{"status": "parked"}, "paused")
 	edit("activate", map[string]any{"status": "active"}, "paused")
 	edit("complete", map[string]any{"status": "completed"}, "")
+	// A client that does not ask gets the plain receipt, on a first write and
+	// on a replay of a write whose receipt has a notice.
+	a.askNotice = false
+	write("POST", "/jobs", "old-client", job("parked", worker), "")
+	write("POST", "/jobs", "paused", job("parked", worker), "")
+	write("PATCH", "/jobs/"+id, "reassign", map[string]any{"expected_revision": 1, "worker_id": worker}, "")
+	a.askNotice = true
+	write("POST", "/jobs", "old-client", job("parked", worker), "paused")
 }

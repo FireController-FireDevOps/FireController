@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 )
 
@@ -21,6 +23,30 @@ const (
 	WorkerPaused         = "paused"
 	WorkerNoWakeLocation = "no_wake_location"
 )
+
+// workerNoticeHeader asks for worker_notice in a receipt. Older clients refuse
+// fields they don't know. They would call a delivered message uncertain and
+// send it again, so the notice only goes to clients that ask for it.
+const workerNoticeHeader = "X-FC-Worker-Notice"
+
+// WriteNoticeReceipt writes a stored receipt, without its worker_notice unless
+// the request asks for one. The stored receipt keeps the notice, so a replay
+// answers each client in the form it understands.
+func WriteNoticeReceipt(w http.ResponseWriter, r *http.Request, status int, receipt json.RawMessage) {
+	if r.Header.Get(workerNoticeHeader) != "1" {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(receipt, &fields); err != nil {
+			WriteError(w, err)
+			return
+		}
+		if _, found := fields["worker_notice"]; found {
+			delete(fields, "worker_notice")
+			WriteJSON(w, status, fields)
+			return
+		}
+	}
+	WriteJSON(w, status, receipt)
+}
 
 // WorkerPauseReason reports whether a worker is paused, and why.
 func WorkerPauseReason(ctx context.Context, tx *sql.Tx, project, worker string) (paused bool, reason string, err error) {
@@ -43,6 +69,14 @@ func NoticeForMessage(ctx context.Context, tx *sql.Tx, scope Scope, worker strin
 	return workerNotice(ctx, tx, scope, worker,
 		"This worker is paused and won't be woken for this message until it is resumed. Don't wait for a quick reply.",
 		"This worker has no wake location, so nothing will wake it for this message. It sees the message only when its chat next checks. Don't wait for a quick reply.")
+}
+
+// NoticeForQuestion returns what to tell a person who asked the project's
+// contact something from a page, or nil.
+func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, contact string) (*WorkerNotice, error) {
+	return workerNotice(ctx, tx, scope, contact,
+		"The project's contact is paused and won't be woken for your question until it is resumed, so don't expect a quick answer.",
+		"Nothing can wake the project's contact for your question. It sees the question only when its chat next checks, so don't expect a quick answer.")
 }
 
 func workerNotice(ctx context.Context, tx *sql.Tx, scope Scope, worker, paused, unreachable string) (*WorkerNotice, error) {

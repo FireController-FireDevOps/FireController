@@ -217,7 +217,7 @@ func createJob(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
+		core.WriteNoticeReceipt(w, r, http.StatusCreated, result)
 	}
 }
 
@@ -465,7 +465,7 @@ func editJob(store *core.Store, config registration) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, json.RawMessage(result))
+		core.WriteNoticeReceipt(w, r, http.StatusOK, result)
 	}
 }
 

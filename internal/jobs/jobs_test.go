@@ -29,6 +29,8 @@ type testAPI struct {
 	mux     *http.ServeMux
 	admin   string
 	lookups int
+	// askNotice asks for worker_notice in receipts, as current clients do.
+	askNotice bool
 }
 
 func TestJobsPublicAPI(t *testing.T) {

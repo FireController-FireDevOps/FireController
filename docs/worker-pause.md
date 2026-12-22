@@ -16,9 +16,10 @@ Giving work or a message to a paused worker is accepted. The receipt then carrie
 
 - Creating a job for the worker, moving a job to it, or changing the status of its unfinished job returns the notice. Other job edits do not.
 - Sending or replying to the worker returns it for a worker ID, `role:NAME`, `project` and `job:JOB_ID` alike.
+- [Asking a question from a page](page-questions.md) returns it when the project's contact is paused or cannot be woken.
 - A worker writing to itself gets none.
 
-The HTTP API, CLI and MCP return the same receipt, and the browser shows the message after a send. A replay with the original key returns the original receipt, so it does not reflect a later resume.
+The HTTP API returns the notice only to a request with the header `X-FC-Worker-Notice: 1`. Older clients refuse unknown fields, so they would report a delivered message as uncertain and send it again. The CLI, MCP and browser send the header, and the browser shows the message after a send. A replay with the original key returns the original receipt, so it does not reflect a later resume.
 
 An active job that stops moving on a paused worker [alerts the project's contact](job-state.md#quiet-work) instead of that worker. Pausing is not a way to stop work that cannot proceed: park the job, record what it waits on, or give it to another worker.
 

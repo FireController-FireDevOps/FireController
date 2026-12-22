@@ -491,6 +491,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		// GetBody is available. Only the caller may retry after an uncertain
 		// outcome, so keep the body single-shot.
 		r.GetBody = nil
+		r.Header.Set("X-FC-Worker-Notice", "1")
 	}
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("Authorization", "Bearer "+c.token)

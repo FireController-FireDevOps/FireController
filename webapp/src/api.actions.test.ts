@@ -249,11 +249,14 @@ describe('finite explicit cookie actions', () => {
     expect(requests).toHaveLength(1);
     const sent = await api.sendMessage('worker_one', 'worker_two', 'Original body', '', 'original-key');
     expect(sent.worker_notice?.message).toBe('It is paused.');
+    expect(new Headers(requests[1].headers).get('x-fc-worker-notice')).toBe('1');
     expect(requests).toHaveLength(2);
     expect(requests[0].body).toBe(requests[1].body);
     expect(new Headers(requests[0].headers).get('idempotency-key')).toBe(
       new Headers(requests[1].headers).get('idempotency-key'),
     );
+    const question = { page: 'job' as const, pageId: 'job_one', question: 'Why?', conversationId: '' };
+    expect((await api.askPageQuestion(question, 'ask-key')).worker_notice?.message).toBe('It is paused.');
   });
   it('distinguishes pre-dispatch cancellation from a received action', async () => {
     for (const received of [false, true]) {

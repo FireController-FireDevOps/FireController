@@ -21,15 +21,17 @@ function AskForm({
   pageId,
   conversationId = '',
   label,
-}: QuestionPage & { conversationId?: string; label: string }) {
+  onSent,
+}: QuestionPage & { conversationId?: string; label: string; onSent: (notice: string) => void }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState('');
-  const action = useBrowserAction<AskInput, unknown>(
+  const action = useBrowserAction<AskInput, Awaited<ReturnType<typeof session.api.askPageQuestion>>>(
     JSON.stringify(['ask', page, pageId, conversationId]),
     (input, actionKey, signal) => session.api.askPageQuestion(input, actionKey, signal),
-    async () => {
+    async (receipt) => {
+      onSent(receipt.worker_notice?.message ?? '');
       setQuestion('');
       setOpen(false);
       await queryClient.invalidateQueries({ queryKey: [...key, 'page-questions', page, pageId] });
@@ -75,7 +77,13 @@ function AskForm({
   );
 }
 
-function Conversation({ value, target, canAsk }: { value: PageConversation; target: QuestionPage; canAsk: boolean }) {
+type OnSent = { onSent: (notice: string) => void };
+function Conversation({
+  value,
+  target,
+  canAsk,
+  onSent,
+}: OnSent & { value: PageConversation; target: QuestionPage; canAsk: boolean }) {
   return (
     <li>
       {value.questions.map((question) => (
@@ -99,17 +107,18 @@ function Conversation({ value, target, canAsk }: { value: PageConversation; targ
         </div>
       ))}
       {canAsk && value.questions.at(-1)?.state !== 'open' && (
-        <AskForm {...target} conversationId={value.conversation_id} label="Reply" />
+        <AskForm {...target} conversationId={value.conversation_id} label="Reply" onSent={onSent} />
       )}
     </li>
   );
 }
 
-export function PageQuestionList({
+function PageQuestionList({
   value,
   target,
   canAsk,
-}: {
+  onSent,
+}: OnSent & {
   value: PageQuestions;
   target: QuestionPage;
   canAsk: boolean;
@@ -122,7 +131,7 @@ export function PageQuestionList({
       </div>
       <ul>
         {value.items.map((item) => (
-          <Conversation key={item.conversation_id} value={item} target={target} canAsk={canAsk} />
+          <Conversation key={item.conversation_id} value={item} target={target} canAsk={canAsk} onSent={onSent} />
         ))}
       </ul>
       {value.truncated && <p className="notice">Older questions are left out.</p>}
@@ -133,6 +142,8 @@ export function PageQuestionList({
 /** Asks the project's contact about this page and shows the replies here. */
 export function AskAboutThis(target: QuestionPage) {
   const { session, key } = useWorkspace();
+  // Kept here because a reply's own form goes away once it is sent.
+  const [notice, setNotice] = useState('');
   const read = useQuery({
     queryKey: [...key, 'page-questions', target.page, target.pageId],
     queryFn: ({ signal }) => session.api.pageQuestions(target.page, target.pageId, signalFor(session, signal)),
@@ -141,9 +152,14 @@ export function AskAboutThis(target: QuestionPage) {
   const canAsk = session.api.browserCapabilities.allow_writes;
   return (
     <>
-      {canAsk && <AskForm {...target} label="Ask about this" />}
+      {canAsk && <AskForm {...target} label="Ask about this" onSent={setNotice} />}
+      {notice && (
+        <ActionNotice error={null} done>
+          Question sent. {notice}
+        </ActionNotice>
+      )}
       <ReadState error={read.error} loading={false} empty={false} retained>
-        {read.data && <PageQuestionList value={read.data} target={target} canAsk={canAsk} />}
+        {read.data && <PageQuestionList value={read.data} target={target} canAsk={canAsk} onSent={setNotice} />}
       </ReadState>
     </>
   );

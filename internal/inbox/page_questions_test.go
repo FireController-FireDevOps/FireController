@@ -104,3 +104,35 @@ func TestPageQuestionReachesContactAndAnswerReturnsToPage(t *testing.T) {
 		t.Fatalf("a backup would refuse page questions: %v", err)
 	}
 }
+
+// A person asking from a page hears when the contact won't see it soon.
+func TestPageQuestionTellsAskerAboutUnreachableContact(t *testing.T) {
+	f := setup(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,'job_fixture','Fixture','','`+f.sender+`','active',1,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')`, f.a); err != nil {
+		t.Fatal(err)
+	}
+	decode(t, f.request("PUT", f.path(f.a, "roles/contact"), f.clientA, "", "contact", map[string]any{"expected_revision": 0, "worker_id": f.recipient}), http.StatusOK, nil)
+	ask := func(key, want string) {
+		t.Helper()
+		var got struct {
+			Outcome string
+			Notice  struct {
+				WorkerID string `json:"worker_id"`
+				State    string
+				Message  string
+			} `json:"worker_notice"`
+		}
+		decode(t, f.request("POST", f.path(f.a, "page-questions"), f.clientA, "", key, map[string]string{"page": "job", "page_id": "job_fixture", "question": "Why?"}), http.StatusCreated, &got)
+		if got.Outcome != "sent" || got.Notice.State != want || want != "" && (got.Notice.WorkerID != f.recipient || !strings.Contains(got.Notice.Message, "contact")) {
+			t.Fatalf("%s: got %+v, want state %q", key, got, want)
+		}
+	}
+	f.askNotice = true
+	ask("unreachable", "no_wake_location")
+	if _, err := f.store.DB().Exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'away')`, f.a, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	ask("paused", "paused")
+	f.askNotice = false
+	ask("paused", "")
+}

@@ -181,7 +181,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
+	core.WriteNoticeReceipt(w, r, http.StatusCreated, result)
 }
 
 type inboxItem struct {

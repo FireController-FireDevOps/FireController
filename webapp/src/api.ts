@@ -309,6 +309,8 @@ export interface WorkerNotice {
   reason?: string;
   message: string;
 }
+const workerNotice = (value: unknown): value is WorkerNotice | undefined =>
+  value === undefined || (record(value) && typeof value.message === 'string');
 export interface BrowserPresentationReceipt {
   project_id: string;
   revision: number;
@@ -1697,8 +1699,7 @@ export class Api {
       (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
-        (value.worker_notice === undefined ||
-          (record(value.worker_notice) && typeof value.worker_notice.message === 'string')) &&
+        workerNotice(value.worker_notice) &&
         id(value.id) &&
         id(value.conversation_id) &&
         value.outcome === 'sent',
@@ -1733,6 +1734,7 @@ export class Api {
       (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
+        workerNotice(value.worker_notice) &&
         id(value.id) &&
         id(value.conversation_id) &&
         value.outcome === 'sent',
@@ -2173,6 +2175,7 @@ export class Api {
       const url = urlFor(path),
         headers = this.headers(this.verifiedInstanceId, worker);
       headers.set('Idempotency-Key', key);
+      headers.set('X-FC-Worker-Notice', '1');
       headers.set('Content-Type', 'application/json');
       const encoded = JSON.stringify(body);
       if (budget.signal.aborted) throw new DOMException('Aborted', 'AbortError');

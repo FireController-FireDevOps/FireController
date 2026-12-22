@@ -17,7 +17,7 @@ The sender is a "Page questions" worker that FireController creates per project 
 
 ## API
 
-- `POST /api/v1/projects/{project_id}/page-questions` (project write, `Idempotency-Key` required) takes `{page, page_id, question, conversation_id?}`. `page` is `pull` with a PR number or `job` with a job ID, and it must exist in the project. A question is at most 8 KiB. `conversation_id` continues a conversation from the same page. It returns the usual message receipt.
+- `POST /api/v1/projects/{project_id}/page-questions` (project write, `Idempotency-Key` required) takes `{page, page_id, question, conversation_id?}`. `page` is `pull` with a PR number or `job` with a job ID, and it must exist in the project. A question is at most 8 KiB. `conversation_id` continues a conversation from the same page. It returns the usual message receipt, plus [`worker_notice`](worker-pause.md#what-senders-are-told) when the contact is paused or cannot be woken and the request asks for it. The page then shows that notice, so the person knows not to expect a quick answer.
 - `GET /api/v1/projects/{project_id}/page-questions?page=…&page_id=…` (project read) returns the newest 10 conversations on that page, each with its newest 20 questions and 20 replies. `truncated` is true when older ones are left out.
 
 Each question, reply and close adds a `page_question.changed` event to the project feed. `page_questions` links the message to its page, and [retention](database-retention.md) removes it with the conversation.

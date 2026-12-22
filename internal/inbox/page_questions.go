@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -167,13 +166,17 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		if err := pageQuestionChanged(ctx, tx, scope, conversation); err != nil {
 			return nil, err
 		}
-		return receipt{ID: id, ConversationID: conversation, Outcome: "sent"}, nil
+		notice, err := core.NoticeForQuestion(ctx, tx, scope, contact)
+		if err != nil {
+			return nil, err
+		}
+		return receipt{ID: id, ConversationID: conversation, Outcome: "sent", WorkerNotice: notice}, nil
 	})
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
+	core.WriteNoticeReceipt(w, r, http.StatusCreated, result)
 }
 
 func ensurePageMailbox(ctx context.Context, tx *sql.Tx, scope core.Scope, mailbox, at string) error {

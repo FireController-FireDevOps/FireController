@@ -94,11 +94,20 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	if _, err := f.store.DB().Exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'away')`, f.a, f.recipient); err != nil {
 		t.Fatal(err)
 	}
+	f.askNotice = true
 	for i, to := range []string{f.recipient, "role:helper", "job:job_roles"} {
 		got := send(to, fmt.Sprintf("to-paused-%d", i), http.StatusCreated)
 		notice, _ := got["worker_notice"].(map[string]any)
 		if got["outcome"] != "sent" || notice["state"] != "paused" || notice["worker_id"] != f.recipient || notice["reason"] != "away" || notice["message"] == "" {
 			t.Fatal("sender was not told about the paused worker", to, got)
+		}
+	}
+	// An older client refuses unknown fields, so it gets the plain receipt,
+	// also when it replays a send whose stored receipt has the notice.
+	f.askNotice = false
+	for key, to := range map[string]string{"to-paused-old": f.recipient, "to-paused-1": "role:helper"} {
+		if got := send(to, key, http.StatusCreated); got["outcome"] != "sent" || got["worker_notice"] != nil {
+			t.Fatal("a client that did not ask got the notice", key, got)
 		}
 	}
 	set("helper", "", 3, "helper-vacate-2", http.StatusOK)

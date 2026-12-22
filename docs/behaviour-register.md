@@ -321,7 +321,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B40 Senders hear when a worker is asleep
 
-- **Rule:** giving a job or message to a paused worker is accepted, never refused. The receipt says the worker is paused and why, and suggests another worker for a job. A worker that nothing can wake gets a similar notice. When an active job stops moving on a paused worker, the project's contact is told instead of that worker.
+- **Rule:** giving a job or message to a paused worker is accepted, never refused. The receipt says the worker is paused and why, and suggests another worker for a job. A worker that nothing can wake gets a similar notice. A person who asks a question from a page is told the same about the project's contact. Only clients that ask for the notice get it, because older ones would take the unknown field for a failed send and send again. When an active job stops moving on a paused worker, the project's contact is told instead of that worker.
 - **Why:** a job given to a paused worker sat untouched because nothing told the sender.
 - **Origin:** Ben, 22 Dec 2026.
 - **Pinned by:** `internal/jobs/worker_pause_test.go`: `TestJobReceiptTellsSenderAboutUnreachableWorker`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/instancehealth/job_attention_test.go`: `TestQuietJobOnPausedWorkerReachesContact`.

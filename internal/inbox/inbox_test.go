@@ -30,8 +30,10 @@ type fixture struct {
 	a, b                                   string
 	sender, recipient, bSender, bRecipient string
 	clientA, clientB, readonly             string
-	credentialA                            string
-	providerCalls                          int
+	// askNotice asks for worker_notice in receipts, as current clients do.
+	askNotice     bool
+	credentialA   string
+	providerCalls int
 }
 
 func setup(t *testing.T) *fixture {
@@ -112,6 +114,9 @@ func (f *fixture) raw(method, path, token, worker, key string, data []byte) *htt
 	}
 	if key != "" {
 		r.Header.Set("Idempotency-Key", key)
+	}
+	if f.askNotice {
+		r.Header.Set("X-FC-Worker-Notice", "1")
 	}
 	if len(data) > 0 {
 		r.Header.Set("Content-Type", "application/json")

@@ -39,6 +39,9 @@ func (a *testAPI) callWorker(method, path, token, worker, key string, body any) 
 	request.Header.Set("X-FC-Instance", a.store.InstanceID())
 	request.Header.Set("X-FC-Worker", worker)
 	request.Header.Set("Idempotency-Key", key)
+	if a.askNotice {
+		request.Header.Set("X-FC-Worker-Notice", "1")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
