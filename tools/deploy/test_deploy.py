@@ -1418,6 +1418,35 @@ class DeployQueue(unittest.TestCase):
         with patch.object(deploy, "out", side_effect=subprocess.TimeoutExpired("ssh", 10)):
             self.assertIsNone(deploy.read_live_source(a))
 
+    def test_ci_fallback_after_an_interrupted_deploy_contains_every_release_it_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(git + ["init", "-q"], check=True)
+
+            def commit():
+                subprocess.run(git + ["commit", "-qm", "c", "--allow-empty"], check=True)
+                return subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+
+            old, between, candidate, newer = commit(), commit(), commit(), commit()
+            a = SimpleNamespace(host_settings={}, data_root="/srv/fc", ssh=["ssh", "fixture"], memory_limit="1536Mi")
+            deployment = {"spec": {"template": {"metadata": {"annotations": {"firecontroller.dev/source-commit": old}}}}}
+            record = {"version": 1, "current": {"source": old}, "pending": {"candidate": {"source": candidate}}}
+
+            def check(source, record):
+                with patch.object(deploy, "REPO", repo), patch.object(deploy, "read_live_source", return_value=None), \
+                        patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+                    deploy.require_forward_ci_fallback(a, source)
+
+            check(candidate, record)
+            check(newer, record)
+            with self.assertRaisesRegex(SystemExit, "not proven to contain"):
+                check(between, record)
+            for unreadable in ({**record, "pending": None}, {**record, "pending": {}},
+                               {**record, "current": {"source": "main"}}):
+                with self.assertRaisesRegex(SystemExit, "could not be verified"):
+                    check(newer, unreadable)
+
     def test_already_live_skips_build_and_host_phase_runs_outside_machine_lock(self):
         a = SimpleNamespace(dry_run=False, settings_values={})
         lock_script = deploy.REPO / "tools/ci/machine_lock.py"

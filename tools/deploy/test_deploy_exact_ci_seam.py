@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock
 class DeployCiSeamTest(unittest.TestCase):
     def test_older_ci_fallback_cannot_start_a_non_skip_rollout(self):
         path = Path(__file__).with_name("deploy.py")
-        names = {"run_pinned", "require_forward_ci_fallback"}
+        names = {"run_pinned", "require_forward_ci_fallback", "already_live"}
         functions = [node for node in ast.parse(path.read_text()).body
                      if isinstance(node, ast.FunctionDef) and node.name in names]
         live_source, selected, requested = "a" * 40, "b" * 40, "c" * 40
@@ -30,7 +30,7 @@ class DeployCiSeamTest(unittest.TestCase):
                         may_skip_rollout=lambda _: False,
                         develop_after_wait=lambda head: head,
                         read_live_source=Mock(return_value=live),
-                        already_live=lambda *_: False,
+                        read_interrupted_sources=lambda _: None,
                         tempfile=SimpleNamespace(TemporaryDirectory=lambda **_: Scratch()),
                         Path=Path, REPO=Path(directory), re=__import__("re"),
                         subprocess=SimpleNamespace(run=ancestor, DEVNULL=None),

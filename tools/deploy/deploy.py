@@ -222,6 +222,32 @@ def read_live_source(a):
     return None
 
 
+def read_interrupted_sources(a):
+    """Name every release an unfinished deploy may have left serving, or None."""
+    settings = a.host_settings
+    try:
+        deployment = json.loads(out(a.ssh + [shlex.join([
+            *settings.get("kubectl", ["k3s", "kubectl"]), "-n", settings.get("namespace", "firecontroller"),
+            "get", "deployment", settings.get("deployment", "firecontroller"), "-o", "json",
+        ])], timeout=10))
+        record = json.loads(out(a.ssh + [shlex.join(
+            ["cat", "--", a.data_root + "/operator-offsite-v1/helper-generation.json"])], timeout=10))
+        pending = record["pending"]
+        if record["version"] != 1 or pending is None:
+            return None
+        sources = {
+            deployment["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/source-commit"],
+            record["current"]["source"], pending["candidate"]["source"],
+        }
+        if "prior_controller" in pending:
+            sources.add(pending["prior_controller"]["source"])
+        if all(re.fullmatch(r"[0-9a-f]{40}", source) for source in sources):
+            return sorted(sources)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def already_live(source, live):
     if not isinstance(live, str) or not re.fullmatch(r"[0-9a-f]{40}", live):
         return False
@@ -293,17 +319,17 @@ def require_develop_ci(source):
 
 
 def require_forward_ci_fallback(a, source):
-    """Never roll out an older green fallback without an exact live baseline."""
+    """Never roll out an older green fallback without an exact live baseline.
+
+    After an interrupted deploy any release it involved may be live, so the
+    fallback must contain them all."""
     live = read_live_source(a)
-    if not isinstance(live, str) or not re.fullmatch(r"[0-9a-f]{40}", live):
+    releases = [live] if re.fullmatch(r"[0-9a-f]{40}", live or "") else read_interrupted_sources(a)
+    if not releases:
         raise SystemExit("refusing CI fallback: the exact live release could not be verified")
-    if source == live:
-        return
-    result = subprocess.run(["git", "--no-replace-objects", "-C", str(REPO),
-                             "merge-base", "--is-ancestor", live, source],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if result.returncode != 0:
-        raise SystemExit("refusing CI fallback: the selected source is not proven to contain the live release")
+    for release in releases:
+        if not already_live(release, source):
+            raise SystemExit("refusing CI fallback: the selected source is not proven to contain the live release")
 
 
 def run_pinned(a, head, args, ensure_queued):
