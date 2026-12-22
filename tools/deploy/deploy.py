@@ -968,11 +968,66 @@ def publish_plugin(source, settings=None):
 
 
 ACCOUNT_PLUGIN_STATE = Path.home() / ".local/state/firecontroller/account-plugin.json"
+ACCOUNT_PLUGIN_READ_PROMPT = """Use only the Plugin Creator tool get_plugin_files, no shell. This only reads; change nothing.
+Call it exactly once, for plugin_id {plugin_id} with read_paths [".codex-plugin/plugin.json", "plugin.json"]. Then reply with the word done."""
 ACCOUNT_PLUGIN_PROMPT = """Use only the Plugin Creator tools, no shell. This updates the operator's own private plugin with the skills archive a FireController deploy built.
-1) get_plugin_metadata for plugin_id {plugin_id}; note current_release_id.
-2) update_plugin with plugin_id {plugin_id}, archive={archive}, expected_release_id=<that id>. Delete no paths.
-3) get_plugin_files and check that skills/firecontroller-use/SKILL.md, skills/firecontroller-reviews/SKILL.md, skills/firecontroller-onboard/SKILL.md, skills/firecontroller-review-health-check/SKILL.md and .app.json are present.
-End with one line of JSON: {{"ok": true|false, "release_id": "...", "version": "...", "diagnostics": "..."}}"""
+1) update_plugin with plugin_id {plugin_id}, archive={archive}, expected_release_id={release_id}. Delete no paths. If it is refused, stop: never look up or try another release id.
+2) get_plugin_files and check that skills/firecontroller-use/SKILL.md, skills/firecontroller-reviews/SKILL.md, skills/firecontroller-onboard/SKILL.md, skills/firecontroller-review-health-check/SKILL.md and .app.json are present.
+End with one line of JSON: {{"ok": true|false, "diagnostics": "..."}}"""
+
+
+def run_plugin_creator(codex, work, prompt):
+    """Run one prompt; return the finished Plugin Creator calls as Codex reported them, and its last message.
+
+    The calls come from Codex's event stream, not from what the model wrote,
+    so an ID or a file read from them is the service's own answer."""
+    result = subprocess.run([codex, "exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-C", str(work), prompt],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+    calls, message = [], ""
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        item = event.get("item") if isinstance(event, dict) and event.get("type") == "item.completed" else None
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "agent_message":
+            message = str(item.get("text"))
+        elif item.get("type") == "mcp_tool_call" and str(item.get("tool")).startswith("plugin_creator."):
+            outer = (item.get("result") or {}).get("structured_content") or {}
+            answer = outer.get("structuredContent")
+            good = item.get("status") == "completed" and not item.get("error") and not outer.get("isError")
+            calls.append((item["tool"].partition(".")[2], item.get("arguments") or {}, answer if good and isinstance(answer, dict) else {}))
+    if result.returncode != 0:
+        raise ValueError("codex failed: " + (result.stderr or message or result.stdout).strip()[-300:])
+    return calls, message
+
+
+def read_account_plugin(codex, work, plugin_id):
+    """Return the live plugin's release ID with the manifests of that same release.
+
+    One get_plugin_files answer carries both, so the manifests are tied to the
+    release that the update then names. Codex's local cache can be older."""
+    calls, _ = run_plugin_creator(codex, work, ACCOUNT_PLUGIN_READ_PROMPT.format(plugin_id=plugin_id))
+    for tool, arguments, answer in calls:
+        about, contents = answer.get("plugin") or {}, answer.get("contents")
+        release_id = about.get("current_release_id")
+        if (tool == "get_plugin_files" and arguments.get("plugin_id") == plugin_id and about.get("plugin_id") == plugin_id
+                and isinstance(release_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", release_id)
+                and isinstance(contents, dict) and isinstance(contents.get(".codex-plugin/plugin.json"), str)):
+            return release_id, contents[".codex-plugin/plugin.json"], contents.get("plugin.json")
+    raise ValueError("NOT updated: the live plugin's release and settings could not be read together")
+
+
+def require_same_extensions(archive, root_manifest):
+    """The archive replaces the root manifest; refuse if that would change its app or policy settings."""
+    if root_manifest is None:
+        return
+    with tarfile.open(archive) as members:
+        built = json.load(members.extractfile("plugin.json"))
+    if json.loads(root_manifest).get("extensions", {}) != built.get("extensions", {}):
+        raise ValueError("NOT updated: the live plugin.json has app or policy settings this update would change")
 
 
 def publish_account_plugin(source, plugin_id):
@@ -980,38 +1035,33 @@ def publish_account_plugin(source, plugin_id):
 
     The account plugin already carries the MCP connector app; this overlays the
     release-matched skills so every Codex install signed in to the account gets
-    them (docs/plugin.md). Plugin Creator has no direct API here, so one
-    `codex exec` run makes the update; its update_plugin tool must be allowed
-    without a prompt in the operator's Codex config. Skipped when the skills
-    are unchanged since the last publish. A failure is reported only.
+    them (docs/plugin.md). Plugin Creator has no direct API here, so `codex exec`
+    runs read the live plugin and make the update; its update_plugin tool must
+    be allowed without a prompt in the operator's Codex config. The archive is
+    built on the settings of one live release and replaces only that release.
+    Skipped when the skills are unchanged since the last publish. A failure is
+    reported only.
     """
     codex = shutil.which("codex")
     if not codex:
         print("account plugin NOT updated: codex not found", flush=True)
         return
     state = read_account_plugin_state()
-    manifests = []
-    for marker in Path.home().glob(".codex/plugins/cache/*/*/.codex-remote-plugin-install.json"):
-        try:
-            if json.loads(marker.read_text()).get("remote_plugin_id") == plugin_id:
-                manifests = sorted(marker.parent.glob("*/.codex-plugin/plugin.json"), key=lambda path: path.stat().st_mtime)
-        except (OSError, ValueError):
-            continue
-    if not manifests:
-        print("account plugin NOT updated: install it in Codex first (no cached manifest for %s)" % plugin_id, flush=True)
-        return
     with tempfile.TemporaryDirectory(prefix="fc-account-plugin-") as work:
         archive = Path(work) / "skills-update.tar.gz"
+        base = Path(work) / "base-manifest.json"
         command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "account-plugin-archive",
-                   "--source", source, "--base-manifest", str(manifests[-1])]
+                   "--source", source, "--base-manifest", str(base)]
         previous = state.get(plugin_id)
         if isinstance(previous, dict):
             published_source = previous.get("source")
-            release_id = previous.get("release_id")
+            manifest = previous.get("manifest")
             expected_digest = previous.get("sha256")
             if (isinstance(published_source, str) and RELEASE_DIR.fullmatch(published_source)
-                    and isinstance(release_id, str) and release_id
+                    and isinstance(manifest, str)
                     and isinstance(expected_digest, str) and re.fullmatch(r"[0-9a-f]{64}", expected_digest)):
+                # Only asks whether the skills changed; nothing is uploaded from this older manifest.
+                base.write_text(manifest)
                 comparison = subprocess.run(
                     command + ["--compare-sha256", expected_digest, "--published-source", published_source],
                     cwd=REPO, capture_output=True,
@@ -1019,29 +1069,31 @@ def publish_account_plugin(source, plugin_id):
                 if comparison.returncode == 0:
                     print("account plugin unchanged", flush=True)
                     return
+        live_release, manifest, root_manifest = read_account_plugin(codex, work, plugin_id)
+        base.write_text(manifest)
         subprocess.run(command + ["--output", str(archive)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        require_same_extensions(archive, root_manifest)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if plugin_id in state:
             # An interrupted upload may already have replaced the previous release.
             del state[plugin_id]
             write_account_plugin_state(state)
-        result = subprocess.run([codex, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", work,
-                                 ACCOUNT_PLUGIN_PROMPT.format(plugin_id=plugin_id, archive=archive)],
-                                capture_output=True, text=True, timeout=900)
-    lines = [line for line in result.stdout.splitlines() if line.startswith("{") and '"ok"' in line]
-    outcome = {}
+        calls, message = run_plugin_creator(codex, work, ACCOUNT_PLUGIN_PROMPT.format(
+            plugin_id=plugin_id, archive=archive, release_id=live_release))
+    updates = [(arguments, answer) for tool, arguments, answer in calls if tool == "update_plugin"]
+    lines = [line for line in message.splitlines() if line.startswith("{") and '"ok"' in line]
     try:
         outcome = json.loads(lines[-1]) if lines else {}
     except ValueError:
-        pass
-    if not isinstance(outcome, dict):
         outcome = {}
-    release_id = outcome.get("release_id")
-    if result.returncode != 0 or outcome.get("ok") is not True or not isinstance(release_id, str) or not release_id:
-        print("account plugin NOT updated: %s" % (outcome.get("diagnostics") or (result.stderr or result.stdout).strip()[-300:]), flush=True)
+    arguments, answer = updates[0] if len(updates) == 1 else ({}, {})
+    release_id = answer.get("release_id")
+    if (not isinstance(outcome, dict) or outcome.get("ok") is not True or not isinstance(release_id, str) or not release_id
+            or arguments.get("plugin_id") != plugin_id or arguments.get("expected_release_id") != live_release):
+        print("account plugin update NOT confirmed: %s" % message.strip()[-300:], flush=True)
         return
-    print("account plugin updated: %s %s" % (outcome.get("version"), outcome.get("release_id")), flush=True)
-    state[plugin_id] = {"source": source, "sha256": digest, "release_id": release_id}
+    print("account plugin updated: %s %s" % (answer.get("version"), release_id), flush=True)
+    state[plugin_id] = {"source": source, "sha256": digest, "release_id": release_id, "manifest": manifest}
     write_account_plugin_state(state)
 
 
