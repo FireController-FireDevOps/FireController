@@ -30,6 +30,15 @@ def temporary_git_env():
     return env
 
 
+def mkdir_private_fixture(path, *, parents=False):
+    # pathlib only applies its mode argument to the final component.
+    previous = os.umask(0o077)
+    try:
+        path.mkdir(parents=parents)
+    finally:
+        os.umask(previous)
+
+
 class InstalledGuidanceTests(unittest.TestCase):
     def test_routes_relative_and_moving_links_without_changing_prose_or_history(self):
         revision = "a" * 40
@@ -266,13 +275,16 @@ class InstalledGuidanceTests(unittest.TestCase):
     def verify_installed_guidance(self, package, bundle, checksum, revision, client, scope, layout):
         installed = scope / layout
         custom = installed / "firecontroller-reviews/references/host-local.md"
-        custom.parent.mkdir(parents=True)
+        mkdir_private_fixture(custom.parent, parents=True)
         custom.write_text("Custom host instructions.\n")
+        custom.chmod(0o600)
         metadata = installed / "firecontroller-reviews/agents/openai.yaml"
-        metadata.parent.mkdir()
+        mkdir_private_fixture(metadata.parent)
         metadata.write_text("custom: preserve\n")
+        metadata.chmod(0o600)
         existing_skill = installed / "firecontroller-reviews/SKILL.md"
         existing_skill.write_bytes((package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
+        existing_skill.chmod(0o600)
         with contextlib.redirect_stdout(io.StringIO()) as plan:
             clients.install_skills(bundle, checksum, revision, client, scope)
         self.assertIn("planned", plan.getvalue())
@@ -422,6 +434,21 @@ class OfflinePluginOutputTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 clients.build_plugin(revision, output)
             self.assertEqual(marker.read_text(), "keep this")
+
+    def test_marketplace_comparison_keeps_actual_archive_source(self):
+        root = Path(__file__).resolve().parents[2]
+        env = clients.git_repository_env()
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=env).strip()
+        label = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=root, text=True, env=env).strip()
+        files = clients.plugin_files(revision, root=root, published_source=label)
+        marker = json.loads(files["source.json"])
+        self.assertEqual(marker["source_revision"], revision)
+        self.assertEqual(marker["comparison_label_revision"], label)
+        self.assertTrue(marker["comparison_only"])
+        readme = files["README.md"].decode()
+        self.assertIn("Generated from FireController " + revision, readme)
+        self.assertIn("/blob/" + label + "/docs/plugin.md", readme)
+        self.assertIn("Comparison only", readme)
 
     @unittest.skipUnless(os.name == "posix", "POSIX C locale required")
     def test_account_overlay_reads_utf8_manifest_under_c_locale(self):
@@ -734,7 +761,10 @@ else:
             base = Path(tmp) / "base.json"
             synthetic_plugin = {"plugins/firecontroller/LICENSE": b"fixture license",
                            "plugins/firecontroller/NOTICE": b"fixture attribution",
-                           "source.json": b'{"version":"0.1.42"}'}
+                           "source.json": json.dumps({
+                               "version": "0.1.42", "source_revision": "a" * 40,
+                               "comparison_only": True, "comparison_label_revision": "b" * 40,
+                           }).encode()}
             with patch.object(clients, "plugin_files", return_value=synthetic_plugin), contextlib.redirect_stdout(io.StringIO()):
                 for index, base_version, expected in (
                         (0, None, "1.0.42"), (1, "1.2.3", "1.2.42"),
@@ -753,6 +783,10 @@ else:
                             continue
                         clients.account_plugin_archive("a" * 40, base, output, published_source="b" * 40)
                         with tarfile.open(output) as archive:
+                            marker = json.load(archive.extractfile("source.json"))
+                            self.assertEqual(marker["source_revision"], "a" * 40)
+                            self.assertEqual(marker["comparison_label_revision"], "b" * 40)
+                            self.assertTrue(marker["comparison_only"])
                             for path in ("plugin.json", ".codex-plugin/plugin.json"):
                                 self.assertEqual(json.load(archive.extractfile(path))["version"], expected)
 
@@ -828,11 +862,12 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
-        existing.parent.mkdir(parents=True)
+        mkdir_private_fixture(existing.parent, parents=True)
         for name in ('"other-skill"', "firecontroller-use\nname: other-skill"):
             with self.subTest(name=name):
                 original = f"---\nname: {name}\n---\nKeep this.\n"
                 existing.write_text(original)
+                existing.chmod(0o600)
                 with self.assertRaisesRegex(ValueError, "not upgraded"):
                     self.install(apply=True)
                 self.assertEqual(existing.read_text(), original)
@@ -855,8 +890,9 @@ class InstallSkillBoundaryTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unrelated_skill_collision_and_first_skill(self):
         review = self.installed / "firecontroller-reviews/SKILL.md"
-        review.parent.mkdir(parents=True)
+        mkdir_private_fixture(review.parent, parents=True)
         review.write_text("---\nname: other-skill\n---\nLocal.\n")
+        review.chmod(0o600)
         with self.assertRaisesRegex(ValueError, "not upgraded"):
             self.install(apply=True)
         self.assertIn("Local.", review.read_text())
@@ -868,8 +904,9 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.files["skills/" + relative] = b"Packaged instructions."
         self.write_bundle()
         local = self.installed / relative
-        local.parent.mkdir(parents=True)
+        mkdir_private_fixture(local.parent, parents=True)
         local.write_bytes(b"Local instructions.")
+        local.chmod(0o600)
         with self.assertRaisesRegex(ValueError, "no verified predecessor"):
             self.install(apply=True)
         self.assertEqual(local.read_bytes(), b"Local instructions.")
