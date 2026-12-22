@@ -84,7 +84,7 @@ function ReviewAttemptBadgeContent({ channel, status, submittedAt }: ReviewAttem
       ))}
       {timing && (
         <span>
-          {timing.label}: <time dateTime={timing.value}>{relativeAge(timing.value)}</time>
+          {timing.label}: <RelativeTime value={timing.value} />
         </span>
       )}
     </ReviewLaneDetailsBadge>

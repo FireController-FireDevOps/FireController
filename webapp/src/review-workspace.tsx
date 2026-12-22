@@ -66,7 +66,7 @@ import {
   useReviewQueuePaginationScroll,
 } from './review-queue-navigation';
 export { reviewQueueHashTarget } from './review-queue-navigation';
-import { RelativeTime, formatDurationMinutes, relativeAge, useMinuteRefresh } from './relative-time';
+import { RelativeTime, UpcomingTime, formatDurationMinutes, relativeAge, useMinuteRefresh } from './relative-time';
 import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoundCountText } from './review-display';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
@@ -1766,8 +1766,8 @@ export function ReviewAttempts({
                     )}
                     {retry && (
                       <>
-                        <small>Retry at or after</small>
-                        <time dateTime={retry.retry_not_before}>{time(retry.retry_not_before)}</time>
+                        <small>Next retry</small>
+                        <UpcomingTime value={retry.retry_not_before} />
                       </>
                     )}
                   </div>
@@ -3716,7 +3716,9 @@ export function CapturedComparisonResult({ evidenceId }: { evidenceId: string })
             </div>
             <div>
               <dt>Captured source observed</dt>
-              <dd>{time(value.anchor.observed_at)}</dd>
+              <dd>
+                <RelativeTime value={value.anchor.observed_at} />
+              </dd>
             </div>
             <div>
               <dt>Captured comparison base</dt>
@@ -3726,7 +3728,9 @@ export function CapturedComparisonResult({ evidenceId }: { evidenceId: string })
             </div>
             <div>
               <dt>Policy evaluated</dt>
-              <dd>{time(value.evaluated_at)}</dd>
+              <dd>
+                <RelativeTime value={value.evaluated_at} />
+              </dd>
             </div>
           </dl>
           {value.incoming_routes_capacity && (

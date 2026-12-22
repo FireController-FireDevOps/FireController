@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { ApiError, type ProjectCredential } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { DetailParts } from './detail-separator';
+import { RelativeTime } from './relative-time';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
 // Manager controls for the project itself, its workers and who can reach it.
@@ -355,9 +356,14 @@ function ProjectLifecyclePanel() {
         {project.data && !remove.done && (
           <>
             <p>
-              {archived
-                ? `Archived ${project.data.archived_at}. It is hidden from project lists and read-only until restored.`
-                : 'Archiving hides the project and makes it read-only. Everything is kept, including its repository, and it can be restored.'}
+              {project.data.archived_at ? (
+                <>
+                  Archived <RelativeTime value={project.data.archived_at} />. It is hidden from project lists and
+                  read-only until restored.
+                </>
+              ) : (
+                'Archiving hides the project and makes it read-only. Everything is kept, including its repository, and it can be restored.'
+              )}
             </p>
             <button
               type="button"

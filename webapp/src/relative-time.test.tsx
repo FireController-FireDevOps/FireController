@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RelativeTime, relativeAge } from './relative-time';
+import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment } from './relative-time';
 const now = Date.parse('2026-10-19T08:00:00Z');
 describe('relative review ages', () => {
   it('uses a valid HTML instant for retained spellings and no time element for invalid dates', () => {
@@ -19,6 +19,16 @@ describe('relative review ages', () => {
     expect(renderToStaticMarkup(<RelativeTime value="0001-01-01T00:00:00+24:00" label="Decided" />)).toMatch(
       /^<span title="Decided: [^"]+">[^<]+<\/span>$/u,
     );
+  });
+  it('says how long until a coming time, with the exact time on hover', () => {
+    expect(relativeMoment(Date.parse('2026-10-19T08:15:30Z'), now)).toBe('in 16m');
+    expect(relativeMoment(Date.parse('2026-10-19T09:20:00Z'), now)).toBe('in 1h 20m');
+    expect(relativeMoment(Date.parse('2026-10-19T07:57:00Z'), now)).toBe('3m ago');
+    const value = '2099-01-01T00:00:00Z';
+    expect(renderToStaticMarkup(<UpcomingTime value={value} />)).toMatch(
+      /^<time dateTime="2099-01-01T00:00:00Z" title="[^"]+">in \d+d \d+h<\/time>$/u,
+    );
+    expect(exactTime(Date.parse(value))).toBe(new Date(value).toLocaleString());
   });
   it('distinguishes unknown, future, recent and older dates', () => {
     expect(relativeAge('', now)).toBe('Date unknown');
