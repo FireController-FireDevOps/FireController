@@ -170,6 +170,21 @@ describe('per-PR inline retained review history', () => {
     expect(html).toContain(`id="${controls}-summary"`);
     expect(html).toContain('<div class="review-history-flags"></div>');
   });
+  it.each([
+    [0, 0, '0 currently accepted; 0 fixes pending'],
+    [3, 2, '3 currently accepted; 2 fixes pending'],
+    [undefined, 2, 'Current fix inventory unavailable'],
+    [3, undefined, 'Current fix inventory unavailable'],
+    [undefined, undefined, 'Current fix inventory unavailable'],
+  ] as const)('labels current inventory only when both counts are present (%s, %s)', (accepted, pending, title) => {
+    const value = { ...run('inventory'), current_accepted: accepted, current_pending_fixes: pending };
+    const history = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
+    const detailPage = markup(<ReviewRunView />, { value: detail(value), runView: true });
+    for (const html of [history, detailPage]) {
+      expect(html).toContain(`title="${title}"`);
+      expect(html).not.toContain('undefined currently accepted');
+    }
+  });
   it('ends the heading line with the stated file count, and shows none when unknown', () => {
     const many = markup(
       <ReviewHistoryRow number={27} run={{ ...run('files'), files: 42 }} snapshot={snapshot} head="head" />,

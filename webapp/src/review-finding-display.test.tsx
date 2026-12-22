@@ -142,6 +142,8 @@ describe('compact review finding', () => {
   });
 
   it('falls back to raw severity and keeps route, fix and source metadata in disclosures', () => {
+    const operatorURL = 'https://example.invalid/operator-notes';
+    const providerURL = 'https://example.invalid/provider-notes';
     const html = renderFinding({
       ...finding,
       severity: 'high',
@@ -152,11 +154,11 @@ describe('compact review finding', () => {
         revision: 1,
         state: 'active',
         disposition: 'accepted',
-        reason: 'Receiving change owns this fix.',
+        reason: `Receiving change owns this fix. See [operator notes](${operatorURL}).`,
         actor: 'receiver',
         decided_at: '2026-10-24T02:00:00Z',
         fix_sha: 'b'.repeat(40),
-        proof_note: 'Receiving proof.',
+        proof_note: `Receiving proof. See [provider notes](${providerURL}).`,
         fixed_at: '2026-10-24T03:00:00Z',
       },
     });
@@ -169,9 +171,38 @@ describe('compact review finding', () => {
     expect(html).toContain('Receiving change owns this fix.');
     expect(html).toContain('b'.repeat(40));
     expect(html).toContain('Receiving proof.');
+    expect(html).toContain('operator notes');
+    expect(html).toContain('provider notes');
+    expect(html).not.toContain(`href="${operatorURL}"`);
+    expect(html).not.toContain(`href="${providerURL}"`);
+    expect(html).toContain(`href="https://github.com/example/project/commit/${'b'.repeat(40)}"`);
     expect(html).toContain('dateTime="2026-10-24T02:00:00Z"');
     expect(html).toContain('Resolved: <time dateTime="2026-10-24T03:00:00Z"');
     expect(html).toContain('synthetic-route');
+  });
+
+  it('displays retained source and receiver timestamps with Go-compatible offsets and spelling', () => {
+    const html = renderFinding({
+      ...finding,
+      disposition: 'routed',
+      decided_at: '2026-11-02T01:00:00+24:00',
+      route: {
+        id: 'route',
+        target_pull_number: 37,
+        revision: 1,
+        state: 'active',
+        disposition: 'accepted',
+        reason: 'Fixed',
+        actor: 'receiver',
+        decided_at: '2026-11-02T2:00:00,125-24:00',
+        fix_sha: 'b'.repeat(40),
+        proof_note: 'Proof',
+        fixed_at: '2026-11-04T03:00:00Z',
+      },
+    });
+    for (const iso of ['2026-11-01T01:00:00Z', '2026-11-03T02:00:00.125Z', '2026-11-04T03:00:00Z'])
+      expect(html).toContain(`dateTime="${iso}"`);
+    expect(html).not.toContain('Date unknown');
   });
 
   it('shows operational verification without a commit link', () => {

@@ -68,8 +68,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   archive.items = [];
 });
-function render(compact: boolean, history = false, limited = false) {
-  archive.items = limited ? [] : mixed;
+function render(compact: boolean, history = false, limited = false, items = mixed) {
+  archive.items = limited ? [] : items;
   const client = new QueryClient();
   if (limited)
     client.setQueryData(['fixture', 'reviews', snapshot, 'pull', 3038, 'runs', 'cli', 'timeline', 'archive-first', 6], {
@@ -156,6 +156,23 @@ describe('completed round previews retain failed-start history separately', () =
     for (const html of [compact, queue]) {
       expect(html).not.toMatch(/failed_7|failed_8|review-pill-failed/u);
     }
+  });
+  it.each([
+    [0, 0, '0 currently accepted; 0 fixes pending.'],
+    [3, 2, '3 currently accepted; 2 fixes pending.'],
+    [undefined, 2, 'Current fix inventory unavailable.'],
+    [3, undefined, 'Current fix inventory unavailable.'],
+    [undefined, undefined, 'Current fix inventory unavailable.'],
+  ] as const)('describes compact inventory only when both counts are present (%s, %s)', (accepted, pending, title) => {
+    const items = mixed.map((value) =>
+      value.source_run_id === 'completed_6'
+        ? { ...value, current_accepted: accepted, current_pending_fixes: pending }
+        : value,
+    );
+    const html = render(true, false, false, items);
+    const label = html.match(/aria-label="Open cli run completed_6: ([^"]+)"/u)?.[1];
+    expect(label).toContain(title);
+    expect(label).not.toContain('undefined currently accepted');
   });
   it('retains failed capture diagnostics in full history without consuming completed-round ordinals', () => {
     const html = render(false, true);

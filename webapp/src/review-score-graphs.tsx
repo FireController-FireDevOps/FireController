@@ -38,22 +38,27 @@ function compareRoundTimes(left: string, right: string): number {
 export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewChannel, total: number): RoundScore[] {
   const completed = runs
     .filter((run) => run.channel === channel && run.outcome === 'completed')
+    // The archive is newest-first; reverse before the stable sort so equal
+    // instants use the same retained ordering as the history rows.
+    .reverse()
     .sort((a, b) => compareRoundTimes(a.finished_at || a.started_at, b.finished_at || b.started_at));
   // Loaded runs are the newest ones; number them from the channel's total.
   const first = Math.max(1, total - completed.length + 1);
   const points: RoundScore[] = completed.map((run, index) => {
     const counts = acceptedSeverityForDisplay(run);
+    let score: number | undefined;
+    if (run.finalized && (counts?.unknown ?? 0) === 0) {
+      if (run.current_accepted === 0) score = 0;
+      else if (counts)
+        score =
+          counts.critical * SCORE_WEIGHTS.critical +
+          counts.major * SCORE_WEIGHTS.major +
+          counts.minor * SCORE_WEIGHTS.minor +
+          counts.trivial * SCORE_WEIGHTS.trivial;
+    }
     return {
       round: first + index,
-      score:
-        run.current_accepted === 0
-          ? 0
-          : counts
-            ? counts.critical * SCORE_WEIGHTS.critical +
-              counts.major * SCORE_WEIGHTS.major +
-              counts.minor * SCORE_WEIGHTS.minor +
-              counts.trivial * SCORE_WEIGHTS.trivial
-            : undefined,
+      score,
       unrated: counts?.unknown ?? 0,
     };
   });
