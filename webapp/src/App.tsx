@@ -73,6 +73,7 @@ import {
   useReviewFragmentNavigation,
 } from './review-queue-navigation';
 import { RestoringReadingPosition, useReadingPosition } from './reading-position';
+import { RelativeTime } from './relative-time';
 import { createAppearanceAcceptor, refreshProjectView } from './appearance-refresh';
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
@@ -2648,7 +2649,7 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
             <MessageWorkerLabel id={item.sender_worker_id} labels={labels} />
           )}
         </strong>
-        <time dateTime={item.created_at}>{time(item.created_at)}</time>
+        <RelativeTime value={item.created_at} label={`Sent ${time(item.created_at)}`} />
       </div>
       <Link
         className="message-preview"
@@ -2721,7 +2722,7 @@ export function ConversationMessages({ id }: { id: string }) {
                     to <MessageWorkerLabel id={message.recipient_worker_id} labels={labels} />
                   </span>
                 </strong>
-                <time dateTime={message.created_at}>{time(message.created_at)}</time>
+                <RelativeTime value={message.created_at} label={`Sent ${time(message.created_at)}`} />
               </div>
               <p className="item-meta">
                 <MessageKindLabel message={message} />

@@ -178,6 +178,20 @@ describe('review score graphs', () => {
     expect(html).toContain('round 1 6, round 2 unknown');
   });
 
+  it('says a round is not finished yet instead of blaming its severities', () => {
+    const title = (value: ReviewRunSummary) =>
+      renderToStaticMarkup(
+        <ReviewScoreGraphs
+          runs={[value]}
+          channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
+          partial={false}
+        />,
+      ).match(/<title>(Round 1[^<]*)/u)?.[1];
+    const unknown = run('a', '2026-12-01T00:00:00Z');
+    expect(title({ ...unknown, finalized: false })).toBe('Round 1: not finished yet');
+    expect(title(unknown)).toBe('Round 1: severities not fully known');
+  });
+
   it('renders one graph per CodeRabbit lane', () => {
     const html = renderToStaticMarkup(
       <ReviewScoreGraphs

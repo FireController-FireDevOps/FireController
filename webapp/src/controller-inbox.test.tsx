@@ -87,6 +87,17 @@ describe('Controller notifications in existing message views', () => {
     expect(settled).not.toContain('Mark seen');
     expect(settled).not.toContain('>Acknowledge</button>');
   });
+  it('shows how long ago a message was sent, with the exact time on hover', () => {
+    vi.useFakeTimers({ now: Date.parse(at) + 3 * 3600000 });
+    try {
+      for (const inbox of [true, false]) {
+        const { html } = render(controller, inbox);
+        expect(html).toContain(`title="Sent ${new Date(at).toLocaleString()}: 3h 0m ago">3h 0m ago</time>`);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('renders a safe Markdown Controller conversation and recipient name with no reply composer for a writer', () => {
     const { html, api } = render(controller);
     expect(html).toContain('<strong>Controller<span class="message-direction">');

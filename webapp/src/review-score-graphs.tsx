@@ -10,6 +10,7 @@ export interface RoundScore {
   /** Undefined when the run's accepted severities are not fully known. */
   score?: number;
   unrated: number;
+  finalized: boolean;
   smoothed?: number;
 }
 
@@ -60,6 +61,7 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
       round: first + index,
       score,
       unrated: counts?.unknown ?? 0,
+      finalized: run.finalized,
     };
   });
   points.forEach((point, index) => {
@@ -132,7 +134,7 @@ function ScoreGraph({ title, points }: { title: string; points: RoundScore[] }) 
             <g key={point.round} className="review-score-point">
               <title>
                 {point.score === undefined
-                  ? `Round ${point.round}: severities not fully known`
+                  ? `Round ${point.round}: ${point.finalized ? 'severities not fully known' : 'not finished yet'}`
                   : `Round ${point.round}: score ${point.score}` +
                     (point.smoothed !== undefined ? ` · trend ${point.smoothed.toFixed(1)}` : '') +
                     (point.unrated ? ` · ${point.unrated} unrated not scored` : '')}
