@@ -539,25 +539,43 @@ class OfflinePluginOutputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "requires a complete, non-shallow Git checkout"):
                 clients.plugin_files(revision, root=shallow)
 
-    def test_builds_both_marketplaces_at_exact_head_without_replacing_output(self):
+    def test_builds_both_marketplaces_at_exact_fixture_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, env=clients.git_repository_env()).strip()
+        git_env = clients.git_repository_env()
+        tracked = ("LICENSE", "NOTICE", "docs", "skills")
+        # The comparison checkout can be shallow; this archive reads only
+        # its committed tree. The new repository has complete fixture history.
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=git_env)
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            fixture = Path(tmp) / "source"
+            fixture.mkdir()
+            with tarfile.open(fileobj=io.BytesIO(archived)) as archive:
+                archive.extractall(fixture, filter="data")
+            subprocess.run(["git", "init", "-q", "--template=", fixture], check=True, env=git_env)
+            subprocess.run(["git", "add", "-f", "--", *tracked], cwd=fixture, check=True, env=git_env)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + str(Path(tmp) / "no-hooks"),
+                 "commit", "-qm", "tracked packaging fixture"],
+                cwd=fixture, check=True, env=git_env,
+            )
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=fixture, text=True, env=git_env).strip()
             output = Path(tmp) / "marketplace"
-            clients.build_plugin(revision, output)
-            self.assertEqual(json.loads((output / "source.json").read_text())["source_revision"], revision)
+            clients.build_plugin(revision, output, root=fixture)
+            self.assertEqual(json.loads((output / "source.json").read_text()),
+                             {"source_revision": revision, "version": "0.1.1"})
             for path in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
                          "plugins/firecontroller/.codex-plugin/plugin.json",
                          "plugins/firecontroller/.claude-plugin/plugin.json"):
                 self.assertTrue((output / path).is_file(), path)
             packaged_readme = output / "README.md"
             self.assertIn("/blob/" + revision + "/docs/plugin.md", packaged_readme.read_text())
-            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=root, env=clients.git_repository_env())
+            original_notice = subprocess.check_output(["git", "show", revision + ":NOTICE"], cwd=fixture, env=git_env)
             self.assertEqual((output / "plugins/firecontroller/NOTICE").read_bytes(), original_notice)
             marker = output / "unrelated.txt"
             marker.write_text("keep this")
             with self.assertRaises(FileExistsError):
-                clients.build_plugin(revision, output)
+                clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(marker.read_text(), "keep this")
 
     def test_marketplace_comparison_keeps_actual_archive_source(self):
