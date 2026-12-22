@@ -38,9 +38,10 @@ Record behaviour approved through the applicable pull-request review, including 
 
 - **Rule:** ordinary timestamps in the website show relative ages ("5m ago", "Requested 3m"), never clock times; the precise time is on hover or in source details. Raw kinds, IDs and timestamps stay out of the banner.
 - **Why:** a relative age answers "how long has this been waiting" at a glance, in any time zone.
-- **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026). Contract: [browser experience](browser-experience.md).
+- **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026).
 - **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps".
-- **Gap:** no test checks that other pages (queue cards, lanes, jobs) use relative ages rather than clock times.
+- **Current checkout:** review attempt badges, review-round ages and the health banner use relative ages; worker activity, inbox and conversation messages, coordination views and map records still display locale-formatted clock times. This is an implementation gap, not a change to the rule above.
+- **Gap:** no test establishes the relative-age rule across the remaining views.
 
 ### B06 "More" review rounds count beyond pending work
 
@@ -95,7 +96,8 @@ Record behaviour approved through the applicable pull-request review, including 
 - **Rule:** automatic Hosted dispatch preserves repository queue order: an earlier eligible queued request retains its turn even while its timer is not due. A provider review's visible start is not itself an allowance reply for the next request. A request whose own query meets an independently proven CodeRabbit cooldown retains its original operation with the stated retry deadline. After that deadline it waits its turn behind earlier PRs and other admission holds. This checkout does not promise an automatic retry for a request stopped before posting by an account chat cooldown; inspect the [retained operation](review-operations.md#discovery-and-compact-status) to see whether it has a timer.
 - **Why:** paid and trial plans allow more than one review at a time; serial one-at-a-time reviews waste them, while a one-per-hour plan must not spam allowance queries.
 - **Origin:** Ben, 12 Dec 2026.
-- **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
+- **Current checkout:** the [automatic Hosted scheduling contract](review-scheduling.md#automatic-hosted-requests) retains the lane hold while an operation is active, even after confirmed provider activity. The heading records the decided behavior, not a promise that this checkout releases the lane at confirmation.
+- **Pinned by (canonical integration, not present in this checkout):** [`internal/reviewexec/hosted_confirmed_running_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/internal/reviewexec/hosted_confirmed_running_test.go): `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`; [`internal/reviewexec/reservation_scope_test.go`](https://github.com/FireController-FireDevOps/FireController/blob/0d222757736a2cd9a01dcd39a0b2e89d1b8600f0/internal/reviewexec/reservation_scope_test.go): `TestReservationScopeHostedConfirmedRunReleasesAccount`.
 
 ### B15 One request provisions a worker and queues its chat
 

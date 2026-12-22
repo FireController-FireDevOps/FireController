@@ -113,6 +113,11 @@ func fcCommandWords(span string) ([]string, bool) {
 					return nil, true
 				}
 			}
+			if fields[0] == "--help" {
+				words = append(words, fields[0])
+				fields = fields[1:]
+				continue
+			}
 			if !docWord.MatchString(fields[0]) {
 				break
 			}
@@ -288,13 +293,10 @@ func docRouteValues(node ast.Node, selector string, comparison token.Token) []st
 
 func documentedCLIPath(words []string, routes map[string]bool) bool {
 	path := strings.Join(words, " ")
-	// Help is a separate local discovery grammar. Only accept an actual
-	// routed path or group as its subject, not arbitrary words after help.
-	if len(words) > 1 && words[0] == "help" {
-		return documentedCLIPath(words[1:], routes)
-	}
-	if len(words) > 1 && words[len(words)-1] == "help" {
-		return documentedCLIPath(words[:len(words)-1], routes)
+	// Help is a separate local discovery grammar, not every routed path.
+	if len(words) > 1 && (words[0] == "help" || words[len(words)-1] == "help" || words[len(words)-1] == "--help") {
+		call, ok := parseInvocation(words)
+		return ok && call.operationHelp != ""
 	}
 	if routes[path] {
 		return true
@@ -465,12 +467,12 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 			t.Errorf("accepted malformed global options in %q", example)
 		}
 	}
-	for _, command := range []string{"fc workers retire WORKER_ID --key KEY", "fc jobs read JOB_ID --include-blockers", "fc help jobs read"} {
+	for _, command := range []string{"fc workers retire WORKER_ID --key KEY", "fc jobs read JOB_ID --include-blockers", "fc help workers retire", "fc workers help", "fc workers retire --help", "fc jobs read --help"} {
 		if words, malformed := fcCommandWords(command); malformed || !documentedCLIPath(words, cliPaths) {
 			t.Errorf("missing registered path %q: %v", command, words)
 		}
 	}
-	for _, command := range []string{"fc credentials retire WORKER_ID --key KEY", "fc credentials --profile MANAGER retire WORKER_ID --key KEY", "fc --profiles-file /private/profiles.json credentials --profile MANAGER retire WORKER_ID --key KEY", "fc --profile MANAGER credentials retire WORKER_ID --key KEY", "fc help credentials retire"} {
+	for _, command := range []string{"fc credentials retire WORKER_ID --key KEY", "fc credentials --profile MANAGER retire WORKER_ID --key KEY", "fc --profiles-file /private/profiles.json credentials --profile MANAGER retire WORKER_ID --key KEY", "fc --profile MANAGER credentials retire WORKER_ID --key KEY", "fc help credentials retire", "fc help jobs read", "fc workers retire help", "fc jobs help", "fc jobs read help"} {
 		if words, malformed := fcCommandWords(command); malformed || documentedCLIPath(words, cliPaths) {
 			t.Errorf("accepted an unregistered group/operation pair %q: %v", command, words)
 		}
