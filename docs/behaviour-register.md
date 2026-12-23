@@ -423,6 +423,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 22 Dec 2026; three severities, 23 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
 
+### An agent's login works only as that agent
+
+- **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
+- **Origin.** The user, 23 Dec 2026, after a setup trial where one agent could send messages as another.
+- **Pinned by.** `internal/server/login_worker_test.go`: `TestReadWriteLoginNeedsItsWorkerNamed`.
+
 ### Agents' questions go to the user's own inbox
 
 - **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.

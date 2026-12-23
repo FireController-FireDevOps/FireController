@@ -121,7 +121,7 @@ func (f *fixture) newProject(name string) string {
 }
 func (f *fixture) grant(token string, permissions ...string) string {
 	sum := sha256.Sum256([]byte(token))
-	w := f.call("POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, "grant-"+token, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+	w := f.call("POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, "grant-"+token, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions})
 	expect(f.t, w, 200)
 	return token
 }

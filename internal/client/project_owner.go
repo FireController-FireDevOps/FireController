@@ -97,6 +97,7 @@ type WorkerCreateReceipt struct {
 type GrantProjectCredentialRequest struct {
 	TokenSHA256       string   `json:"token_sha256"`
 	ConnectorWorkerID string   `json:"connector_worker_id,omitempty"`
+	AnyWorker         bool     `json:"any_worker,omitempty"`
 	Permissions       []string `json:"permissions"`
 }
 type ProjectCredentialReceipt struct {
@@ -168,7 +169,7 @@ func ValidateCreateWorker(r CreateWorkerRequest) error {
 	return nil
 }
 func ValidateGrantProjectCredential(r GrantProjectCredentialRequest) error {
-	if r.ConnectorWorkerID != "" && !validID(r.ConnectorWorkerID) || len(r.TokenSHA256) != 64 || !lowerHex(r.TokenSHA256) || r.Permissions == nil || len(r.Permissions) < 1 || len(r.Permissions) > 3 {
+	if r.ConnectorWorkerID != "" && (r.AnyWorker || !validID(r.ConnectorWorkerID)) || len(r.TokenSHA256) != 64 || !lowerHex(r.TokenSHA256) || r.Permissions == nil || len(r.Permissions) < 1 || len(r.Permissions) > 3 {
 		return mutationValidation()
 	}
 	seen := map[string]bool{}

@@ -156,7 +156,7 @@ func (f *importFixture) grant(project, token string, write bool) string {
 	}
 	out := checked[struct {
 		ID string `json:"id"`
-	}](f.t, f.call("POST", "/api/v1/projects/"+project+"/credentials", f.admin, "", core.NewID("key"), map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions}), 200)
+	}](f.t, f.call("POST", "/api/v1/projects/"+project+"/credentials", f.admin, "", core.NewID("key"), map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions}), 200)
 	return out.ID
 }
 func (f *importFixture) base() string {

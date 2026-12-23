@@ -848,6 +848,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "project_archived":
 			result.Message = "This project is archived and read-only."
 			result.Action = "A project manager can restore it with projects restore (MCP project_restore); reads still work."
+		case "login_worker_required":
+			result.Message = "A read and write login must say which worker it acts as; nothing was created."
+			result.Action = "Name one worker with --connector-worker WORKER_ID (MCP connector_worker_id). Use --any-worker (MCP any_worker) only for a login that must act as every worker."
 		case "credential_already_granted":
 			result.Message = "This credential already has access to the project."
 			result.Action = "Change its permissions with credentials update (MCP project_credential_update), or its connector workers with the worker-list replacement."

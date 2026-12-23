@@ -98,6 +98,7 @@ func (a *api) grant(w http.ResponseWriter, r *http.Request) {
 		TokenSHA256       string          `json:"token_sha256"`
 		Permissions       []string        `json:"permissions"`
 		ConnectorWorkerID json.RawMessage `json:"connector_worker_id,omitempty"`
+		AnyWorker         bool            `json:"any_worker,omitempty"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
@@ -120,6 +121,16 @@ func (a *api) grant(w http.ResponseWriter, r *http.Request) {
 		}
 		request.ConnectorWorkerID, _ = json.Marshal(connectorWorker)
 	}
+	if connectorWorker != "" && request.AnyWorker {
+		core.WriteError(w, core.Fail("validation_failed", "Choose connector_worker_id or any_worker, not both.", 400))
+		return
+	}
+	// A read and write login is what an agent uses. It acts as one worker unless
+	// the manager says otherwise, so agents cannot act as each other by default.
+	if connectorWorker == "" && !request.AnyWorker && permissions.write == 1 && permissions.manage == 0 {
+		core.WriteError(w, core.Fail("login_worker_required", "Name the worker this login acts as in connector_worker_id, or set any_worker to let it act as every worker.", 400))
+		return
+	}
 	request.Permissions = normalized
 	k, err := key(r)
 	if err != nil {
@@ -141,6 +152,9 @@ func (a *api) grant(w http.ResponseWriter, r *http.Request) {
 				return nil, err
 			}
 			event["connector_worker_id"], receipt["connector_worker_id"] = connectorWorker, connectorWorker
+		}
+		if request.AnyWorker {
+			event["any_worker"] = true
 		}
 		if err = core.AppendEvent(ctx, tx, scope, "credentials.granted", id, 1, event); err != nil {
 			return nil, err

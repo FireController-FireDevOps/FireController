@@ -24,7 +24,7 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 		t.Helper()
 		syntheticToken := "synthetic-private-fleet-report-" + label
 		digest := sha256.Sum256([]byte(syntheticToken))
-		body, _ := json.Marshal(map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "permissions": permissions})
+		body, _ := json.Marshal(map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "any_worker": true, "permissions": permissions})
 		apiRequest(t, f.handler, "POST", "/api/v1/projects/"+project+"/credentials", f.admin, "fleet-report-grant-"+label, "", string(body), http.StatusOK)
 		path := filepath.Join(t.TempDir(), label+".token")
 		if err := os.WriteFile(path, []byte(syntheticToken), 0600); err != nil {
