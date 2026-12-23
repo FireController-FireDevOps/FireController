@@ -196,7 +196,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** the desktop [review fact strip](browser-experience.md#default-delivery-homepage) gives optional content full-width lines below the slots and keeps Diff, CI and Merge aligned across rows.
 - **Why:** an observation on one row should leave its PR facts aligned with the rest of the queue.
 - **Origin:** 3d76ddd50 (13 Dec 2026).
-- **Pinned by:** `webapp/scripts/fact-strip-align.mjs`, run by `make browser-smoke`: measures the built layout in Chromium with and without optional facts.
+- **Gap:** local Chromium measured the layout with and without the observation badge. The committed row snapshot checks visible text and has no geometry assertions.
 
 ### B26 Worker chats start in the project's main checkout
 
