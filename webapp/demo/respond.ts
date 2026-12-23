@@ -1125,6 +1125,7 @@ function searchAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
                 kind: 'finding',
                 id: run.id,
                 finding: index,
+                source_finding_id: finding.source_finding_id,
                 title: finding.title,
                 snippet: finding.detail,
                 field: 'detail',
