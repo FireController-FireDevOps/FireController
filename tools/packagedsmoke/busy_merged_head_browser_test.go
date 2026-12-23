@@ -46,6 +46,8 @@ func TestPackagedBusyMergedHeadBrowserSmoke(t *testing.T) {
 	config := map[string]any{
 		"origin": "http://" + daemon.address, "project": project, "credential_file": credential,
 		"executable": executable, "proxy": deny.URL, "head": busyQueueMerged + 1, "shown": 10,
+		// Reads one visit to the overview or the queue may make. Merge reads before raising it.
+		"reads_limit": 25,
 	}
 	output, _ := in.runBrowserDriver(t, "busy_merged_head_browser.mjs", env, config)
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
@@ -54,6 +56,6 @@ func TestPackagedBusyMergedHeadBrowserSmoke(t *testing.T) {
 	}
 	t.Logf("busy merged head driver: %s", output.bytes())
 	if len(lines) == 0 || json.Unmarshal(lines[len(lines)-1], &result) != nil || result.State != "PASS" {
-		t.Fatal("busy repository hid the queue head behind recent merges")
+		t.Fatal("busy repository hid the queue head behind recent merges, or a page made too many reads")
 	}
 }

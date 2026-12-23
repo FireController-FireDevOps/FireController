@@ -26,6 +26,9 @@ type PendingRefresh = { all: boolean; items: Map<string, ProjectMetadataEvent> }
 // A very large merged backlog is cheaper as one broad refresh of active views.
 const maximumMergedItems = 500;
 const metadataRefreshDelay = 300;
+// A review that starts, posts findings or finishes sends events for many
+// seconds. Each refresh reads the whole queue again, so follow-ups share one.
+const metadataRefreshGap = 3000;
 function mergeRefresh(pending: PendingRefresh | undefined, next: PendingRefresh): PendingRefresh {
   if (!pending) return next;
   if (pending.all || next.all) return { all: true, items: new Map() };
@@ -68,6 +71,7 @@ export function startMetadataAttempt(
     // Review writes often land as two or three event pages within a few
     // hundred milliseconds; wait long enough to refresh them as one.
     metadataRefreshDelay,
+    metadataRefreshGap,
   );
   // Presentation rereads may overlap; only the newest started read is applied.
   let presentationRead = 0;

@@ -298,6 +298,20 @@ func TestAcceptsGzipQuality(t *testing.T) {
 	}
 }
 
+func TestAcceptsBrotliOnlyWhenNamed(t *testing.T) {
+	for _, test := range []struct {
+		field string
+		want  bool
+	}{
+		{"gzip, deflate, br, zstd", true}, {"BR;q=0.9, identity;q=0.5", true},
+		{"", false}, {"gzip", false}, {"*", false}, {"br;q=0, gzip", false}, {"br;q=0.5", false}, {"br;q=bad", false},
+	} {
+		if got := AcceptsBrotli([]string{test.field}); got != test.want {
+			t.Errorf("AcceptsBrotli(%q) = %v", test.field, got)
+		}
+	}
+}
+
 func TestCompressJSONImplicitEmptyGETAndHEADNegotiateEqually(t *testing.T) {
 	h := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
