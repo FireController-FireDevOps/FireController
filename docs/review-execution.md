@@ -595,6 +595,12 @@ evidence and granting no credit, and releases the PR reservation. Interruptions
 the daemon did not cause, and runs without exit proof, keep the operator
 settlement path.
 
+A CLI review still running when its time
+([`settings.review.dispatch_seconds`](settings.md)) runs out is stopped. With a
+proven exit the attempt ends `failed` / `cli_time_limit` at once, keeping its
+evidence and granting no credit. That setting is the only limit on how long a
+review may run.
+
 #### Ended CLI attempts with undecodable captures
 
 The local recovery worker settles a supervisor interruption or failed capture retention as `failed` / `cli_capture_unreadable` when the exact reservation proves process exit and the original private capture is positively undecodable. It must read nonempty, bounded bytes in full under the attempt's capture filename and confirm the regular file stayed private and stable. Invalid JSON, a same-attempt version 1 envelope without timing, or a same-attempt version 2 or 3 envelope rejected by its decoder qualifies. Access errors, cancellation, unstable files, empty files, unknown versions and ambiguous or foreign envelope identities keep the reservation. A missing file follows the existing absent-capture rule for supervisor interruptions.

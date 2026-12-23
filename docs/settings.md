@@ -16,7 +16,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.plan_rescan_seconds` | 1–300 seconds | 15 | instance | Idle spacing of automatic review planning passes. |
 | `settings.review.cli_prepare_seconds` | 30–3600 seconds | 120 | instance, project | Preparation budget of a CLI review. |
 | `settings.review.hosted_prepare_seconds` | 30–3600 seconds | 300 | instance, project | Preparation budget of a Hosted review. |
-| `settings.review.dispatch_seconds` | 60–14400 seconds | 1200 | instance, project | Dispatch phase budget of one review. |
+| `settings.review.dispatch_seconds` | 60–14400 seconds | 2400 | instance, project | How long one review may run once it is dispatched. A CLI review still running then is stopped as `cli_time_limit`. |
 | `settings.review.git_fetch_seconds` | 10–1800 seconds | 60 | instance, project | Budget of one review workspace Git fetch. |
 | `settings.review.cli_slots` | 1–16 | 4 | instance | CLI reviews the instance runs at once across all logins. Per-login limits and allowance still apply. |
 | `settings.retention.capture_days` | 30–3650 days | 30 | instance | Age at which finished review captures are released. Backups refuse captures released sooner. |

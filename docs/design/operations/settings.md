@@ -40,7 +40,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R12 | `settings.review.plan_rescan_seconds` (was F1, instance) | 15 | Built 18 Dec | Planning passes dominate idle CPU; a quiet instance can plan less often. |
 | R13 | `settings.review.cli_prepare_seconds` (was F6) | 120 | Built 18 Dec | Large repos on slow links need longer CLI preparation. |
 | R14 | `settings.review.hosted_prepare_seconds` (was F6) | 300 | Built 18 Dec | Same for Hosted preparation. |
-| R15 | `settings.review.dispatch_seconds` (was F6) | 1200 | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
+| R15 | `settings.review.dispatch_seconds` (was F6) | 2400 (1200 until 24 Dec) | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
 | R16 | `settings.review.git_fetch_seconds` (was F6) | 60 | Built 18 Dec | A large repo's first fetch can take longer than a minute. |
 | R17 | `settings.review.cli_slots` (was F7, instance) | 4 | Built 18 Dec | A small host may need 2; four fit the 1536 MiB container. Gates starts live. |
 | R18 | `settings.retention.capture_days` (was F5, instance) | 30 | Built 18 Dec | A slow audit can need longer custody of review captures. |

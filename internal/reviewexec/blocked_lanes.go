@@ -37,7 +37,9 @@ var ownerFixedHolds = []string{"parent_moved"}
 // after since and returns the PRs it held for an owner-fixed reason, when that
 // lane still owes the PR a review. A lane that is not scanning (paused, or no
 // longer reaching the PR) has no recent decision, so its PRs drop out and
-// their conditions clear. Read-only; provider-free.
+// their conditions clear. A CLI lane makes no new decision while one of its
+// reviews runs, so its latest one stands until that review ends.
+// Read-only; provider-free.
 func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPull, error) {
 	states := make(map[string]bool)
 	enabled := func(project string) bool {
@@ -106,7 +108,8 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []string, withBlockers func(string) bool) ([]BlockedPull, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT h.project_id,p.name,p.github_repository_id,h.channel,h.body FROM review_selection_decision_history h JOIN projects p ON p.id=h.project_id
  WHERE h.sequence IN (SELECT max(sequence) FROM review_selection_decision_history WHERE phase='selection' GROUP BY project_id,channel)
- AND h.last_seen_at>=? ORDER BY h.project_id,h.channel LIMIT 200`, since.UTC().Format(time.RFC3339Nano))
+ AND (h.last_seen_at>=? OR h.channel='cli' AND EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=h.project_id AND o.channel=h.channel AND o.state IN ('preparing','active')))
+ ORDER BY h.project_id,h.channel LIMIT 200`, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}

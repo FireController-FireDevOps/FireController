@@ -162,7 +162,7 @@ var registry = []spec{
 	{key: PlanRescan, description: "Seconds between idle review planning passes. State changes still wake planning at once.", boundary: "next_idle_planning_pass", def: "15", scopes: instanceScope, min: 1, max: 300, unit: "seconds"},
 	{key: CLIPrepare, description: "Seconds a CLI review may spend preparing its source before it is retried.", boundary: "before_cli_preparation", def: "120", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
 	{key: HostedPrepare, description: "Seconds a Hosted review may spend preparing its source before it is retried.", boundary: "before_hosted_preparation", def: "300", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
-	{key: DispatchBudget, description: "Seconds the dispatch phase of one review may run.", boundary: "before_review_dispatch", def: "1200", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
+	{key: DispatchBudget, description: "Seconds one review may run once it is dispatched. A CLI review still running then is stopped.", boundary: "before_review_dispatch", def: "2400", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
 	{key: GitFetchBudget, description: "Seconds one review workspace Git fetch may take.", boundary: "before_workspace_fetch", def: "60", scopes: bothScopes, min: 10, max: 1800, unit: "seconds"},
 	{key: CLISlots, description: "Most CLI reviews the instance runs at once, across all logins.", boundary: "before_cli_admission", def: "4", scopes: instanceScope, min: 1, max: 16, unit: "count"},
 	// Backups refuse a capture released before 30 days, so the setting can only keep them longer.

@@ -25,7 +25,6 @@ import (
 // starts in 0.3 s), so a 15 s deadline held CLI lanes as allowance_timeout.
 // 60 s is the largest deadline an operator may configure.
 const usageTimeout = 60 * time.Second
-const reviewTimeout = 20 * time.Minute
 const permitLifetime = 60 * time.Second
 const maxUsageOutput = 64 << 10
 const maxReviewOutput = 16 << 20
@@ -293,6 +292,9 @@ func (r *Runner) Review(ctx context.Context, workspace reviewworkspace.Workspace
 // ReviewWithStart reports successful OS process creation before waiting. The
 // callback is evidence only, not evidence that provider review work began.
 //
+// The caller's context is the only time limit on the review itself
+// (settings.review.dispatch_seconds).
+//
 // An optional instructions file is passed to the CLI as extra reviewer
 // instructions (its -c option); it must be an absolute path outside the
 // workspace.
@@ -317,16 +319,11 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 	if permit == nil || permit.workspace != key || r.now().Before(permit.issued) || r.now().Sub(permit.issued) > permitLifetime {
 		return Capture{}, processError("permit_required", false)
 	}
-	commandCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
-	defer cancel()
-	if commandCtx.Err() != nil {
-		return Capture{}, processError("process_failed", false)
-	}
 	args := []string{"review", "--agent", "--committed", "--base", workspace.ComparisonRef}
 	if len(instructions) == 1 && filepath.IsAbs(instructions[0]) && !strings.HasPrefix(filepath.Clean(instructions[0])+string(filepath.Separator), filepath.Clean(workspace.Directory)+string(filepath.Separator)) {
 		args = append(args, "-c", instructions[0])
 	}
-	result := r.run(commandCtx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, onStart)
+	result := r.run(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, onStart)
 	if err := r.manager.Verify(ctx, workspace); err != nil {
 		if ctx.Err() != nil {
 			return result.capture, processError("process_failed", result.capture.Started)
