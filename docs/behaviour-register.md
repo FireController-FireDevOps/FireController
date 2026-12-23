@@ -465,3 +465,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
 - **Origin.** The user, 5 Dec 2026 (the idea) and 22 Dec 2026 (approved building it). The time limit, who hears it and the wording were our choices.
 - **Pinned by.** `tools/wake/outage_test.go`.
+
+### Phones set small numbers without the keyboard
+
+- **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
+- **Pinned by.** `webapp/src/number-field.test.tsx`.
