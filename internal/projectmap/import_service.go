@@ -12,9 +12,6 @@ import (
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
-func readImportMapping(ctx context.Context, tx *sql.Tx, project, source, key string) (ImportMapping, bool, error) {
-	return decodeImportMapping(key, tx.QueryRowContext(ctx, `SELECT `+importApprovalEntryIDProjection+`,`+importApprovalRevisionsProjection+` FROM project_map_import_items WHERE project_id=? AND source_key=? AND item_key=?`, importApprovalEntryIDBytes, project, source, key))
-}
 func mappedEntryError(err error) error {
 	var classified *core.Error
 	if errors.As(err, &classified) && classified.Code == "not_found" {
@@ -27,14 +24,24 @@ func mappedEntryError(err error) error {
 // editorial update, but it must still match its own retained immutable state.
 func readCoherentMappedEntry(ctx context.Context, tx importIdentityReader, project string, m ImportMapping) (Entry, Revision, error) {
 	current, err := readEntry(ctx, tx, project, m.EntryID)
+	return coherentMappedEntry(ctx, tx, project, m, current, err, func() (bool, error) {
+		var newer bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision>?)`, project, current.ID, current.Revision).Scan(&newer)
+		return newer, err
+	})
+}
+
+// coherentMappedEntry checks a mapped entry already read, with or without its
+// newer-history flag batched; planImport supplies both from importPlanFacts.
+func coherentMappedEntry(ctx context.Context, tx importIdentityReader, project string, m ImportMapping, current Entry, err error, hasNewer func() (bool, error)) (Entry, Revision, error) {
 	if err != nil {
 		return Entry{}, Revision{}, mappedEntryError(err)
 	}
 	if current.Revision < m.EntryRevision {
 		return Entry{}, Revision{}, unavailable()
 	}
-	var newer bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_map_entry_history WHERE project_id=? AND entry_id=? AND revision>?)`, project, current.ID, current.Revision).Scan(&newer); err != nil {
+	newer, err := hasNewer()
+	if err != nil {
 		return Entry{}, Revision{}, err
 	}
 	if newer {
@@ -516,22 +523,28 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 			firstOfEntryEdit: firstOfEntryEdit || group[m.SourceKey].firstOfEntryEdit,
 			initialCapture:   initialCapture || group[m.SourceKey].initialCapture}
 	}
+	facts, err := loadImportPlanFacts(ctx, tx, project, doc)
+	if err != nil {
+		return nil, 0, err
+	}
 	plan := make([]ImportPlanItem, 0, len(doc.Entries))
 	conflicts := 0
+	// Edited-revision witnesses apply would insert; checked together below.
+	var captureWitnesses [][2]any
 	for n, item := range doc.Entries {
-		m, exists, err := readImportMapping(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		m, exists, err := facts.mapping(facts.mappings, item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
-		identity, known, err := readImportIdentity(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		identity, known, err := facts.identity(item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
-		approval, approved, err := readImportApproval(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		approval, approved, err := facts.mapping(facts.approvals, item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
-		memberID, firstRevision, member, err := readImportMembership(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		memberID, firstRevision, member, err := facts.membership(item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -541,7 +554,7 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 		if known != exists || approved != exists || (exists && (identity != m.EntryID || approval != m)) {
 			return nil, 0, unavailable()
 		}
-		initial, witnessed, err := readImportInitialCapture(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		initial, witnessed, err := facts.initialCapture(item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -552,11 +565,11 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 		// history. The first and latest rows use bounded index seeks, not a
 		// scan of historical source documents.
 		if member {
-			if err := verifyFirstImportApproval(ctx, tx, project, doc.Source.Key, item.SourceKey, memberID, firstRevision); err != nil {
+			if err := checkFirstImportApproval(facts.firstApprovals[item.SourceKey], memberID, firstRevision); err != nil {
 				return nil, 0, err
 			}
 		}
-		historical, hasHistory, err := readImportApprovalHistory(ctx, tx, project, doc.Source.Key, item.SourceKey, 0)
+		historical, hasHistory, err := facts.mapping(facts.history, item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -565,7 +578,7 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 		}
 		// The newest accepted occurrence is independent of the three matching
 		// pointers above. They must not all fall back to an older occurrence.
-		latestRevision, hasLatest, err := readImportLatestOccurrence(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		latestRevision, hasLatest, err := facts.latestOccurrence(item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -590,12 +603,7 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 		if !exists {
 			// An omitted item can still have an immutable first-capture
 			// witness. A missing catalog must not authorize a new identity.
-			var witnessed bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_map_import_first_captures
-				WHERE project_id=? AND source_key=? AND item_key=?)`, project, doc.Source.Key, item.SourceKey).Scan(&witnessed); err != nil {
-				return nil, 0, err
-			}
-			if witnessed {
+			if facts.firstCaptured[item.SourceKey] {
 				return nil, 0, unavailable()
 			}
 			retainedTargetsMatch = false
@@ -604,7 +612,7 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 				p.Reason = "unmapped_source_item"
 			}
 		} else {
-			current, history, err := readCoherentMappedEntry(ctx, tx, project, m)
+			current, history, err := facts.coherentEntry(ctx, tx, project, m)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -691,18 +699,13 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 			if captureRevision > 1 && captureRevision != p.priorEntryRevision {
 				// Apply would insert this primary key. An existing witness
 				// is inconsistent with the prior approved revision.
-				var witnessed bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_map_import_first_captures
-					WHERE project_id=? AND source_key=? AND item_key=? AND entry_revision=?)`,
-					project, doc.Source.Key, item.SourceKey, captureRevision).Scan(&witnessed); err != nil {
-					return nil, 0, err
-				}
-				if witnessed {
-					return nil, 0, unavailable()
-				}
+				captureWitnesses = append(captureWitnesses, [2]any{item.SourceKey, captureRevision})
 			}
 		}
 		plan = append(plan, p)
+	}
+	if err := refuseExistingCaptureWitnesses(ctx, tx, project, doc.Source.Key, captureWitnesses); err != nil {
+		return nil, 0, err
 	}
 	if err := verifyRetainedImportCaptures(ctx, tx, project, doc.Source.Key, captures); err != nil {
 		return nil, 0, err

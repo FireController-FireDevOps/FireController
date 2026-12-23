@@ -287,9 +287,12 @@ func TestJobEditMaximumEscapedProgressOverStdio(t *testing.T) {
 	var created, updated, replay client.JobReceipt
 	decodeResult(t, call(t, session, "jobs_create", map[string]any{"title": "Maximum edit", "idempotency_key": "create"}), &created)
 	brief, progress := strings.Repeat("<", 32<<10), strings.Repeat("<", 8<<10)
+	blocker, summaryTitle, summaryBody := strings.Repeat("<", 4096), strings.Repeat("<", 240), strings.Repeat("<", 2000)
 	edit := map[string]any{
 		"job_id": created.ID, "expected_revision": 1, "idempotency_key": "max-edit",
 		"brief": brief, "progress": map[string]string{"summary": progress, "next": progress},
+		"add_blocker":  map[string]string{"kind": "text", "text": blocker},
+		"what_changed": map[string]any{"title": summaryTitle, "body": summaryBody, "expected_revision": 0},
 	}
 	encoded, err := json.Marshal(edit)
 	if err != nil || len(encoded) <= 256<<10 {
@@ -300,19 +303,42 @@ func TestJobEditMaximumEscapedProgressOverStdio(t *testing.T) {
 	if updated.ID != created.ID || updated.Revision != 2 || updated.Outcome != "updated" || updated != replay {
 		t.Fatalf("combined edit did not apply or replay: %+v %+v", updated, replay)
 	}
-	var current client.Job
-	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": created.ID}), &current)
-	if current.Brief != brief || current.Progress.Summary != progress || current.Progress.Next != progress {
+	var current client.JobWaitView
+	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": created.ID, "include_blockers": true}), &current)
+	if current.Brief != brief || current.Progress.Summary != progress || current.Progress.Next != progress || len(current.Blockers) != 1 || current.Blockers[0].Text != blocker {
 		t.Fatal("large combined edit lost data")
 	}
-	edit["expected_revision"], edit["idempotency_key"] = 2, "too-large"
+	var gotTitle, gotBody string
+	if err := f.store.DB().QueryRow("SELECT title,body FROM job_summaries WHERE project_id=? AND job_id=?", f.project, created.ID).Scan(&gotTitle, &gotBody); err != nil || gotTitle != summaryTitle || gotBody != summaryBody {
+		t.Fatalf("combined summary lost data: %v", err)
+	}
+	// The mutually exclusive clear reason has the same maximum encoded size.
+	delete(edit, "add_blocker")
+	edit["clear_blocker"] = map[string]string{"id": current.Blockers[0].ID, "reason": blocker}
+	edit["what_changed"] = map[string]any{"title": summaryTitle, "body": summaryBody, "expected_revision": 1}
+	edit["expected_revision"], edit["idempotency_key"] = 2, "max-clear"
+	encoded, err = json.Marshal(edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeResult(t, call(t, session, "job_update", json.RawMessage(encoded)), &updated)
+	if updated.Revision != 3 {
+		t.Fatalf("combined clear did not apply: %+v", updated)
+	}
+	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": created.ID, "include_blockers": true}), &current)
+	if len(current.Blockers) != 0 {
+		t.Fatal("maximum clear reason did not resolve the blocker")
+	}
+	delete(edit, "clear_blocker")
+	delete(edit, "what_changed")
+	edit["expected_revision"], edit["idempotency_key"] = 3, "too-large"
 	edit["brief"] = strings.Repeat("<", (32<<10)+1536)
 	diagnosticResult(t, call(t, session, "job_update", edit), "invalid_arguments", false)
 	edit["brief"] = "must not write"
 	edit["progress"] = map[string]string{"unexpected": "field"}
 	diagnosticResult(t, call(t, session, "job_update", edit), "invalid_arguments", false)
 	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": created.ID}), &current)
-	if current.Revision != 2 {
+	if current.Revision != 3 {
 		t.Fatal("invalid edit reached storage")
 	}
 	if err := session.Close(); err != nil {

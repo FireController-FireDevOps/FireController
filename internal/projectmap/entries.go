@@ -79,14 +79,20 @@ func revisionCursor(store *core.Store, scope core.Scope, filter string, r *http.
 
 const entryRevisionProjection = `CASE WHEN typeof(revision)='integer' THEN revision END`
 
+const readEntryColumns = `id,kind,
+ CASE WHEN typeof(title)='text' AND octet_length(title)<=240*` + importTextStorageScale + ` THEN title END,
+ CASE WHEN typeof(state)='text' AND octet_length(state)<=240*` + importTextStorageScale + ` THEN state END,
+ archived,` + entryRevisionProjection + `,` + entryBodyProjection
+
 func readEntry(ctx context.Context, tx importIdentityReader, project, id string) (Entry, error) {
+	return decodeEntryRow(tx.QueryRowContext(ctx, `SELECT `+readEntryColumns+` FROM project_map_entries WHERE project_id=? AND id=?`, maxEntryBytes, project, id), project, id)
+}
+
+func decodeEntryRow(row rowScanner, project, id string) (Entry, error) {
 	var summary Summary
 	var title, state, raw sql.NullString
 	var revision sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT id,kind,
- CASE WHEN typeof(title)='text' AND octet_length(title)<=240*`+importTextStorageScale+` THEN title END,
- CASE WHEN typeof(state)='text' AND octet_length(state)<=240*`+importTextStorageScale+` THEN state END,
- archived,`+entryRevisionProjection+`,`+entryBodyProjection+` FROM project_map_entries WHERE project_id=? AND id=?`, maxEntryBytes, project, id).Scan(&summary.ID, &summary.Kind, &title, &state, &summary.Archived, &revision, &raw)
+	err := row.Scan(&summary.ID, &summary.Kind, &title, &state, &summary.Archived, &revision, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Entry{}, notFound()
 	}
