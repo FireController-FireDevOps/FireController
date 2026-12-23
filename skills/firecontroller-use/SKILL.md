@@ -31,6 +31,8 @@ Only when there is no existing claim for this exact worker binding should the de
 
 To find past work, a decision or a finding by its words, use `search all WORDS` / `project_search`; finished records are included.
 
+**Waiting:** don't start helper chats or subagents just to watch a command, CI or a review; FireController wakes you when CI or a review is done. If a long command is all you have left, run it detached, add a `command` blocker with its ID and a time limit, and end your turn. You're woken when it ends.
+
 Use `jobs status JOB_ID` / `job_status_read` for a routine compact progress check. Previews are not complete instructions: read relevant full notes/messages and follow needed pages. Continue job-note pages with `notes list --job JOB_ID --cursor CURSOR` or `note_list(job_id,cursor)`. The current job must contain today's obligations; historical revisions are evidence, not a required instruction lookup.
 
 ## Keep one useful working record

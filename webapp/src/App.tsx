@@ -94,6 +94,7 @@ import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
 import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
+import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './review-operator-settings';
 import type {
   ChecklistItem,
@@ -2430,6 +2431,15 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
             {blocker.kind === 'ci' && (
               <>
                 Required CI for <BlockingPull number={blocker.pull_number} />
+              </>
+            )}
+            {blocker.kind === 'command' && (
+              <>
+                Asleep until command <code>{blocker.command_id}</code> on {blocker.host} ends,{' '}
+                <time dateTime={blocker.until} title={new Date(blocker.until ?? '').toLocaleString()}>
+                  {relativeWhen(blocker.until ?? '')}
+                </time>{' '}
+                at the latest
               </>
             )}
             {blocker.kind === 'person' && (

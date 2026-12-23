@@ -4,18 +4,37 @@ const JobTypedBlockersSQL = `CREATE TABLE job_typed_blockers (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('job','pr_merged','ci','person','text')),
+ kind TEXT NOT NULL CHECK(kind IN ('job','pr_merged','ci','person','text','command')),
  target_job TEXT NOT NULL DEFAULT '',
  target_pull INTEGER NOT NULL DEFAULT 0,
  target_worker TEXT NOT NULL DEFAULT '',
  target_repository INTEGER NOT NULL DEFAULT 0,
  detail TEXT NOT NULL DEFAULT '',
+ target_command TEXT NOT NULL DEFAULT '',
+ target_host TEXT NOT NULL DEFAULT '',
+ deadline_unix INTEGER NOT NULL DEFAULT 0 CHECK((kind='command')=(deadline_unix>0)),
  PRIMARY KEY(project_id,job_id,id),
- UNIQUE(project_id,job_id,kind,target_job,target_pull,target_worker,target_repository,detail),
+ UNIQUE(project_id,job_id,kind,target_job,target_pull,target_worker,target_repository,detail,target_command),
  FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
 )`
 
 const JobTypedBlockerTargetsSQL = `CREATE INDEX job_typed_blocker_targets ON job_typed_blockers(project_id,kind,target_job,target_repository,target_pull,job_id,id)`
+
+const JobCommandWaitsSQL = `CREATE INDEX job_command_waits ON job_typed_blockers(deadline_unix,project_id,job_id,id) WHERE kind='command'`
+
+// CommandWaitsStep adds waits for a command. SQLite can't change a CHECK, so the
+// small table is rebuilt. It is the upgrade to the newest jobs version; remove it
+// after it is live.
+var CommandWaitsStep = []string{
+	`CREATE TEMP TABLE job_typed_blockers_old AS SELECT project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail FROM main.job_typed_blockers`,
+	`DROP TABLE main.job_typed_blockers`,
+	JobTypedBlockersSQL,
+	JobTypedBlockerTargetsSQL,
+	JobCommandWaitsSQL,
+	`INSERT INTO main.job_typed_blockers(project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail)
+	SELECT project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail FROM temp.job_typed_blockers_old`,
+	`DROP TABLE temp.job_typed_blockers_old`,
+}
 
 const JobWaitClockSQL = `CREATE TABLE job_wait_clocks (
  project_id TEXT NOT NULL,

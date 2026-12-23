@@ -122,7 +122,7 @@ func jobProgressDefinitions() []definition {
 	}
 	item := schema(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "text": text(1024), "done": map[string]any{"type": "boolean"}}, "id", "text", "done")
 	return []definition{
-		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed (title at most 240 UTF-8 bytes, body at most 2,000 UTF-8 bytes). When the work is done, set result with status completed; if the job needs_check, leave the status and ask a chat that didn't build it to record check in a later edit. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
+		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. When a long command on your machine is all that is left to wait for, add a command blocker (command_id, wait_seconds, and text saying what it is) and end your turn: you are woken when it ends. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed (title at most 240 UTF-8 bytes, body at most 2,000 UTF-8 bytes). When the work is done, set result with status completed; if the job needs_check, leave the status and ask a chat that didn't build it to record check in a later edit. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
 		{"job_log_read", "Read what happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and done_when, the result and any check, and when its agent went quiet. One page of exact history; job_read has the current state.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_progress_history", "Read one explicit current-progress archive page, newest first; no automatic continuation or source-archive fanout.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_checklist_read", "Read the current ordered checklist and current job revision; an empty initial checklist has revision zero.", schema(map[string]any{"job_id": id}, "job_id")},
@@ -141,9 +141,11 @@ func jobUpdateSchema() map[string]any {
 	properties := schema["properties"].(map[string]any)
 	properties["add_blocker"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind"},
 		"properties": map[string]any{
-			"kind":   map[string]any{"type": "string", "enum": []string{"job", "pr_merged", "ci", "person", "text"}},
+			"kind":   map[string]any{"type": "string", "enum": []string{"job", "pr_merged", "ci", "command", "person", "text"}},
 			"job_id": text(128), "pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
 			"worker_id": text(128), "text": text(jobblocker.MaxTextBytes),
+			"command_id":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "For command: the ID your machine's command runner printed for a command that runs apart from this chat."},
+			"wait_seconds": map[string]any{"type": "integer", "minimum": jobblocker.MinWaitSeconds, "maximum": jobblocker.MaxWaitSeconds, "description": "For command: the longest wait. You are woken then even if nothing is known about the command."},
 		}}
 	properties["clear_blocker"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id"},
 		"properties": map[string]any{"id": text(128), "reason": text(jobblocker.MaxTextBytes)}}

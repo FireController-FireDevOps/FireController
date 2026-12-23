@@ -83,6 +83,12 @@ A chat that has never claimed its location is not woken. A worker used from seve
 - When the runtime says the claimed chat does not exist on this machine, as after a mistyped ID, the helper wakes the last chat that took a wake for that worker instead. That wake says the address is wrong and gives the ID to claim. The helper checks when it has a wake to deliver, not at the moment of the claim. The project's coordinator gets one `wake-chat-missing` notice per bad claim (`POST .../workers/{worker_id}/wake-location/missing`, write access). The claim itself is not changed.
 - Problems are reported to [instance health issues](instance-health.md) with the worker's own credential or the manager login that follows it (`PUT .../workers/{worker_id}/health-issues/{wake_failed|wake_stuck}`), one open issue per worker and kind, and also written to the helper's log (`journalctl --user -u fc-wake`).
 
+### Commands that workers wait for
+
+A job can [wait for a long command](job-state.md#sleeping-while-a-command-runs) on the machine its worker lives on. The helper there reads those waits once a minute with its manager login (`GET wake/commands`), looks each one up, and reports the ones that ended (`POST wake/commands/{blocker_id}/ended`). It keeps no state of its own, so a restart loses nothing. The command runner needs no FireController login, and no output leaves the machine.
+
+`command_status` in the [helper's configuration](../tools/wake/README.md#configuration) says how to look a command up. Without it, the helper reports each wait as one it can't look up, so the worker isn't left asleep. A lookup that fails or takes over 30 seconds is tried again. If nothing is reported, the service wakes the worker at the wait's time limit.
+
 ### When FireController is down
 
 FireController can't tell anybody that it is down, so the wake helper can. Set `outage_minutes` in the [helper's configuration](../tools/wake/README.md#configuration), for example to 10. It is off by default.

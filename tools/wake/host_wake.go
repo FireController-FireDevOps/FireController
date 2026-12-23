@@ -170,9 +170,15 @@ func superviseHostWake(ctx context.Context, config *Config, source profileRef) e
 					defer close(done)
 					followWorkerLaunches(projectCtx, config.Host, project.Handle, config.ProjectCheckouts[project.Handle], pc)
 				}()
+				commandsDone := make(chan struct{})
+				go func() {
+					defer close(commandsDone)
+					watchCommands(projectCtx, config, pc)
+				}()
 				defer func() {
 					stop()
 					<-done
+					<-commandsDone
 				}()
 				err := followHostWake(projectCtx, config, identity, pc)
 				ended <- hostWakeEnded{project: project.ID, err: err}

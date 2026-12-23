@@ -180,6 +180,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 12 Dec 2026.
 - **Pinned by.** `TestRoutineWakeCoalescesAndUsesLiveInterval` and `TestRoutineWakeFailureKeepsCursor` in `tools/wake/notifier_test.go`.
 
+### A worker can sleep while a command runs
+
+- **Rule.** A worker that only waits for a long command on its machine can [record that wait and end its turn](job-state.md#sleeping-while-a-command-runs). It is woken when the command ends, however it ends, and at the wait's time limit when nothing is known. The job shows what it waits for and until when. FireController doesn't know the command runner, and the runner gets no login. CI, reviews and other jobs keep their own waits.
+- **Origin.** The user, 23 Dec 2026 ("I think that change sounds good"). The time limit and looking commands up through the wake helper were our choices.
+- **Pinned by.** `internal/jobs/command_waits_test.go`; `tools/wake/commands_test.go`.
+
 ### B24 Review dispatch holds stop new provider work
 
 - **Rule.** The [dispatch settings](settings.md) gate new Hosted allowance queries and review posts and new CLI provider processes, including work already preparing. An instance hold vetoes a project override. Existing Hosted requests and running CLI attempts can settle.
