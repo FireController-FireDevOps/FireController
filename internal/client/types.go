@@ -178,6 +178,7 @@ type InboxItem struct {
 	Kind              string             `json:"kind"`
 	QuestionState     string             `json:"question_state,omitempty"`
 	CloseReason       string             `json:"close_reason,omitempty"`
+	HistoricalImport  bool               `json:"historical_import,omitempty"`
 	ID                string             `json:"id"`
 	ConversationID    string             `json:"conversation_id"`
 	SenderWorkerID    string             `json:"sender_worker_id"`
@@ -206,6 +207,7 @@ type Message struct {
 	Kind              string             `json:"kind"`
 	QuestionState     string             `json:"question_state,omitempty"`
 	CloseReason       string             `json:"close_reason,omitempty"`
+	HistoricalImport  bool               `json:"historical_import,omitempty"`
 	ID                string             `json:"id"`
 	ConversationID    string             `json:"conversation_id"`
 	SenderWorkerID    string             `json:"sender_worker_id"`
