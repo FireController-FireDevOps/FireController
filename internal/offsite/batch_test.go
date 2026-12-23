@@ -841,7 +841,6 @@ func TestBatchWorkspaceOwnerSurvivesProviderReorder(t *testing.T) {
 	}
 }
 
-
 func TestWindowsLiteralPath(t *testing.T) {
 	for _, path := range []string{`C:\fc\batch-other\work`, `C:\backup data\ready.old`, `C:/fc/batch-other/work`} {
 		if !windowsLiteralPath(path) {
