@@ -1363,7 +1363,7 @@ var baselineDomainVersions = map[string]int{
 	"review_comparison":                 2,
 	"review_evidence":                   6,
 	"review_execution":                  13,
-	"review_execution_indexes":          8,
+	"review_execution_indexes":          9,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
 	"review_hosted_continuations":       1,
@@ -1422,11 +1422,19 @@ const reviewSourceRetriesDueIndexSQL = `CREATE INDEX review_source_retries_due O
 // queries must repeat to use the index.
 const ReviewSourceRetryDueSQL = `julianday(substr(retry_not_before,1,23))`
 
-// reviewFindingDeferredIndexSQL keeps the deferred-findings list on deferred
-// and routed rows instead of every finding version in the project (127 ms per
-// read on FireMUD's 95k versions, 19 Dec 2026). Queries repeat the
-// disposition IN term to use it.
-const reviewFindingDeferredIndexSQL = `CREATE INDEX review_finding_versions_deferred ON review_finding_versions(project_id,pull_number) WHERE disposition IN ('deferred','routed')`
+// reviewFindingDeferredIndexSQL holds only the findings the deferred list can
+// show, by the run version they belong to. With every routed finding in it, a
+// cold read took 1 s of the 2 s limit (23 Dec 2026).
+const reviewFindingDeferredIndexSQL = `CREATE INDEX review_finding_versions_deferred ON review_finding_versions(project_id,run_id,run_version_revision) WHERE ` + ReviewFindingDeferredSQL
+
+// ReviewFindingDeferredSQL is true for a finding deferred by its own PR or by
+// the PR it was routed to, in the column form queries must repeat to use the
+// index. A damaged route must not make the row impossible to write.
+const ReviewFindingDeferredSQL = `(disposition='deferred' OR CASE WHEN disposition='routed' AND json_valid(route_json) THEN json_extract(route_json,'$.state')='active' AND json_extract(route_json,'$.disposition')='deferred' END)`
+
+// DeferredFindingIndexStep upgrades review_execution_indexes v8 to v9 by
+// replacing that index. Remove it after it is live.
+var DeferredFindingIndexStep = []string{`DROP INDEX review_finding_versions_deferred`, reviewFindingDeferredIndexSQL}
 
 // eventsProjectResourceIndexSQL finds one resource's events without reading
 // every event of its project (35 s cold on 360k events, 21 Dec 2026).
