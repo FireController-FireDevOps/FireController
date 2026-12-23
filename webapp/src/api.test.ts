@@ -1568,6 +1568,7 @@ describe('Api binding and bounded reads', () => {
   });
 
   it('keeps the imported-sender marker and refuses malformed ones', async () => {
+    setupLocation();
     const client = api();
     await connect(client);
     const imported = { ...inboxItem, historical_import: true };
