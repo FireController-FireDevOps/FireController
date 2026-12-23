@@ -71,20 +71,38 @@ func TestWhatChangedSchemaDocumentsUTF8ByteLimits(t *testing.T) {
 func TestSearchAcceptsEscapedMaxCursor(t *testing.T) {
 	cursor := strings.Repeat("A", 4096)
 	raw := json.RawMessage(`{"query":"` + strings.Repeat(`\u0061`, 200) + `","kind":"job","cursor":"` + strings.Repeat(`\u0041`, 4096) + `"}`)
-	args, err := searchArguments(raw)
-	if err != nil || args.search.Cursor != cursor {
+	args, err := parseArguments("project_search", raw)
+	if err != nil || args.search.Cursor != cursor || args.search.Query != strings.Repeat("a", 200) {
 		t.Fatalf("schema-valid escaped cursor refused: %v", err)
 	}
 	oversize := json.RawMessage(`{"query":"x","kind":"job","cursor":"` + strings.Repeat(`\u0041`, 4097) + `"}`)
-	if _, err := searchArguments(oversize); err == nil {
+	if _, err := parseArguments("project_search", oversize); err == nil {
 		t.Fatal("decoded oversize cursor accepted")
 	}
 	oversizeQuery := json.RawMessage(`{"query":"` + strings.Repeat(`\u0061`, 201) + `"}`)
-	if _, err := searchArguments(oversizeQuery); err == nil {
+	if _, err := parseArguments("project_search", oversizeQuery); err == nil {
 		t.Fatal("decoded oversize query accepted")
 	}
-	oversizeWire := append(json.RawMessage(strings.Repeat(" ", 32768)), raw...)
-	if _, err := searchArguments(oversizeWire); err == nil {
+	const bound = 32 << 10
+	exactWire := append(json.RawMessage(strings.Repeat(" ", bound-len(raw))), raw...)
+	if _, err := parseArguments("project_search", exactWire); err != nil {
+		t.Fatal("exact wire limit refused", err)
+	}
+	oversizeWire := append(json.RawMessage(" "), exactWire...)
+	if _, err := parseArguments("project_search", oversizeWire); err == nil {
 		t.Fatal("oversize raw JSON accepted")
+	}
+	for _, extra := range []string{`,"query":"duplicate"}`, `,"unknown":1}`, `,"limit":null}`} {
+		invalid := json.RawMessage(strings.TrimSuffix(string(raw), "}") + extra)
+		if _, err := parseArguments("project_search", invalid); err == nil {
+			t.Fatal("escaped search bypassed strict validation", extra)
+		}
+	}
+	ordinary := json.RawMessage(strings.Repeat(" ", (16<<10)-2) + "{}")
+	if _, err := parseArguments("context", ordinary); err != nil {
+		t.Fatal("ordinary raw limit refused", err)
+	}
+	if _, err := parseArguments("context", append(json.RawMessage(" "), ordinary...)); err == nil {
+		t.Fatal("search-specific wire limit widened unrelated read")
 	}
 }

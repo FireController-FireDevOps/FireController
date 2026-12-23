@@ -95,6 +95,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		data = []byte("{}")
 	}
 	bound := 16 << 10
+	if name == "project_search" {
+		bound = maxSearchArguments
+	}
 	if mutationTool(name) {
 		bound = 256 << 10
 	}
