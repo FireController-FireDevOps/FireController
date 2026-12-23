@@ -16,6 +16,7 @@ const healthLabels: Record<string, string> = {
   memory_high: 'High memory use',
   overload: 'Server overloaded',
   coderabbit_chat_limit: 'CodeRabbit chat limit',
+  computer_quiet: 'Computer gone quiet',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',

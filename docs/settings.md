@@ -33,6 +33,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.inbox.friction_review_days` | 0–90 days | 7 | instance, project | Days between [mistakes log](notes.md#mistakes-log) review reminders to the coordinator. 0 turns them off. |
 | `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
 | `settings.workers.launch_deadline_seconds` | 1–2592000 seconds | 600 | instance, project | Time from queuing a new launch to receipt. Existing deadlines stay fixed. |
+| `settings.workers.computer_steps` | `report`, `act` | `report` | project | What happens when a [computer that runs agents](computer-health.md) gets short of memory. `report` only tells the coordinator. `act` also holds back new workers there and asks working chats to slow down or finish. Neither stops anything. |
 | `settings.review.paused` | `off`, `on` | `off` | project | Pauses all review execution for the project; running work settles. Store `execution`. |
 | `settings.review.mode` | `independent`, `stacked` | `independent` | project | Reviews PRs each on its own or one at a time in stack order. Store `execution`. |
 | `settings.review.queue_sort` | `auto`, `manual` | `auto` | project | Orders the review queue automatically or keeps the saved order. Store `execution`. |

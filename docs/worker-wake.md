@@ -83,6 +83,10 @@ A chat that has never claimed its location is not woken. A worker used from seve
 - When the runtime says the claimed chat does not exist on this machine, as after a mistyped ID, the helper wakes the last chat that took a wake for that worker instead. That wake says the address is wrong and gives the ID to claim. The helper checks when it has a wake to deliver, not at the moment of the claim. The project's coordinator gets one `wake-chat-missing` notice per bad claim (`POST .../workers/{worker_id}/wake-location/missing`, write access). The claim itself is not changed.
 - Problems are reported to [instance health issues](instance-health.md) with the worker's own credential or the manager login that follows it (`PUT .../workers/{worker_id}/health-issues/{wake_failed|wake_stuck}`), one open issue per worker and kind, and also written to the helper's log (`journalctl --user -u fc-wake`).
 
+### Computer health
+
+The helper of a manager login also sends a small [reading of its computer's memory and disk](computer-health.md) to each project it follows, and passes FireController's requests on to the chats that are working there. It needs no setting.
+
 ### When FireController is down
 
 FireController can't tell anybody that it is down, so the wake helper can. Set `outage_minutes` in the [helper's configuration](../tools/wake/README.md#configuration), for example to 10. It is off by default.

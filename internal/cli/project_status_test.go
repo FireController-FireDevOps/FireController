@@ -8,7 +8,7 @@ import (
 func TestProjectStatusCommandsParse(t *testing.T) {
 	const worker = "worker_0123456789abcdef0123456789abcdef"
 	for _, args := range [][]string{
-		{"reviews", "next"}, {"reviews", "progress", "41", "42"}, {"health", "stuck"}, {"health", "backups"},
+		{"reviews", "next"}, {"reviews", "progress", "41", "42"}, {"health", "stuck"}, {"health", "backups"}, {"health", "computers"},
 		{"jobs", "changes"}, {"jobs", "changes", "--days", "7"}, {"jobs", "changes", "--days=7"},
 		{"workers", "wake-location"}, {"workers", "wake-location", worker}, {"reviews", "policy", "--effective"},
 		{"workers", "rename", worker, "--expect-name", "Old", "--name", "New", "--key", "rename-1"},
@@ -23,7 +23,7 @@ func TestProjectStatusCommandsParse(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"reviews", "next", "41"}, {"reviews", "progress"}, {"reviews", "progress", "41", "41"}, {"reviews", "progress", "x"},
-		{"health", "stuck", "--all"}, {"jobs", "changes", "--days", "31"}, {"jobs", "changes", "--days"}, {"jobs", "changes", "7"},
+		{"health", "stuck", "--all"}, {"health", "computers", "x"}, {"jobs", "changes", "--days", "31"}, {"jobs", "changes", "--days"}, {"jobs", "changes", "7"},
 		{"workers", "wake-location", "bad id"}, {"reviews", "policy", "--all"},
 		{"workers", "rename", worker, "--name", "New", "--key", "rename-1"},
 	} {

@@ -145,6 +145,7 @@ async function readEverything(at: DemoProject): Promise<void> {
   await api.projectCredentials();
   await api.projectRecord();
   await keep(api.backupHealth(), 'BackupHealth');
+  await keep(api.computers(), 'Computers');
   await api.healthIssuesPage();
   const { issues } = await api.healthIssues(undefined, undefined, true);
   for (const { id } of issues) await api.healthIssue(id);

@@ -492,3 +492,10 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Why.** On FireMUD every merge into develop left the other PRs held until someone updated them and reran about an hour of CI.
 - **Origin.** The user, 23 Dec 2026 ("turn on in firemud now and fix any issues we find"); the switch and its conditions were our choices, through the coordinator.
 - **Pinned by.** `internal/mergegate/gate_test.go`: `TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured`; `internal/reviewprovider/merge_gate_test.go`: `TestObserveMergeGateCIAcceptsPreviousBaseOnlyWhenAsked`.
+
+### FireController watches the computers agents run on, and never kills anything
+
+- **Rule.** The wake helper reports the health of the environment it runs in. When it gets short, FireController may only hold back new workers and send messages: it never stops a program or a chat. The coordinator hears every time what was seen, what was done and whether it helped. When readings stop, the user is alerted too. It starts in report-only mode, and turning the steps on needs the user's yes.
+- **Why.** On 24 Dec 2026 the PC ran short of memory and every agent chat on it froze.
+- **Origin.** The user, 24 Dec 2026 ("this sounds a bit dangerous to hide off stuff, especially if we're not sure it's going to behave well and might just start killing stuff without oversight"). The levels and timings were our choices.
+- **Pinned by.** `internal/computers/record_test.go`: `TestReportOnlySaysWhatItWouldDoAndAsksNobody`, `TestStepsHoldAskAndCarryOn`; `internal/instancehealth/computers_test.go`: `TestComputerReadingsReportThenAct`, `TestQuietComputerAlertsTheUser`. See [computer health](computer-health.md).

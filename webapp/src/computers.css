@@ -1,0 +1,13 @@
+.panel.computers {
+  margin-top: 28px;
+}
+.computers .section-heading h3 {
+  font-size: 1rem;
+  margin: 0;
+}
+.computer-event {
+  margin-top: 14px;
+}
+.computer-event .item-meta {
+  margin-bottom: 2px;
+}

@@ -116,6 +116,12 @@ var agentTypes = map[string]string{
 	"ReviewGroup":                   "internal/presentationmodel.ReviewGroup",
 	"PresentationModelConfig":       "internal/presentationmodel.Config",
 	"ReviewSize":                    "internal/reviewsize.Assessment",
+	"ComputerUser":                  "internal/computers.User",
+	"ComputerGroup":                 "internal/computers.Group",
+	"ComputerReading":               "internal/computers.Reading",
+	"ComputerEvent":                 "internal/computers.Event",
+	"Computer":                      "internal/computers.Computer",
+	"Computers":                     "internal/computers.List",
 }
 
 // websiteOnlyTypes have no agent equivalent.

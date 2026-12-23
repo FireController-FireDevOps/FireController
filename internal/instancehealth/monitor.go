@@ -90,6 +90,7 @@ type Config struct {
 // Monitor runs the periodic health detectors on one goroutine.
 type Monitor struct {
 	quietProject      string
+	started           time.Time
 	store             *core.Store
 	config            Config
 	openCgroupFile    func(string) (io.ReadCloser, error)
@@ -132,7 +133,7 @@ func New(store *core.Store, config Config) *Monitor {
 	}
 	config.OffsiteFiles = append([]string(nil), config.OffsiteFiles...)
 	return &Monitor{
-		store: store, config: config, unknownSince: map[string]time.Time{},
+		store: store, config: config, started: config.Now().UTC(), unknownSince: map[string]time.Time{},
 		readOffsiteMirror: backuphealth.ReadMirror, offsiteReads: map[string]*offsiteRead{},
 	}
 }
@@ -226,7 +227,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 		for subject := range idle.keep {
 			blocked.keep[subject] = true
 		}
-		all := append([]finding{local, stuck, blocked, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		quiet, err := m.quietComputers(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all := append([]finding{local, stuck, blocked, quiet, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
 		jobAttention, err := m.findJobAttention(ctx, tx, now)
 		if err != nil {
 			return err

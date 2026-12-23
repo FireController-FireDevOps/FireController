@@ -1084,6 +1084,55 @@ export interface BackupHealth {
   restore?: BackupHealthRow;
 }
 
+export interface ComputerUser {
+  program: string;
+  memory_mb: number;
+  chat_kind?: string;
+  chat_id?: string;
+}
+
+export interface ComputerGroup {
+  name: string;
+  memory_mb: number;
+  limit_mb: number;
+  stall_percent: number;
+  limit_hits: number;
+}
+
+export interface ComputerReading {
+  name: string;
+  memory_total_mb: number;
+  memory_free_mb: number;
+  stall_percent?: number;
+  disk_total_mb: number;
+  disk_free_mb: number;
+  users: ComputerUser[];
+  groups: ComputerGroup[];
+}
+
+export interface ComputerEvent {
+  at: string;
+  state: 'ok'|'tight'|'worse'|'quiet';
+  saw: string;
+  did: string;
+}
+
+export interface Computer {
+  host: string;
+  name: string;
+  state: 'ok'|'tight'|'worse'|'quiet'|'off';
+  since: string;
+  seen_at: string;
+  steps_on: boolean;
+  reading: ComputerReading;
+  events: ComputerEvent[];
+}
+
+export interface Computers {
+  project_id: string;
+  items: Computer[];
+}
+
 export interface WorkerContact {
   worker_id: string;
   attached: boolean;
@@ -1434,6 +1483,12 @@ export const apiShapes = {
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
   ChecklistItem: { id: 's', text: 's', done: 'b' },
   Checkpoint: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', done: 's', next: 's', blocker: 's', evidence: '[]s', created_at: 's' },
+  Computer: { host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
+  ComputerEvent: { at: 's', state: 's', saw: 's', did: 's' },
+  ComputerGroup: { name: 's', memory_mb: 'i', limit_mb: 'i', stall_percent: 'n', limit_hits: 'i' },
+  ComputerReading: { name: 's', memory_total_mb: 'i', memory_free_mb: 'i', stall_percent: '?n', disk_total_mb: 'i', disk_free_mb: 'i', users: '[]@ComputerUser', groups: '[]@ComputerGroup' },
+  ComputerUser: { program: 's', memory_mb: 'i', chat_kind: '?s', chat_id: '?s' },
+  Computers: { project_id: 's', items: '[]@Computer' },
   ConversationPage: { conversation_id: 's', root_message_id: 's', items: '[]@Message', cursor: '?s', has_more: 'b' },
   DeliveryChecklist: { revision: 'i', job_revision: 'i', total: 'i', done: 'i', created_at: 's' },
   DeliveryJob: { id: 's', title: 's', worker_id: 's', worker_name: 's', status: 's', revision: 'i', updated_at: 's', progress: '@DeliveryProgress', summary: '?@JobPublicSummary', brief_preview: '?s', brief_preview_truncated: '?b', checklist: '?~@DeliveryChecklist' },
@@ -1580,6 +1635,12 @@ export interface ApiShapeTypes {
   ChecklistHistoryEntry: ChecklistHistoryEntry;
   ChecklistItem: ChecklistItem;
   Checkpoint: Checkpoint;
+  Computer: Computer;
+  ComputerEvent: ComputerEvent;
+  ComputerGroup: ComputerGroup;
+  ComputerReading: ComputerReading;
+  ComputerUser: ComputerUser;
+  Computers: Computers;
   ConversationPage: ConversationPage;
   DeliveryChecklist: DeliveryChecklist;
   DeliveryJob: DeliveryJob;

@@ -21,7 +21,7 @@ var discoveryGroups = map[string]string{
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
-	"health":                    "list read stuck backups resolve settings test-push report",
+	"health":                    "list read stuck backups computers resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
