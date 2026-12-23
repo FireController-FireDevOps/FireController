@@ -265,7 +265,8 @@ func (m *Manager) verify(ctx context.Context, w Workspace) error {
 }
 
 // patch includes gitlink changes even when the reviewed commit's own
-// .gitmodules asks Git to ignore that submodule.
+// .gitmodules asks Git to ignore that submodule, and writes them the same way
+// whatever the local diff.submodule setting is.
 func (m *Manager) patch(ctx context.Context, w Workspace) (string, error) {
 	return m.patchWithSubmodulePolicy(ctx, w, true)
 }
@@ -274,7 +275,7 @@ func (m *Manager) patchWithSubmodulePolicy(ctx context.Context, w Workspace, inc
 	hash := sha256.New()
 	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--full-index", "--no-renames", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/"}
 	if includeGitlinks {
-		args = append(args, "--ignore-submodules=none")
+		args = append(args, "--ignore-submodules=none", "--submodule=short")
 	}
 	args = append(args, w.MergeBaseSHA, w.CandidateSHA, "--")
 	err := m.run(ctx, w.Directory, hash, patchLimit, args...)
