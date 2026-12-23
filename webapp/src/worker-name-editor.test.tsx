@@ -64,7 +64,7 @@ it.each([
   ['role_brief_revision_conflict', 'The record changed'],
   ['no_role_holder', 'no active holder'],
   ['job_unassigned', 'no assigned worker'],
-  ['role_limit', 'most roles'],
+  ['role_limit', 'most role names'],
   ['worker_already_configured', 'already uses this name'],
 ])('passes the %s refusal through to the page', async (code, message) => {
   vi.stubGlobal('location', { origin: 'https://service.example' });
