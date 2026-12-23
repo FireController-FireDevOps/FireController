@@ -484,6 +484,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
 - **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
 
+### A PR out of line in its stack messages its owner once
+
+- **Rule.** When an open PR isn't based on the PR just before it in its stack, its owner gets [one message](review-notifications.md#a-pr-out-of-line-in-its-stack), and no more while it stays out of line on the same base.
+- **Origin.** The user, 23 Dec 2026 ("broken stack should be a notification too"). Waiting for two checks in a row, so an ordinary restack stays quiet, was our choice.
+- **Pinned by.** `internal/reviews/stack_breaks_test.go`: `TestStackBreakMessagesOwnerOncePerBreak`, `TestFindStackBreaks`.
+
 ### The merge gate can pass a PR on GitHub's test merge against an earlier base
 
 - **Rule.** With `accept_previous_base` on a project, the [merge gate](github-merge-gate.md#what-the-signal-proves) judges an unchanged, conflict-free PR on the test merge GitHub still offers against an earlier base, instead of holding it until that merge is regenerated. Reviews and native CI must pass exactly as on the current base. It is off by default, and only for branches whose rule does not require PRs to be up to date.
