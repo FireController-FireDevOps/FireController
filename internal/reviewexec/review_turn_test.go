@@ -489,7 +489,7 @@ func TestReviewTurnWalksAgainAfterSwapBack(t *testing.T) {
 	if f.check(t) {
 		t.Fatal("walked again at once")
 	}
-	f.now = f.now.Add(walkAgainDelay + time.Second)
+	f.now = time.Now().Add(walkAgainDelay + time.Second) // the walk is stamped with the real time
 	f.claim(t, request)
 	f.e.planNow.Store(true)
 	if !f.check(t) {
@@ -666,7 +666,7 @@ func TestReviewTurnRechecksLocalState(t *testing.T) {
 	if a := f.claim(t, request); a.ID != "" {
 		t.Fatal("a lifted local hold was ignored")
 	}
-	f.now = f.now.Add(walkAgainDelay + time.Second)
+	f.now = time.Now().Add(walkAgainDelay + time.Second) // the walk is stamped with the real time
 	f.e.planNow.Store(true)
 	if !f.check(t) {
 		t.Fatal("the PR was not walked again")
