@@ -126,7 +126,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_main_bound_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -520,3 +520,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Updates, questions and answers, state, assignee, waits, "Done when", the result, the check, and an agent that went quiet, couldn't be reached or didn't answer are [one list on the job](job-history.md), newest first.
 - **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
 - **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.
+
+### Phones set small numbers without the keyboard
+
+- **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
+- **Pinned by.** `webapp/src/number-field.test.tsx`.

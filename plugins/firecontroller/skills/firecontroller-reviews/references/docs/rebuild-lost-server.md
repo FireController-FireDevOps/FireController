@@ -51,7 +51,7 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/examples/offsite/offsite.json):
 
 - `instance_id`: the old instance. The encrypted remote lists it: `rclone --config rclone.conf lsf REMOTE:`.
 - `remote`: the encrypted remote and folder that contain that instance's folder.
@@ -94,7 +94,7 @@ From the kit, restore `files/` to the same paths with their owners (the controll
 | GitHub merge gate | [Merge gate](github-merge-gate.md): make a new private key for the App on GitHub |
 | GitHub webhook secret | [Webhook hints](github-observation.md#github-webhook-hints): set a new secret on GitHub and the server |
 | Review catalog and CodeRabbit logins | [Review execution](review-execution.md#named-cli-authentication-profiles): sign each account in again |
-| Phone alerts and the outside heartbeat | [Instance health](instance-health.md), [heartbeat](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/heartbeat/README.md) |
+| Phone alerts and the outside heartbeat | [Instance health](instance-health.md), [heartbeat](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/tools/heartbeat/README.md) |
 
 `deploy.py` replaces an existing Kubernetes deployment; it doesn't create one. It also needs the new instance ID in its `instance_file` and the new admin token in `data/bootstrap-admin.token` under its `data_root`.
 
@@ -105,7 +105,7 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 

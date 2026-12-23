@@ -16,7 +16,7 @@ The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-
 
 ## Typed blockers
 
-An actionable job with one or more live blockers shows as blocked. It can hold up to twenty unique waits. Each has a stable ID.
+An actionable job with one or more live blockers shows as blocked. New writes admit at most twenty unique waits. Each has a stable ID. Older independent limits and migrated waits can leave a retained set above twenty; current live-blocker reads accept up to 41 for recovery. Read the live blocker IDs and revision, clear one confirmed resolved wait by its ID with its reason and the current revision and key, and reread before clearing another. New additions remain limited to twenty.
 
 | Kind | Add fields | Clear condition |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 
 GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
 
-A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears keep the remaining waits and send no unblock message. Parked and completed work stays stopped.
+A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears that leave other live waits keep those waits and send no unblock message. Parked and completed work stays stopped.
 
 ## Blocker notices
 

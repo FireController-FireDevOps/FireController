@@ -43,7 +43,7 @@ Each machine has its own installation, choice and state, so repeat this on each 
    ~/.local/bin/fctl --profile NAME clients auto-update on
    ```
 
-3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/wake/README.md) then updates with the rest.
+3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/tools/wake/README.md) then updates with the rest.
 
 Automatic updates are off until a machine's user switches them on. Switching them on lets the followed service replace these programs, so follow only a service you trust. `fctl clients auto-update off` stops them.
 
