@@ -31,19 +31,19 @@ func messageWaitArguments(data json.RawMessage) (arguments, error) {
 	if strictjson.Decode(data, &in) != nil {
 		return args, invalidArguments()
 	}
-	args.cursor, args.limit, args.messageWaitSeconds = in.Cursor, client.MessageWaitDefaultLimit, client.MessageWaitDefaultSeconds
+	args.cursor, args.limit, args.messageWaitSeconds = in.Cursor, client.MessageWaitDefaultLimit, toolWaitDefault(client.MessageWaitDefaultSeconds)
 	if in.Limit != nil {
 		args.limit = *in.Limit
 	}
 	if in.WaitSeconds != nil {
 		args.messageWaitSeconds = *in.WaitSeconds
 	}
-	if client.ValidateMessageWait(args.cursor, args.limit, args.messageWaitSeconds) != nil || args.messageWaitSeconds > maxToolWaitSeconds {
+	if client.ValidateMessageWait(args.cursor, args.limit, args.messageWaitSeconds) != nil || args.messageWaitSeconds > client.MessageWaitMaxSeconds {
 		return args, invalidArguments()
 	}
 	return args, nil
 }
 
 func messageWaitDefinition() definition {
-	return definition{"wait_for_messages", fmt.Sprintf("Wait for new incoming-message events after the bound-worker cursor; one compact page or timeout (default %ds, max %ds). Bodies require conversation reads. No acknowledgments or provider work. Temporary disconnects may reconnect from the last validated cursor within the original call budget. Subsequent waits are explicit calls. Background delivery depends on host.", client.MessageWaitDefaultSeconds, maxToolWaitSeconds), map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxLimit}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": maxToolWaitSeconds}}, "required": []string{"cursor"}, "additionalProperties": false}}
+	return definition{"wait_for_messages", fmt.Sprintf("Wait for new incoming-message events after the bound-worker cursor; one compact page or timeout (default %ds, max %ds). Bodies require conversation reads. No acknowledgments or provider work. Temporary disconnects may reconnect from the last validated cursor within the original call budget. Subsequent waits are explicit calls. Background delivery depends on host.", toolWaitDefault(client.MessageWaitDefaultSeconds), client.MessageWaitMaxSeconds), map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxLimit}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxSeconds, "default": toolWaitDefault(client.MessageWaitDefaultSeconds)}}, "required": []string{"cursor"}, "additionalProperties": false}}
 }

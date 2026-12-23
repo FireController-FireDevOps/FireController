@@ -498,3 +498,14 @@ func TestMessageWaitPersistentNonJSONOutageRetainsCursorGuidance(t *testing.T) {
 		t.Fatal("outage lost saved-cursor recovery guidance", failure.Action)
 	}
 }
+
+func newWaitDeadlineClient(t *testing.T, serve http.HandlerFunc) *client.Client {
+	t.Helper()
+	return client.NewWaitDeadlineTestClient(t, binding(t, "http://127.0.0.1:1"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		serve(w, r)
+	}))
+}

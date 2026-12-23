@@ -72,6 +72,9 @@ var existingManagementSpecs = []existingManagementSpec{
 	{"review_hosted_release", "Release capture protection for one unread Hosted review, with its attempt revision, operation, reason and explicit key. This is not a lane release. Original evidence records stay; raw comments may become eligible for retention cleanup.", []string{"attempt_id", "expected_revision", "operation_id", "reason", "idempotency_key"}, []string{"attempt_id", "expected_revision", "operation_id", "reason", "idempotency_key"}, true, true, false},
 }
 
+// Existing management waits retain their established independent limit.
+const maxExistingManagementWaitSeconds = 50
+
 func existingManagementSpecFor(name string) (existingManagementSpec, bool) {
 	for _, s := range existingManagementSpecs {
 		if s.name == name {
@@ -121,7 +124,7 @@ func existingManagementDefinitions() []definition {
 			case "limit":
 				p = map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
 			case "wait_seconds":
-				p = map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds}
+				p = map[string]any{"type": "integer", "minimum": 0, "maximum": maxExistingManagementWaitSeconds}
 				if s.name == "history_collection_enqueue" {
 					p["default"] = defaultHistoryEnqueueWaitSeconds
 				}
@@ -201,7 +204,7 @@ func parseExistingManagementArguments(name string, raw json.RawMessage) (*existi
 	if _, present := fields["status"]; present && in.Status != "open" && in.Status != "resolved" {
 		return nil, invalidArguments()
 	}
-	if in.WaitSeconds < 0 || in.WaitSeconds > maxToolWaitSeconds {
+	if in.WaitSeconds < 0 || in.WaitSeconds > maxExistingManagementWaitSeconds {
 		return nil, invalidArguments()
 	}
 	if _, present := fields["collection_id"]; present && client.ValidateHistoryCollectionID(in.CollectionID) != nil {
@@ -277,7 +280,7 @@ func existingManagementBudget(a *existingManagementArgs) time.Duration {
 		return 15 * time.Second
 	}
 	const bootstrap = 10 * time.Second
-	cap := (maxToolWaitSeconds + 5) * time.Second
+	cap := (maxExistingManagementWaitSeconds + 5) * time.Second
 	switch a.name {
 	case "history_collection_capture_read":
 		return client.HistoryCaptureCommandBudget()

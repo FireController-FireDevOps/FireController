@@ -1,0 +1,43 @@
+package mcpadapter
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestMCPWaitCapShortensAndExplainsWithoutLosingExactIntegers(t *testing.T) {
+	for _, requested := range []int{0, 50, 180, 181, 900} {
+		args := arguments{reviewSourceWait: requested}
+		applied, capped := capParsedToolWait("wait_for_ci", args)
+		if applied.reviewSourceWait != min(requested, 180) || (requested > 180 && capped != requested) || (requested <= 180 && capped != 0) || args.reviewSourceWait != requested {
+			t.Fatal("cap decision", requested, applied.reviewSourceWait, capped)
+		}
+	}
+	args := arguments{reviewSourceWait: 900, operationStatus: &operationStatusInput{WaitSeconds: 900}}
+	capped, requested := capParsedToolWait("review_operation_read", args)
+	if requested != 900 || capped.operationStatus.WaitSeconds != 180 || args.operationStatus.WaitSeconds != 900 {
+		t.Fatal("typed wait copy changed")
+	}
+	for _, name := range []string{"job_update", "review_queue_edit"} {
+		got, cap := capParsedToolWait(name, args)
+		if cap != 0 || got.reviewSourceWait != 900 {
+			t.Fatal("unrelated tool capped", name)
+		}
+	}
+	for _, raw := range []string{`{"cursor":"c","wait_seconds":60}`, `{"cursor":"c","wait_seconds":61}`, `{"cursor":"c","wait_seconds":1,"wait_seconds":900}`} {
+		_, err := messageWaitArguments(json.RawMessage(raw))
+		if (err == nil) != strings.Contains(raw, `"wait_seconds":60`) {
+			t.Fatal("endpoint raw validation", raw, err)
+		}
+	}
+	got := noteWaitCap(result(map[string]any{"revision": int64(9007199254740993), "timed_out": true}, false), 900)
+	data, err := json.Marshal(got.StructuredContent)
+	if err != nil || !strings.Contains(string(data), `"revision":9007199254740993`) || !strings.Contains(string(data), `"applied_seconds":180`) || !strings.Contains(string(data), `"requested_seconds":900`) {
+		t.Fatal("wait cap lost result precision", string(data), err)
+	}
+	failure := resultFailure(invalidArguments())
+	if noteWaitCap(failure, 900) != failure || noteWaitCap(nil, 900) != nil {
+		t.Fatal("errors modified")
+	}
+}

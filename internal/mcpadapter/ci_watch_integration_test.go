@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 	entered, closed := make(chan struct{}, 1), make(chan struct{}, 1)
 	shutdown := make(chan struct{})
 	var posts atomic.Int64
+	var terminalForLongWait atomic.Bool
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-FC-CI-Watch", "change-v3")
 		if r.URL.Path == "/api/v1/instance" {
@@ -38,7 +40,7 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-one/reviews/ci/watch" || r.URL.RawQuery != "" || r.Header.Get("X-FC-Worker") != identity.WorkerID || r.Header.Get("Idempotency-Key") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Targets, pins) {
 			t.Error("watch read lost exact route/targets or became a keyed mutation")
 		}
-		if r.Header.Get("Prefer") == "wait=900" {
+		if wait, parseErr := strconv.Atoi(strings.TrimPrefix(r.Header.Get("Prefer"), "wait=")); parseErr == nil && wait > 0 && wait <= 180 && !terminalForLongWait.Load() {
 			entered <- struct{}{}
 			select {
 			case <-r.Context().Done():
@@ -47,7 +49,7 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 			}
 			return
 		}
-		if r.Header.Get("Prefer") != "wait=0" {
+		if r.Header.Get("Prefer") != "wait=0" && !terminalForLongWait.Load() {
 			t.Error("immediate wait changed")
 		}
 		jsonResponse(w, client.CIWatchResult{ProjectID: identity.ProjectID, State: "passed", Targets: []client.CIWatchTargetResult{
@@ -136,6 +138,21 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 	}
 	if posts.Load() != 3 {
 		t.Fatal("CI read retried", posts.Load())
+	}
+	// One new explicit wait receives its retained result and the actual ceiling
+	// notice; the capped request does not mutate or silently retry its pins.
+	terminalForLongWait.Store(true)
+	var capped struct {
+		client.CIWatchOutput
+		WaitCapped struct {
+			Requested int `json:"requested_seconds"`
+			Applied   int `json:"applied_seconds"`
+		} `json:"wait_capped"`
+	}
+	decodeResult(t, call(t, session, "wait_for_ci", map[string]any{"targets": pins, "wait_seconds": 900}), &capped)
+	if capped.WaitCapped.Requested != 900 || capped.WaitCapped.Applied != 180 ||
+		!reflect.DeepEqual(capped.CIWatchOutput, result) || posts.Load() != 4 {
+		t.Fatal("capped SDK result lost retained facts or notice", capped, posts.Load())
 	}
 }
 

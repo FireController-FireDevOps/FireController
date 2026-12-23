@@ -16,13 +16,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Keep model-facing waits plus establishment within 55 seconds, leaving
-// transport/serialization margin under a 60-second host tool deadline.
 func actionsReadTool(name string) bool {
 	return name == "actions_liveness_read" || name == "actions_run_read" || name == "actions_job_log_read"
 }
 
-const maxToolWaitSeconds = 50
+const maxToolWaitSeconds = 900
 
 type arguments struct {
 	search                     client.SearchOptions
@@ -136,7 +134,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		}
 		openWorld := actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		destructive := wakeLocationWrite(tool.name) || tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
-		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
+		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
 			writeMayHaveReached := false
@@ -249,6 +247,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			if err != nil {
 				return resultFailure(err), nil
 			}
+			var cappedWait int
+			args, cappedWait = capParsedToolWait(tool.name, args)
+			defer func() { response = noteWaitCap(response, cappedWait) }()
 			if tool.name == "context" {
 				return result(struct {
 					profile.Context
@@ -260,13 +261,13 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				timeout = toolCallBudget(args)
 			}
 			if tool.name == "wait_for_messages" {
-				timeout = client.MessageWaitBudget(args.messageWaitSeconds)
+				timeout = client.MessageWaitBudget(args.messageWaitSeconds) + 10*time.Second
 			}
 			if tool.name == "review_source_refresh" || checkpointWrite(tool.name) {
-				timeout = client.SourceRefreshBudget(args.reviewSourceWait)
+				timeout = client.SourceRefreshBudget(args.reviewSourceWait) + 10*time.Second
 			}
 			if tool.name == "review_start" || tool.name == "review_selection_read" || tool.name == "review_request" || tool.name == "review_operation_read" {
-				timeout = client.ReviewOperationBudget(args.reviewSourceWait)
+				timeout = client.ReviewOperationBudget(args.reviewSourceWait) + 10*time.Second
 			}
 			if args.existingManagement != nil {
 				timeout = existingManagementBudget(args.existingManagement)
@@ -298,9 +299,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				return resultFailure(err), nil
 			}
 			defer service.Close()
-			if tool.name == "wait_for_ci" {
-				args = fitReviewWait(ctx, tool.name, args)
-			}
+			args = fitReviewWait(ctx, tool.name, args)
 			options := client.PageOptions{Limit: args.limit, Cursor: args.cursor}
 			var value any
 			if ownerManagementTool(tool.name) {
@@ -496,7 +495,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.Acknowledge(ctx, args.key, args.id, args.worker)
 			}
 			return finishNative(value, err), nil
-		})
+		}
+		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, withProgressKeepalive(handler, progressKeepaliveInterval))
 	}
 	// Keep unknown tool errors concise rather than reflecting untrusted names.
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {

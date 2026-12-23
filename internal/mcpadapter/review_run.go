@@ -52,7 +52,7 @@ func reviewRunDefinitions() []definition {
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 	}
-	wait := map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds}
+	wait := map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "description": "MCP applies at most 180 seconds; explicit longer requests report wait_capped."}
 	return []definition{
 		{"review_start", "Select this channel's earliest unfinished review target and request at most one review. Can consume included provider allowance. Expected PR is an assertion, never a forced target. Waits briefly for the result; pending work returns its original compact selection receipt. Retain the exact key and arguments for uncertain-output recovery; the client never resubmits. A held selection without a child is terminal: address its source issue before a still-authorized fresh start/key/current configuration. Preserve pending or selected child identities.", schema(map[string]any{
 			"channel":                         map[string]any{"type": "string", "enum": []string{"cli", "hosted"}},

@@ -17,6 +17,7 @@ type TransportPool struct {
 	transport *http.Transport
 	sessionID string
 	closed    bool
+	waits     waitTransportCache
 }
 
 func NewTransportPool() *TransportPool { return &TransportPool{} }
@@ -61,6 +62,7 @@ func (p *TransportPool) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
+	p.waits.close()
 	if p.transport != nil {
 		p.transport.CloseIdleConnections()
 	}
