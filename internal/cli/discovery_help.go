@@ -1,0 +1,95 @@
+package cli
+
+import "strings"
+
+var selectedOperationHelp = map[string]string{
+	"jobs create":         "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
+	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT]",
+	"inbox send":          "--to WORKER_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
+	"inbox list":          "[--worker ID] [--attention] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox snapshot":      "[--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox wait":          "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N]",
+	"inbox thread":        "CONVERSATION_ID [--limit N] [--cursor CURSOR]",
+	"notes list":          "[--worker ID | --all-workers] [--direct-only] [--job ID] [--phase TEXT] [--kind KIND] [--status STATUS] [--limit N] [--cursor CURSOR]",
+	"notes read":          "NOTE_ID",
+	"notes add":           "(--body TEXT | --body-file PATH) [--worker ID | --clear-worker] [--job ID] [--phase TEXT] [--kind KIND] --key KEY",
+	"notes update":        "NOTE_ID --expect-revision N --key KEY [--body TEXT | --body-file PATH] [--worker ID | --clear-worker] [--job ID | --clear-job] [--phase TEXT | --clear-phase] [--kind KIND] [--status STATUS] [--reason TEXT]",
+	"import state":        "",
+	"import preview":      "--file ABSOLUTE_PATH",
+	"import apply":        "--file ABSOLUTE_PATH --preview SHA256 --key KEY",
+	"map import-preview":  "--file ABSOLUTE_PATH",
+	"map import-apply":    "--file ABSOLUTE_PATH --preview-sha256 SHA256 --key KEY",
+	"map import-read":     "SOURCE_KEY",
+	"map import-history":  "SOURCE_KEY [--limit N] [--cursor CURSOR]",
+	"map import-revision": "SOURCE_KEY REVISION",
+}
+
+var selectedHelpGroups = map[string][]string{
+	"jobs":   {"create", "update", "read", "history", "checklist-item", "summary", "summary-set"},
+	"inbox":  {"send", "list", "snapshot", "wait", "thread", "delivery"},
+	"notes":  {"list", "read", "add", "update"},
+	"import": {"state", "preview", "apply"},
+	"map":    {"import-preview", "import-apply", "import-read", "import-history", "import-revision"},
+}
+
+func selectedHelpPath(args []string) (string, bool) {
+	var path string
+	if len(args) == 2 && (args[1] == "help" || args[1] == "--help") {
+		if _, ok := selectedHelpGroups[args[0]]; ok {
+			return args[0] + " help", true
+		}
+	}
+	if len(args) == 2 && args[0] == "help" {
+		if _, ok := selectedHelpGroups[args[1]]; ok {
+			return args[1] + " help", true
+		}
+	}
+	if len(args) != 3 {
+		return "", false
+	}
+	if args[0] == "help" {
+		path = args[1] + " " + args[2]
+	} else if args[2] == "--help" {
+		path = args[0] + " " + args[1]
+	} else {
+		return "", false
+	}
+	if _, ok := selectedOperationHelp[path]; ok {
+		return path, true
+	}
+	for _, existing := range []string{"jobs read", "jobs history", "jobs checklist-item", "jobs summary", "jobs summary-set", "inbox delivery"} {
+		if path == existing {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
+	if group, ok := strings.CutSuffix(operation, " help"); ok {
+		if children, exists := selectedHelpGroups[group]; exists {
+			out := operationHelpResponse{Usage: "<bound launcher> " + operation, Required: []string{}, Semantics: []string{"Selected command discovery, no profile, credential, input file or service access. Listing an operation grants no authority."}, Documentation: "docs/development.md"}
+			for _, child := range children {
+				out.Optional = append(out.Optional, group+" "+child+" --help")
+			}
+			out.Example = "<bound launcher> " + out.Optional[0]
+			return out, true
+		}
+	}
+	args, ok := selectedOperationHelp[operation]
+	if !ok {
+		return operationHelpResponse{}, false
+	}
+	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
+	if strings.Contains(args, "-file PATH") {
+		out.Semantics = append(out.Semantics, "File and inline forms are mutually exclusive; bounded owner-private regular UTF-8 files preserve their exact bytes. No path or content is echoed on admission failure.")
+	}
+	if strings.HasPrefix(operation, "import ") || strings.HasPrefix(operation, "map import-") {
+		out.Documentation = "docs/legacy-adoption.md"
+		if strings.HasPrefix(operation, "map ") {
+			out.Documentation = "docs/map-import.md"
+		}
+		out.Semantics = append(out.Semantics, "Explicit importing administrator and bound worker required. Preview is non-mutating. Apply only the exact reviewed file, fingerprint and key; after uncertain response retain the original request and key.")
+	}
+	return out, true
+}

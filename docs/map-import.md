@@ -30,4 +30,4 @@ Stable source mappings also prevent duplicates when identical input is deliberat
 
 ## Client availability
 
-Prepared map import is an administrator HTTP workflow through the routes above. Keep any prepared document owner-private and retain the exact document, approved fingerprint, idempotency key and binding for an uncertain apply result. Use the same authenticated instance/project/worker binding for preview and apply.
+Prepared map import is an administrator workflow through the routes above or the bound CLI. Local `fc map help` describes the supported import commands. The CLI preview uses the compact HTTP response, returning only the plan, readiness, conflicts and fingerprint, without echoing the private selected document. Apply takes the same private file, explicit approved fingerprint and key; retained read/history/revision commands are explicit private reads. Keep any prepared document owner-private and retain the exact document, approved fingerprint, idempotency key and binding for an uncertain apply result. Use the same authenticated instance/project/worker binding for preview and apply.

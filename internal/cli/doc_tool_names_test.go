@@ -169,6 +169,8 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"parseInvocation":               {{"", `call.command + " " + call.subcommand`, token.ILLEGAL}},
 		"ownerManagementOperation":      {{"", "operation", token.ILLEGAL}},
 		"isMutation":                    {{"", `command + " " + operation`, token.ILLEGAL}},
+		"parseCoordinationImport":       {{"import", "call.subcommand", token.ILLEGAL}},
+		"parseMapImport":                {{"map", "operation", token.ILLEGAL}},
 		"parseProjectMap":               {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseProfileSetup":             {{"profile", "command", token.ILLEGAL}},
 		"parseHistory":                  {{"history", "operation", token.ILLEGAL}},
@@ -360,7 +362,7 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	help := remaining[0] == "help" || (n > 0 && remaining[n-1] == "help") ||
 		(n < len(remaining) && (remaining[n] == "--help" || remaining[n] == "-h"))
 	if help {
-		return parsed && (call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
+		return parsed && (call.command == "help" && len(remaining) == 1 || call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
 	}
 	if parsed {
 		return true
@@ -631,9 +633,9 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		{"fc reviews rounds --help", true},
 		{"fc reviews rounds read --help", true},
 		{"fc help credentials retire", false},
-		{"fc help jobs read", false},
+		{"fc help jobs read", true},
 		{"fc workers retire help", false},
-		{"fc jobs help", false},
+		{"fc jobs help", true},
 	} {
 		args, command, malformed := fcCommandArgs(test.span)
 		_, parsed := parseInvocation(args)

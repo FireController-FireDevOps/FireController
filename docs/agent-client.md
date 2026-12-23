@@ -88,3 +88,7 @@ Fast work returns its useful result directly. Variable-duration commands use a s
 ## Historical proof records
 
 See the [historical proof records](records/agent-client.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.
+
+## Offline discovery and private authored text
+
+The executable exposes selected local command discovery with `fc help` and group help such as `fc jobs help`. Operation `--help` describes accepted arguments without loading a profile, credential, file or service. Help does not confer authority. For job creation and updates, use `--brief-file PATH` instead of inline brief text; updates also support `--progress-file PATH` and `--next-file PATH`. Message sends support `--body-file PATH`. The inline and file forms are mutually exclusive. Owner-private regular UTF-8 input is bounded by the existing field and combined request budgets, with exact bytes preserved. Invalid file diagnostics name the argument and problem without echoing the path, content or mutation key.

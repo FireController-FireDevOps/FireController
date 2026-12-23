@@ -718,6 +718,18 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	result := fail(value.Error.Code, "The service refused this scoped request.", "Check the selected instance, project, worker and current access.", status)
 	result.RequestID = value.RequestID
 	result.Details = c.safeDetails(value.Error.Details, result.Code)
+	if status == http.StatusConflict {
+		switch result.Code {
+		case "revision_conflict", "checklist_revision_conflict", "job_workstream_revision_conflict",
+			"note_revision_conflict", "primary_job_revision_conflict", "project_presentation_revision_conflict",
+			"publication_revision_conflict", "summary_revision_conflict", "worker_pause_revision_conflict":
+			result.Message = "The record changed since the selected revision."
+			result.Action = "Read the current record, preserve concurrent edits, and only if the change is still intended use its current revision and a new idempotency key."
+		case "coordination_import_conflict", "import_preview_mismatch", "map_import_conflict":
+			result.Message = "The selected content, destination or retained mapping differs from the preview."
+			result.Action = "Read the current destination and obtain a fresh preview of the selected input. Inspect it before applying with a new key. Recover any earlier uncertain apply using its original request, key and binding."
+		}
+	}
 	if historyPost && result.Code == "collection_unavailable" {
 		setHistoryAcquisitionHint(result)
 	}

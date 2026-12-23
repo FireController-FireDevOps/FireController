@@ -19,6 +19,7 @@ import (
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/backup"
 	"github.com/benhook1013/FireController/internal/backuphealth"
+	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/historycollect"
 	"github.com/benhook1013/FireController/internal/inbox"
@@ -515,6 +516,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 		return publicsite.RefreshForJobs(ctx, tx, project, changedJobs, reviews.PublicSiteReviewFacts)
 	}))
 	projectmap.Register(mux, store)
+	coordimport.Register(mux, store)
 	presentation.Register(mux, store)
 	inbox.Register(mux, store)
 	instancehealth.Register(mux, store, monitor)

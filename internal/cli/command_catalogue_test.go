@@ -1,0 +1,56 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-read-by-parser.json")
+	hash := strings.Repeat("a", 64)
+	cases := []struct {
+		operation string
+		args      []string
+	}{
+		{"import state", []string{"import", "state"}},
+		{"import preview", []string{"import", "preview", "--file", file}},
+		{"import apply", []string{"import", "apply", "--file", file, "--preview", hash, "--key", "selected-key"}},
+		{"map import-preview", []string{"map", "import-preview", "--file", file}},
+		{"map import-apply", []string{"map", "import-apply", "--file", file, "--preview-sha256", hash, "--key", "selected-key"}},
+		{"map import-read", []string{"map", "import-read", "source"}},
+		{"map import-history", []string{"map", "import-history", "source", "--limit", "1"}},
+		{"map import-revision", []string{"map", "import-revision", "source", "1"}},
+	}
+	paths := cliCommandPaths(t)
+	for _, test := range cases {
+		if _, ok := parseInvocation(test.args); !ok {
+			t.Fatalf("advertised command rejected: %s", test.operation)
+		}
+		if !paths[test.operation] {
+			t.Fatalf("documentation registry missing %s", test.operation)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, group := range []string{"jobs", "notes", "inbox", "map", "import"} {
+		var out, diagnostic bytes.Buffer
+		if code := RunContext(ctx, []string{"--profiles-file", file, group, "help"}, nil, &out, &diagnostic); code != 0 || diagnostic.Len() != 0 || out.Len() > 4096 {
+			t.Fatalf("local group help unavailable: %s code=%d", group, code)
+		}
+		for _, op := range selectedHelpGroups[group] {
+			usage := group + " " + op + " --help"
+			if !strings.Contains(out.String(), usage) {
+				t.Fatalf("group help omits %s", usage)
+			}
+			out, diagnostic = bytes.Buffer{}, bytes.Buffer{}
+			if code := RunContext(ctx, []string{"help", group, op}, nil, &out, &diagnostic); code != 0 || diagnostic.Len() != 0 || strings.Contains(out.String(), file) {
+				t.Fatalf("local operation help unavailable: %s", usage)
+			}
+			out, diagnostic = bytes.Buffer{}, bytes.Buffer{}
+			RunContext(ctx, []string{group, "help"}, nil, &out, &diagnostic)
+		}
+	}
+}

@@ -71,26 +71,28 @@ type invocation struct {
 	rounds                 *reviewRoundsInvocation
 	reviewCIDiagnostics    bool
 	options
-	command      string
-	subcommand   string
-	position     []string
-	limit        int
-	waitMS       int
-	cursor       string
-	worker       string
-	status       string
-	unread       bool
-	unack        bool
-	attention    bool
-	snapshot     string
-	pullNumber   int64
-	mutation     *mutationInvocation
-	setup        *profileSetupInvocation
-	notes        *noteInvocation
-	projectMap   *projectMapInvocation
-	presentation *presentationInvocation
-	health       *healthInvocation
-	publication  *publicationInvocation
+	command            string
+	subcommand         string
+	position           []string
+	limit              int
+	waitMS             int
+	cursor             string
+	worker             string
+	status             string
+	unread             bool
+	unack              bool
+	attention          bool
+	snapshot           string
+	pullNumber         int64
+	mutation           *mutationInvocation
+	setup              *profileSetupInvocation
+	notes              *noteInvocation
+	projectMap         *projectMapInvocation
+	coordinationImport *coordinationImportInvocation
+	mapImport          *mapImportInvocation
+	presentation       *presentationInvocation
+	health             *healthInvocation
+	publication        *publicationInvocation
 
 	reviewImport      *reviewImportInvocation
 	reviewTransfer    *reviewTransferInvocation
@@ -111,6 +113,12 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
 	call, ok := parseInvocation(args)
 	if !ok {
+		if call.mutation != nil && call.mutation.argumentDiagnostic != nil {
+			return reportDetails(stderr, ExitUsage, *call.mutation.argumentDiagnostic)
+		}
+		if call.notes != nil && call.notes.argumentDiagnostic != nil {
+			return reportDetails(stderr, ExitUsage, *call.notes.argumentDiagnostic)
+		}
 		action := "Use fc version, fc context, fc doctor, or a documented service command."
 		if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "activity" || isLaneAuditCommand(call.subcommand) || call.subcommand == "decision-compare" || call.subcommand == "deferred" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") {
 			action = "Use fc reviews " + call.subcommand + " --help."
@@ -130,6 +138,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			return reportClientError(stderr, err, ctx)
 		}
 	}
+	if call.command == "help" && call.operationHelp == "" {
+		return emit(stdout, stderr, localHelp())
+	}
 	if call.operationHelp != "" {
 		return emitOperationHelp(call.operationHelp, stdout, stderr)
 	}
@@ -141,6 +152,16 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.rounds != nil && call.rounds.operation == "help" {
 		return emitReviewRoundsHelp(call.rounds, stdout, stderr)
+	}
+	if call.coordinationImport != nil {
+		if err := prepareCoordinationImport(ctx, call.coordinationImport); err != nil {
+			return reportClientError(stderr, err, ctx)
+		}
+	}
+	if call.mapImport != nil {
+		if err := prepareMapImport(ctx, call.mapImport); err != nil {
+			return reportClientError(stderr, err, ctx)
+		}
 	}
 	if call.projectMap != nil {
 		if err := prepareProjectMap(ctx, call.projectMap); err != nil {
@@ -262,6 +283,12 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.reviewImport != nil {
 		return executeReviewImport(requestCtx, ctx, service, call.reviewImport, stdout, stderr)
+	}
+	if call.coordinationImport != nil {
+		return executeCoordinationImport(requestCtx, ctx, service, call.coordinationImport, stdout, stderr)
+	}
+	if call.mapImport != nil {
+		return executeMapImport(requestCtx, ctx, service, call.mapImport, stdout, stderr)
 	}
 	if call.projectMap != nil {
 		value, err := executeProjectMap(requestCtx, service, call.projectMap)
@@ -469,6 +496,13 @@ func splitInvocationOptions(args []string) (invocation, []string, bool) {
 			i++
 			continue
 		}
+		if len(remaining) >= 2 && i+1 < len(args) && ((remaining[0] == "jobs" && remaining[1] == "create" && (argument == "--brief" || argument == "--brief-file")) ||
+			(remaining[0] == "inbox" && remaining[1] == "send" && (argument == "--body" || argument == "--body-file")) ||
+			(remaining[0] == "notes" && (remaining[1] == "add" || remaining[1] == "update") && (argument == "--body" || argument == "--body-file"))) {
+			remaining = append(remaining, argument, args[i+1])
+			i++
+			continue
+		}
 		flag, value, assigned := strings.Cut(argument, "=")
 		if flag != "--profile" && flag != "--profiles-file" {
 			remaining = append(remaining, argument)
@@ -505,6 +539,14 @@ func parseInvocation(args []string) (invocation, bool) {
 		return call, false
 	}
 	call.command = remaining[0]
+	if len(remaining) == 1 && (call.command == "help" || call.command == "--help" || call.command == "-h") {
+		call.command = "help"
+		return call, true
+	}
+	if path, found := selectedHelpPath(remaining); found {
+		call.operationHelp = path
+		return call, true
+	}
 	if len(remaining) == 2 && (remaining[1] == "help" || remaining[1] == "--help") && (call.command == "credentials" || call.command == "workers" || call.command == "reviews" || call.command == "health") {
 		call.operationHelp = call.command + " help"
 		return call, true
@@ -533,11 +575,19 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" && call.command != "import" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
 	operationArgs := remaining[2:]
+	if call.command == "import" {
+		return parseCoordinationImport(call, operationArgs)
+	}
+	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
+		var ok bool
+		call.mapImport, ok = parseMapImport(call.subcommand, operationArgs)
+		return call, ok
+	}
 	if call.command == "history" {
 		var ok bool
 		call.history, ok = parseHistory(call.subcommand, operationArgs)

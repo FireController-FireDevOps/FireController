@@ -18,6 +18,9 @@ type operationHelpResponse struct {
 }
 
 func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
+	if help, ok := selectedDiscoveryHelp(operation); ok {
+		return emit(stdout, stderr, help)
+	}
 	switch operation {
 	case "jobs read":
 		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs read JOB_ID [--include-blockers]", Required: []string{"Exact current job ID"}, Semantics: []string{"Read current progress. Typed waits are an explicit expansion; no additional endpoint or provider call."}, Example: "<bound launcher> jobs read JOB_ID --include-blockers", Documentation: "docs/job-context.md"})
