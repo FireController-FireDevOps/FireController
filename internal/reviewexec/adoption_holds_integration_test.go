@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,11 @@ const integrationHoldsPath = "/api/v1/projects/exec-project-one/reviews/adoption
 
 func integrationHoldRequest(t *testing.T, f *attemptFixture, method, path, token, key string, input any) *httptest.ResponseRecorder {
 	t.Helper()
-	if _, err := f.store.DB().Exec(`INSERT OR IGNORE INTO workers(project_id,id,name) VALUES(?,'holds-worker','Carried hold integration worker')`, attemptProject); err != nil {
+	// Wait for the writer's turn: some tests call this while review work runs.
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO workers(project_id,id,name) VALUES(?,'holds-worker','Carried hold integration worker')`, attemptProject)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var body []byte
