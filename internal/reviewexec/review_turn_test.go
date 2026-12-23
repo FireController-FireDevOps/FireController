@@ -353,6 +353,11 @@ func TestReviewTurnStuckCheckGivesUpVisibly(t *testing.T) {
 	if decision.Outcome != "started_unchecked" || decision.Reason != "queue_check_timed_out" || len(decision.Candidates) != 3 || decision.Candidates[0].PullNumber != 4 || decision.Candidates[2].PullNumber != 6 {
 		t.Fatalf("fallback is not visible: %+v", decision)
 	}
+	// The review keeps the reason itself, since the decision history is pruned.
+	var kept string
+	if err := f.store.DB().QueryRow(`SELECT started_ahead_json FROM review_execution_attempts WHERE id=?`, a.ID).Scan(&kept); err != nil || kept != "[4,2]" {
+		t.Fatalf("the review does not say what it started before: %q %v", kept, err)
+	}
 }
 
 // The limit never lets a request pass a known, ready one.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,14 @@ func TestHostedDisplayStartSurvivesCompletion(t *testing.T) {
 	var detail reviews.RunDetailResponse
 	read("/runs/"+raw.Run.ID, &detail)
 	check([]reviews.RunSummary{detail.Run})
+	if detail.StartedAheadOf != nil {
+		t.Fatal("a review that took its turn says it jumped ahead", detail.StartedAheadOf)
+	}
+	admissionSQL(t, f, `UPDATE review_execution_attempts SET started_ahead_json='[4,7]' WHERE id=?`, attempt.ID)
+	read("/runs/"+raw.Run.ID, &detail)
+	if !slices.Equal(detail.StartedAheadOf, []int64{4, 7}) {
+		t.Fatal("the review does not name the PRs it started before", detail.StartedAheadOf)
+	}
 	var pull reviews.PullResponse
 	read("/pulls/2", &pull)
 	check(pull.Pull.RecentRuns)

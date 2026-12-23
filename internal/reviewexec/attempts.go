@@ -437,7 +437,7 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		a.Revision++
 		a.Anchor = &anchor
 		a.Intent = intent
-		if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=?,anchor_json=?,intent=? WHERE id=?`, a.State, a.Revision, encoded(anchor), intent, a.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=?,anchor_json=?,intent=?,started_ahead_json=? WHERE id=?`, a.State, a.Revision, encoded(anchor), intent, startedAheadJSON(skipped), a.ID); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,reason='',revision=revision+1,updated_at=? WHERE id=?`, state, at, o.ID); err != nil {

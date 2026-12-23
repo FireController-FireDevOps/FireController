@@ -3,6 +3,7 @@ package reviews
 import (
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -102,6 +103,7 @@ func checkRunDetailCapacity(detail RunDetailResponse, paged bool) error {
 	detail.Run.DisplayStartAt, detail.Run.DisplayRequestAt = timestamp, timestamp
 	detail.Run.Files = &files
 	detail.Run.MissingFindings = true
+	detail.StartedAheadOf = slices.Repeat([]int64{math.MaxInt32}, 20)
 	for i := range detail.Findings {
 		detail.Findings[i].DisplaySeverity = "medium"
 	}

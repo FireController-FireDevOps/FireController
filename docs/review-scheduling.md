@@ -50,7 +50,7 @@ The same decision is repeated, on the latest queue, just before the Hosted allow
 
 One free slot waits at most two minutes for unchecked PRs (`reviewTurnCheckLimit`). The time belongs to the slot, so another request or another unchecked PR in front does not restart it, and neither does a CLI review ahead of the wait that uses another free account. Preparation, the spacing after releases, and time the slot was blocked anyway, such as a cooldown, a source retry delay, no free CLI account or an earlier request, do not count. The time is kept in memory: a restart starts it again. If several CLI accounts are free, each further slot can wait again after one went ahead.
 
-Afterwards the first runnable request goes ahead of the unchecked PRs. The project's selection decision history then shows `started_unchecked` with the skipped PRs. If automatic scheduling is off for the channel, not running or no longer authorized, or the list of open requests is full, filed requests run in queue order without waiting.
+Afterwards the first runnable request goes ahead of the unchecked PRs. The project's selection decision history then shows `started_unchecked` with the skipped PRs. The attempt also keeps them, up to 20, and the finished review shows them for as long as it is kept (`started_ahead_of`), because the decision history is short-lived. If automatic scheduling is off for the channel, not running or no longer authorized, or the list of open requests is full, filed requests run in queue order without waiting.
 
 ## Automatic CLI requests
 

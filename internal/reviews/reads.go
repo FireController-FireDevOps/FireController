@@ -541,6 +541,9 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			if err != nil || !displayTiming(r) {
 				return err
 			}
+			if response.StartedAheadOf, err = readStartedAhead(ctx, tx, scope.ProjectID, response.Run); err != nil {
+				return err
+			}
 			runs := []RunSummary{response.Run}
 			enrich := func(ctx context.Context) error {
 				return attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, runs)
