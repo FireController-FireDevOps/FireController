@@ -39,8 +39,9 @@ func (f *finding) fields() []any {
 
 // Revalidate only changed indexed documents and progress whose indexed job title
 // can change without changing the immutable progress revision. Use the same
-// SQLite tokenizer as the index, including its accent folding and phrase/column
-// boundaries, rather than mistaking snippet selection for query satisfaction.
+// prepared word stream and SQLite tokenizer as the index, including its fold
+// and phrase/column boundaries, rather than mistaking snippet selection for
+// query satisfaction.
 // The request-private database stays in memory and never touches owner storage.
 type currentMatcher struct {
 	db         *sql.DB
@@ -65,11 +66,11 @@ func (m *currentMatcher) matches(ctx context.Context, d doc) (bool, error) {
 		if _, err = db.ExecContext(ctx, "PRAGMA temp_store=MEMORY"); err != nil {
 			return false, err
 		}
-		if _, err = db.ExecContext(ctx, `CREATE VIRTUAL TABLE current_words USING fts5(title,body,ids,content='',contentless_delete=1,tokenize='unicode61')`); err != nil {
+		if _, err = db.ExecContext(ctx, `CREATE VIRTUAL TABLE current_words USING fts5(title,body,ids,content='',contentless_delete=1,`+ftsTokenizer+`)`); err != nil {
 			return false, err
 		}
 	}
-	if _, err := m.db.ExecContext(ctx, `INSERT INTO current_words(rowid,title,body,ids) VALUES(1,?,?,?)`, d.title, d.body, d.ids); err != nil {
+	if _, err := m.db.ExecContext(ctx, `INSERT INTO current_words(rowid,title,body,ids) VALUES(1,?,?,?)`, indexText(d.title), indexText(d.body), indexText(d.ids)); err != nil {
 		return false, err
 	}
 	var found bool

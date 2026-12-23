@@ -1,6 +1,10 @@
 package search
 
-import "testing"
+import (
+	"database/sql"
+	"strings"
+	"testing"
+)
 
 func TestProgressTitleRenamesRefreshOnlyChangedSources(t *testing.T) {
 	f := newFixture(t)
@@ -36,10 +40,21 @@ func TestProgressTitleRenamesRefreshOnlyChangedSources(t *testing.T) {
 	f.must(err)
 
 	// Rename may replace this job's progress sources only.
-	_, err = f.index.writer.Exec(`CREATE TRIGGER preserve_other_progress BEFORE DELETE ON sources WHEN OLD.source='progress'
-		AND EXISTS(SELECT 1 FROM docs WHERE source_id=OLD.id AND owner<>'` + job + `')
+	_, err = f.index.writer.Exec(`CREATE TRIGGER preserve_other_progress BEFORE DELETE ON docs WHEN OLD.owner<>'` + job + `'
+		AND EXISTS(SELECT 1 FROM sources WHERE id=OLD.source_id AND source='progress')
 		BEGIN SELECT RAISE(ABORT,'unexpected other-job progress rebuild'); END`)
 	f.must(err)
+	// Exercise replace's actual deletion order so a vacuous guard cannot
+	// let unrelated progress disappear or be needlessly rebuilt.
+	var otherProgress string
+	f.must(f.index.writer.QueryRow(`SELECT s.key FROM sources s JOIN docs d ON d.source_id=s.id
+		WHERE s.source='progress' AND d.owner=?`, other).Scan(&otherProgress))
+	err = f.index.write(t.Context(), func(tx *sql.Tx) error {
+		return replace(t.Context(), tx, ref{"project_one", sourceProgress, otherProgress}, false, sourceVersion{}, nil)
+	})
+	if err == nil || !strings.Contains(err.Error(), "unexpected other-job progress rebuild") {
+		t.Fatalf("unrelated progress replacement was not rejected by the guard: %v", err)
+	}
 	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 3, "title": "Newtitle"})
 	f.must(f.index.follow(t.Context()))
 	assertMatch("newtitle retainedkeyword")

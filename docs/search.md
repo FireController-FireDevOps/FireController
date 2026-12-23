@@ -14,7 +14,7 @@ Inbox messages are not searched, because they belong to their sender and recipie
 
 - Every word must match. A word also matches longer words that start with it, so `back` finds `backups`. A single letter matches only itself.
 - `"backup lock"` in quotes matches that exact phrase.
-- Capital letters and accents don't matter, and punctuation only separates words. IDs and commit SHAs can be shortened.
+- Words are letters, numbers and private-use characters. Capital letters and accents don't matter, and punctuation and emoji only separate words, so a word next to an emoji is still found. A search with no words is refused. IDs and commit SHAs can be shortened.
 - A search holds 1 to 12 words, up to 200 bytes. Results are ordered by how well they match; a match in a title counts most, after IDs.
 
 ## Reading results
@@ -40,6 +40,6 @@ The service keeps a word index in its own file, `<data-dir>/search-index/words.s
 
 One background reader keeps it current. It follows the event log every few seconds, so a change is searchable within about 5 seconds, and compares everything at start and every 6 hours. It never uses the database writer.
 
-A search first reads the index, for that project only, and then reads each matching record from the database under the caller's current access. A record that has gone, or has changed and no longer matches, is left out, so a page can hold fewer results than its count suggests. A job's older progress entries stay findable by the title the job had when they were indexed. At most two searches run at once, each for up to 2 seconds.
+A search first reads the index, for that project only, and then reads each matching record from the database under the caller's current access. A record that has gone, or has changed and no longer matches, is left out, so a page can hold fewer results than its count suggests. When a job is renamed, its progress entries are indexed again under the new title. At most two searches run at once, each for up to 2 seconds.
 
 `TestSearchStaysSmallAtRealSize` checks this against a database the size of the live one.
