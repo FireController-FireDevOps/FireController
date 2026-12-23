@@ -1122,6 +1122,7 @@ export interface SearchItem {
   kind: 'job'|'note'|'finding';
   id: string;
   finding?: number;
+  source_finding_id?: string;
   title: string;
   snippet: string;
   field: string;
@@ -1656,7 +1657,7 @@ export const apiShapes = {
   ReviewSourceReviewState: { state: 's', reason: 's', observed_at: 's', pull_state: 's', draft: 'b', mergeable: 's', merge_state_status: 's', review_decision: '~s', total_threads: 'i', unresolved_current: 'i', unresolved_outdated: 'i' },
   ReviewSubmissionEvidence: { attempt_id: 's', head_sha: 's', trigger_id: 's', submitted_at: 's' },
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
-  SearchItem: { kind: 's', id: 's', finding: '?i', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
+  SearchItem: { kind: 's', id: 's', finding: '?i', source_finding_id: '?s', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
   SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
   WorkStyleAmount: { id: 's', name: 's', text: 's', values: '{}s' },
   WorkStyleChange: { key: 's', before: 's', after: 's' },

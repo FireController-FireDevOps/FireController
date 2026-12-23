@@ -67,3 +67,16 @@ func TestWhatChangedSchemaDocumentsUTF8ByteLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchAcceptsEscapedMaxCursor(t *testing.T) {
+	cursor := strings.Repeat("A", 4096)
+	raw := json.RawMessage(`{"query":"` + strings.Repeat(`\u0061`, 200) + `","kind":"job","cursor":"` + strings.Repeat(`\u0041`, 4096) + `"}`)
+	args, err := searchArguments(raw)
+	if err != nil || args.search.Cursor != cursor {
+		t.Fatalf("schema-valid escaped cursor refused: %v", err)
+	}
+	oversize := json.RawMessage(`{"query":"x","kind":"job","cursor":"` + strings.Repeat(`\u0041`, 4097) + `"}`)
+	if _, err := searchArguments(oversize); err == nil {
+		t.Fatal("decoded oversize cursor accepted")
+	}
+}

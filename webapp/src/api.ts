@@ -3441,6 +3441,7 @@ export class Api {
         (item, index) =>
           idPattern.test(item.job_id) &&
           contentText(item.title, 240) &&
+          /\P{White_Space}/u.test(item.title) &&
           contentText(item.body, 2000, true) &&
           validRetainedDecisionTimestamp(item.at) &&
           (index === 0 || compareRetainedInstants(item.at, value.items[index - 1].at) <= 0),
@@ -3476,8 +3477,11 @@ export class Api {
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
           idPattern.test(item.id) &&
           (item.kind === 'finding'
-            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number)
-            : item.finding === undefined) &&
+            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) &&
+              nonnegative(item.finding) &&
+              pullNumber(item.pull_number) &&
+              !!item.source_finding_id
+            : item.finding === undefined && item.source_finding_id === undefined) &&
           (validRetainedDecisionTimestamp(item.at) || (item.kind === 'finding' && item.at === '')) &&
           (item.pull_number === undefined || pullNumber(item.pull_number)),
       )

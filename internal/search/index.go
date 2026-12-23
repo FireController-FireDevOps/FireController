@@ -26,7 +26,7 @@ import (
 const (
 	// indexVersion covers the tables below and what load puts in them. A file
 	// of another version is thrown away and rebuilt.
-	indexVersion = "3"
+	indexVersion = "4"
 	pollInterval = 3 * time.Second
 	// A full comparison finds rows that changed without an event, such as
 	// progress removed by retention.
