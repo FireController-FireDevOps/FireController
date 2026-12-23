@@ -40,6 +40,7 @@ for (const group of latinFoldGroups) {
 }
 const diacritic = /[\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b\u0323-\u0328\u032d\u032e\u0330\u0331]/u;
 const token = /[\p{L}\p{N}\p{Co}]/u;
+const cherokee = /\p{Script=Cherokee}/u;
 
 function words(text: string): Word[] {
   const result: Word[] = [];
@@ -54,7 +55,8 @@ function words(text: string): Word[] {
     if (token.test(character)) {
       if (start < 0) start = at;
       // Lowercase one code point at a time (not contextual final sigma).
-      folded += latinFold.get(character) ?? (character === 'ς' ? 'σ' : character.toLowerCase());
+      // Cherokee case was added after Unicode 6.1; preserve it as SQLite does.
+      folded += latinFold.get(character) ?? (character === 'ς' ? 'σ' : cherokee.test(character) ? character : character.toLowerCase());
     } else if (!diacritic.test(character)) finish();
     at += character.length;
   }

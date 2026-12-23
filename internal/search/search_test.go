@@ -358,7 +358,7 @@ func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inputs := []string{"café", "café", "étude", "ộ", "ộ", "ά", "ά", "ΟΣΑ", "ΟΣ", "ος", "ς", "a̸b", "́a", "á1́b", "雪", "a-b"}
+	inputs := []string{"café", "café", "étude", "ộ", "ộ", "ά", "ά", "ΟΣΑ", "ΟΣ", "ος", "ς", "a̸b", "́a", "á1́b", "雪", "a-b", "Ꭰ", "ꭰ", "Ᏸ", "ᏸ", "Ꭰꭰ"}
 	for _, group := range latinFoldGroups {
 		for _, r := range group {
 			inputs = append(inputs, string(r))
@@ -396,6 +396,19 @@ func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 		}
 		if !slices.Equal(folded, actual[i+1]) {
 			t.Errorf("%q: Go %q, SQLite %q", input, folded, actual[i+1])
+		}
+	}
+}
+
+func TestCherokeeSearchPreservesUnicode61Case(t *testing.T) {
+	f := newFixture(t)
+	upper := f.job("one", "Upper Ꭰ", "")
+	lower := f.job("one", "Lower ꭰ", "")
+	f.must(f.index.follow(t.Context()))
+	for _, query := range []struct{ word, want string }{{"Ꭰ", upper}, {"ꭰ", lower}} {
+		got := f.search("one", query.word, "")
+		if len(got.Items) != 1 || got.Items[0].ID != query.want {
+			t.Errorf("search %q: got %+v, want only %s", query.word, got.Items, query.want)
 		}
 	}
 }

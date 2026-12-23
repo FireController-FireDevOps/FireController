@@ -94,46 +94,46 @@ func (f finding) document(run string) doc {
 		ids: joinText(run, "PR "+strconv.FormatInt(f.pull, 10), f.channel, f.severity, f.disposition, f.head, f.fix)}
 }
 
-func load(ctx context.Context, tx *sql.Tx, r ref) (revision int64, docs []doc, err error) {
+func load(ctx context.Context, tx *sql.Tx, r ref) (version sourceVersion, docs []doc, err error) {
 	switch r.source {
 	case sourceJob:
 		var title, brief, worker string
-		err = tx.QueryRowContext(ctx, `SELECT revision,title,brief,coalesce(worker_id,'') FROM jobs WHERE project_id=? AND id=?`, r.project, r.key).Scan(&revision, &title, &brief, &worker)
-		return revision, []doc{jobDocument(r.key, title, brief, worker)}, err
+		err = tx.QueryRowContext(ctx, `SELECT revision,title,brief,coalesce(worker_id,'') FROM jobs WHERE project_id=? AND id=?`, r.project, r.key).Scan(&version.revision, &title, &brief, &worker)
+		return version, []doc{jobDocument(r.key, title, brief, worker)}, err
 	case sourceProgress:
 		var job, title, summary, next, blocker, evidence string
 		err = tx.QueryRowContext(ctx, `SELECT p.job_id,j.title,p.summary,p.next,p.blocker,p.evidence_json FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id WHERE p.sequence=CAST(? AS INTEGER) AND p.project_id=?`, r.key, r.project).Scan(&job, &title, &summary, &next, &blocker, &evidence)
 		text := joinText(summary, next, blocker, evidenceText(evidence))
 		if err != nil || text == "" {
-			return 1, nil, err
+			return progressVersion(title), nil, err
 		}
 		// The title is repeated so a search can combine it with progress text.
-		return 1, []doc{{owner: job, title: title, body: text}}, nil
+		return progressVersion(title), []doc{{owner: job, title: title, body: text}}, nil
 	case sourceNote:
 		var body, job, worker, phase string
-		err = tx.QueryRowContext(ctx, `SELECT revision,body,coalesce(job_id,''),coalesce(worker_id,''),phase FROM notes WHERE project_id=? AND id=?`, r.project, r.key).Scan(&revision, &body, &job, &worker, &phase)
-		return revision, []doc{noteDocument(r.key, body, job, worker, phase)}, err
+		err = tx.QueryRowContext(ctx, `SELECT revision,body,coalesce(job_id,''),coalesce(worker_id,''),phase FROM notes WHERE project_id=? AND id=?`, r.project, r.key).Scan(&version.revision, &body, &job, &worker, &phase)
+		return version, []doc{noteDocument(r.key, body, job, worker, phase)}, err
 	case sourceRun:
 		// A run with no findings is recorded too, so it is not read again.
-		err = tx.QueryRowContext(ctx, `SELECT m.version_revision FROM review_current_runs c JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.id=?`, r.project, r.key).Scan(&revision)
+		err = tx.QueryRowContext(ctx, `SELECT m.version_revision FROM review_current_runs c JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.id=?`, r.project, r.key).Scan(&version.revision)
 		if err != nil {
-			return 0, nil, err
+			return sourceVersion{}, nil, err
 		}
 		rows, err := tx.QueryContext(ctx, findingRow, r.project, r.key)
 		if err != nil {
-			return 0, nil, err
+			return sourceVersion{}, nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var f finding
 			if err = rows.Scan(f.fields()...); err != nil {
-				return 0, nil, err
+				return sourceVersion{}, nil, err
 			}
 			docs = append(docs, f.document(r.key))
 		}
-		return revision, docs, rows.Err()
+		return version, docs, rows.Err()
 	}
-	return 0, nil, fmt.Errorf("unknown search source %q", r.source)
+	return sourceVersion{}, nil, fmt.Errorf("unknown search source %q", r.source)
 }
 
 func evidenceText(stored string) string {

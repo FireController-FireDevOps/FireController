@@ -144,6 +144,15 @@ describe('search words', () => {
     expect(highlightParts(text, 'cafe ΟΣ etude').map(part => part.text).join('')).toBe(text);
   });
 
+  it('keeps Cherokee case distinct as unicode61 does', () => {
+    expect(searchTerms('Ꭰ')).toEqual([{ words: ['Ꭰ'], phrase: false }]);
+    expect(searchTerms('ꭰ')).toEqual([{ words: ['ꭰ'], phrase: false }]);
+    expect(marked('Ꭰ ꭰ', 'Ꭰ')).toEqual(['Ꭰ']);
+    expect(marked('Ꭰ ꭰ', 'ꭰ')).toEqual(['ꭰ']);
+    expect(marked('Ᏸ ᏸ', 'Ᏸ')).toEqual(['Ᏸ']);
+    expect(marked('ᎠꭰᏰ', 'Ꭰꭰ')).toEqual(['ᎠꭰᏰ']);
+  });
+
   it('joins overlapping exact phrases without duplicating or omitting source text', () => {
     const text = 'Before backup, lock held tight; after';
     const query = '"backup lock" "lock held" "held tight"';
