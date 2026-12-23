@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -197,6 +198,19 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	if roles != "coordinator 2,integrator 1" || history != "coordinator 1,coordinator 2" || feed != "settings.:coordinator.feed=quiet" ||
 		pending != `{"failed":["Go"],"pending_notice":{"head":"abc","failed":["Go"],"transition":"t"}}` {
 		t.Fatalf("roles %q, history %q, feed %q, pending notice %s", roles, history, feed, pending)
+	}
+}
+
+func TestMigrateAcceptsARelativeDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for round := 0; round < 2; round++ {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", "data", "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("round %d: code %d diagnostics %s", round, code, stderr.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join("data", "firecontroller.sqlite")); err != nil {
+		t.Fatal(err)
 	}
 }
 
