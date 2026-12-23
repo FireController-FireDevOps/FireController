@@ -15,6 +15,7 @@ const healthLabels: Record<string, string> = {
   disk_low: 'Low disk space',
   memory_high: 'High memory use',
   overload: 'Server overloaded',
+  coderabbit_chat_limit: 'CodeRabbit chat limit',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',

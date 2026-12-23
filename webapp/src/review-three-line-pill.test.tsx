@@ -84,6 +84,7 @@ function markup(
   hostedLaneHold?: HostedLaneHold,
   pauseReason?: string,
   hostedCooldownUntil?: string,
+  hostedCooldownChatLimit?: boolean,
 ) {
   archive.items = runs;
   const client = new QueryClient();
@@ -124,6 +125,7 @@ function markup(
                       channels: [channelProgress],
                       hostedLaneHold,
                       hostedCooldownUntil,
+                      hostedCooldownChatLimit,
                     } as ReviewProgressItem)
                   : undefined
               }
@@ -1129,6 +1131,34 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(card(queued, until, undefined, 'Fix in progress')).not.toContain('Rate limit');
     expect(card({ ...queued, channel: 'cli' }, until)).not.toContain('Rate limit');
     expect(card(queued, new Date(Date.now() - 1000).toISOString())).not.toContain('Rate limit');
+  });
+
+  it('names CodeRabbit’s chat limit instead of the review limit', () => {
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000 - 100).toISOString();
+    const queued = {
+      ...progress,
+      channel: 'hosted' as const,
+      pending: 1,
+      pending_execution: 1,
+      queue: { ahead_count: 0 },
+    };
+    const card = (value: ReviewRoundProgress, until?: string, chat?: boolean) =>
+      markup([], [], value, undefined, undefined, undefined, until, chat);
+    const own = { ...queued, wait: { paused: false, retry_not_before: at(19) } };
+    expect(card(queued, at(19), true)).toMatch(/1st in Hosted queue[\s\S]*Chat limit · retry in 19m/u);
+    expect(card({ ...own, wait_chat_limit: true })).toContain('Chat limit · retry in 19m');
+    expect(card(queued, at(19), true)).toContain(
+      'CodeRabbit’s chat limit is reached. It counts comments, not reviews, so this is not the normal review limit. The review stays in the queue and FireController tries again in 19m.',
+    );
+    expect(card({ ...own, wait: { ...own.wait, retry_not_before: at(-1) }, wait_chat_limit: true })).toContain(
+      'Chat limit · retry due',
+    );
+    expect(card(queued, at(19), true)).not.toContain('Rate limit');
+    expect(card(own, at(19), false)).toContain('Rate limit · retry in 19m');
+    // A later limit on the whole lane replaces the card's own earlier time.
+    const later = card(own, at(40), true);
+    expect(later).toContain('Chat limit · retry in 40m');
+    expect(later).not.toContain('Rate limit');
   });
 
   it('puts the Hosted queue position and retry on the round summary line during adjudication', () => {
