@@ -1347,7 +1347,10 @@ class GitEnvironmentTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "fixture boundary"):
                 clients.plugin_files(revision, root=Path("."))
-        self.assertEqual([call.args[0][1] for call in git.call_args_list], ["rev-parse", "archive", "rev-list"])
+        commands = [call.args[0] for call in git.call_args_list]
+        self.assertEqual([commands[0][1], commands[1][5], commands[2][1]],
+                         ["rev-parse", "archive", "rev-list"])
+        self.assertEqual(commands[1][1:5], ["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
         self.assertTrue(all(call.kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1" for call in git.call_args_list))
 
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):
