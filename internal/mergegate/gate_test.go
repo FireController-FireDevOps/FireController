@@ -498,3 +498,35 @@ func TestMergeGateSweepRequestsPassWhenTestMergeRegenerates(t *testing.T) {
 		t.Fatal("a republished test merge still requested a full pass")
 	}
 }
+
+// Routing a finding to an approved front PR, or settling it, asks for a full
+// pass at once. Any other wake costs no GitHub request.
+func TestMergeGateReviewChangeRequestsPassOnlyForChangedHold(t *testing.T) {
+	f := newGateFixture()
+	gate, err := NewReconciler(filepath.Join(t.TempDir(), "gate.json"), f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := func(want bool, why string) {
+		t.Helper()
+		if got := gate.ReviewChanged(t.Context(), f); got != want {
+			t.Fatalf("%s: changed=%v, want %v", why, got, want)
+		}
+	}
+	changed(false, "before the first pass")
+	f.reconcile(t, gate)
+	changed(false, "nothing changed")
+	f.readReview = func() ([]string, error) { return []string{"routed_findings_pending"}, nil }
+	changed(true, "a finding was routed to the approved PR")
+	f.reconcile(t, gate)
+	if got := f.statuses[gateSHA("d")].Conclusion; got != "failure" {
+		t.Fatalf("the routed finding did not block: %q", got)
+	}
+	changed(false, "another finding on a PR already held")
+	f.readReview = nil
+	changed(true, "the last finding was settled")
+	f.reconcile(t, gate)
+	if got := f.statuses[gateSHA("d")].Conclusion; got != "success" {
+		t.Fatalf("the settled PR did not pass again: %q", got)
+	}
+}

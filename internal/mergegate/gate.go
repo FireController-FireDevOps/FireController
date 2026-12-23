@@ -46,7 +46,12 @@ type Reconciler struct {
 	bases     map[string]string
 	journal   string
 	recovered bool
+	// The review hold each front PR had in the last full pass, for ReviewChanged.
+	project reviewexec.MergeGateProject
+	reviews map[int64]reviewedPull
 }
+
+type reviewedPull struct{ head, hold string }
 
 const (
 	pendingEvidence = "Waiting for FireController review lane completion and native CI."
@@ -89,6 +94,8 @@ type pullDecision struct {
 	check  Check
 	hold   gateHold
 	basis  string
+	// review is the PR's review hold, nil when the pass never read it.
+	review *reviewedPull
 }
 
 type gateHold struct {
@@ -152,6 +159,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	sha := candidate.MergeSHA
 	d.check = comparisonCheck(inv.repo.ID, sha)
 	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA, "FireController review evidence could not be read")
+	d.review = &reviewedPull{d.head, d.hold.message}
 	if d.hold.message != "" {
 		return d
 	}
@@ -206,10 +214,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		d := &decisions[i]
 		if d.hold.message == "" {
 			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head, "FireController review evidence could not be reread during proof")
+			d.review = &reviewedPull{d.head, d.hold.message}
 		}
 	}
 	if readCtx.Err() != nil {
 		return readCtx.Err()
+	}
+	r.project, r.reviews = inv.project, make(map[int64]reviewedPull, len(decisions))
+	for _, d := range decisions {
+		if d.review != nil {
+			r.reviews[d.number] = *d.review
+		}
 	}
 	statuses := comparisonStatuses(decisions)
 	heads := approvedHeads(decisions, statuses)
@@ -447,6 +462,19 @@ func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(
 		return false, err
 	}
 	return r.mergeMoved(inv), nil
+}
+
+// ReviewChanged reports whether a front PR's review hold differs from the last
+// full pass, such as after a finding was routed to it or settled. It reads only
+// FireController's own records, so the caller spends GitHub requests on a full
+// pass only when the published status would change.
+func (r *Reconciler) ReviewChanged(ctx context.Context, store ReviewStore) bool {
+	for number, last := range r.reviews {
+		if reviewHold(ctx, store, r.project, number, last.head, "FireController review evidence could not be read").message != last.hold {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeMoved reports a front PR whose approved basis is still current while

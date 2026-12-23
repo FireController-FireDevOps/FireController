@@ -362,6 +362,9 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		}
 		return findingRouteReceipt{ID: route.ID, State: "routed", Revision: 1, SourceRevision: state.Revision + 1}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
 	if err == nil && queued {
 		e.wakeCheckpoints()
 	}
@@ -373,7 +376,7 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 }
 
 func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, id, kind string, expected int64, request any, change func(*ReviewRoute, string) error) (json.RawMessage, error) {
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	raw, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		route, err := readFindingRoute(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err
@@ -418,6 +421,10 @@ func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		}
 		return Receipt{ID: id, State: kind, Revision: route.Revision}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return raw, err
 }
 func (e *Engine) DecideFindingRoute(ctx context.Context, scope core.Scope, key, id string, request FindingRouteDecisionRequest) (json.RawMessage, error) {
 	if ctx == nil || e == nil || e.store == nil || !validFindingRouteID(id) || request.ExpectedRevision == nil || *request.ExpectedRevision < 1 || *request.ExpectedRevision == math.MaxInt64 || !slices.Contains(decidedFindingDispositions, request.Disposition) || !safeText(request.Reason, 2048) || strings.TrimSpace(request.Reason) == "" {

@@ -125,6 +125,10 @@ func (e *Engine) requirePullMergeClosure(ctx context.Context, scope core.Scope, 
 	if err != nil {
 		return err
 	}
+	// An unreadable count is not zero: don't merge over findings nobody can see.
+	if len(progress.Items) == 1 && progress.Items[0].IncomingRoutesPending == nil {
+		return core.Fail("github_merge_reviews_open", "FireController can’t read this PR’s incoming findings right now. Try again shortly.", http.StatusConflict)
+	}
 	if len(progress.Items) != 1 || !pullMergeReviewClosed(progress.Items[0], channels) {
 		return core.Fail("github_merge_reviews_open", "Close reviews and settle pending review work before using this control.", http.StatusConflict)
 	}
@@ -134,7 +138,7 @@ func (e *Engine) requirePullMergeClosure(ctx context.Context, scope core.Scope, 
 // Match the queue's Review closed badge, including completed/tapered lanes and
 // obligations that keep a lane from counting as closed.
 func pullMergeReviewClosed(item RoundProgressItem, channels []string) bool {
-	if len(channels) == 0 || item.IncomingRoutesPending != nil && *item.IncomingRoutesPending > 0 {
+	if len(channels) == 0 || item.IncomingRoutesPending == nil || *item.IncomingRoutesPending > 0 {
 		return false
 	}
 	for _, channel := range channels {
@@ -156,8 +160,11 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 	if err != nil {
 		return "", err
 	}
-	if err := e.requirePullMergeClosure(ctx, scope, number, binding.channels); err != nil {
-		return "", err
+	// Turning auto-merge off is always allowed: it only makes a merge less likely.
+	if input.Action != "disable" {
+		if err := e.requirePullMergeClosure(ctx, scope, number, binding.channels); err != nil {
+			return "", err
+		}
 	}
 	provider := e.pullMergeProviders[binding.capability]
 	if provider == nil {
@@ -233,8 +240,10 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		if binding.repositoryID != check.repositoryID || binding.repository != check.repository || binding.capability != check.capability {
 			return reviewprovider.Pull{}, pullMergeChanged()
 		}
-		if err := e.requirePullMergeClosure(ctx, scope, number, check.channels); err != nil {
-			return reviewprovider.Pull{}, err
+		if action != "disable" {
+			if err := e.requirePullMergeClosure(ctx, scope, number, check.channels); err != nil {
+				return reviewprovider.Pull{}, err
+			}
 		}
 		return provider.ChangePullMerge(ctx, target, action, key)
 	}
