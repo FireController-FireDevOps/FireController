@@ -914,8 +914,8 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Message = "The role changed since the selected revision."
 			result.Action = "Read it with roles list (MCP project_roles_list) and retry with its current revision and a new idempotency key if the move is still intended."
 		case "role_limit":
-			result.Message = "This project already has the maximum of 64 roles."
-			result.Action = "Reuse or vacate an existing role (roles list, roles set NAME --vacate)."
+			result.Message = "This project already has the maximum of 64 role names. Vacating a role does not free its name."
+			result.Action = "Reuse an existing role name (roles list, then roles set NAME)."
 		case "worker_retired":
 			result.Message = "This worker is retired."
 			result.Action = "Select an active worker for new assignments or messages; retained historical records remain readable."

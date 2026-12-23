@@ -12,7 +12,7 @@ A role is a named responsibility in one project that points at one worker. Messa
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).
 - `integrator`, when held, receives [integration branch](review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
 
-Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 roles.
+Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 role names, vacant ones included: vacating a role does not free its name.
 
 `project_roles` (domain `project_roles` v2) holds the current pointer per role. `project_role_history` keeps every change with its revision, worker, acting principal and worker, and time. A NULL worker is a vacant role.
 

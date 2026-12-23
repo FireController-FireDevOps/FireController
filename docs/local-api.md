@@ -126,7 +126,7 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt, plus `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
+| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt; a `role:NAME` or `job:JOB_ID` address also returns the resolved `recipient_worker_id`. It adds `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. Preserve filters/order with the cursor. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
