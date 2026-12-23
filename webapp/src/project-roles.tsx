@@ -85,7 +85,7 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
                   <input
                     value={name}
                     placeholder="coordinator, review-queue-owner…"
-                    pattern="[a-z][a-z0-9\\-]{0,62}"
+                    pattern="[a-z][a-z0-9\-]{0,62}"
                     disabled={action.busy}
                     onChange={(event) => {
                       action.clearNotice();

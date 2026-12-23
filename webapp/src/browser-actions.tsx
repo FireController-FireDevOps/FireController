@@ -213,6 +213,13 @@ export function actionErrorText(error: unknown): string {
       return 'The result is unknown. Retry this exact action using the retained key and content.';
     if (error.status === 403)
       return 'This action is not permitted for this connection or selected worker. Your readable connection remains open.';
+    if (error.code === 'no_role_holder')
+      return 'This role has no active holder. Choose a worker directly or assign the role before sending.';
+    if (error.code === 'job_unassigned') return 'This job has no assigned worker. Choose a worker or role instead.';
+    if (error.code === 'role_limit')
+      return 'This project already has the most roles it can hold. Reuse an existing role.';
+    if (error.code === 'worker_already_configured')
+      return 'An active worker already uses this name. Choose a different name.';
     if (error.status === 409)
       return 'The record changed. Reload the current settings and reconcile your edit before saving again.';
     if (error.code === 'invalid_request') return 'Check the selected worker and entered values before trying again.';
