@@ -336,7 +336,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B42 Agents log mistakes in one line and the coordinator reviews them
 
-- **Rule.** An agent logs a mistake, surprise or annoyance as one note with phase `friction` and carries on. FireController itself reminds the project coordinator to review the open entries, weekly by default and configurable, with an inbox message that wakes nobody. See the [mistakes log](notes.md#mistakes-log).
+- **Rule.** An agent logs a mistake, surprise, confusion or annoyance as one note with phase `friction` and carries on. FireController itself reminds the project coordinator to review the open entries, weekly by default and configurable, with an inbox message that wakes nobody. See the [mistakes log](notes.md#mistakes-log).
 - **Origin.** The user, 22 Dec 2026, as a four-week trial that ends if nothing useful comes in.
 - **Pinned by.** `TestFrictionReviewReminder`.
 

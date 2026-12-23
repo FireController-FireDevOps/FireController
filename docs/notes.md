@@ -16,7 +16,7 @@ Bodies are nonblank UTF-8 text of at most 16384 decoded UTF-8 bytes (16 KiB). Ch
 
 ## Mistakes log
 
-When something goes wrong, surprises an agent or annoys the person it works for, the agent leaves a one-line note with phase `friction` and carries on. Say what the agent or tool did wrong, never what a person was like. The note sends no message and makes no job.
+When something goes wrong, surprises or confuses an agent, or annoys the agent or the person it works for, the agent leaves a one-line note with phase `friction` and carries on. Say what the agent or tool did wrong, never what a person was like. The note sends no message and makes no job.
 
 FireController asks the project's [coordinator](project-roles.md) to review the open entries (pending notes with that exact phase). The reminder is an inbox message that wakes nobody. It comes once the oldest open entry has waited `settings.inbox.friction_review_days` (default 7, 0 turns it off), and no more often than that. A new reminder replaces the last one, and closing every entry withdraws it. With no coordinator nothing is sent, and the next check after one is set sends it.
 
