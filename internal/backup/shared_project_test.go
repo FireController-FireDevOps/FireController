@@ -344,3 +344,31 @@ func TestSharedProjectBackupRequiresProvablyActiveChangeTitles(t *testing.T) {
 		}
 	})
 }
+
+func TestSharedProjectBackupRejectsLaterRetainedTitleCorrectionAcrossGap(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	for i, change := range []struct{ title, body string }{
+		{"Earlier title", "Old text"},
+		{"Earlier title", "Corrected text"},
+		{"Another title", "Separate text"},
+		{"Current title", "Latest text"},
+	} {
+		f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4 + i, "title": change.title, "body": change.body})
+	}
+	bundle := restoreBundle(t, f)
+	copyBundle := historyInventoryBundleCopies(bundle)
+	t.Run("valid gap with latest retained correction", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision=7`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("stale corrected entry before gap", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_summary_history WHERE revision=7; UPDATE job_change_entries SET last_revision=5,body='Old text' WHERE title='Earlier title'`)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+}
