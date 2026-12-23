@@ -12,7 +12,7 @@ Inbox messages are not searched, because they belong to their sender and recipie
 
 ## Words
 
-- Every unquoted word must match independently, so `alpha-beta` matches like `alpha beta`, in either order. Words longer than one Unicode code point after folding also match longer words starting with them, so `back` finds `backups`. A one-code-point word, including a digit, matches only itself.
+- Every unquoted word must match independently within one indexed document, so `alpha-beta` matches like `alpha beta`, in either order. A job has one document for its current title, brief and IDs and a separate document for each retained progress entry, which repeats the current title. Terms split between the brief and a progress entry, or between different progress entries, do not combine into a match. Words longer than one Unicode code point after folding also match longer words starting with them, so `back` finds `backups`. A one-code-point word, including a digit, matches only itself.
 - `"backup lock"` in quotes matches consecutive exact words in order.
 - Words are letters, numbers and private-use characters. Capital letters and accents don't matter, and punctuation and emoji only separate words, so a word next to an emoji is still found. A search with no words is refused. IDs and commit SHAs can be shortened.
 - A search holds 1 to 12 terms (each unquoted word or closed quoted phrase), up to 200 UTF-8 bytes. Results are ordered by how well they match within the selected project; other projects do not contribute to ranking. A match in a title counts most, after IDs.

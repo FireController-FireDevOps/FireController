@@ -339,12 +339,42 @@ func snippetFor(text string, terms []term) (string, int) {
 			}
 		}
 	}
-	snippet := cutText(strings.Join(strings.Fields(text[start:min(len(text), start+snippetRunes*4+utf8.UTFMax)]), " "), snippetRunes)
+	snippet := snippetExcerpt(text[start:])
 	snippet = strings.ToValidUTF8(snippet, "")
 	if start > 0 {
 		snippet = "…" + snippet
 	}
 	return snippet, most
+}
+
+// Collapse whitespace before applying the display budget. A matching phrase
+// can span an arbitrarily long run of source whitespace. The output prefix is
+// bounded by the normalized rune budget, not by the raw byte offset; only one
+// additional rune is needed to distinguish a complete snippet from truncation.
+func snippetExcerpt(text string) string {
+	var out strings.Builder
+	count := 0
+	space := false
+	for len(text) > 0 && count <= snippetRunes {
+		r, size := utf8.DecodeRuneInString(text)
+		if unicode.IsSpace(r) {
+			space = count > 0
+		} else {
+			if space {
+				out.WriteByte(' ')
+				count++
+				space = false
+			}
+			if count <= snippetRunes {
+				// Keep original bytes so the caller's existing invalid-UTF-8
+				// cleanup remains identical to strings.Fields plus cutText.
+				out.WriteString(text[:size])
+				count++
+			}
+		}
+		text = text[size:]
+	}
+	return cutText(out.String(), snippetRunes)
 }
 
 var (

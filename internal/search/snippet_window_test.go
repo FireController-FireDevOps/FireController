@@ -46,7 +46,7 @@ func exhaustiveSnippetFor(text string, terms []term) (string, int) {
 			}
 		}
 	}
-	snippet := cutText(strings.Join(strings.Fields(text[start:min(len(text), start+snippetRunes*4+utf8.UTFMax)]), " "), snippetRunes)
+	snippet := cutText(strings.Join(strings.Fields(text[start:]), " "), snippetRunes)
 	snippet = strings.ToValidUTF8(snippet, "")
 	if start > 0 {
 		snippet = "…" + snippet
@@ -107,5 +107,38 @@ func BenchmarkSnippetWindowMaximumRepeatedBrief(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_, _ = snippetFor(text, terms)
+	}
+}
+
+func TestSnippetQuotedPhraseAcrossLongWhitespace(t *testing.T) {
+	terms, ok := parseQuery(`"alpha beta"`)
+	if !ok {
+		t.Fatal("query refused")
+	}
+	for _, gap := range []string{" ", "\t", "\n", "\u2003", "\u0085"} {
+		for _, lead := range []string{"", strings.Repeat("other ", 90)} {
+			text := lead + "alpha" + strings.Repeat(gap, snippetRunes*4+100) + "beta"
+			got, count := snippetFor(text, terms)
+			if count != 1 || !strings.Contains(got, "alpha beta") || utf8.RuneCountInString(got) > snippetRunes+2 {
+				t.Errorf("gap %q: (%q,%d)", gap, got, count)
+			}
+		}
+	}
+}
+
+func TestSnippetExcerptMatchesFullWhitespaceNormalization(t *testing.T) {
+	for _, text := range []string{
+		strings.Repeat(" ", 100000) + "end",
+		"start" + strings.Repeat("\u2003", 100000) + "end",
+		strings.Repeat("雪", snippetRunes) + strings.Repeat("\t", 5000),
+		strings.Repeat("🙂", snippetRunes) + strings.Repeat("\u0085", 5000) + "end",
+		strings.Repeat("a", snippetRunes-1) + strings.Repeat(" ", 5000) + "b" + "c",
+		strings.Repeat("a ", snippetRunes) + "end",
+		"alpha\xff" + strings.Repeat("  ", 10000) + "beta",
+	} {
+		want := cutText(strings.Join(strings.Fields(text), " "), snippetRunes)
+		if got := snippetExcerpt(text); got != want {
+			t.Fatalf("excerpt (%q), want (%q)", got, want)
+		}
 	}
 }

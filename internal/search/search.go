@@ -55,13 +55,26 @@ type hit struct {
 	part, revision, place    int64
 }
 
-const hitsSQL = `WITH hits AS MATERIALIZED (SELECT rowid AS id,bm25({{words}},5.0,1.0,8.0) AS score FROM {{words}} WHERE {{words}} MATCH ?1),
-matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,h.score FROM hits h JOIN docs d ON d.id=h.id WHERE d.project=?2),
-grouped AS (SELECT kind,owner,part,source_id,id,min(score) AS score FROM matched GROUP BY kind,owner,part),
-ranked AS (SELECT *,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,count(*) OVER (PARTITION BY kind) AS total FROM grouped),
-selected AS (SELECT *,((?3='' OR kind=?3) AND place>?4 AND place<=?5) AS in_page FROM ranked WHERE place=1 OR (?3='' OR kind=?3) AND place>?4 AND place<=?5)
-SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision FROM selected r JOIN matched m ON m.kind=r.kind AND m.owner=r.owner AND m.part=r.part AND (r.in_page OR m.id=r.id) JOIN sources s ON s.id=m.source_id
-ORDER BY r.kind,r.place,CASE WHEN m.id=r.id THEN 0 ELSE 1 END,m.score,m.id DESC LIMIT ?6`
+// Count all matching owners, but rank only the bounded prefix needed in each
+// kind. Count-only representatives and singleton owners can use the grouped
+// source directly; only selected owners with multiple matches need the
+// alternate-document join. Check their full candidate budget before that join.
+const hitsSQL = `WITH matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,bm25({{words}},5.0,1.0,8.0) AS score FROM {{words}} CROSS JOIN docs d ON d.id={{words}}.rowid WHERE {{words}} MATCH ?1 AND d.project=?2),
+grouped AS MATERIALIZED (SELECT kind,owner,part,source_id,id,min(score) AS score,count(*) AS candidates FROM matched GROUP BY kind,owner,part),
+totals AS MATERIALIZED (SELECT sum(kind='job') AS jobs,sum(kind='note') AS notes,sum(kind='finding') AS findings FROM grouped),
+top AS (
+SELECT * FROM (SELECT * FROM grouped WHERE kind='job' ORDER BY score,id DESC LIMIT CASE WHEN ?3='' OR ?3='job' THEN ?5 ELSE 1 END)
+UNION ALL SELECT * FROM (SELECT * FROM grouped WHERE kind='note' ORDER BY score,id DESC LIMIT CASE WHEN ?3='' OR ?3='note' THEN ?5 ELSE 1 END)
+UNION ALL SELECT * FROM (SELECT * FROM grouped WHERE kind='finding' ORDER BY score,id DESC LIMIT CASE WHEN ?3='' OR ?3='finding' THEN ?5 ELSE 1 END)),
+ranked AS (SELECT top.*,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,CASE kind WHEN 'job' THEN jobs WHEN 'note' THEN notes ELSE findings END AS total FROM top CROSS JOIN totals),
+selected AS MATERIALIZED (SELECT *,((?3='' OR kind=?3) AND place>?4 AND place<=?5) AS in_page FROM ranked WHERE place=1 OR (?3='' OR kind=?3) AND place>?4 AND place<=?5),
+budget AS MATERIALIZED (SELECT coalesce(sum(CASE WHEN in_page THEN candidates ELSE 0 END),0) AS candidates FROM selected),
+results AS (SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision,0 AS alternate,r.score,r.id
+FROM budget b CROSS JOIN selected r CROSS JOIN sources s ON s.id=r.source_id WHERE b.candidates<=?6 AND (NOT r.in_page OR r.candidates=1)
+UNION ALL SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision,CASE WHEN m.id=r.id THEN 0 ELSE 1 END,m.score,m.id
+FROM budget b CROSS JOIN selected r CROSS JOIN matched m ON m.kind=r.kind AND m.owner=r.owner AND m.part=r.part CROSS JOIN sources s ON s.id=m.source_id WHERE b.candidates<=?6 AND r.in_page AND r.candidates>1
+UNION ALL SELECT '', '', 0, 0, 0, '', '', 0, 0, 0, 0 FROM budget WHERE candidates>?6)
+SELECT kind,owner,part,place,total,source,key,revision FROM results ORDER BY kind,place,alternate,score,id DESC`
 
 func validation(message string) error {
 	return core.Fail("validation_failed", message, http.StatusBadRequest)
@@ -170,7 +183,7 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 	if !hasWords {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(hitsSQL, "{{words}}", projectWords(project)), expression, project, kind, offset, offset+limit, maxCandidates+len(Kinds)+1)
+	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(hitsSQL, "{{words}}", projectWords(project)), expression, project, kind, offset, offset+limit, maxCandidates)
 	if err != nil {
 		return nil, searchError(ctx, err)
 	}
@@ -182,6 +195,11 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 		var total int64
 		if err = rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision); err != nil {
 			return nil, searchError(ctx, err)
+		}
+		// The SQL aggregate counts every selected document before returning
+		// alternates. Refusal cannot require scanning thousands of rows in Go.
+		if h.kind == "" {
+			return nil, core.Fail("search_unavailable", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusServiceUnavailable)
 		}
 		switch h.kind {
 		case "job":
