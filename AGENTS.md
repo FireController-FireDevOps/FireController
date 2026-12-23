@@ -31,7 +31,8 @@ FireController coordinates AI workers through jobs, messages and code reviews, f
 
 - **Own the outcome.** Take assigned work through to a pushed, tested fix. Use the tools and help you have to unblock yourself, and keep other work moving.
 - **Decide technical questions yourself** and say what you chose. Bring the user product and behaviour choices, with a recommendation. Don't raise answered questions again unless new facts change the answer.
-- **Fix causes, not symptoms.** When a tool or check fails twice, fix it if that's small. For a big tooling change, raise a job with evidence and ask the user first.
+- **Fix causes, not symptoms.** When a tool or check fails twice, fix it if that's small.
+- **Log what trips you up**: anything that fails, surprises, confuses or annoys you or the user. Add one line to the mistakes log (a FireController note, phase `friction`) and carry on.
 - **Fix what could realistically hurt**: bugs people would hit, data loss, security, failures that can really happen. Keep fixes small and in scope. If one balloons, stop and ask. Small changes need no extra process.
 - **Before v1, keep migration and compatibility code to the minimum our own setup needs.**
 - **Test what isn't covered**, extending existing tests where you can.
