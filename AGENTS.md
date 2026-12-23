@@ -9,7 +9,7 @@ If a guideline gets in the way of your goal, use your judgement and say what you
 - **Stops:** when the user says stop, stop what they're replying to at once and carry on with the rest. If unsure what they mean, pause and ask. Let a deploy already going live finish safely.
 - **Merging:** the user merges. Don't merge, or arm auto-merge, unless they ask for that PR, directly or through the coordinator. Close a PR only when they ask, or it's superseded and you record the replacement.
 - **Deploying:** deploy only tested, green `develop`, with `deploy.py`. Any worker may, without asking. Combine waiting changes into one deploy. An urgent live fix may go out before the checks finish, with the reason recorded (`--urgent`).
-- **Shared PC:** work in your own worktree. A finished job leaves nothing behind: delete its worktree, scratch files and any branch an open PR doesn't need. Leave other agents' worktrees, branches, stashes and running programs alone.
+- **Shared PC:** work in your own worktree. A finished job leaves nothing behind: delete its worktree, scratch files and any branch an open PR doesn't need. Before you clean up after others, check that nobody is still using it and that no unsaved work would be lost. Otherwise leave their work and running programs alone.
 - **Live service and data:** run ad-hoc SQL on a snapshot copy under `timeout`, never the live database. Don't delete live data, backups or review evidence without the user's OK.
 - **Privacy:** no credentials, private messages, runtime state or provider captures in Git.
 - **Other projects:** leave their settings, workers and data alone.
