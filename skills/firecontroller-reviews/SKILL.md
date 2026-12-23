@@ -24,9 +24,9 @@ Check them after every fix push and before reporting a round as done, and check 
 How to decide a finding:
 
 - **Accepted:** only when you will fix it here. Automated reviewers flag eagerly; fix what could realistically cause harm, keep fixes proportional, and follow the project's own fix policy (e.g. AGENTS.md).
-- **Rejected:** invalid or far-fetched findings.
+- **Rejected:** we won't fix it, because it's wrong, far-fetched or not worth it. The reason says which. Never reject a major finding as not worth it.
 - **Routed:** a valid finding still needs fixing and you won't fix it here. Route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target.
-- **Deferred:** only for a decision that a valid finding isn't worth fixing at all; it is closed and never blocks the PR. Major findings are never deferred, and FireController refuses it.
+- **Deferred:** real, but for later. It waits on its own list and never blocks the PR. Major findings are never deferred, and FireController refuses it.
 
 Give every decision a reason. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes with `reviews route-fix` / `review_route_fix`.
 
