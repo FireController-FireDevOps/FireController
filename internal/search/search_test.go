@@ -2,6 +2,7 @@ package search
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -331,6 +333,140 @@ func TestSnippetShowsTheBestStretch(t *testing.T) {
 	}
 	if got, held = snippetFor("Nothing here", terms); held != 0 || got != "Nothing here" {
 		t.Fatalf("%d %q", held, got)
+	}
+}
+
+// Compare the folded tokens with the actual pinned SQLite tokenizer, not a
+// second hand-maintained expectation. Check every mapped Latin form and mark
+// alongside tricky cases, including default mode's multi-accent exception.
+func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`CREATE VIRTUAL TABLE words USING fts5(body,tokenize='unicode61')`,
+		`CREATE VIRTUAL TABLE vocabulary USING fts5vocab(words,instance)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs := []string{"café", "café", "étude", "ộ", "ộ", "ά", "ά", "ΟΣΑ", "ΟΣ", "ος", "ς", "a̸b", "́a", "á1́b", "雪", "a-b"}
+	for _, group := range latinFoldGroups {
+		for _, r := range group {
+			inputs = append(inputs, string(r))
+		}
+	}
+	for r := rune(0x300); r <= 0x36f; r++ {
+		inputs = append(inputs, "a"+string(r)+"b")
+	}
+	for i, input := range inputs {
+		if _, err := db.Exec(`INSERT INTO words(rowid,body) VALUES (?,?)`, i+1, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := db.Query(`SELECT doc,term FROM vocabulary ORDER BY doc,offset`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	actual := make(map[int][]string)
+	for rows.Next() {
+		var doc int
+		var token string
+		if err := rows.Scan(&doc, &token); err != nil {
+			t.Fatal(err)
+		}
+		actual[doc] = append(actual[doc], token)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for i, input := range inputs {
+		var folded []string
+		for _, word := range splitWords(input) {
+			folded = append(folded, word.text)
+		}
+		if !slices.Equal(folded, actual[i+1]) {
+			t.Errorf("%q: Go %q, SQLite %q", input, folded, actual[i+1])
+		}
+	}
+}
+
+func TestAccentSnippetAndSingleFoldedLetter(t *testing.T) {
+	for _, input := range []string{"café closes", "café closes"} {
+		terms, ok := parseQuery("cafe")
+		if !ok {
+			t.Fatal("query refused")
+		}
+		got, held := snippetFor(strings.Repeat("padding ", 60)+input, terms)
+		if held != 1 || !strings.Contains(got, input) {
+			t.Fatalf("lost original accent match: %q", got)
+		}
+	}
+	for _, query := range []string{"é", "é"} {
+		terms, ok := parseQuery(query)
+		if !ok || len(terms) != 1 || terms[0].prefix() || match(terms) != `"e"` {
+			t.Fatalf("folded letter enabled prefix: %q %+v", query, terms)
+		}
+	}
+	terms, _ := parseQuery("étude")
+	if got, held := snippetFor("Study étude now", terms); held != 1 || got != "Study étude now" {
+		t.Fatal(got)
+	}
+}
+
+func TestPlainTextOnlyRemovesCompleteLeadingTitle(t *testing.T) {
+	for _, fixture := range []struct{ text, title, want string }{
+		{"Deployment failed", "Deploy", "Deployment failed"},
+		{"Deploy now", "Deploy", "now"},
+		{"Deploy\nnow", "Deploy", "now"},
+		{"Deploy", "Deploy", ""},
+		{"Deployments", "Deploy", "Deployments"},
+	} {
+		if got := plainText(fixture.text, fixture.title); got != fixture.want {
+			t.Errorf("%q / %q: got %q, want %q", fixture.text, fixture.title, got, fixture.want)
+		}
+	}
+}
+
+func TestRelativeIndexOpensTheCreatedFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("relative-data", "search-index")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "words.sqlite")
+	reader, writer, err := openIndexFile(t.Context(), path, "relative-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	value, err := readState(t.Context(), reader, "identity")
+	if err != nil || value != indexVersion+":relative-test" {
+		t.Fatalf("identity %q: %v", value, err)
+	}
+	var seq int
+	var name, file string
+	if err := reader.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SQLite may canonicalize a platform temp symlink, so compare actual inodes.
+	gotInfo, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInfo, err := os.Stat(want)
+	if err != nil || !os.SameFile(gotInfo, wantInfo) {
+		t.Fatal("SQLite did not open the relative file created by the index")
 	}
 }
 

@@ -249,6 +249,7 @@ export async function runEventWatch<S, P>(
     let connection: OpenStream | undefined;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let attachedAt: number | undefined;
+    let deliveryFailure: ApiError | undefined;
     const connectionClosed = () => connection?.signal?.aborted === true;
     const retired = () =>
       connectionClosed() &&
@@ -307,8 +308,11 @@ export async function runEventWatch<S, P>(
           try {
             await callbacks.events(page);
           } catch (error) {
-            if (error instanceof ApiError) throw error;
-            throw new ApiError('callback_failed', 'The event page could not be delivered to the view.');
+            deliveryFailure =
+              error instanceof ApiError
+                ? error
+                : new ApiError('callback_failed', 'The event page could not be delivered to the view.');
+            throw deliveryFailure;
           }
           requireCurrent();
           cursor = source.pageCursor(page);
@@ -317,6 +321,12 @@ export async function runEventWatch<S, P>(
       }
     } catch (caught) {
       if (signal.aborted) break;
+      // The view already received this page. Retiring its transport does not
+      // make a failed delivery safe to retry, even for a transport-shaped error.
+      if (deliveryFailure) {
+        callbacks.status('closed');
+        throw deliveryFailure;
+      }
       const error = retired()
         ? new ApiError('stream_retired', 'The event connection was replaced.')
         : caught instanceof ApiError
