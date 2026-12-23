@@ -800,25 +800,54 @@ function reviewElapsedCI(pull: ReviewPullSummary, display: ReturnType<typeof rev
   };
 }
 
-function ReviewBaseTarget({ pull }: { pull: ReviewPullSummary }) {
+/**
+ * Open PRs whose base is not the PR just before them in their own stack, each
+ * with the PR that is (undefined when the base sits further down the queue).
+ * Only known open parents count, so PRs based on a branch and separate stacks
+ * never appear, and a stack split across pages is judged within each page.
+ */
+export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | undefined> {
+  const open = items.filter((item) => item.state === 'open');
+  const parents = new Map(open.map((item) => [item.number, item.parent_pull_number]));
+  const root = (number: number) => {
+    const seen = new Set<number>();
+    while (!seen.has(number)) {
+      seen.add(number);
+      number = parents.get(number) ?? number;
+    }
+    return number;
+  };
+  const before = new Map<number, number>();
+  const breaks = new Map<number, number | undefined>();
+  for (const { number, parent_pull_number: parent } of open) {
+    const stack = root(number);
+    const previous = before.get(stack);
+    if (parent && previous !== parent && (previous !== undefined || parents.has(parent))) breaks.set(number, previous);
+    before.set(stack, number);
+  }
+  return breaks;
+}
+
+function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: boolean }) {
   const { session, home } = useWorkspace();
   const branch = pull.base_ref.trim();
   const parent = pull.parent_pull_number;
   const label = parent ? `Based on PR #${parent}` : branch ? `Based on ${branch}` : 'Base unknown';
   if (!label) return null;
+  const className = `review-base-target${broken ? ' review-base-broken' : ''}`;
   if (parent)
     return (
-      <Link className="review-base-target" to={`${home}/reviews/pulls/${parent}`}>
+      <Link className={className} to={`${home}/reviews/pulls/${parent}`}>
         {label}
       </Link>
     );
   const href = branch ? githubLink(session.project, `tree/${encodeURIComponent(branch)}`) : undefined;
   return href ? (
-    <a className="review-base-target" href={href} target="_blank" rel="noopener noreferrer">
+    <a className={className} href={href} target="_blank" rel="noopener noreferrer">
       {label}
     </a>
   ) : (
-    <span className="review-base-target">{label}</span>
+    <span className={className}>{label}</span>
   );
 }
 
@@ -827,12 +856,15 @@ export function ReviewPullFacts({
   status,
   reviewClosed = status && status.kind === 'closed',
   reviewsMissing,
+  stackBreak,
 }: {
   pull: ReviewPullSummary;
   status?: ReviewQueueBadge;
   /** False for a PR known to be in the review queue; undefined while that is not known. */
   reviewClosed?: boolean;
   reviewsMissing?: 'loading' | 'failed';
+  /** Set when the base is not the PR just before this one in its stack; `before` is that PR. */
+  stackBreak?: { before?: number };
 }) {
   const missing = missingPullFacts(pull);
   const ci = reviewCIDisplay(pull);
@@ -864,6 +896,11 @@ export function ReviewPullFacts({
     : pull.base_ref.trim()
       ? `Based on ${pull.base_ref.trim()}`
       : 'Base unknown';
+  const breakTitle = stackBreak
+    ? stackBreak.before
+      ? `The PR before this one in the stack is #${stackBreak.before}. `
+      : 'The PR this one is based on is further down the queue. '
+    : '';
   const diffTitle = pull.diff
     ? `${base} · ${pull.diff.files.toLocaleString('en-US')} files · +${pull.diff.additions.toLocaleString('en-US')} / −${pull.diff.deletions.toLocaleString('en-US')} lines`
     : base;
@@ -892,8 +929,8 @@ export function ReviewPullFacts({
           <RelativeTime value={finishedAt(pull)!} />
         </strong>
       )}
-      <span className="badge review-fact-pill review-diff" title={diffTitle}>
-        <ReviewBaseTarget pull={pull} />
+      <span className="badge review-fact-pill review-diff" title={`${breakTitle}${diffTitle}`}>
+        <ReviewBaseTarget pull={pull} broken={!!stackBreak} />
         {pull.diff && (
           <>
             <DetailGap />
@@ -1047,6 +1084,7 @@ export function ReviewQueueRow({
   scheduling = true,
   awaitProgress = false,
   ownPage = false,
+  stackBreak,
 }: {
   pull: ReviewPullSummary;
   snapshot: string;
@@ -1066,6 +1104,7 @@ export function ReviewQueueRow({
   awaitProgress?: boolean;
   /** The PR's own page: its title has nowhere further to go. */
   ownPage?: boolean;
+  stackBreak?: { before?: number };
 }) {
   const { session, home } = useWorkspace();
   const highlight = useSemanticHighlight(pullDisplayFingerprint(pull));
@@ -1149,6 +1188,7 @@ export function ReviewQueueRow({
             status={badge}
             reviewClosed={reviewClosed}
             reviewsMissing={awaitProgress && !progress ? (progressFailed ? 'failed' : 'loading') : undefined}
+            stackBreak={stackBreak}
           />
         }
         footer={
@@ -1332,6 +1372,7 @@ function ReviewQueueWindow({
   const displayItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
   const storedDistances = page ? reviewQueueDistances(displayItems, paging.number === 1, page.head_position) : [];
   const distances = history ? storedDistances : recentMergedDisplayDistances(displayItems, storedDistances);
+  const breaks = useMemo(() => stackBreaks(history ? [] : (page?.items ?? [])), [history, page?.items]);
   const sections = page ? groupReviewQueue(displayItems, groups) : [];
   // A cached or retained frame can still name yesterday's head. Explicit
   // head navigation waits for its fresh read and matching displayed frame.
@@ -1490,6 +1531,7 @@ function ReviewQueueWindow({
                               nextReviews={currentNext}
                               channels={channels}
                               awaitProgress={!history}
+                              stackBreak={breaks.has(pull.number) ? { before: breaks.get(pull.number) } : undefined}
                             />
                           ))}
                         </ul>

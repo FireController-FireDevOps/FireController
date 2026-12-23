@@ -261,6 +261,17 @@ describe('per-card Scheduling block', () => {
         },
       }),
     ).toMatch(/aria-pressed="true"[^>]*>Auto-merge on<\/button>/);
+    // Open reviews never stop anyone turning auto-merge off.
+    const armedWhileOpen = render(false, {
+      ...pull,
+      merge_status: {
+        state: 'blocked',
+        reason: 'github_blocked',
+        auto_merge: { method: 'merge', enabled_by: 'fixture' },
+      },
+    });
+    expect(armedWhileOpen).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-merge on</button>');
+    expect(armedWhileOpen).not.toContain('review-merge-help-anchor');
     expect(render(true, { ...pull, state: 'merged' })).toBe('');
     expect(render(true, { ...pull, state: 'merged' }, false)).toBe('');
     expect(render(true, pull, false)).not.toContain('review-merge-toggle');

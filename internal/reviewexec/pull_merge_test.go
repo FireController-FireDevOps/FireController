@@ -87,6 +87,46 @@ func TestPullMergeRouteRequiresWriteAndClosedReviews(t *testing.T) {
 	}
 }
 
+// Auto-merge can always be turned off, even when open reviews keep it from
+// being turned on.
+func TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4, 6)
+	pull := publishQueueTopology(t, f)[4]
+	pull.Mergeability, pull.MergeStateStatus = "mergeable", "BLOCKED"
+	pull.AutoMerge = &reviewprovider.AutoMerge{Method: "squash", EnabledBy: "fixture"}
+	provider := &pullMergeFixture{target: reviewprovider.PullMergeTarget{
+		Pull: pull, Repository: reviewprovider.Repository{ID: 801, FullName: "owner/repo", DefaultBranch: "main"},
+	}}
+	f.e.SetPullMergeProvider("test-capability", provider)
+	post := func(action, code string, status int) {
+		t.Helper()
+		res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/4/merge", f.writer, action+"-open", encoded(pullMergeRequest{Action: action, HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef}))
+		if res.Code != status || !strings.Contains(res.Body.String(), code) {
+			t.Fatalf("%s: HTTP %d %s", action, res.Code, res.Body.String())
+		}
+	}
+	post("disable", "disarmed", 200)
+	post("enable", "github_merge_reviews_open", 409)
+	post("merge", "github_merge_reviews_open", 409)
+	if !slices.Equal(provider.actions, []string{"disable"}) {
+		t.Fatalf("unexpected provider writes: %v", provider.actions)
+	}
+}
+
+func TestPullMergeReviewClosedNeedsReadableIncomingCount(t *testing.T) {
+	item := RoundProgressItem{Channels: []RoundProgressChannel{{Channel: "cli", Configured: true, Closed: true}}}
+	for _, test := range []struct {
+		incoming *int64
+		want     bool
+	}{{nil, false}, {new(int64(1)), false}, {new(int64(0)), true}} {
+		item.IncomingRoutesPending = test.incoming
+		if got := pullMergeReviewClosed(item, []string{"cli"}); got != test.want {
+			t.Fatalf("incoming %v: closed=%v, want %v", test.incoming, got, test.want)
+		}
+	}
+}
+
 func TestPullMergePersistsSourceAndFallsBackOnlyWhenClean(t *testing.T) {
 	f := queueEnrollmentFixture(t)
 	configureQueue(t, f, 0, 2, 4, 6)

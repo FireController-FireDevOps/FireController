@@ -24,7 +24,7 @@ type Source interface {
 	Repository(context.Context, int64) (reviewprovider.Repository, error)
 	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
 	PullCICandidate(context.Context, string, int64, int64, string) (reviewprovider.CICandidate, error)
-	ObserveMergeGateCI(context.Context, reviewprovider.CITarget, string, []reviewprovider.RequiredCheck, string) (reviewprovider.CIObservation, error)
+	ObserveMergeGateCI(context.Context, reviewprovider.CITarget, string, []reviewprovider.RequiredCheck, string, bool) (reviewprovider.CIObservation, error)
 }
 
 type Publisher interface {
@@ -37,6 +37,10 @@ type Project struct {
 	RepositoryID int64
 	Branch       string
 	NativeChecks []reviewprovider.RequiredCheck
+	// AcceptPreviousBase lets an unchanged PR pass on GitHub's test merge
+	// against an earlier base when GitHub has not regenerated it. Set it only
+	// where the branch rule does not require PRs to be up to date.
+	AcceptPreviousBase bool
 }
 
 // Reconciler is owned by one sequential worker. Ledger tracks positive writes
@@ -46,7 +50,12 @@ type Reconciler struct {
 	bases     map[string]string
 	journal   string
 	recovered bool
+	// The review hold each front PR had in the last full pass, for ReviewChanged.
+	project reviewexec.MergeGateProject
+	reviews map[int64]reviewedPull
 }
+
+type reviewedPull struct{ head, hold string }
 
 const (
 	pendingEvidence = "Waiting for FireController review lane completion and native CI."
@@ -89,6 +98,8 @@ type pullDecision struct {
 	check  Check
 	hold   gateHold
 	basis  string
+	// review is the PR's review hold, nil when the pass never read it.
+	review *reviewedPull
 }
 
 type gateHold struct {
@@ -102,8 +113,9 @@ func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprov
 		ConfigRevision int64
 		PolicyRevision int64
 		Checks         []reviewprovider.RequiredCheck
+		PreviousBase   bool
 		Pull           reviewprovider.MergeGatePull
-	}{project.ConfigurationRevision, project.PolicyRevision, cfg.NativeChecks, pull})
+	}{project.ConfigurationRevision, project.PolicyRevision, cfg.NativeChecks, cfg.AcceptPreviousBase, pull})
 	if err != nil {
 		return ""
 	}
@@ -132,6 +144,15 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	// GitHub can cache a PR's base SHA even after regenerating its test merge.
 	// The candidate verifies the real base with independent branch reads.
 	target.BaseSHA = candidate.MergeBaseParentSHA
+	previousBase := false
+	if mismatch := candidate.MergeBaseMismatch; config.AcceptPreviousBase && matches && candidate.State == "unproven" &&
+		candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil {
+		// GitHub still offers its test merge on an earlier base and says the
+		// PR has no conflicts. Judge that exact merge instead of waiting for
+		// a regeneration that only a push reliably triggers.
+		candidate = reviewprovider.PreviousBaseMerge(candidate)
+		target.BaseSHA, previousBase = candidate.MergeBaseParentSHA, true
+	}
 	if !matches || !exactMerge(candidate, target) {
 		// Only the provider's stable PR and commit-object reads can attribute
 		// a previous-base test merge. They do not authorize CI credit.
@@ -152,10 +173,11 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	sha := candidate.MergeSHA
 	d.check = comparisonCheck(inv.repo.ID, sha)
 	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA, "FireController review evidence could not be read")
+	d.review = &reviewedPull{d.head, d.hold.message}
 	if d.hold.message != "" {
 		return d
 	}
-	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName)
+	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName, previousBase)
 	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
 		d.hold = unproven
@@ -206,10 +228,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		d := &decisions[i]
 		if d.hold.message == "" {
 			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head, "FireController review evidence could not be reread during proof")
+			d.review = &reviewedPull{d.head, d.hold.message}
 		}
 	}
 	if readCtx.Err() != nil {
 		return readCtx.Err()
+	}
+	r.project, r.reviews = inv.project, make(map[int64]reviewedPull, len(decisions))
+	for _, d := range decisions {
+		if d.review != nil {
+			r.reviews[d.number] = *d.review
+		}
 	}
 	statuses := comparisonStatuses(decisions)
 	heads := approvedHeads(decisions, statuses)
@@ -447,6 +476,19 @@ func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(
 		return false, err
 	}
 	return r.mergeMoved(inv), nil
+}
+
+// ReviewChanged reports whether a front PR's review hold differs from the last
+// full pass, such as after a finding was routed to it or settled. It reads only
+// FireController's own records, so the caller spends GitHub requests on a full
+// pass only when the published status would change.
+func (r *Reconciler) ReviewChanged(ctx context.Context, store ReviewStore) bool {
+	for number, last := range r.reviews {
+		if reviewHold(ctx, store, r.project, number, last.head, "FireController review evidence could not be read").message != last.hold {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeMoved reports a front PR whose approved basis is still current while

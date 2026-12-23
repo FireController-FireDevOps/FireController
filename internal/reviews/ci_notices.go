@@ -150,7 +150,7 @@ func sendCINotice(ctx context.Context, tx *sql.Tx, scope core.Scope, n ciNotice,
 	if n.kind == ciFailedUnchanged && len(n.result.NoMachine) > 0 {
 		// Someone has to rerun it, so unlike the other this one wakes.
 		names := strings.Join(n.result.NoMachine[:min(len(n.result.NoMachine), 5)], ", ")
-		body = "CI did not finish on " + at + ". No job failed, but GitHub had no free machine for " + names + ". It has to be rerun. Another message follows with the result." + link
+		body = "CI did not finish on " + at + ". No test failed, but GitHub had no free machine for " + names + ". It has to be rerun. Another message follows with the result." + link
 		_, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
 		return err
 	}

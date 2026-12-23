@@ -348,9 +348,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The queue merge control follows GitHub state after reviews close
 
-- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
-- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026.
-- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
+- **Rule.** A project writer can merge a clean queued PR or turn on GitHub auto-merge after its [review closes](review-workspace.md), and can turn auto-merge off at any time. While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
@@ -436,6 +436,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026.
 - **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
 
+### The backup key is stored beside the backups
+
+- **Rule.** Offsite backups stay encrypted, and [their key and a restore note](offsite-backups.md#the-key-beside-the-backups) are kept beside them in every cloud, so one cloud account is enough to restore. The server's set-up files without secrets are kept there too. Its other secrets are not.
+- **Origin.** The user, 23 Dec 2026 (never asked for encryption that could lock the backups, and preferred this to a mix of plain and encrypted copies).
+- **Pinned by.** `tools/recovery/test_backup_key.py`.
+
 ### A new question can reach the user's phone
 
 - **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
@@ -471,3 +477,22 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
 - **Origin.** The user, 5 Dec 2026 (the idea) and 22 Dec 2026 (approved building it). The time limit, who hears it and the wording were our choices.
 - **Pinned by.** `tools/wake/outage_test.go`.
+
+### New findings block a merge through the merge gate, not by turning auto-merge off
+
+- **Rule.** When a finding is routed to a PR or settled, the [merge gate](github-merge-gate.md) rechecks it straight away instead of waiting for its next pass. Auto-merge stays on: the PR waits while findings are open and carries on once they're settled. This only blocks where GitHub requires the gate's status.
+- **Origin.** The user, 23 Dec 2026, choosing the check over switching auto-merge off, and wanting no constant checking.
+- **Pinned by.** `TestMergeGateReviewChangeRequestsPassOnlyForChangedHold`, `TestRoutedFindingWakesMergeGate`.
+
+### A PR that isn't based on the one before it shows its base in red
+
+- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
+- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+
+### The merge gate can pass a PR on GitHub's test merge against an earlier base
+
+- **Rule.** With `accept_previous_base` on a project, the [merge gate](github-merge-gate.md#what-the-signal-proves) judges an unchanged, conflict-free PR on the test merge GitHub still offers against an earlier base, instead of holding it until that merge is regenerated. Reviews and native CI must pass exactly as on the current base. It is off by default, and only for branches whose rule does not require PRs to be up to date.
+- **Why.** On FireMUD every merge into develop left the other PRs held until someone updated them and reran about an hour of CI.
+- **Origin.** The user, 23 Dec 2026 ("turn on in firemud now and fix any issues we find"); the switch and its conditions were our choices, through the coordinator.
+- **Pinned by.** `internal/mergegate/gate_test.go`: `TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured`; `internal/reviewprovider/merge_gate_test.go`: `TestObserveMergeGateCIAcceptsPreviousBaseOnlyWhenAsked`.

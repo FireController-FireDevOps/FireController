@@ -19,6 +19,7 @@ import {
   reviewCIDisplay,
   reviewCITone,
   reviewQueueDistances,
+  stackBreaks,
   reviewQueueHashTarget,
   reviewQueueQuery,
 } from './review-workspace';
@@ -179,6 +180,36 @@ describe('truthful stored review presentation', () => {
     const unknownBase = markup(<ReviewPullFacts pull={{ ...pull(2), base_ref: '' }} />);
     expect(unknownBase).toContain('Base unknown');
     expect(unknownBase).not.toContain('github.com/example/project/tree/');
+  });
+
+  it('finds open PRs that are not based on the PR just before them in their own stack', () => {
+    const on = (number: number, parent?: number, state: 'open' | 'merged' = 'open') => ({
+      ...pull(number, state),
+      ...(parent ? { parent_pull_number: parent } : {}),
+    });
+    const breaks = (...items: ReturnType<typeof on>[]) => [...stackBreaks(items)];
+    expect(breaks(on(226), on(228, 226), on(229, 228), on(230, 229), on(45, 230))).toEqual([]);
+    expect(breaks(on(226), on(228, 226), on(229, 228), on(230, 229), on(45, 226))).toEqual([[45, 230]]);
+    // Separate stacks and PRs based on a branch, even in between, are fine.
+    expect(breaks(on(1), on(2, 1), on(10), on(3), on(4, 3), on(5, 2))).toEqual([]);
+    // Merged PRs are not part of the open stack, and a parent on another page is not judged.
+    expect(breaks(on(1, undefined, 'merged'), on(2), on(3, 2))).toEqual([]);
+    expect(breaks(on(5, 4), on(6, 5))).toEqual([]);
+    // The base sits below the PR that needs it.
+    expect(breaks(on(3, 2), on(2))).toEqual([[3, undefined]]);
+    // A cycle in the stored bases still ends, with neither PR lined up.
+    expect(breaks(on(1, 2), on(2, 1))).toEqual([
+      [1, undefined],
+      [2, undefined],
+    ]);
+  });
+
+  it('turns only the base text red when the stack breaks, and says why on hover', () => {
+    const value = { ...pull(45), parent_pull_number: 226, diff: { files: 1, additions: 2, deletions: 3 } };
+    const html = markup(<ReviewPullFacts pull={value} stackBreak={{ before: 230 }} />);
+    expect(html).toMatch(/<a class="review-base-target review-base-broken"[^>]*>Based on PR #226<\/a>/);
+    expect(html).toContain('title="The PR before this one in the stack is #230. Based on PR #226');
+    expect(markup(<ReviewPullFacts pull={value} />)).not.toContain('review-base-broken');
   });
 
   it('keeps the base inside the always-visible size pill before counts, including history and missing size', () => {

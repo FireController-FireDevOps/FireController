@@ -6,7 +6,11 @@
   "baseBranchPatterns": [
     "develop"
   ],
+  "timezone": "Pacific/Auckland",
   "schedule": [],
+  "automergeSchedule": [
+    "* 2-5 * * *"
+  ],
   "prConcurrentLimit": 5,
   "prHourlyLimit": 0,
   "branchConcurrentLimit": 5,

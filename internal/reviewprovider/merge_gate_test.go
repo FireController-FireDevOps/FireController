@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,7 +30,7 @@ func TestObserveMergeGateCIRequiresExactCurrentTestMerge(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newCIObservationFixture(t, tc.mode)
 			// Deliberately distinct from the target's actual base ref.
-			out, err := f.g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "release", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext)
+			out, err := f.g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "release", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext, false)
 			if err != nil || out.State != tc.state || out.Authority.Branch != "release" {
 				t.Fatalf("unexpected gate result %s (%s), authority %s: %v", out.State, out.Reason, out.Authority.Branch, err)
 			}
@@ -66,14 +67,14 @@ func TestObserveMergeGateCIRejectsVerifiedMergeAgainstDifferentBase(t *testing.T
 	}))
 	defer server.Close()
 	g := testGitHub(server, "synthetic-ci-observation-token")
-	out, err := g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext)
+	out, err := g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext, false)
 	if err != nil || out.State != "unproven" || out.Candidate == nil || out.Candidate.MergeState != "verified" ||
 		out.Candidate.MergeBaseParentSHA != liveBase || out.Results != nil {
 		t.Fatalf("verified different base influenced exact comparison: %+v (%v)", out, err)
 	}
 	target := ciObservationTarget()
 	target.BaseSHA = liveBase
-	out, err = g.ObserveMergeGateCI(t.Context(), target, "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext)
+	out, err = g.ObserveMergeGateCI(t.Context(), target, "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext, false)
 	if err != nil || out.State != "satisfied" || out.SelectedCommitSHA != candidateMerge ||
 		out.Candidate.BaseSHA == liveBase || out.Candidate.MergeBaseParentSHA != liveBase {
 		t.Fatalf("cached PR base displaced the exact live comparison: %+v (%v)", out, err)
@@ -122,7 +123,7 @@ func TestObserveMergeGateCIDiscardsOwnContextOnBothReads(t *testing.T) {
 			}))
 			defer server.Close()
 			g := testGitHub(server, "synthetic-ci-observation-token")
-			out, err := g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext)
+			out, err := g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,12 +145,41 @@ func TestObserveMergeGateCIRejectsEmptyOrRecursiveRequirementsBeforeHTTP(t *test
 		{{Context: strings.ToUpper(testMergeGateContext), AppID: 10}},
 		{{Context: "build", AppID: 10}, {Context: "build", AppID: 11}},
 	} {
-		_, err := f.g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", checks, testMergeGateContext)
+		_, err := f.g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", checks, testMergeGateContext, false)
 		if err == nil {
 			t.Fatalf("accepted invalid native CI configuration: %v", checks)
 		}
 	}
 	if paths, _ := f.snapshot(); len(paths) != 0 {
 		t.Fatalf("invalid native CI configuration made provider requests: %v", paths)
+	}
+}
+
+func TestObserveMergeGateCIAcceptsPreviousBaseOnlyWhenAsked(t *testing.T) {
+	for _, tc := range []struct {
+		mode         string
+		previousBase bool
+		state        string
+	}{
+		{"cached_base_parent", true, "satisfied"},
+		{"cached_base_parent", false, "unproven"},
+		{"conflicting", true, "unproven"},
+		{"merge", true, "satisfied"},
+	} {
+		t.Run(fmt.Sprintf("%s_%t", tc.mode, tc.previousBase), func(t *testing.T) {
+			f := newCIObservationFixture(t, tc.mode)
+			out, err := f.g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", []RequiredCheck{{Context: "build", AppID: 10}}, testMergeGateContext, tc.previousBase)
+			if err != nil || out.State != tc.state {
+				t.Fatalf("state %s (%s), want %s: %v", out.State, out.Reason, tc.state, err)
+			}
+			if tc.mode == "cached_base_parent" && tc.previousBase &&
+				(out.Candidate.MergeBaseMismatch == nil || out.Candidate.MergeSHA != out.Candidate.MergeBaseMismatch.MergeSHA ||
+					out.Candidate.MergeBaseParentSHA != ciObservationTarget().BaseSHA) {
+				t.Fatalf("previous-base merge lost its identity: %+v", out.Candidate)
+			}
+		})
+	}
+	if c := PreviousBaseMerge(CICandidate{State: "complete", MergeState: "conflicting"}); c.MergeState != "conflicting" {
+		t.Fatal("a conflicting candidate became verified")
 	}
 }

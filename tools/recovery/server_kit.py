@@ -24,7 +24,8 @@ KINDS = "deployments,services,ingresses,configmaps,secrets,networkpolicies,persi
 OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
 CLUSTER_KINDS = ("clusterissuers.cert-manager.io",)
 # Rebuilt by a deploy, a login or the next backup; never needed from the old server.
-SKIP_DIRS = {"releases", "state", "batch", "spool", "work", "cache", ".cache", "logs", "node_modules", "__pycache__"}
+# "reviews" is the CodeRabbit CLI's own copy of past reviews; the controller's backups hold the results.
+SKIP_DIRS = {"releases", "reviews", "state", "batch", "spool", "work", "cache", ".cache", "logs", "node_modules", "__pycache__"}
 
 
 def add_bytes(archive, name, body):

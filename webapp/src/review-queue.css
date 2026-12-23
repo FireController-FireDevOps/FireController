@@ -574,6 +574,11 @@
 .review-base-target {
   color: inherit;
 }
+/* The user picked plain red text for a PR that isn't based on the one before it in its stack. */
+.review-base-broken {
+  color: color-mix(in srgb, var(--fc-blocked_text, #a32234) 40%, #e6002a);
+  font-weight: 800;
+}
 
 /* Each private review pill has counts, its own retained state, then age. */
 .review-pill-status {
