@@ -1,3 +1,4 @@
+import concurrent.futures
 import contextlib
 import hashlib
 import importlib.util
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
@@ -1159,6 +1161,69 @@ class InstallSkillBoundaryTests(unittest.TestCase):
         self.install(apply=True)
         self.assertEqual((self.installed / "firecontroller-use/references/operations.md").read_bytes(),
                          self.files[reference])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
+    def test_copy_installers_serialize_preflight_through_failed_apply_rollback(self):
+        import fcntl
+
+        files = clients.release_skill_files(self.bundle, self.checksum, self.revision)
+        layout = clients.SKILL_ROOTS["claude-code"]
+        first_linked = threading.Event()
+        second_waiting = threading.Event()
+        release_first = threading.Event()
+        original_lock = fcntl.flock
+        original_link = os.link
+        original_match = clients.copy_destination_matches
+        second_matches = []
+
+        def observe_lock(fd, operation):
+            if threading.current_thread().name.startswith("second-install"):
+                second_waiting.set()
+            return original_lock(fd, operation)
+
+        def observe_match(path, body):
+            if threading.current_thread().name.startswith("second-install"):
+                second_matches.append(path)
+            return original_match(path, body)
+
+        def fail_first_after_publish(source, target):
+            original_link(source, target)
+            if threading.current_thread().name.startswith("first-install"):
+                first_linked.set()
+                if not release_first.wait(5):
+                    raise AssertionError("test did not release first installer")
+                raise OSError("synthetic first installer failure")
+
+        def install():
+            return clients.install_copied_skills(self.root, layout, files, apply=True)
+
+        with (patch.object(fcntl, "flock", side_effect=observe_lock),
+              patch.object(clients.os, "link", side_effect=fail_first_after_publish),
+              patch.object(clients, "copy_destination_matches", side_effect=observe_match),
+              concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="first-install") as first,
+              concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="second-install") as second):
+            failed = first.submit(install)
+            try:
+                self.assertTrue(first_linked.wait(5))
+                succeeded = second.submit(install)
+                self.assertTrue(second_waiting.wait(5))
+                # The held descriptor locks the root itself, not a replaceable lock file.
+                probe = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        original_lock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(probe)
+                self.assertEqual(second_matches, [])
+            finally:
+                release_first.set()
+            with self.assertRaisesRegex(OSError, "synthetic first installer failure"):
+                failed.result(timeout=5)
+            self.assertEqual(succeeded.result(timeout=5), len(files))
+
+        for relative, body in files.items():
+            self.assertEqual((self.installed / relative).read_bytes(), body)
+        self.assertEqual(install(), 0)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_differing_local_files_preserve_entire_scope_and_report_all_paths(self):

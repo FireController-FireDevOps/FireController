@@ -463,6 +463,29 @@ def install_copied_skills(root, layout, files, *, apply):
     if not sys.platform.startswith("linux") or not hasattr(os, "O_NOFOLLOW"):
         raise ValueError("copy mode is not supported on this platform yet: destination ACLs "
                          "have not been verified. Use managed mode with --managed-current.")
+    # Linux directory flock needs no lock file, follows the selected scope inode,
+    # and is released by close even when preflight, publication or rollback fails.
+    import fcntl
+
+    expected = root.lstat()
+    require_owned_copy_path(root, expected, stat.S_ISDIR)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        opened = os.fstat(fd)
+        require_owned_copy_path(root, opened, stat.S_ISDIR)
+        if not os.path.samestat(expected, opened):
+            raise ValueError("selected scope changed while opening its lock: " + str(root))
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        current = root.lstat()
+        require_owned_copy_path(root, current, stat.S_ISDIR)
+        if not os.path.samestat(opened, current):
+            raise ValueError("selected scope changed while waiting for its lock: " + str(root))
+        return install_copied_skills_locked(root, layout, files, apply=apply)
+    finally:
+        os.close(fd)
+
+
+def install_copied_skills_locked(root, layout, files, *, apply):
     # There is no verified earlier copy release yet. Preflight every skill before
     # touching any destination, and never infer file provenance from a manifest name.
     actions = []
