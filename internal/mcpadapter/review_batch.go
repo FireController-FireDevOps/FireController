@@ -41,7 +41,7 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 }
 
 // decisionDisposition is shared by every finding and route decision tool.
-var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: not valid or far-fetched. deferred: a decision that this valid finding is not worth fixing at all, with the reason; never for high or critical. A finding that still needs fixing elsewhere is routed (review_finding_route, unassigned is fine), not deferred."}
+var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: not valid or far-fetched. deferred: a decision that this valid finding is not worth fixing at all, with the reason; never for a major (high) finding. A finding that still needs fixing elsewhere is routed (review_finding_route, unassigned is fine), not deferred."}
 
 const expectedFixSHADescription = "The fix_sha already stored on this record; empty for the first fix. This compares the current stored value, not the PR head or original reviewed SHA."
 

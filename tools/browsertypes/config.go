@@ -30,7 +30,7 @@ var externals = map[string]external{}
 const (
 	reviewState   = "'open'|'merged'|'closed'|'unknown'"
 	ciState       = "'unknown'|'pending'|'success'|'failure'|'not_required'"
-	severity      = "'info'|'low'|'medium'|'high'|'critical'|'unknown'"
+	severity      = "'info'|'low'|'medium'|'high'|'unknown'"
 	messageOrigin = "'controller'"
 	questionState = "'open'|'replied'|'answered'|'withdrawn'"
 )
@@ -143,6 +143,7 @@ var roots = []root{
 		"unavailable_action": "?'enable'|'disable'|'merge'",
 	}},
 	{TS: "ReviewPullStackWait", Pkg: "internal/reviews", Go: "PullStackWait", Fields: map[string]string{"channel": "ReviewChannel"}},
+	{TS: "ReviewLevelledOff", Pkg: "internal/reviews", Go: "LevelledOff"},
 	{TS: "ReviewPullSummary", Pkg: "internal/reviews", Go: "PullSummary", Fields: map[string]string{
 		"priority":          "?true",
 		"parent_base_moved": "?true",

@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ReviewScoreGraphs, roundScores } from './review-score-graphs';
+import { ReviewLevelledOffLine, ReviewScoreGraphs, roundScores } from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
 
 const severity = (major: number, minor: number, trivial: number, complete = true): ReviewAcceptedSeverity => ({
-  critical: 0,
   major,
   minor,
   trivial,
@@ -50,13 +49,13 @@ describe('review score graphs', () => {
     ];
     const points = roundScores(runs, 'cli', 6);
     expect(points.map((point) => [point.round, point.score])).toEqual([
-      [3, 8],
+      [3, 12],
       [4, undefined],
       [5, 3],
-      [6, 3],
+      [6, 5],
     ]);
-    expect(points[2].smoothed).toBeCloseTo(5.5);
-    expect(points[3].smoothed).toBeCloseTo(3);
+    expect(points[2].smoothed).toBeCloseTo(7.5);
+    expect(points[3].smoothed).toBeCloseTo(4);
   });
 
   it('plots rounds whose accepted findings are unchanged since capture', () => {
@@ -68,11 +67,11 @@ describe('review score graphs', () => {
       current_accepted: 3,
       current_accepted_severity: split,
     };
-    expect(roundScores([unchanged], 'cli', 21)).toMatchObject([{ round: 21, score: 7 }]);
+    expect(roundScores([unchanged], 'cli', 21)).toMatchObject([{ round: 21, score: 9 }]);
     const html = renderToStaticMarkup(
       <ReviewScoreGraphs runs={[unchanged]} channelTotals={{ hosted: 0, cli: 21, subagent: 0, manual: 0 }} partial />,
     );
-    expect(html).toContain('Latest round 21: 7');
+    expect(html).toContain('Latest round 21: 9');
   });
 
   it('orders displayed rounds by full precision across mixed lanes and offsets', () => {
@@ -85,9 +84,9 @@ describe('review score graphs', () => {
     expect(roundScores(runs, 'cli', 6).map(({ round, score }) => [round, score])).toEqual([
       [4, 1],
       [5, 2],
-      [6, 3],
+      [6, 5],
     ]);
-    expect(roundScores(runs, 'hosted', 1).map(({ round, score }) => [round, score])).toEqual([[1, 15]]);
+    expect(roundScores(runs, 'hosted', 1).map(({ round, score }) => [round, score])).toEqual([[1, 25]]);
   });
 
   it('preserves newest-first timeline tie ordering when numbered oldest-first', () => {
@@ -97,7 +96,7 @@ describe('review score graphs', () => {
     ];
     expect(roundScores(runs, 'cli', 8).map(({ round, score }) => [round, score])).toEqual([
       [7, 1],
-      [8, 3],
+      [8, 5],
     ]);
     expect(runs.map(({ id }) => id)).toEqual(['newer', 'older']);
   });
@@ -119,7 +118,7 @@ describe('review score graphs', () => {
     expect(
       roundScores([provisional, normal], 'cli', 2).map(({ round, score, smoothed }) => [round, score, smoothed]),
     ).toEqual([
-      [1, 6, 6],
+      [1, 10, 10],
       [2, undefined, undefined],
     ]);
     expect(roundScores([zero], 'cli', 1)[0].score).toBeUndefined();
@@ -131,9 +130,9 @@ describe('review score graphs', () => {
     const zero = run('zero', '2026-12-03T00:00:00Z', severity(0, 0, 0));
     const points = roundScores([zero, unknown, known], 'cli', 3);
     expect(points.map(({ round, score, smoothed }) => [round, score, smoothed])).toEqual([
-      [1, 6, 6],
+      [1, 10, 10],
       [2, undefined, undefined],
-      [3, 0, 3],
+      [3, 0, 5],
     ]);
     expect(points[1].unrated).toBe(1);
   });
@@ -174,8 +173,8 @@ describe('review score graphs', () => {
       />,
     );
     expect(html).toContain('Latest round 2: unknown');
-    expect(html).not.toContain('Latest round 1: 6');
-    expect(html).toContain('round 1 6, round 2 unknown');
+    expect(html).not.toContain('Latest round 1: 10');
+    expect(html).toContain('round 1 10, round 2 unknown');
   });
 
   it('says a round is not finished yet instead of blaming its severities', () => {
@@ -202,6 +201,16 @@ describe('review score graphs', () => {
     );
     expect(html).toContain('Hosted CodeRabbit');
     expect(html).toContain('CLI CodeRabbit');
-    expect(html).toContain('Latest round 1: 3');
+    expect(html).toContain('Latest round 1: 5');
+  });
+
+  it('says a PR has levelled off, with the reason beside it', () => {
+    const text = (average: number) =>
+      renderToStaticMarkup(<ReviewLevelledOffLine value={{ rounds: 3, average_score: average }} />).replace(
+        /<[^>]*>/gu,
+        '',
+      );
+    expect(text(2 / 3)).toBe('Levelled off No major in the last 3 rounds, average score 0.7');
+    expect(text(0)).toContain('average score 0');
   });
 });

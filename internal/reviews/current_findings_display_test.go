@@ -126,7 +126,7 @@ func TestCurrentFindingsDisplayPostFinalizationCorrectionAndSnapshotScope(t *tes
 		}
 		if strings.Contains(route, "view=timeline") {
 			c := got.CurrentAcceptedSeverity
-			if c == nil || !c.Complete || c.Critical+c.Major+c.Minor+c.Trivial+c.Unknown != 2 || got.AcceptedSeverity == nil || !got.AcceptedSeverity.Complete {
+			if c == nil || !c.Complete || c.Major+c.Minor+c.Trivial+c.Unknown != 2 || got.AcceptedSeverity == nil || !got.AcceptedSeverity.Complete {
 				t.Fatalf("timeline must split current and captured accepted: %+v", got)
 			}
 		}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // The words of a job are its title and brief plus every retained progress
@@ -178,7 +180,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term)
 		var f finding
 		err = tx.QueryRowContext(ctx, findingRow+` AND f.position=?`, project, h.owner, h.part).Scan(f.fields()...)
 		revision = f.revision
-		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, f.severity
+		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, reviewprovider.ShownSeverity(f.severity)
 		item.PullNumber, item.Channel, item.At = f.pull, f.channel, f.at
 		parts = append(parts, part{"finding", f.detail, ""}, part{"decision", f.reason, ""}, part{"fix", f.proof, ""})
 	}

@@ -774,7 +774,7 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	index.Register(mux)
 	instancehealth.Register(mux, store, monitor)
 	clientbundle.Register(mux, store, clientBundles, ctx)
-	reviews.Register(mux, store, execution.ObservationHealth)
+	reviews.Register(mux, store, reviews.Readers{Health: execution.ObservationHealth, ChangedLines: execution.ChangedLines})
 	for _, path := range []string{"/about", "/privacy", "/backup-info.css"} {
 		mux.Handle(path, webui.BackupInfoHandler())
 	}

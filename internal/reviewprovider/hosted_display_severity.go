@@ -70,7 +70,17 @@ func HostedDisplaySeverity(detail string) string {
 	return fields.severity
 }
 
-// SevereSeverity reports a high or critical severity in any provider's words.
+// ShownSeverity folds critical into high. FireController has three severities,
+// major, minor and trivial (the user, 23 Dec 2026); findings stored before that
+// can still hold critical, and their stored record is not rewritten.
+func ShownSeverity(severity string) string {
+	if severity == "critical" {
+		return "high"
+	}
+	return severity
+}
+
+// SevereSeverity reports a major severity in any provider's words.
 // Such a finding cannot be deferred: it is fixed or routed.
 func SevereSeverity(severity string) bool {
 	return severity == "high" || severity == "major" || severity == "critical"

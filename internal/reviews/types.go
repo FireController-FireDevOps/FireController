@@ -135,7 +135,6 @@ type AttemptSummary struct {
 // Complete means the accepted severity buckets reconcile to the accepted scalar.
 // A partial review can have a complete breakdown of its recorded accepted findings.
 type AcceptedSeverity struct {
-	Critical int64 `json:"critical"`
 	Major    int64 `json:"major"`
 	Minor    int64 `json:"minor"`
 	Trivial  int64 `json:"trivial"`
@@ -195,7 +194,9 @@ type PullSummary struct {
 	ParentBaseMoved  bool  `json:"parent_base_moved,omitempty"`
 	// StackWaits is opt-in with merge status: the lanes held behind an
 	// earlier PR in the stack, from the scheduler's latest walk.
-	StackWaits       []PullStackWait        `json:"stack_waits,omitempty"`
+	StackWaits []PullStackWait `json:"stack_waits,omitempty"`
+	// LevelledOff is opt-in with merge status, on one PR's own page only.
+	LevelledOff      *LevelledOff           `json:"levelled_off,omitempty"`
 	ReviewSize       *reviewsize.Assessment `json:"review_size,omitempty"`
 	mergeStateStatus string
 	autoMerge        *PullAutoMerge

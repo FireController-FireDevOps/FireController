@@ -107,6 +107,7 @@ import type {
   Project,
   ReviewGroup,
   ReviewChannel,
+  ReviewLevelledOff,
   ReviewRunCounts,
   ReviewAttemptSummary,
   ReviewAttemptItem,
@@ -118,7 +119,7 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
-import { acceptedSeverityForDisplay, ReviewScoreGraphs } from './review-score-graphs';
+import { acceptedSeverityForDisplay, ReviewLevelledOffLine, ReviewScoreGraphs } from './review-score-graphs';
 import { refreshEvery, retryOverloaded } from './read-retry';
 
 const pageSize = 20;
@@ -1903,6 +1904,7 @@ export function ReviewPullView() {
               head={value.pull.head_sha}
               expected={value.pull.run_count}
               channelTotals={value.pull.run_counts}
+              levelledOff={value.pull.levelled_off}
               context={
                 <ReviewGitHubThreads pull={value.pull} snapshot={value.snapshot_id} nextReviews={nextReviews.data} />
               }
@@ -3299,12 +3301,6 @@ function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
       <strong>
         {counts.major}/{counts.minor}/{counts.trivial}
       </strong>
-      {counts.critical > 0 && (
-        <>
-          <DetailGap />
-          {counts.critical} Critical
-        </>
-      )}
       {counts.unknown > 0 && (
         <>
           <DetailGap />
@@ -3531,6 +3527,7 @@ export function ReviewRoundHistory({
   head,
   channelTotals: latestTotals,
   expected: latestExpected,
+  levelledOff,
   context,
 }: {
   number: number;
@@ -3538,6 +3535,7 @@ export function ReviewRoundHistory({
   head: string;
   expected: number;
   channelTotals: ReviewRunCounts;
+  levelledOff?: ReviewLevelledOff;
   context?: ReactNode;
 }) {
   const { key, fail } = useWorkspace();
@@ -3579,6 +3577,7 @@ export function ReviewRoundHistory({
           {null}
         </ReadState>
       )}
+      {levelledOff && <ReviewLevelledOffLine value={levelledOff} />}
       {!archive.loading && (
         <ReviewScoreGraphs runs={archive.items} channelTotals={channelTotals} partial={archive.hasMore} />
       )}

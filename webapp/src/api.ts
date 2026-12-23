@@ -701,7 +701,7 @@ const reviewOutcomes = new Set([
   'unknown',
 ]);
 const reviewAttemptStates = new Set([...reviewOutcomes, 'preparing', 'held']);
-const severities = ['info', 'low', 'medium', 'high', 'critical', 'unknown'];
+const severities = ['info', 'low', 'medium', 'high', 'unknown'];
 const findingDispositions = ['unadjudicated', 'accepted', 'routed', 'rejected', 'deferred'];
 const routeDispositions = ['unadjudicated', 'accepted', 'rejected', 'deferred'];
 const noteKinds = ['reminder', 'source'];
@@ -4272,7 +4272,7 @@ function validRoutedFindingDetail(
       'updated_at',
     ].every((key) => typeof route[key] === 'string') &&
     typeof finding.severity === 'string' &&
-    ['info', 'low', 'medium', 'high', 'critical', 'unknown'].includes(finding.severity) &&
+    ['info', 'low', 'medium', 'high', 'unknown'].includes(finding.severity) &&
     typeof finding.title === 'string' &&
     typeof finding.detail === 'string' &&
     typeof finding.path === 'string' &&

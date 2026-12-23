@@ -585,6 +585,12 @@
     font-size: 0.7rem;
   }
 }
+.review-levelled-off {
+  margin: 0 0 10px;
+}
+.review-levelled-off strong {
+  margin-right: 8px;
+}
 .review-score-graphs {
   margin: 0 0 18px;
 }

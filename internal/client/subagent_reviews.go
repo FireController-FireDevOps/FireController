@@ -128,8 +128,8 @@ func ValidateSubagentRecordRequest(in SubagentRecordRequest) error {
 		if !controlText(f.Detail, 16<<10, false) {
 			return field("detail", "Use UTF-8 Markdown of at most 16384 bytes; empty is allowed.")
 		}
-		if !oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") {
-			return field("severity", "Use info, low, medium, high, critical or unknown.")
+		if !oneReviewOf(f.Severity, "info", "low", "medium", "high", "unknown") {
+			return field("severity", "Use info, low, medium, high or unknown.")
 		}
 		if !controlText(f.Reason, 2048, false) {
 			return field("reason", "Use UTF-8 text of at most 2048 bytes.")

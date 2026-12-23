@@ -6,6 +6,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 var evidenceHTTPID = regexp.MustCompile(`^review_evidence_[0-9a-f]{32}$`)
@@ -96,7 +97,7 @@ func publicEvidence(value ReviewEvidence) evidenceResponse {
 	files := append([]string{}, capture.Review.ReviewedFiles...)
 	findings := make([]sourceFindingResponse, len(capture.Review.Findings))
 	for i, finding := range capture.Review.Findings {
-		findings[i] = sourceFindingResponse{Finding: int64(i), Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path, StartLine: finding.StartLine, EndLine: finding.EndLine}
+		findings[i] = sourceFindingResponse{Finding: int64(i), Title: finding.Title, Detail: finding.Detail, Severity: reviewprovider.ShownSeverity(finding.Severity), Path: finding.Path, StartLine: finding.StartLine, EndLine: finding.EndLine}
 		if capture.Hosted != nil {
 			source := capture.Hosted.Sources[i]
 			findings[i].Source = &source

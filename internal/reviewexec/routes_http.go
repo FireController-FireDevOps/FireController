@@ -7,6 +7,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 var routeHTTPID = regexp.MustCompile(`^review_route_[0-9a-f]{32}$`)
@@ -92,7 +93,7 @@ func (e *Engine) readFindingRouteHTTP(w http.ResponseWriter, r *http.Request) {
 		Route         ReviewRoute           `json:"route"`
 		SourceAnchor  Anchor                `json:"source_anchor"`
 		SourceFinding sourceFindingResponse `json:"source_finding"`
-	}{value.Route, value.SourceAnchor, sourceFindingResponse{Finding: value.Route.Finding, Title: f.Title, Detail: f.Detail, Severity: f.Severity, Path: f.Path, StartLine: f.StartLine, EndLine: f.EndLine}})
+	}{value.Route, value.SourceAnchor, sourceFindingResponse{Finding: value.Route.Finding, Title: f.Title, Detail: f.Detail, Severity: reviewprovider.ShownSeverity(f.Severity), Path: f.Path, StartLine: f.StartLine, EndLine: f.EndLine}})
 }
 
 func (e *Engine) listFindingRoutesHTTP(w http.ResponseWriter, r *http.Request) {

@@ -103,7 +103,7 @@ func checkRunDetailCapacity(detail RunDetailResponse, paged bool) error {
 	detail.Run.Files = &files
 	detail.Run.MissingFindings = true
 	for i := range detail.Findings {
-		detail.Findings[i].DisplaySeverity = "critical"
+		detail.Findings[i].DisplaySeverity = "medium"
 	}
 	for start := 0; ; {
 		page, err := fitRunDetailPage(detail, start, detail.Run.Source != externalHostedSource, func(int) string { return cursor })

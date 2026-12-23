@@ -23,7 +23,7 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 		}, nil
 	}
 	mux := http.NewServeMux()
-	Register(mux, f.store, reader)
+	Register(mux, f.store, Readers{Health: reader})
 	f.mux = mux
 	base := "/api/v1/projects/" + f.project + "/reviews/queue"
 	old := f.call("GET", base, f.readToken, "", nil)

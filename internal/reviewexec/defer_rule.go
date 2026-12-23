@@ -7,7 +7,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-// Deferring is a decision not to fix. A high or critical finding that is not
+// Deferring is a decision not to fix. A major finding that is not
 // fixed here still needs fixing, so it is routed (unassigned is fine) instead.
 func severeFinding(evidence ReviewEvidence, finding int64) bool {
 	if finding < 0 || finding >= int64(len(evidence.Capture.Review.Findings)) {
@@ -25,5 +25,5 @@ func severeSourceFinding(f reviewprovider.ParsedFinding, hosted bool) bool {
 }
 
 func deferRefused() error {
-	return core.Fail("defer_refused", "A high or critical finding cannot be deferred: fix it, or route it (unassigned is fine).", http.StatusConflict)
+	return core.Fail("defer_refused", "A major finding cannot be deferred: fix it, or route it (unassigned is fine).", http.StatusConflict)
 }

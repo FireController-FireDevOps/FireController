@@ -726,7 +726,7 @@ describe('Api stored review workspace', () => {
     setupLocation();
     const client = api();
     await connect(client);
-    const counts = { critical: 0, major: 0, minor: 1, trivial: 0, unknown: 0, complete: true };
+    const counts = { major: 0, minor: 1, trivial: 0, unknown: 0, complete: true };
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(

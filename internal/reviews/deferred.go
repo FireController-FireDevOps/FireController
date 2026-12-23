@@ -11,6 +11,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // DeferredFinding is one current finding decided as valid but not worth fixing
@@ -177,6 +178,7 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 			if len(out.Items) < limit && !validRetainedDeferredDecisionTime(item.DecidedAt) {
 				return core.Fail("storage_unavailable", "The stored deferred decision timestamp is invalid.", http.StatusInternalServerError)
 			}
+			item.Severity = reviewprovider.ShownSeverity(item.Severity)
 			out.Items = append(out.Items, item)
 		}
 		if err := rows.Err(); err != nil || after == "" || len(out.Items) != 0 {

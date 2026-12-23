@@ -1,8 +1,14 @@
-import type { ReviewAcceptedSeverity, ReviewChannel, ReviewRunCounts, ReviewRunSummary } from './types';
+import type {
+  ReviewAcceptedSeverity,
+  ReviewChannel,
+  ReviewLevelledOff,
+  ReviewRunCounts,
+  ReviewRunSummary,
+} from './types';
 
-// Accepted-finding score per review round: major 3, minor 2, trivial 1
-// (critical counts as major). Weights from Ben, 12 Dec 2026.
-export const SCORE_WEIGHTS = { critical: 3, major: 3, minor: 2, trivial: 1 } as const;
+// Accepted-finding score per review round: major 5, minor 2, trivial 1.
+// Weights from the user, 23 Dec 2026.
+export const SCORE_WEIGHTS = { major: 5, minor: 2, trivial: 1 } as const;
 const SMOOTHING_ROUNDS = 3;
 
 export interface RoundScore {
@@ -52,7 +58,6 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
       if (run.current_accepted === 0) score = 0;
       else if (counts)
         score =
-          counts.critical * SCORE_WEIGHTS.critical +
           counts.major * SCORE_WEIGHTS.major +
           counts.minor * SCORE_WEIGHTS.minor +
           counts.trivial * SCORE_WEIGHTS.trivial;
@@ -157,6 +162,16 @@ function ScoreGraph({ title, points }: { title: string; points: RoundScore[] }) 
   );
 }
 
+/** Advice that recent rounds found little. The service decides it, so agents read the same thing. */
+export function ReviewLevelledOffLine({ value }: { value: ReviewLevelledOff }) {
+  return (
+    <p className="review-levelled-off">
+      <strong>Levelled off</strong> No major in the last {value.rounds} rounds, average score{' '}
+      {Number(value.average_score.toFixed(1))}
+    </p>
+  );
+}
+
 export function ReviewScoreGraphs({
   runs,
   channelTotals,
@@ -172,7 +187,8 @@ export function ReviewScoreGraphs({
   return (
     <div className="review-score-graphs">
       <p className="small-label">
-        Accepted-finding score per round (major 3, minor 2, trivial 1); the line is a {SMOOTHING_ROUNDS}-round average.
+        Accepted-finding score per round (major {SCORE_WEIGHTS.major}, minor {SCORE_WEIGHTS.minor}, trivial{' '}
+        {SCORE_WEIGHTS.trivial}); the line is a {SMOOTHING_ROUNDS}-round average.
         {partial && ' Shows only the rounds loaded below.'}
       </p>
       <div className="review-score-graph-row">

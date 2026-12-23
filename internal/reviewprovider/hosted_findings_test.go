@@ -200,7 +200,7 @@ func TestHostedFindingStructuredLocationAndCopyIsolation(t *testing.T) {
 }
 
 func TestHostedFindingExplicitSeverityAndFallbackTitle(t *testing.T) {
-	for label, want := range map[string]string{"Trivial": "info", "Minor": "low", "Major": "high", "Critical": "critical"} {
+	for label, want := range map[string]string{"Trivial": "info", "Minor": "low", "Major": "high", "Critical": "high"} {
 		f := hfNew(t, []string{"_" + label + "_\n\n" + hfMarker(1)}, "")
 		got := hfWant(t, f, true, 1)
 		if got.Findings[0].Severity != want || got.Findings[0].Title != got.Findings[0].SourceKey {
@@ -222,7 +222,7 @@ func TestHostedFindingMetadataStylesPreserveSource(t *testing.T) {
 		{"italic", "_Category_ | _🟡 Minor_ | _⚡ Quick win_", "low"},
 		{"bold", "**Category** | **🔵 Trivial** | **💤 Low value**", "info"},
 		{"mixed bold severity", "_Category_ | **🟠 Major** | _⚡ Quick win_", "high"},
-		{"mixed italic severity", "**Category** | _🔴 Critical_ | **Heavy lift**", "critical"},
+		{"mixed italic severity", "**Category** | _🔴 Critical_ | **Heavy lift**", "high"},
 		{"malformed category", "**Category_ | **🟡 Minor** | _Quick win_", "unknown"},
 		{"malformed severity", "_Category_ | **🟡 Minor_ | _Quick win_", "unknown"},
 		{"unwrapped field", "Category | **🟡 Minor** | **Quick win**", "unknown"},

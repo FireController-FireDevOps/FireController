@@ -264,7 +264,7 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 }
 
 func validRouteSourceFinding(f ReviewEvidenceFinding) bool {
-	return controlText(f.Title, reviewprovider.MaxFindingTitleBytes, true) && controlText(f.Detail, reviewprovider.MaxFindingDetailBytes, false) && oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") && (f.Path == "" || controlPath(f.Path)) && f.StartLine >= 0 && f.EndLine >= 0 && (f.StartLine == 0 || f.EndLine == 0 || f.EndLine >= f.StartLine)
+	return controlText(f.Title, reviewprovider.MaxFindingTitleBytes, true) && controlText(f.Detail, reviewprovider.MaxFindingDetailBytes, false) && oneReviewOf(f.Severity, "info", "low", "medium", "high", "unknown") && (f.Path == "" || controlPath(f.Path)) && f.StartLine >= 0 && f.EndLine >= 0 && (f.StartLine == 0 || f.EndLine == 0 || f.EndLine >= f.StartLine)
 }
 func validFindingRoute(r ReviewFindingRoute) bool {
 	if ValidateReviewRouteID(r.ID) != nil || !(r.TargetPullNumber == 0 || validPullNumber(r.TargetPullNumber)) || r.Revision < 1 || !oneReviewOf(r.State, "active", "superseded") || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, false) || !controlText(r.ProofNote, 2048, false) {

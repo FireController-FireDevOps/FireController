@@ -522,14 +522,12 @@ func acceptedSourceSeverity(evidence ReviewEvidence, state ReviewAdjudication) *
 			severity = reviewprovider.HostedDisplaySeverity(finding.Detail)
 		}
 		switch severity {
-		case "high", "major":
+		case "high", "major", "critical":
 			result.Major++
 		case "low", "minor":
 			result.Minor++
 		case "info", "trivial":
 			result.Trivial++
-		case "critical":
-			result.Critical++
 		default:
 			result.Unknown++
 		}

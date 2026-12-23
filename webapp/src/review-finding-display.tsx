@@ -13,7 +13,6 @@ function label(value: string): string {
 }
 
 export const severityLabels = {
-  critical: 'Critical',
   high: 'Major',
   medium: 'Minor',
   low: 'Minor',
@@ -25,7 +24,7 @@ export const severityLabels = {
 export const findingAnchor = (position: number) => `finding-${position}`;
 
 // Medium and low both show as Minor, so they share a rank.
-const severityRank = { critical: 0, high: 1, medium: 2, low: 2, info: 3, unknown: 4 };
+const severityRank = { high: 0, medium: 1, low: 1, info: 2, unknown: 3 };
 const dispositionRank = { unadjudicated: 0, routed: 1, accepted: 2, deferred: 3, rejected: 4 };
 
 /** A run's findings in the order people read them: by severity, then by decision, then as recorded. */

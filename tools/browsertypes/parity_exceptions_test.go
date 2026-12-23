@@ -94,6 +94,7 @@ var agentTypes = map[string]string{
 	"BackupHealthRow":               "BackupHealthRow",
 	"BackupHealth":                  "BackupHealth",
 	"ReviewAutoMerge":               "ReviewAutoMerge",
+	"ReviewLevelledOff":             "ReviewLevelledOff",
 	"ReviewMergeStatus":             "ReviewMergeStatus",
 	"ReviewAcceptedSeverity":        "ReviewAcceptedSeverity",
 	"ReviewPullStackWait":           "ReviewPullStackWait",

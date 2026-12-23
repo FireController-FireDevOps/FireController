@@ -160,12 +160,12 @@ func TestTimelineAcceptedSeverityAndDetailPresentation(t *testing.T) {
 			t.Fatal("timeline breakdown missing")
 		}
 	}
-	want := AcceptedSeverity{Critical: 1, Major: 2, Minor: 3, Trivial: 1, Unknown: 1, Complete: true}
+	want := AcceptedSeverity{Major: 3, Minor: 3, Trivial: 1, Unknown: 1, Complete: true}
 	if got := byID["hosted"].AcceptedSeverity; *got != want {
 		t.Fatal("accepted-only totals differ", *got, want)
 	}
 	for _, id := range []string{"cli-unknown", "manual-unknown", "bounded-detail"} {
-		if got := byID[id].AcceptedSeverity; !got.Complete || got.Unknown != 1 || got.Critical != 0 {
+		if got := byID[id].AcceptedSeverity; !got.Complete || got.Unknown != 1 || got.Major != 0 {
 			t.Fatal("unproven or non-Hosted body supplied credit", id, *got)
 		}
 	}
@@ -181,6 +181,10 @@ func TestTimelineAcceptedSeverityAndDetailPresentation(t *testing.T) {
 	nativeRead(t, f, "/runs/"+byID["hosted"].ID+"?view=display", &detail)
 	for _, v := range detail.Findings {
 		switch v.SourceFindingID {
+		case "critical":
+			if v.Severity != "high" || v.DisplaySeverity != "" {
+				t.Fatal("a stored critical finding must read as major", v)
+			}
 		case "display-major":
 			if v.Severity != "unknown" || v.Detail != "_Major_" || v.DisplaySeverity != "high" {
 				t.Fatal("display changed raw source", v)
@@ -203,6 +207,9 @@ func TestTimelineAcceptedSeverityAndDetailPresentation(t *testing.T) {
 	var ordinary RunDetailResponse
 	nativeRead(t, f, "/runs/"+byID["hosted"].ID, &ordinary)
 	for _, finding := range ordinary.Findings {
+		if finding.Severity == "critical" {
+			t.Fatal("an agent read must show a stored critical finding as major")
+		}
 		if finding.DisplaySeverity != "" {
 			t.Fatal("ordinary client detail gained browser-only fields")
 		}

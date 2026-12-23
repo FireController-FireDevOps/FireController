@@ -254,12 +254,12 @@ describe('per-PR inline retained review history', () => {
     const value = {
       ...run('counts'),
       accepted: 4,
-      accepted_severity: { critical: 1, major: 1, minor: 1, trivial: 0, unknown: 1, complete: true },
+      accepted_severity: { major: 2, minor: 1, trivial: 0, unknown: 1, complete: true },
     };
     const html = markup(<ReviewAcceptedCounts run={value} />);
-    for (const text of ['Critical', 'Major / Minor / Trivial', 'severity unknown']) expect(html).toContain(text);
+    for (const text of ['Major / Minor / Trivial', 'severity unknown']) expect(html).toContain(text);
     expect(html).toContain('4 accepted · Major / Minor / Trivial');
-    expect(html).toContain('Accepted: <strong>1/1/0</strong>');
+    expect(html).toContain('Accepted: <strong>2/1/0</strong>');
     expect(html).not.toContain('review-severity-high');
     const incomplete = markup(
       <ReviewAcceptedCounts run={{ ...value, accepted_severity: { ...value.accepted_severity, complete: false } }} />,
@@ -274,7 +274,7 @@ describe('per-PR inline retained review history', () => {
       accepted: 1,
       current_accepted: 0,
       current_pending_fixes: 0,
-      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
     };
     const counts = markup(<ReviewAcceptedCounts run={value} />);
     expect(counts).toContain('Accepted: <strong>0</strong>');
@@ -291,8 +291,8 @@ describe('per-PR inline retained review history', () => {
       routed: 0,
       current_accepted: 2,
       current_routed: 1,
-      accepted_severity: { critical: 0, major: 1, minor: 2, trivial: 0, unknown: 0, complete: true },
-      current_accepted_severity: { critical: 0, major: 0, minor: 2, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 2, trivial: 0, unknown: 0, complete: true },
+      current_accepted_severity: { major: 0, minor: 2, trivial: 0, unknown: 0, complete: true },
     };
     const row = markup(<ReviewHistoryRow number={27} run={routedLater} snapshot={snapshot} head="head" />);
     expect(row).toContain('Accepted: <strong>0/2/0</strong>');
@@ -306,8 +306,8 @@ describe('per-PR inline retained review history', () => {
     const value = {
       ...run('reclassified'),
       current_accepted: 1,
-      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
-      current_accepted_severity: { critical: 0, major: 0, minor: 1, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      current_accepted_severity: { major: 0, minor: 1, trivial: 0, unknown: 0, complete: true },
     };
     const html = markup(<ReviewAcceptedCounts run={value} />);
     expect(html).toContain('Accepted: <strong>0/1/0</strong>');
@@ -327,7 +327,7 @@ describe('per-PR inline retained review history', () => {
       found: 7,
       accepted: 4,
       routed: 3,
-      accepted_severity: { critical: 1, major: 1, minor: 1, trivial: 0, unknown: 1, complete: true },
+      accepted_severity: { major: 2, minor: 1, trivial: 0, unknown: 1, complete: true },
     };
     const before = JSON.stringify(value);
     const counts = markup(<ReviewAcceptedCounts run={value} />);
@@ -351,7 +351,7 @@ describe('per-PR inline retained review history', () => {
     const finalized = { ...value, finalized: true };
     const finalRow = markup(<ReviewHistoryRow number={27} run={finalized} snapshot={snapshot} head="head" />);
     const finalPage = markup(<ReviewRunView />, { value: detail(finalized), runView: true });
-    expect(finalRow).toContain('Accepted: <strong>1/1/0</strong>');
+    expect(finalRow).toContain('Accepted: <strong>2/1/0</strong>');
     expect(finalRow).toContain('Routed: <strong>3</strong>');
     expect(finalPage).toContain('Accepted: 4<span class="review-detail-gap">, </span>Routed: 3');
     for (const changes of [{ complete: false }, { attributable: false }]) {
@@ -372,7 +372,7 @@ describe('per-PR inline retained review history', () => {
       accepted: 5,
       routed: 0,
       retained_undecided: 1,
-      accepted_severity: { critical: 1, major: 1, minor: 1, trivial: 1, unknown: 1, complete: true },
+      accepted_severity: { major: 2, minor: 1, trivial: 1, unknown: 1, complete: true },
     };
     const render = (summary: ReviewRunSummary) =>
       markup(<ReviewHistoryRow number={27} run={summary} snapshot={snapshot} head="head" />);
@@ -382,8 +382,7 @@ describe('per-PR inline retained review history', () => {
     expect(pending).toContain('Partial review<span class="review-detail-gap">, </span>1 undecided');
     const settled = { ...value, finalized: true, retained_undecided: 0 };
     const html = render(settled);
-    expect(html).toContain('Accepted: <strong>1/1/1</strong>');
-    expect(html).toContain('Critical');
+    expect(html).toContain('Accepted: <strong>2/1/1</strong>');
     expect(html).toContain('severity unknown');
     expect(html).toContain('Partial review');
     expect(html).toContain('Routed: <strong>0</strong>');
@@ -461,7 +460,7 @@ describe('per-PR inline retained review history', () => {
     expect(html).not.toContain('href="javascript:');
   });
   it('lists findings by severity, then decision, and keeps each link on its own finding', () => {
-    const value = { ...run('ordered'), found: 11, accepted: 7, routed: 1 };
+    const value = { ...run('ordered'), found: 10, accepted: 7, routed: 1 };
     const base = detail(value);
     const findings = (
       [
@@ -474,8 +473,7 @@ describe('per-PR inline retained review history', () => {
         ['high', 'accepted'],
         ['high', 'routed'],
         ['high', 'unadjudicated'],
-        ['critical', 'rejected'],
-        ['unknown', 'accepted', 'critical'],
+        ['unknown', 'accepted', 'high'],
       ] as const
     ).map(([severity, disposition, display_severity], index) => ({
       ...base.findings[0],
@@ -487,7 +485,7 @@ describe('per-PR inline retained review history', () => {
       ...(display_severity && { display_severity }),
     }));
     const seed = { value: { ...base, findings } };
-    const order = [10, 9, 8, 7, 6, 5, 4, 2, 3, 1, 0];
+    const order = [8, 7, 6, 9, 5, 4, 2, 3, 1, 0];
     const titles = (html: string) => [...html.matchAll(/<h4[^>]*>Title (\d+)\./gu)].map((match) => Number(match[1]));
     expect(titles(markup(<InlineReviewFindings number={27} run={value} snapshot={snapshot} />, seed))).toEqual(order);
     const page = markup(<ReviewRunView />, { ...seed, runView: true });

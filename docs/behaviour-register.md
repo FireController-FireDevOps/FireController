@@ -399,10 +399,28 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (a worker mistyped its chat ID while claiming again and went quiet with no alert).
 - **Pinned by.** `tools/wake/last_chat_test.go`; `internal/jobs/wake_location_missing_test.go`: `TestMissingWakeChatTellsTheCoordinatorOncePerClaim`; `internal/cli/project_lifecycle_host_wake_test.go`: `TestWakeClaimReadsTheChatItRunsIn`.
 
+### Findings have three severities
+
+- **Rule.** Major, Minor and Trivial are the only severities, the same everywhere: counts, lists, search, agent reads and scores. A finding CodeRabbit calls Critical is Major, including findings stored before this rule; their stored record is not rewritten. A finding whose severity can't be read is shown as unknown.
+- **Origin.** The user, 23 Dec 2026 ("the apps, as far as I'm concerned, only supports 3 types").
+- **Pinned by.** `internal/reviews/timeline_test.go`; `internal/reviewexec/adjudication_severity_test.go`; `internal/reviewprovider/hosted_findings_test.go`.
+
+### Review rounds are scored major 5, minor 2, trivial 1
+
+- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. See [the review graphs](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
+- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
+
+### "Levelled off" is advice only
+
+- **Rule.** A PR's page says "Levelled off", with the reason beside it, when its last 3 Hosted and CLI rounds together found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
+- **Origin.** The user, 23 Dec 2026.
+- **Pinned by.** `internal/reviews/levelled_off_test.go`: `TestLevelledOffRule`.
+
 ### Findings are listed by severity, then decision
 
-- **Rule.** An expanded review on a PR's page, and the single review page, list findings Critical, Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
-- **Origin.** The user, 22 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
+- **Rule.** An expanded review on a PR's page, and the single review page, list findings Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
+- **Origin.** The user, 22 Dec 2026; three severities, 23 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
 
 ### Agents' questions go to the user's own inbox
