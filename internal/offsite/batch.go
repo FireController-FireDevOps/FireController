@@ -182,7 +182,15 @@ func pathsOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	a, b = resolvePrefix(a), resolvePrefix(b)
+	if pathWithin(a, b) || pathWithin(b, a) {
+		return true
+	}
+	a, okA := resolveExistingPrefix(a)
+	b, okB := resolveExistingPrefix(b)
+	if !okA || !okB {
+		// An alias that cannot be resolved is no proof that the paths are apart.
+		return true
+	}
 	if pathWithin(a, b) || pathWithin(b, a) {
 		return true
 	}
@@ -591,4 +599,32 @@ func checkBatchHeadroom(space func(string) (uint64, error), path string, floor, 
 		return failure("offsite_storage_headroom")
 	}
 	return nil
+}
+
+// resolveExistingPrefix is resolvePrefix that only walks past a component
+// proven absent. A dangling link or an unreadable component fails instead of
+// being skipped as if it were not there.
+func resolveExistingPrefix(path string) (string, bool) {
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, true
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+			return "", false
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return "", false
+		}
+		tail = append(tail, filepath.Base(path))
+		path = parent
+	}
 }
