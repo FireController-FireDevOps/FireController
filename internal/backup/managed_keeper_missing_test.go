@@ -151,3 +151,30 @@ func TestMissingBackupVolumeSetsNothingAsideAndHoldsCreation(t *testing.T) {
 		t.Fatal("no fresh backup after the volume returned", err)
 	}
 }
+
+// When every registered copy is already set aside, a copy kept for
+// inspection still witnesses the volume: its absence holds creation too.
+func TestMissingVolumeHoldsCreationWhenAllCopiesAreSetAside(t *testing.T) {
+	f, m := newManagedFixture(t, 3)
+	if reports := runManaged(t, m, 1); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	if _, err := f.store.DB().Exec(`INSERT INTO managed_backup_unusable(bundle_id,destination,source_instance_id,manifest_sha256,reason,recorded_at)
+		SELECT id,destination,source_instance_id,manifest_sha256,'corrupt',? FROM managed_backup_bundles WHERE id=?`, managedStamp(m.now()), bundles[0].id); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.admitSnapshotGrowth(t.Context()); err != nil {
+		t.Fatal("a present set-aside copy held creation", err)
+	}
+	root := m.config.Destination
+	if err := os.Rename(root, filepath.Join(t.TempDir(), "volume")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.admitSnapshotGrowth(t.Context()); err == nil {
+		t.Fatal("a fresh snapshot was admitted onto an empty stand-in")
+	}
+}

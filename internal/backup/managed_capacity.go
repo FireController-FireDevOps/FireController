@@ -47,10 +47,10 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 		path := filepath.Join(m.config.Destination, id)
 		size, err := bundleDiskBytes(ctx, path)
 		if err != nil {
-			if missing, witnessErr := m.provenMissing(ctx, id); witnessErr != nil {
+			if _, missing, witnessErr := m.witnessedMissing(ctx, id); witnessErr != nil {
 				return 0, false, witnessErr
-			} else if missing {
-				return 0, false, &managedKeeperUnusable{id: id, reason: "missing"}
+			} else if missing != nil {
+				return 0, false, missing
 			}
 			return 0, false, err
 		}
