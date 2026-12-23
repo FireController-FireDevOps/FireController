@@ -82,11 +82,18 @@ export function WorkerNameEditor({ worker }: { worker: Worker }) {
               The worker name changed. Reload the current name before saving your edit.
             </p>
           )}
-          {refusal === 'worker_already_configured' && (
+          {refusal === 'worker_already_configured' && !action.locked && (
             <p className="notice" role="alert">
               An active worker already uses this name.
             </p>
           )}
+          {action.locked && refusal === 'worker_name_changed' && (
+            <p className="notice" role="alert">The latest retry was refused because the worker name changed.</p>
+          )}
+          {action.locked && refusal === 'worker_already_configured' && (
+            <p className="notice" role="alert">The latest retry was refused because an active worker already uses this name.</p>
+          )}
+          {action.retained?.uncertain && <p className="notice" role="alert">The earlier rename result is unknown. Retry only the retained name and recovery key: <code>{action.retained.key}</code>.</p>}
           <div className="action-buttons">
             {stale && !action.locked ? (
               <button type="button" onClick={() => void useCurrentName()}>
@@ -118,7 +125,7 @@ export function WorkerNameEditor({ worker }: { worker: Worker }) {
         </form>
       )}
       <ActionNotice
-        error={stale || refusal === 'worker_already_configured' ? undefined : action.error}
+        error={(!action.locked && stale) || refusal === 'worker_name_changed' || refusal === 'worker_already_configured' ? undefined : action.error}
         done={action.done}
       >
         Worker renamed.

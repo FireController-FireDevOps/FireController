@@ -2,10 +2,12 @@ package inbox_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -79,4 +81,33 @@ func TestProjectRoleAddressesPreserveNativeReceiptAndScope(t *testing.T) {
 	send("job:missing", "unknown-job", 404)
 	set("contact", "", "vacate", 2, 200)
 	send("role:contact", "vacated", 409)
+}
+
+func TestProjectRoleLimitCountsVacantNames(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	set := func(role, worker, key string, rev int64, want int) string {
+		t.Helper()
+		out := f.request(http.MethodPut, f.path(f.a, "roles/"+role), f.clientA, f.sender, key, map[string]any{"expected_revision": rev, "worker_id": worker})
+		if out.Code != want {
+			t.Fatalf("%s: got %d want %d: %s", role, out.Code, want, out.Body.String())
+		}
+		return out.Body.String()
+	}
+	for i := 0; i < 64; i++ {
+		name := fmt.Sprintf("slot-%02d", i)
+		set(name, f.recipient, "create-"+name, 0, 200)
+	}
+	set("slot-00", "", "vacate", 1, 200)
+	body := set("extra-role", f.recipient, "new-name", 0, 409)
+	if !strings.Contains(body, "role_limit") || !strings.Contains(body, "reuse an existing role name") || !strings.Contains(body, "Vacating a role does not free its name") {
+		t.Fatal(body)
+	}
+	set("slot-00", f.sender, "reuse", 2, 200)
+	var count int
+	if err := f.store.DB().QueryRow("SELECT count(*) FROM project_roles WHERE project_id=?", f.a).Scan(&count); err != nil || count != 64 {
+		t.Fatal(count, err)
+	}
 }

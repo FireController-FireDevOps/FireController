@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Api } from './api';
+import { actionErrorText } from './browser-actions';
 
 const project={id:'project_one',name:'Project one',github_repository_id:1,repository:'owner/project'};
 const at='2026-12-23T01:00:00Z';
@@ -57,4 +58,26 @@ it('does not dispatch worker creation or role writes for a read-only connection'
  await expect(api.createWorker('worker_one','New','key')).rejects.toMatchObject({code:'forbidden'});
  await expect(api.setProjectRole('worker_one','contact','worker_two',1,'key')).rejects.toMatchObject({code:'forbidden'});
  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it.each([
+ ['no_role_holder','This role has no active holder.','role:contact'],
+ ['job_unassigned','This job has no assigned worker.','job:job_one'],
+ ['ambiguous_recipient','This address is ambiguous.','role:contact'],
+])('keeps the exact known %s recipient refusal without exposing service text',async(code,message,address)=>{
+ const api=await connected();
+ vi.stubGlobal('fetch',vi.fn(async()=>json({request_id:'request_one',error:{code,message:'PRIVATE_DETAILS'}},409)));
+ const error=await api.sendMessage('worker_one',address,'Body','','send-original').catch(e=>e);
+ expect(error).toMatchObject({code,status:409,outcomeUnknown:false});
+ expect(actionErrorText(error)).toContain(message);
+ expect(actionErrorText(error)).not.toContain('PRIVATE_DETAILS');
+});
+it('keeps name conflicts distinct from stale renames',async()=>{
+ const api=await connected();
+ vi.stubGlobal('fetch',vi.fn(async()=>json({request_id:'request_one',error:{code:'worker_already_configured',message:'PRIVATE_DETAILS'}},409)));
+ const duplicate=await api.createWorker('worker_one','Existing','create-original').catch(e=>e);
+ expect(duplicate).toMatchObject({code:'worker_already_configured',outcomeUnknown:false});
+ expect(actionErrorText(duplicate)).toContain('An active worker already uses this name.');
+ vi.stubGlobal('fetch',vi.fn(async()=>json({request_id:'request_one',error:{code:'worker_name_changed',message:'PRIVATE_DETAILS'}},409)));
+ await expect(api.renameWorker('worker_two','worker_one','Old','New','rename-original')).rejects.toMatchObject({code:'worker_name_changed',outcomeUnknown:false});
 });

@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { BrowserActionMemory, MessageComposer, RecipientActions, actionEndsAccess } from './browser-actions';
-import type { InboxItem } from './types';
+import type { InboxItem, Worker } from './types';
+import { WorkerNameEditor } from './worker-name-editor';
+import { ProjectRolesPanel } from './project-roles';
 
 const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[string | boolean, string | boolean]> }));
 vi.mock('react', async original => {
@@ -14,7 +16,7 @@ vi.mock('react', async original => {
     return react.useState(value);
   } };
 });
-vi.mock('./workspace', () => ({ useWorkspace: () => context.value, signalFor: (session: { controller: AbortController }, signal: AbortSignal) => AbortSignal.any([session.controller.signal, signal]) }));
+vi.mock('./workspace', () => ({ useWorkspace: () => context.value, ReadState: ({children}: {children: React.ReactNode}) => children, signalFor: (session: { controller: AbortController }, signal: AbortSignal) => AbortSignal.any([session.controller.signal, signal]) }));
 function workspace(allowWrites = true, worker = 'worker_one', actions = new BrowserActionMemory(() => 'test_key'), retired = false) {
   const api = { browserCapabilities: { allow_writes: allowWrites, can_edit_presentation: false }, sendMessage: vi.fn(), markMessageSeen: vi.fn(), acknowledgeMessage: vi.fn() };
   context.value = { session: { api, actions, controller: new AbortController(), worker: worker ? { id: worker, name: 'Worker', retired } : null }, key: ['test', worker], home: '/projects/project_one', fail: vi.fn() };
@@ -164,4 +166,41 @@ it('retains a possible committed action when a later exact retry is refused afte
   expect(html).toContain('disabled=""');
   expect(html).toContain('no longer permits sending');
   expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
+it('shows the retained rename refusal even when the worker already has a different name', async()=>{
+ const actions=new BrowserActionMemory(()=> 'rename-original');
+ const slot=JSON.stringify(['rename-worker','worker_two']);
+ const input={actor:'worker_one',expectedName:'Old',name:'New'};
+ const signal=new AbortController().signal;
+ await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','Private',0,true);},signal)).rejects.toMatchObject({outcomeUnknown:true});
+ await expect(actions.run(slot,input,async()=>{throw new ApiError('worker_name_changed','Private',409);},signal)).rejects.toMatchObject({code:'worker_name_changed'});
+ workspace(true,'worker_one',actions);
+ const html=render(<WorkerNameEditor worker={{id:'worker_two',name:'Changed'} as Worker}/>);
+ expect(html).toContain('Retry rename');
+ expect(html).toContain('earlier rename result is unknown');
+ expect(html).toContain('rename-original');
+ expect(html).toContain('latest retry was refused because the worker name changed.');
+ expect(html).not.toContain('Reload current name</button>');
+ expect(actions.get(slot)).toMatchObject({input,key:'rename-original',uncertain:true});
+});
+it('renders a valid browser-v role-name pattern and explicit initial invalid-state guard',()=>{
+ workspace();
+ const client=new QueryClient();
+ client.setQueryData(['test','worker_one','project-roles'],{items:[]});
+ const html=renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_one" editable/></QueryClientProvider>);
+ const pattern=html.match(/pattern="([^"]+)"/)?.[1];
+ expect(pattern).toBeDefined();
+ const browserPattern=new RegExp(pattern!,'v');
+ expect(browserPattern.test('review-lead')).toBe(true);
+ expect(browserPattern.test('a')).toBe(true);
+ expect(browserPattern.test('bad\\role')).toBe(false);
+ expect(browserPattern.test('A')).toBe(false);
+ expect(browserPattern.test('a'.repeat(64))).toBe(false);
+ expect(html).toContain('disabled="">Assign role');
+ context.composerDraft.push(['','bad name']);
+ const invalid=renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_one" editable/></QueryClientProvider>);
+ expect(invalid).toContain('Use a lowercase letter followed by');
+ expect(invalid).toContain('aria-invalid="true"');
+ expect(invalid).toContain('disabled="">Assign role');
 });

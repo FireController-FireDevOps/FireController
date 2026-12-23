@@ -247,7 +247,7 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 				return nil, err
 			}
 			if count >= maxRoles {
-				return nil, core.Fail("role_limit", "A project has at most 64 roles; reuse or vacate an existing role.", http.StatusConflict)
+				return nil, core.Fail("role_limit", "A project has at most 64 role names; reuse an existing role name. Vacating a role does not free its name.", http.StatusConflict)
 			}
 		}
 		var holder any
