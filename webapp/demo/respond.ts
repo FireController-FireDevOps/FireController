@@ -2,6 +2,7 @@
 // in for the whole service: nothing here reaches a network, and nothing is kept.
 import type {
   Job,
+  JobLogEntry,
   JobSummary,
   Message,
   NoteSummary,
@@ -108,6 +109,7 @@ const jobRow = (at: DemoProject, job: DemoJob): JobSummary => ({
   blocker: job.blocker ?? '',
   progress_truncated: false,
   blocker_truncated: false,
+  ...(workOf(at, job) && { work: workOf(at, job) }),
 });
 const publishedOf = (at: DemoProject, job: DemoJob) => ({
   job_id: jobID(at, job.key),
@@ -116,6 +118,86 @@ const publishedOf = (at: DemoProject, job: DemoJob) => ({
   title: job.published ? job.title : '',
   body: job.published ?? '',
 });
+const finishOf = (at: DemoProject, job: DemoJob): NonNullable<Job['finish']> => {
+  const { doneWhen = [], needsCheck = false, result, check } = job.finish ?? {};
+  const versions = doneWhen.map(([when, text, by]) => ({ text, worker_id: workerRef(at, by), created_at: ago(when) }));
+  return {
+    done_when: versions[0]?.text ?? '',
+    needs_check: needsCheck,
+    check_off_reason: '',
+    ...(result && {
+      result: {
+        delivered: result.delivered,
+        how_checked: result.howChecked,
+        worker_id: workerRef(at, job.worker),
+        created_at: ago(result.at),
+      },
+    }),
+    ...(check && {
+      check: {
+        matches: check.matches,
+        note: check.note,
+        worker_id: workerRef(at, check.by),
+        same_worker: check.by === job.worker,
+        created_at: ago(check.at),
+      },
+    }),
+    done_when_versions: versions,
+  };
+};
+function workOf(at: DemoProject, job: DemoJob): NonNullable<Job['work']> | undefined {
+  if (job.status === 'completed') return undefined;
+  const waiting = job.status === 'blocked' && !!job.blockers?.length;
+  const reason = waiting
+    ? ''
+    : job.status === 'parked'
+      ? 'parked'
+      : !job.worker
+        ? 'unassigned'
+        : job.updated > 4 * hours
+          ? 'quiet'
+          : '';
+  return {
+    state: waiting ? 'waiting' : reason ? 'nobody' : 'working',
+    reason,
+    approved_work: job.approved ?? '',
+    approved_by: job.approved ? workerRef(at, 'coordinator') : '',
+    last_moved_at: ago(job.updated),
+  };
+}
+function logOf(at: DemoProject, job: DemoJob): JobLogEntry[] {
+  const entry = (when: number, kind: string, extra: Partial<JobLogEntry> = {}) => ({
+    when,
+    kind,
+    worker_id: workerRef(at, job.worker),
+    user_name: '',
+    body: '',
+    detail: '',
+    evidence: [] as string[],
+    truncated: false,
+    ...extra,
+  });
+  const { doneWhen = [], result, check } = job.finish ?? {};
+  return [
+    entry(job.updated, 'update', { body: job.summary, detail: job.next ?? '', evidence: job.evidence ?? [] }),
+    ...(job.updates ?? []).map(([when, body]) => entry(when, 'update', { body })),
+    ...doneWhen.map(([when, body, by]) => entry(when, 'done_when', { body, worker_id: workerRef(at, by) })),
+    ...(result ? [entry(result.at, 'result', { body: result.delivered, detail: result.howChecked })] : []),
+    ...(check
+      ? [
+          entry(check.at, check.matches ? 'check_matches' : 'check_differs', {
+            body: check.note,
+            worker_id: workerRef(at, check.by),
+          }),
+        ]
+      : []),
+    ...(job.key === 'offline' ? [entry(22 * hours, 'quiet'), entry(18 * hours, 'no_answer')] : []),
+    ...(job.status === 'parked' ? [entry(job.updated, 'status', { body: 'parked' })] : []),
+    entry(job.created, 'created', { worker_id: '' }),
+  ]
+    .sort((a, b) => a.when - b.when)
+    .map(({ when, ...rest }, index) => ({ id: `demo-${index}`, created_at: ago(when), ...rest }));
+}
 function jobDetail(at: DemoProject, job: DemoJob): Job {
   const items = itemsOf(job);
   const notes = notesOf(at).filter((note) => note.job_id === jobID(at, job.key) && note.status === 'pending');
@@ -139,6 +221,8 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     notes: { items: notes.slice(0, 5), has_more: false },
     blockers: job.blockers ?? [],
     questions: questionsOn(jobID(at, job.key)),
+    finish: finishOf(at, job),
+    ...(workOf(at, job) && { work: workOf(at, job) }),
     quiet_timeout_seconds: 3600,
     ...(job.createdBy ? { created_by: job.createdBy } : {}),
     ...(job.instructionsBy ? { instructions_by: job.instructionsBy } : {}),
@@ -322,24 +406,8 @@ function jobAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSea
           query,
         ),
       );
-    case 'progress/history':
-      return ok(
-        paged(
-          [
-            { progress: progressOf(job), when: job.updated },
-            { progress: { summary: 'Started.', next: '', evidence: [] }, when: job.created },
-          ].map(({ progress, when }, index) => ({
-            id: id('job_progress', `${selected}/${index}`),
-            ...own,
-            job_revision: 4 - index,
-            sequence: 2 - index,
-            ...by,
-            progress,
-            created_at: ago(when),
-          })),
-          query,
-        ),
-      );
+    case 'log':
+      return ok(paged(logOf(at, job), query));
     case 'checklist':
       return ok({ job_id: selected, job_revision: 4, revision: items.length ? 2 : 0, items });
     case 'checklist/history':

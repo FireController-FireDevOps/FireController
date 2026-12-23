@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { apiShapes } from './generated/api-types';
 import { conforms } from './shape';
 
 const attempt = {
@@ -34,5 +35,20 @@ describe('generated response shapes', () => {
     expect(conforms(page, 'JobChecklist')).toBe(true);
     expect(conforms({ ...page, items: [{ id: 'c1', text: 'x', done: 'no' }] }, 'JobChecklist')).toBe(false);
     expect(conforms([], 'JobChecklist')).toBe(false);
+  });
+  it('lists every decimal field, because its read must allow decimals', () => {
+    // Before adding one here, read it with reviewDisplayJSON or
+    // assessmentJSON(raw, true), or a finiteGet with its plain JSON.parse
+    // (computers). Otherwise the whole page refuses the answer.
+    const decimals = Object.entries(apiShapes).flatMap(([shape, fields]) =>
+      Object.entries(fields)
+        .filter(([, code]) => /(^|[^a-z])n$/u.test(code) && !code.includes('@'))
+        .map(([field]) => `${shape}.${field}`),
+    );
+    expect(decimals).toEqual([
+      'ComputerGroup.stall_percent',
+      'ComputerReading.stall_percent',
+      'ReviewLevelledOff.average_score',
+    ]);
   });
 });

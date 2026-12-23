@@ -438,6 +438,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 22 Dec 2026; three severities, 23 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
 
+### An agent's login works only as that agent
+
+- **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Giving a read-only login write needs the same choice, and so does adding a login that names no worker to another project with write. Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
+- **Origin.** The user, 23 Dec 2026, after a setup trial where one agent could send messages as another.
+- **Pinned by.** `internal/server/login_worker_test.go`: `TestReadWriteLoginNeedsItsWorkerNamed`, `TestGivingAReaderWriteNeedsItsWorkerNamed`, `TestAddingALoginWithWriteNeedsEveryWorkerSaid`.
+
 ### Agents' questions go to the user's own inbox
 
 - **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
@@ -499,3 +505,27 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Why.** On 24 Dec 2026 the PC ran short of memory and every agent chat on it froze.
 - **Origin.** The user, 24 Dec 2026 ("this sounds a bit dangerous to hide off stuff, especially if we're not sure it's going to behave well and might just start killing stuff without oversight"). The levels and timings were our choices.
 - **Pinned by.** `internal/computers/record_test.go`: `TestReportOnlySaysWhatItWouldDoAndAsksNobody`, `TestStepsHoldAskAndCarryOn`; `internal/instancehealth/computers_test.go`: `TestComputerReadingsReportThenAct`, `TestQuietComputerAlertsTheUser`. See [computer health](computer-health.md).
+
+### A job can need a check before it finishes
+
+- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a check, recorded separately after the result, says it matches. The chat that built it must not check it. FireController can't tell chats of one worker apart, so it says when the worker that built it also checked it. Any agent can switch the check off with a reason, which stays in the history. Without the check, a job finishes in one edit.
+- **Origin.** The user, 23 Dec 2026 (approved the optional check). How it works when chats share a worker was our choice.
+- **Pinned by.** `internal/jobs/finish_test.go`: `TestJobResultAndDoneWhen`, `TestJobNeedsACheckBeforeItFinishes`, `TestCheckByTheSameWorkerSaysSo`, `TestSwitchingACheckOffNeedsAReason`; `webapp/src/job-finish.test.tsx`.
+
+### Approved work can't be parked and forgotten
+
+- **Rule.** Every unfinished job shows [whether anyone is working on it](job-state.md#who-is-working-on-it) and when it last moved, from FireController's own records. When the user has approved work on a job and nobody is doing it, the project coordinator is told and reminded, also when an agent parked or paused the job. A job can't finish with approved work left. When the user says "not now", the approval is taken back, so work they parked on purpose raises no alert.
+- **Origin.** The user, 23 Dec 2026 (asked why approved work was not being done). Telling the coordinator and the separate `approved_work` line were our choices.
+- **Pinned by.** `internal/jobs/finish_test.go`: `TestJobSaysWhetherAnyoneIsWorkingOnIt`; `internal/instancehealth/job_attention_test.go`: `TestApprovedWorkNobodyIsDoingReachesCoordinator`; `webapp/src/job-work.test.tsx`.
+
+### A job is quiet after four hours
+
+- **Rule.** An active job without a wait counts as [quiet](job-state.md#quiet-work) after four hours without progress, unless the project or the job sets another time. Reminders continue until it moves.
+- **Origin.** The agreed jobs page, 23 Dec 2026. It was two hours before.
+- **Pinned by.** `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`.
+
+### Everything that happens on a job is in one history
+
+- **Rule.** Updates, questions and answers, state, assignee, waits, "Done when", the result, the check, and an agent that went quiet, couldn't be reached or didn't answer are [one list on the job](job-history.md), newest first.
+- **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
+- **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.

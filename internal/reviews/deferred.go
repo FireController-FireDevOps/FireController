@@ -46,12 +46,11 @@ type DeferredFindings struct {
 
 // The current run pointer selects each run's latest finding versions, so a
 // finding later re-decided (accepted, rejected) leaves this list at once.
-// Most deferred and routed versions belong to replaced run versions, so the
-// indexes alone match the kept versions (listed) with the current runs'
-// findings (x), and only the matches are read: 28 MB per read otherwise
-// (22 Dec 2026). The run and text rows are left to the page query.
+// The index names the few run versions with a deferred finding (listed). Only
+// those are matched with the current runs, and only their deferred findings
+// are read. The run and text rows are left to the page query.
 const deferredFindingsSQL = `WITH listed AS MATERIALIZED (
- SELECT rowid AS version,pull_number FROM review_finding_versions INDEXED BY review_finding_versions_deferred WHERE project_id=?1 AND disposition IN ('deferred','routed')
+ SELECT DISTINCT run_id,run_version_revision FROM review_finding_versions INDEXED BY review_finding_versions_deferred WHERE project_id=?1 AND ` + core.ReviewFindingDeferredSQL + `
 ), found AS (
  SELECT c.pull_number,c.id AS run_id,m.version_revision AS run_version,f.position AS position,f.source_finding_id AS source_finding_id,f.text_revision AS text_revision,'' AS title,
   CASE WHEN f.disposition='deferred' THEN f.decision_reason ELSE coalesce(json_extract(f.route_json,'$.reason'),'') END AS reason,
@@ -59,12 +58,11 @@ const deferredFindingsSQL = `WITH listed AS MATERIALIZED (
   CASE WHEN f.disposition='deferred' THEN f.decided_at ELSE coalesce(json_extract(f.route_json,'$.decided_at'),'') END AS decided_at,
   CASE WHEN f.disposition='routed' THEN coalesce(json_extract(f.route_json,'$.id'),'') ELSE '' END AS route_id,
   CASE WHEN f.disposition='routed' THEN coalesce(json_extract(f.route_json,'$.target_pull_number'),0) ELSE 0 END AS target
- FROM (SELECT DISTINCT pull_number FROM listed) p
- CROSS JOIN review_current_runs c ON c.project_id=?1 AND c.pull_number=p.pull_number
- CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
- CROSS JOIN review_finding_versions x ON x.project_id=m.project_id AND x.run_id=m.id AND x.run_version_revision=m.version_revision AND x.rowid IN (SELECT version FROM listed)
- CROSS JOIN review_finding_versions f ON f.rowid=x.rowid
- WHERE f.disposition='deferred' OR json_extract(f.route_json,'$.state')='active' AND json_extract(f.route_json,'$.disposition')='deferred'%s)
+ FROM listed l
+ CROSS JOIN review_current_runs c ON c.project_id=?1 AND c.id=l.run_id
+ CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision AND m.version_revision=l.run_version_revision
+ CROSS JOIN review_finding_versions f INDEXED BY review_finding_versions_deferred ON f.project_id=?1 AND f.run_id=l.run_id AND f.run_version_revision=l.run_version_revision
+ WHERE ` + core.ReviewFindingDeferredSQL + `%s)
 SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
 
 // deferredRouteEntriesSQL adds deferred route entries when their table exists.

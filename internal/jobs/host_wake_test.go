@@ -32,7 +32,7 @@ func TestHostWakeAttention(t *testing.T) {
 	base := "/api/v1/projects/" + p
 	permissions := []string{"read", "write", "manage"}
 	hash := sha256.Sum256([]byte(manager))
-	grant := a.call("POST", base+"/credentials", a.admin, "wake-operator-grant", map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "permissions": permissions})
+	grant := a.call("POST", base+"/credentials", a.admin, "wake-operator-grant", map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "any_worker": true, "permissions": permissions})
 	progressOK(t, grant, 200)
 	var credential receipt
 	decodeResponse(t, grant, &credential)

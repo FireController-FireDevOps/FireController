@@ -226,10 +226,25 @@ describe('completed round previews retain failed-start history separately', () =
     expect(reads).toBe(2);
     expect(page.items).toHaveLength(8);
     expect(page.items.every((item) => item.outcome === 'completed')).toBe(true);
-    expect(page.previewLimited).toBe(true);
+    expect(page.previewLimited).toBeUndefined();
     expect(page.cursor).toBeUndefined();
   });
-  it('marks dropped completed runs as limited without returning a cursor that skips them', async () => {
+  it('shows no limited notice when failed rounds sit between completed ones and every slot is full', async () => {
+    // PR #230, 24 Dec 2026: three completed, three failed, then five completed.
+    const rounds = [...[11, 10, 9].map((n) => run(n)), ...[8, 7, 6].map(failed), ...[5, 4, 3, 2, 1].map((n) => run(n))];
+    const page = await readCompletedRunPreview(
+      async (cursor) => ({
+        ...metadata,
+        items: cursor ? rounds.slice(6) : rounds.slice(0, 6),
+        has_more: !cursor,
+        ...(cursor ? {} : { cursor: 'next_six' }),
+      }),
+      new AbortController().signal,
+    );
+    expect(page.items.map((item) => item.id)).toEqual([11, 10, 9, 5, 4, 3].map((n) => run(n).id));
+    expect(page.previewLimited).toBeUndefined();
+  });
+  it('keeps dropped completed runs reachable without returning a cursor that skips them', async () => {
     for (const hasMore of [true, false]) {
       const page = await readCompletedRunPreview(
         async () => ({
@@ -242,7 +257,7 @@ describe('completed round previews retain failed-start history separately', () =
         2,
       );
       expect(page.items.map((item) => item.id)).toEqual([run(3).id, run(2).id]);
-      expect(page.previewLimited).toBe(true);
+      expect(page.previewLimited).toBeUndefined();
       expect(page.has_more).toBe(true);
       expect(page.cursor).toBeUndefined();
     }

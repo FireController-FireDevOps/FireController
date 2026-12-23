@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ComputerList } from './computers';
+import { conforms } from './shape';
 import type { Computer } from './generated/api-types';
 
 const computer: Computer = {
@@ -32,6 +33,10 @@ const html = (change: Partial<Computer> = {}) =>
   renderToStaticMarkup(<ComputerList computers={{ project_id: 'project', items: [{ ...computer, ...change }] }} />);
 
 describe('computers', () => {
+  it('accepts a reading with a decimal stall', () => {
+    expect(conforms({ project_id: 'project', items: [computer] }, 'Computers')).toBe(true);
+  });
+
   it('shows the reading, its memory group and what was done', () => {
     const page = html();
     for (const text of [

@@ -31,7 +31,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.inbox.reminder_first_seconds` | 300–604800 seconds | 3600 | instance, project | First reminder for an owned condition or pending inbox. The wake helper receives the project's cadence with each digest. |
 | `settings.inbox.reminder_second_seconds` | 300–604800 seconds | 14400 | instance, project | Spacing of later reminders. |
 | `settings.inbox.friction_review_days` | 0–90 days | 7 | instance, project | Days between [mistakes log](notes.md#mistakes-log) review reminders to the coordinator. 0 turns them off. |
-| `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
+| `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 14400 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
 | `settings.workers.launch_deadline_seconds` | 1–2592000 seconds | 600 | instance, project | Time from queuing a new launch to receipt. Existing deadlines stay fixed. |
 | `settings.workers.computer_steps` | `report`, `act` | `report` | project | What happens when a [computer that runs agents](computer-health.md) gets short of memory. `report` only tells the coordinator. `act` also holds back new workers there and asks working chats to slow down or finish. Neither stops anything. |
 | `settings.review.paused` | `off`, `on` | `off` | project | Pauses all review execution for the project; running work settles. Store `execution`. |

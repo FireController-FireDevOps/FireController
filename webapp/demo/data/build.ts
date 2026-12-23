@@ -52,6 +52,13 @@ export type DemoJob = {
   checklist?: [text: string, done: boolean][];
   evidence?: string[];
   updates?: [minutesAgo: number, body: string][];
+  finish?: {
+    doneWhen: [minutesAgo: number, text: string, worker: string][];
+    needsCheck?: boolean;
+    result?: { at: number; delivered: string; howChecked: string };
+    check?: { at: number; by: string; matches: boolean; note: string };
+  };
+  approved?: string;
   published?: string;
   workstream?: string;
   created: number;

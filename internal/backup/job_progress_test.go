@@ -39,12 +39,14 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 		{`INSERT INTO job_question_replies(project_id,question_id,writer,user_id,worker_id,actor_id,body,message_id,created_at) VALUES(?,'question_kept','user','user_kept','',?,'A','',?)`, []any{f.project, f.principal, at}},
 		{`INSERT INTO user_devices(id,user_id,principal_id,endpoint,public_key,auth_secret,origin,silent,created_at) VALUES('device_kept','user_kept',?,'https://web.push.apple.com/kept','key','secret','https://controller.example',0,?)`, []any{f.principal, at}},
 		{`INSERT INTO question_pushes(project_id,question_id,device_id,due_at,created_at) VALUES(?,'question_kept','device_kept',1,1)`, []any{f.project}},
+		{`INSERT INTO job_finish VALUES(?,?,'It is <live>',1,'Shipped','Opened it',?,?,?,'matches','Same',?,?,'Finish <it>',?)`, []any{f.project, jobID, f.worker, f.worker, at, f.worker, at, f.worker}},
+		{`INSERT INTO job_log(project_id,job_id,job_revision,kind,actor_id,worker_id,body,detail,created_at) VALUES(?,?,1,'done_when',?,?,'It is <live>','',?)`, []any{f.project, jobID, f.principal, f.worker, at}},
 	} {
 		if _, err := f.store.DB().Exec(row.query, row.args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tables := []string{"users", "user_devices", "question_pushes", "user_logins", "project_users", "job_questions", "job_question_replies", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
+	tables := []string{"users", "user_devices", "question_pushes", "user_logins", "project_users", "job_questions", "job_question_replies", "job_finish", "job_log", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
 	original := map[string][][]any{}
 	for _, name := range tables {
 		original[name] = restoreRows(t, f.store.DB(), `SELECT * FROM `+name)

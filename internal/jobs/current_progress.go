@@ -398,6 +398,8 @@ type currentJob struct {
 	CreatedBy           *jobWriter         `json:"created_by,omitempty"`
 	InstructionsBy      *jobWriter         `json:"instructions_by,omitempty"`
 	Questions           *[]jobQuestion     `json:"questions,omitempty"`
+	Finish              *jobFinish         `json:"finish,omitempty"`
+	Work                *jobWork           `json:"work,omitempty"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {

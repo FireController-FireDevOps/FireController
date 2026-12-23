@@ -93,7 +93,7 @@ func newPublicationFixture(t *testing.T) *publicationFixture {
 	}
 	f.worker = worker.ID
 	digest := sha256.Sum256([]byte(f.reader))
-	w = f.call(t, "POST", f.base()+"/credentials", f.admin, "reader", map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "permissions": []string{"read", "write"}})
+	w = f.call(t, "POST", f.base()+"/credentials", f.admin, "reader", map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 	if w.Code != 200 {
 		t.Fatal("grant setup", w.Code)
 	}

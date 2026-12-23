@@ -591,6 +591,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.JobHistory(ctx, args.id, options)
 				case "job_update":
 					value, err = service.UpdateJob(ctx, args.key, args.id, args.patch)
+				case "job_log_read":
+					value, err = service.JobLog(ctx, args.id, options)
 				case "job_progress_history":
 					value, err = service.JobProgressHistory(ctx, args.id, options)
 				case "job_checklist_read":

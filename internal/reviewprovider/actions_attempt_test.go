@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -693,6 +694,10 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
 		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
 		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
+		{"skipped with its long name expression", map[string]any{"conclusion": "skipped", "name": strings.Repeat("needs.x && ", 40)}, false},
+		// GitHub's reply for a job no machine took has null runner fields (23 Dec 2026).
+		{"never got a machine, runner null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}}, true},
+		{"skipped, runner null", map[string]any{"conclusion": "skipped", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}, "started_at": "2026-12-23T09:26:49Z", "completed_at": "2026-12-23T09:26:49Z"}, false},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body := actionsDefaultResponse(r)
@@ -709,5 +714,41 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		if err != nil || got.State != "complete" || len(got.Jobs) != 1 || got.Jobs[0].NoRunner != tc.want {
 			t.Errorf("%s: %+v, %v", tc.name, got, err)
 		}
+	}
+}
+
+// GitHub's own replies for FireMUD jobs on 23 Dec 2026: success, failure,
+// cancelled on a machine, cancelled before any machine and skipped. The last
+// two carry null runner fields, which once made every run with such a job
+// unreadable.
+func TestActionsJobsReadGitHubRealReplies(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-actions-jobs-2026-12-23.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		TotalCount int64              `json:"total_count,required"`
+		Jobs       []githubActionsJob `json:"jobs,required"`
+	}
+	if err := decodeProviderJSON(data, &envelope); err != nil || len(envelope.Jobs) != 5 {
+		t.Fatalf("decode: %v, %d jobs", err, len(envelope.Jobs))
+	}
+	noRunner := map[string]int{}
+	for _, raw := range envelope.Jobs {
+		var run githubActionsRun
+		run.ID, run.HeadSHA = raw.RunID, raw.HeadSHA
+		if raw.RunAttempt != nil {
+			run.RunAttempt = *raw.RunAttempt
+		}
+		job, ok := normalizeActionsJob(raw, "benhook1013/FireMUD", run, false)
+		if !ok {
+			t.Fatalf("job %d (%s) refused", raw.ID, *raw.Conclusion)
+		}
+		if job.NoRunner {
+			noRunner[job.Conclusion]++
+		}
+	}
+	if len(noRunner) != 1 || noRunner["cancelled"] != 1 {
+		t.Fatalf("jobs without a machine: %v", noRunner)
 	}
 }
