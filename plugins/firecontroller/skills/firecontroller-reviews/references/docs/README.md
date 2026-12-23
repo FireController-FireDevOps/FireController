@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -12,7 +12,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Job summaries](job-summaries.md): optional audience-facing prose with independent revision/history and explicit publication selection.
 - [Everyday-use skill](../../../firecontroller-use/SKILL.md): existing worker connections, context recovery and handoffs.
 - [Review skill](../../SKILL.md): existing review-tool mechanics, loaded separately from ordinary coordination.
-- [Review health check skill](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/skills/firecontroller-review-health-check/SKILL.md): coordinator-only check of whether a PR's review rounds are still finding real issues and what root-cause fixes would stop repeats.
+- [Review health check skill](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/skills/firecontroller-review-health-check/SKILL.md): coordinator-only check of whether a PR's review rounds are still finding real issues and what root-cause fixes would stop repeats.
 
 - [Worker contact](worker-presence.md): authenticated agent calls and quiet waits, separate from job state and model progress.
 
@@ -95,7 +95,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Prepared map import](map-import.md): additive map preview/application, stable source mappings and private provenance/history.
 - [Selected history collection](history-collection.md): bounded GitHub acquisition, durable source captures and explicit resume; implementation and proof status are recorded at the owner.
 - [Prepared review import](review-import.md): scoped project-management preview/apply of complete exports or bounded additive mixed-producer batches, with explicit implementation and proof status.
-- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/skills/firecontroller-onboard/SKILL.md) guides the supported setup.
+- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/skills/firecontroller-onboard/SKILL.md) guides the supported setup.
 - [Review orchestration](reviews.md) owns reusable review invariants and configurable policy.
 - [Acceptance and performance](acceptance.md) defines observable proof requirements.
 - [Inherited evidence](inherited-evidence.md) records source provenance and disposition of existing behavior and tests.

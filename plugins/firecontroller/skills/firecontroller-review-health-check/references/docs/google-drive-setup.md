@@ -28,4 +28,4 @@ Rclone's shared Google client is being retired during 2026 and is not a dependab
 
 ## Disconnect and recover
 
-Disable the backup timer, revoke the connection in Google Account settings and remove saved tokens from the setup computer and backup host. Existing remote backups remain until the operator removes them; revocation does not erase backups. Keep independent encryption recovery material when crypt is enabled. A newly configured client or transfer ledger does not automatically acquire deletion ownership of existing backup files.
+Disable the backup timer, revoke the connection in Google Account settings and remove saved tokens from the setup computer and backup host. Existing remote backups remain until the operator removes them; revocation does not erase backups. Keep the `how-to-restore` folder, or another copy of the encryption key, for as long as those backups matter. A newly configured client or transfer ledger does not automatically acquire deletion ownership of existing backup files.

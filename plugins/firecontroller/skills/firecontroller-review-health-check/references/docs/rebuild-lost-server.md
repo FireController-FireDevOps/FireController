@@ -1,6 +1,6 @@
 # Rebuilding after a lost server
 
-**In short:** with an offsite backup, its recovery login and a server kit, FireController can be rebuilt on another machine. The records come back in about 15 minutes. Putting the web address, keys and logins back takes longer, and only the kit makes that quick.
+**In short:** with one of the cloud accounts that hold the backups, FireController can be rebuilt on another machine. The key that opens the backups is stored beside them. The records come back in about 15 minutes. Putting the web address, keys and logins back takes longer; a server kit makes that quicker.
 
 Practised on 23 December 2026 on a workstation, from the OneDrive copy, up to and including step 5. Steps 6 to 8 have not been practised. [What the practice showed](#what-the-practice-showed) has the times.
 
@@ -9,10 +9,10 @@ Practised on 23 December 2026 on a workstation, from the OneDrive copy, up to an
 | Item | Holds | Without it |
 | --- | --- | --- |
 | Offsite backup | the database and review captures, up to about three hours old | nothing can be rebuilt |
-| Recovery login: a private `rclone.conf` per destination, with its encryption password and salt | access to the backup | the backup can't be read; signing in to the cloud account isn't enough |
+| Sign-in to one cloud account | the backups and, in the `how-to-restore` folder beside them, [their key, a note and the set-up files without secrets](offsite-backups.md#the-key-beside-the-backups) | use another destination |
 | Server kit | the Kubernetes objects, proxy settings, GitHub App key, webhook secret, review catalog, provider logins and systemd units | each has to be made again by hand ([step 6](#6-put-the-set-up-back)) |
 
-Keep the recovery login and the kit in an owner-private folder on the operator's machine, and a second copy somewhere else. If that one machine is lost together with the server, the backups can't be opened.
+Keep the kit in an owner-private folder on the operator's machine. If it is lost together with the server, the records still come back, the set-up files are in the cloud folder, and the logins can be made again.
 
 Make a new kit after changing anything in that list:
 
@@ -51,9 +51,9 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/examples/offsite/offsite.json):
 
-- `instance_id`: the old instance. The recovery login's folder lists it: `rclone --config rclone.conf lsf REMOTE:`.
+- `instance_id`: the old instance. The encrypted remote lists it: `rclone --config rclone.conf lsf REMOTE:`.
 - `remote`: the encrypted remote and folder that contain that instance's folder.
 - `state_dir`: a new private folder. `source_root` can name a folder that doesn't exist.
 - `timeout`: `60m`. `max_bundle_bytes`: well above the unpacked backup, which was 3.1 GB in December 2026.
@@ -85,7 +85,7 @@ The website, jobs, messages and review history work at once. Nothing contacts Gi
 
 ## 6. Put the set-up back
 
-From the kit, restore `files/` to the same paths with their owners (the controller runs as UID 65532) and apply the objects in `kubernetes/` after removing server-made fields such as `status`, `uid` and `resourceVersion`. Certificates are left out on purpose: they are issued again. Without a kit, follow the owner of each part:
+From the kit, restore `files/` to the same paths with their owners (the controller runs as UID 65532) and apply the objects in `kubernetes/` after removing server-made fields such as `status`, `uid` and `resourceVersion`. Certificates are left out on purpose: they are issued again. Without a kit, use `set-up-files.zip` from the cloud folder the same way, with the server-made fields already removed, and make the logins again as the note there says. Its files don't keep their owners. The owner of each part:
 
 | Part | Where to start |
 | --- | --- |
@@ -94,7 +94,7 @@ From the kit, restore `files/` to the same paths with their owners (the controll
 | GitHub merge gate | [Merge gate](github-merge-gate.md): make a new private key for the App on GitHub |
 | GitHub webhook secret | [Webhook hints](github-observation.md#github-webhook-hints): set a new secret on GitHub and the server |
 | Review catalog and CodeRabbit logins | [Review execution](review-execution.md#named-cli-authentication-profiles): sign each account in again |
-| Phone alerts and the outside heartbeat | [Instance health](instance-health.md), [heartbeat](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/tools/heartbeat/README.md) |
+| Phone alerts and the outside heartbeat | [Instance health](instance-health.md), [heartbeat](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/tools/heartbeat/README.md) |
 
 `deploy.py` replaces an existing Kubernetes deployment; it doesn't create one. It also needs the new instance ID in its `instance_file` and the new admin token in `data/bootstrap-admin.token` under its `data_root`.
 
@@ -105,7 +105,7 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 
@@ -126,6 +126,14 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 
 All 3 projects, 89 workers and 1,307 jobs were there. An unactivated copy refused to start. All 43 old logins were revoked. The release gave up 3 queued reviews and 33 unposted summaries and paused 3 projects. The practice ran without a network, so it shows nothing about HTTPS, GitHub, provider logins or alerts on a new server.
 
-The server kit tool has only been tested against a made-up server folder, not a real one.
+Later that day the same backup was fetched and restored three times, once from each cloud, using only that cloud's login and the note and key stored there. Each copy passed the database check and held 3 projects, 89 workers and 1,319 jobs. A saved login stood in for signing in through the browser.
+
+| From | Fetch and verify | Restore |
+| --- | --- | --- |
+| S3 | 3 min 7 s | 4 min 26 s |
+| Google Drive | 2 min 51 s | 3 min 34 s |
+| OneDrive | 4 min 23 s | 3 min 34 s |
+
+The server kit tool saved the real server later that day: 195 files, all matching the server apart from status files that change every minute and two that were removed in between. A kit has not yet been used to set up a new server.
 
 Gaps found: the server's set-up was saved nowhere else (now the server kit), no page covered the whole job (now this one), the example offsite settings refused a backup this size, and the build steps for an old release left out the website.
