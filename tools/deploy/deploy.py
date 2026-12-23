@@ -348,7 +348,9 @@ def run_pinned(a, head, args, ensure_queued):
                 return run_postflight(a, live, args, ensure_queued)
             print(source, "already live at", live, flush=True)
             return 0
-    with tempfile.TemporaryDirectory(prefix="fc-deploy-source-") as work:
+    # The generation package pins canonical paths; resolve only our temp parent before creation.
+    temporary_parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="fc-deploy-source-", dir=temporary_parent) as work:
         tree = Path(work) / "FireController"
         tmp = Path(work) / "build"
         tmp.mkdir(mode=0o700)  # generation_package.py refuses a group- or world-readable output parent
@@ -391,7 +393,13 @@ def run_pinned(a, head, args, ensure_queued):
 
 
 def run_phase(command, pinned_env, phase):
-    child = subprocess.Popen(command, env={**os.environ, **pinned_env, PHASE_ENV: phase})
+    # A pinned worktree must discover its own Git repository, not the caller's.
+    repository_location = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    }
+    inherited = {k: v for k, v in os.environ.items() if k not in repository_location}
+    child = subprocess.Popen(command, env={**inherited, **pinned_env, PHASE_ENV: phase})
     while True:
         try:
             return child.wait()
@@ -1052,7 +1060,10 @@ def _publish_plugin(source, branch, remote):
         parent = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
     elif "couldn't find remote ref" not in fetched.stderr:
         raise ValueError(fetched.stderr.strip()[-300:])
-    with tempfile.TemporaryDirectory(prefix="fc-plugin-") as work:
+    # Normalize only the system temp parent before creating our private workspace.
+    # The packager still refuses untrusted real ancestors or symlinked output paths.
+    temporary_parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="fc-plugin-", dir=temporary_parent) as work:
         root = Path(work)
         command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "build-plugin",
                    "--source", source]
