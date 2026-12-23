@@ -127,7 +127,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/0812564f8016cf416b2aa0d287988049c1748613/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/633ae28a06c61175e757f107d7a95acded772521/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_main_bound_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -354,11 +354,11 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke`, at `review-history-back-scroll` and `reload-head-position`.
 
-### The queue merge control follows GitHub state after reviews close
+### The queue merge control follows GitHub state, and auto-merge can be set early
 
-- **Rule.** A project writer can merge a clean queued PR or turn on GitHub auto-merge after its [review closes](review-workspace.md), and can turn auto-merge off at any time. While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
-- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026.
-- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
+- **Rule.** A project writer can merge a clean queued PR after its [review closes](review-workspace.md), and can turn GitHub auto-merge on or off at any time. Turning it on while reviews are open never merges the PR, and works only where GitHub requires the merge gate on its base branch; elsewhere the button stays off and says why on hover. When only the review check holds the PR, the merge label says "After reviews" instead of "Blocked". While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026; turning it on early and the "After reviews" label 24 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeTurnsAutoMergeOnWhileReviewsAreOpen`, `TestCIReviewCheckHoldsOnlyWhenEveryOtherRequiredCheckPassed`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
@@ -480,6 +480,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
 
+### PR titles open our page, and only the GitHub link opens GitHub
+
+- **Rule.** A PR's title or number opens FireController's own page for it, [everywhere in the private workspace](browser-experience.md#pr-links). On a PR row, GitHub is the mark in the numbered rail, clear on striped rails and easy to tap on a phone. The row has no separate Review history link.
+- **Origin.** The user, 23 Dec 2026 (picked the icon in the rail, because it stays put and leaves the title alone).
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "opens our page from the title and GitHub only from the rail"; `review-hero.test.tsx`; `review-finding-display.test.tsx`. The tap area and the disc are CSS, checked at 390px and 1440px.
+
 ### Coordinators hear about an outage from the PC, once down and once back
 
 - **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
@@ -497,6 +503,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
 - **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
 - **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+
+### A PR out of line in its stack messages its owner once
+
+- **Rule.** When an open PR isn't based on the PR just before it in its stack, its owner gets [one message](review-notifications.md#a-pr-out-of-line-in-its-stack), and no more while it stays out of line on the same base.
+- **Origin.** The user, 23 Dec 2026 ("broken stack should be a notification too"). Waiting for two checks in a row, so an ordinary restack stays quiet, was our choice.
+- **Pinned by.** `internal/reviews/stack_breaks_test.go`: `TestStackBreakMessagesOwnerOncePerBreak`, `TestFindStackBreaks`.
 
 ### The merge gate can pass a PR on GitHub's test merge against an earlier base
 

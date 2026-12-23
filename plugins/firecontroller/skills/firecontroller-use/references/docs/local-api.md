@@ -50,7 +50,7 @@ A browser signs in once. `POST /api/v1/browser-session/adopt` or `POST /api/v1/p
 
 ### Mutation keys and retries
 
-Every mutation requires one `Idempotency-Key` of at most 128 bytes. Retain the same key, normalized request and worker attribution when retrying an uncertain outcome. Exact replay returns the original receipt after checking current access; it does not report current resource state. Changed request or worker under that key conflicts. A new key creates a new mutation and enforces the current revision where required. Revoked credentials cannot replay old receipts.
+Every mutation requires one `Idempotency-Key` of at most 128 bytes. Retain the same key, normalized request and worker attribution when retrying an uncertain outcome. Exact replay returns the original receipt after checking current access; it does not report current resource state. Changed request or worker under that key conflicts. A new key creates a new mutation and enforces the current revision where required. Revoked credentials cannot replay old receipts. Replay also requires a daemon that accepts the original request contract and can read its retained receipt namespace; a validation or compatibility refusal after rollback does not establish the earlier write outcome.
 
 Receipt keys include their originating instance. The default receipt retention is 30 days from creation (not the last replay). Once a retention pass removes a receipt, reusing its key is a new request, subject to current authorization and revision checks. Before retrying an uncertain request beyond the horizon, verify whether its effect already happened; do not assume the service will deduplicate it.
 
