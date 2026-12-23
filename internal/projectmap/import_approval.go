@@ -38,7 +38,7 @@ func readImportApproval(ctx context.Context, q importIdentityReader, project, so
 	return decodeImportMapping(key, q.QueryRowContext(ctx, `SELECT `+importApprovalEntryIDProjection+`,`+importApprovalRevisionsProjection+` FROM project_map_import_approvals WHERE project_id=? AND source_key=? AND item_key=?`, importApprovalEntryIDBytes, project, source, key))
 }
 
-func decodeImportMapping(key string, row *sql.Row) (ImportMapping, bool, error) {
+func decodeImportMapping(key string, row rowScanner) (ImportMapping, bool, error) {
 	m := ImportMapping{SourceKey: key}
 	var id sql.NullString
 	var entryRev, sourceRev sql.NullInt64
@@ -101,26 +101,50 @@ func recordImportApprovalHistory(ctx context.Context, q importApprovalWriter, pr
 	return err
 }
 
-func verifyFirstImportApproval(ctx context.Context, q importIdentityReader, project, source, key, entry string, revision int64) error {
-	var firstEntry sql.NullString
-	var firstRevision, entryRevision sql.NullInt64
-	var sameActor bool
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(a.entry_id)='text' AND octet_length(a.entry_id)<=?*`+importTextStorageScale+` THEN a.entry_id END,
+const firstImportApprovalColumns = `CASE WHEN typeof(a.entry_id)='text' AND octet_length(a.entry_id)<=?*` + importTextStorageScale + ` THEN a.entry_id END,
 		CASE WHEN typeof(a.source_revision)='integer' THEN a.source_revision END,
 		CASE WHEN typeof(a.entry_revision)='integer' THEN a.entry_revision END,
-		CASE WHEN typeof(h.actor_id)='text' AND octet_length(h.actor_id)<=128*`+importTextStorageScale+`
-			AND typeof(e.actor_id)='text' AND octet_length(e.actor_id)<=128*`+importTextStorageScale+`
-			THEN h.actor_id=e.actor_id ELSE 0 END
-		FROM project_map_import_approval_history a
+		CASE WHEN typeof(h.actor_id)='text' AND octet_length(h.actor_id)<=128*` + importTextStorageScale + `
+			AND typeof(e.actor_id)='text' AND octet_length(e.actor_id)<=128*` + importTextStorageScale + `
+			THEN h.actor_id=e.actor_id ELSE 0 END`
+
+// firstImportApprovalJoins needs the alias a bound to one approval_history row.
+const firstImportApprovalJoins = `
 		LEFT JOIN project_map_import_history h ON h.project_id=a.project_id AND h.source_key=a.source_key AND h.revision=a.source_revision
-		LEFT JOIN project_map_entry_history e ON e.project_id=a.project_id AND e.entry_id=a.entry_id AND e.revision=a.entry_revision
-		WHERE a.project_id=? AND a.source_key=? AND a.item_key=? ORDER BY a.source_revision LIMIT 1`, importApprovalEntryIDBytes, project, source, key).Scan(&firstEntry, &firstRevision, &entryRevision, &sameActor)
-	if errors.Is(err, sql.ErrNoRows) {
-		return unavailable()
-	}
+		LEFT JOIN project_map_entry_history e ON e.project_id=a.project_id AND e.entry_id=a.entry_id AND e.revision=a.entry_revision`
+
+type firstImportApprovalRow struct {
+	found                        bool
+	firstEntry                   sql.NullString
+	firstRevision, entryRevision sql.NullInt64
+	sameActor                    bool
+}
+
+func verifyFirstImportApproval(ctx context.Context, q importIdentityReader, project, source, key, entry string, revision int64) error {
+	row, err := scanFirstImportApproval(q.QueryRowContext(ctx, `SELECT `+firstImportApprovalColumns+`
+		FROM project_map_import_approval_history a`+firstImportApprovalJoins+`
+		WHERE a.project_id=? AND a.source_key=? AND a.item_key=? ORDER BY a.source_revision LIMIT 1`, importApprovalEntryIDBytes, project, source, key))
 	if err != nil {
 		return err
 	}
+	return checkFirstImportApproval(row, entry, revision)
+}
+
+func scanFirstImportApproval(row rowScanner) (firstImportApprovalRow, error) {
+	var r firstImportApprovalRow
+	err := row.Scan(&r.firstEntry, &r.firstRevision, &r.entryRevision, &r.sameActor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, nil
+	}
+	r.found = err == nil
+	return r, err
+}
+
+func checkFirstImportApproval(r firstImportApprovalRow, entry string, revision int64) error {
+	if !r.found {
+		return unavailable()
+	}
+	firstEntry, firstRevision, entryRevision, sameActor := r.firstEntry, r.firstRevision, r.entryRevision, r.sameActor
 	if !firstEntry.Valid || firstEntry.String != entry || !firstRevision.Valid || firstRevision.Int64 != revision || !entryRevision.Valid || entryRevision.Int64 != 1 || !sameActor {
 		return unavailable()
 	}
