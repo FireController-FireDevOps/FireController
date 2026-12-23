@@ -36,7 +36,7 @@ Create one with `POST /api/v1/projects/{project_id}/reviews/route-entries` (`tit
 
 An open entry (undecided, or accepted without fix proof) counts in its target's `incoming_routes_pending`, so it shows in CI and review waits and the queue badge and holds readiness like an open incoming route. Unassigned open entries with an origin count in that PR's `unassigned_routes_pending`. With no origin and target `0`, an open entry contributes to the project attention list's `counts.open` (see [Browser inspection](#browser-inspection)), not to any PR's incoming or unassigned count. Incoming route lists include entries with `entry: true` and a `title` instead of a source finding, and a route read of an entry returns `{"entry": …}`. Deferred entries appear in the deferred findings list with source `route_entry`.
 
-Before each CLI review, the controller passes the PR's open and deferred entries (found on or aimed at it) and its deferred or routed-away findings to CodeRabbit as extra instructions (`-c`), asking it not to report them again unless the change makes one worse. The file is private and temporary; Hosted reviews are unchanged.
+Before each CLI review, the controller passes the PR's open, deferred and rejected entries (found on or aimed at it) and its deferred, routed-away or rejected findings to CodeRabbit as extra instructions (`-c`), asking it not to report them again unless the change makes one worse. Rejected ones come last in the 50 it can hold, and a rejected major finding is left out, so a second report of it is still seen. The file is private and temporary; Hosted reviews are unchanged.
 
 ## Browser inspection
 
