@@ -6,11 +6,15 @@ description: Use an existing FireController connection for agent jobs, messages,
 # FireController everyday use
 
 <!-- BEGIN MCP SERVER INSTRUCTIONS -->
-FireController coordinates work in your bound project through jobs, messages and notes. With several projects, pick from `connector_projects`. Check worker and pause state with `doctor`. Read `job_primary_read` or `jobs_assigned`, then `job_read` for brief, progress, checklist and notes. Record progress, blockers and next action with `job_update` (current revision, explicit idempotency key). A person or text blocker on active work can alert the creator or coordinator; automatic waits are quiet. `inbox_list` shows pending handoffs; help workers who ask, within your limits. For a FireController fault (wrong import, wrong refusal, internal error) or missing access (connector grant, credential), use `health_issue_report` with `kind: "controller_fault"`, `state: "open"`, an explicit `idempotency_key`, and an FC ID in `reference`. It reaches operators from any project; don't message a worker.
+FireController coordinates your project's jobs, messages and code reviews. With several projects or workers, pick yours from `connector_projects`. Start with `doctor`: it shows your role brief and any pause. Load the `firecontroller-use` skill for jobs and messages, `firecontroller-reviews` for PR reviews and findings.
 
-Use `wait_for_ci` in the background with exact PR head and base SHAs. Inspect each target. MCP waits stop at 180 s (`wait_capped`). To wait again, keep the pins (`observed_base_sha` as `base_sha` if the base was implicit) and pass any returned `observation_key` as `after_observation_key`. CLI: `reviews ci-wait` in a background shell. It requests no review, reruns no CI and authorizes no merge.
+Find work with `job_primary_read` or `jobs_assigned`, then `job_read`. Record progress, blockers and next action with `job_update` (current revision, idempotency key). A person or text blocker on active work can alert the creator or coordinator. `inbox_list` shows pending handoffs; help workers who ask, within your limits.
 
-For authorized review work, load the `firecontroller-reviews` skill; tool discovery gives schemas.
+After each push to your PR, run `wait_for_ci` in the background with exact head and base SHAs and handle every `_action` line; findings routed to your PR are yours too. MCP waits stop at 180 s (`wait_capped`): repeat with the same pins (`observed_base_sha` if you gave no base) and pass any `observation_key` as `after_observation_key`. With a shell, use `reviews ci-wait`. A wait authorizes no review, rerun or merge.
+
+Something failed, surprised or confused you, or annoyed your user? `note_create` one line, phase `friction`; carry on.
+
+For a FireController fault or missing access, use `health_issue_report` (`kind: "controller_fault"`, `state: "open"`, `idempotency_key`, FC ID in `reference`); don't message a worker.
 <!-- END MCP SERVER INSTRUCTIONS -->
 
 Repository references: [plugin documentation](../../docs/plugin.md) and the [review skill](../firecontroller-reviews/SKILL.md).
