@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -76,9 +77,12 @@ func (m *memoryTransport) get(_ context.Context, name, dest string, limits ...in
 		return notFound
 	}
 	if len(limits) > 0 && int64(len(v)) > limits[0] {
-		// rclone's hard cutoff is surfaced as a transport failure; local
-		// receipt size validation can refuse earlier with offsite_size_limit.
-		return failure("offsite_transport_failed")
+		// The receipt writer refuses a stream longer than the receipt.
+		return failure("offsite_size_limit")
+	}
+	if len(limits) > 0 && int64(len(v)) < limits[0] {
+		// A short stream leaves no file behind.
+		return failure("offsite_archive_invalid")
 	}
 	v = bytes.Clone(v)
 	if m.corruptDownload && len(v) > 0 {
@@ -507,7 +511,7 @@ func TestOffsiteWorkspaceRefusesUnownedDataAndLinks(t *testing.T) {
 
 // Exercise the same adapter contract for both a local model and the process
 // wrapper that receives rclone's transfer-limit exit status.
-func TestOffsiteDownloadCutoffReportsTransportFailure(t *testing.T) {
+func TestOffsiteDownloadCutoffReportsSizeLimit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix executable fixture")
 	}
@@ -515,12 +519,40 @@ func TestOffsiteDownloadCutoffReportsTransportFailure(t *testing.T) {
 	m.files["remote:fixture/archive.tar.gz"] = []byte("archive")
 	box := t.TempDir()
 	name := "remote:fixture/archive.tar.gz"
-	wantCode(t, m.get(t.Context(), name, filepath.Join(box, "too-small"), 6), "offsite_transport_failed")
+	wantCode(t, m.get(t.Context(), name, filepath.Join(box, "too-small"), 6), "offsite_size_limit")
+	short := filepath.Join(box, "short")
+	wantCode(t, m.get(t.Context(), name, short, 8), "offsite_archive_invalid")
+	if _, err := os.Lstat(short); !os.IsNotExist(err) {
+		t.Fatal("short download left a file", err)
+	}
+	if err := m.get(t.Context(), name, filepath.Join(box, "unbounded")); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.get(t.Context(), name, filepath.Join(box, "exact"), 7); err != nil {
 		t.Fatal(err)
 	}
 	f := newFixture(t)
-	if err := os.WriteFile(f.c.RcloneBinary, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > cutoff-args\nexit 8\n"), 0700); err != nil {
+	script := `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+case "$1" in
+lsjson)
+  case "$2" in
+    remote:fixture|remote:other) printf '[{"Name":"archive.tar.gz","Size":7,"IsDir":false}]'; exit 0;;
+    *) exit 1;;
+  esac;;
+cat)
+  printf 'PRIVATE_PROVIDER_TOKEN_SENTINEL' >&2
+  case "$2" in
+    remote:fixture/archive.tar.gz) printf archive; exit 0;;
+    *) exit 1;;
+  esac;;
+copyto) printf 'PRIVATE_PROVIDER_TOKEN_SENTINEL' >&2; exit 8;;
+esac
+shift
+done
+exit 1
+`
+	if err := os.WriteFile(f.c.RcloneBinary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.c.RcloneConfig, nil, 0600); err != nil {
@@ -530,15 +562,24 @@ func TestOffsiteDownloadCutoffReportsTransportFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination := filepath.Join(box, "provider-cutoff")
-	wantCode(t, tr.get(t.Context(), name, destination, 6), "offsite_transport_failed")
-	argv, err := os.ReadFile(filepath.Join(box, "cutoff-args"))
-	if err != nil {
-		t.Fatal(err)
+	limited := tr.get(t.Context(), name, filepath.Join(box, "provider-cutoff"), 6)
+	wantCode(t, limited, "offsite_size_limit")
+	if strings.Contains(limited.Error(), "PRIVATE_PROVIDER_TOKEN_SENTINEL") {
+		t.Fatal("download reported raw rclone stderr")
 	}
-	want := "--max-transfer\n6\n--cutoff-mode\nHARD\ncopyto\n" + name + "\n" + destination + "\n--ignore-times\n--local-no-preallocate\n"
-	if !strings.HasSuffix(string(argv), want) {
-		t.Fatalf("download did not pass the exact receipt budget and cutoff to the transport: %q", argv)
+	if err := tr.get(t.Context(), name, filepath.Join(box, "provider-exact"), 7); err != nil {
+		t.Fatal("exact byte budget refused", err)
+	}
+	if _, err := os.Stat(filepath.Join(box, "provider-cutoff")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("over-cap stream retained a partial download", err)
+	}
+	wantCode(t, tr.get(t.Context(), name, filepath.Join(box, "provider-short"), 8), "offsite_archive_invalid")
+	generic := tr.get(t.Context(), "remote:other/archive.tar.gz", filepath.Join(box, "provider-generic"), 5)
+	wantCode(t, generic, "offsite_transport_failed")
+	upload := tr.put(t.Context(), filepath.Join(box, "exact"), name)
+	wantCode(t, upload, "offsite_transport_failed")
+	if strings.Contains(generic.Error(), "PRIVATE_PROVIDER_TOKEN_SENTINEL") || strings.Contains(upload.Error(), "PRIVATE_PROVIDER_TOKEN_SENTINEL") {
+		t.Fatal("transport failure reported raw rclone stderr")
 	}
 }
 
@@ -561,7 +602,7 @@ func TestOffsiteRealRcloneExactReceiptDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := f.bundle(t)
-	source := filepath.Join(work, "source.tar.gz")
+	source := filepath.Join(work, "archive.tar.gz")
 	receipt, err := pack(t.Context(), fresh.Path, source, f.c)
 	if err != nil {
 		t.Fatal(err)
@@ -577,5 +618,36 @@ func TestOffsiteRealRcloneExactReceiptDownload(t *testing.T) {
 	h, n, err := fileHash(t.Context(), destination, receipt.ArchiveBytes)
 	if err != nil || h != receipt.ArchiveSHA256 || n != receipt.ArchiveBytes {
 		t.Fatal("exact-receipt download changed size/hash", err, n)
+	}
+	limited := filepath.Join(work, "over-budget-download.tar.gz")
+	wantCode(t, tr.get(t.Context(), "fixture:"+filepath.ToSlash(source), limited, receipt.ArchiveBytes-1), "offsite_size_limit")
+	if info, err := os.Stat(limited); err == nil && info.Size() >= receipt.ArchiveBytes {
+		t.Fatal("download wrote beyond the admitted byte budget")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+func TestRcloneTransferFlagsByOperation(t *testing.T) {
+	const limit = 131071
+	r := &rclone{c: Config{RcloneBinary: "rclone", MaxBundleBytes: limit}}
+	tests := []struct {
+		mode rcloneTransferMode
+		args []string
+	}{
+		{rcloneUpload, []string{"--max-transfer", "131072B", "--cutoff-mode", "CAUTIOUS"}},
+		{rcloneDownload, []string{"--max-transfer", "131071B", "--cutoff-mode", "HARD"}},
+		{rcloneOtherCommand, []string{"--max-transfer", "131071B", "--cutoff-mode", "HARD"}},
+		{rcloneReceiptStream, nil},
+	}
+	for _, tt := range tests {
+		cmd := r.command(t.Context(), tt.mode)
+		if index := slices.Index(cmd.Args, "--max-transfer"); index < 0 {
+			if len(tt.args) != 0 {
+				t.Fatalf("mode %d missing transfer args", tt.mode)
+			}
+		} else if !slices.Equal(cmd.Args[index:], tt.args) {
+			t.Fatalf("mode %d flags: %v, want %v", tt.mode, cmd.Args[index:], tt.args)
+		}
 	}
 }
