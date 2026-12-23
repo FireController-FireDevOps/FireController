@@ -1,0 +1,94 @@
+{
+  "amounts": [
+    {
+      "id": "light",
+      "name": "Light",
+      "text": "One review of each kind on every PR.",
+      "values": {
+        "settings.review.round_defaults": "{\"hosted\":{\"minimum\":1,\"maximum\":1},\"cli\":{\"minimum\":1,\"maximum\":1}}",
+        "settings.review.round_size_tiers": ""
+      }
+    },
+    {
+      "id": "standard",
+      "name": "Standard",
+      "text": "One or two of each kind on small and medium PRs, up to three on big ones.",
+      "values": {
+        "settings.review.round_defaults": "",
+        "settings.review.round_size_tiers": ""
+      }
+    },
+    {
+      "id": "thorough",
+      "name": "Thorough",
+      "text": "At least two of each kind, and more on bigger PRs.",
+      "values": {
+        "settings.review.round_defaults": "",
+        "settings.review.round_size_tiers": "[{\"max_files\":10,\"cli_minimum\":2,\"cli_maximum\":2,\"hosted_minimum\":2,\"hosted_maximum\":2},{\"max_files\":40,\"cli_minimum\":2,\"cli_maximum\":4,\"hosted_minimum\":2,\"hosted_maximum\":3},{\"max_files\":100,\"cli_minimum\":2,\"cli_maximum\":8,\"hosted_minimum\":2,\"hosted_maximum\":4}]"
+      }
+    }
+  ],
+  "default_rounds": "[{\"max_files\":10,\"cli_minimum\":1,\"cli_maximum\":1,\"hosted_minimum\":1,\"hosted_maximum\":1},{\"max_files\":40,\"cli_minimum\":2,\"cli_maximum\":2,\"hosted_minimum\":1,\"hosted_maximum\":1},{\"max_files\":100,\"cli_minimum\":2,\"cli_maximum\":3,\"hosted_minimum\":2,\"hosted_maximum\":2}]",
+  "styles": [
+    {
+      "id": "jobs",
+      "name": "Jobs and messages only",
+      "text": "Your agents share jobs and messages. FireController leaves your PRs alone.",
+      "rules": "Keep your FireController job up to date.\nAsk other agents through FireController messages.",
+      "values": {
+        "settings.review.paused": "on"
+      }
+    },
+    {
+      "id": "simple",
+      "name": "Simple PRs",
+      "text": "Each change is one PR into main, and each PR is reviewed on its own.",
+      "rules": "Make a branch from main for each change, and open one PR into main.\nKeep PRs small, and never over 100 files.\nDon't merge unless the user asks.",
+      "values": {
+        "settings.ci.watched_branches": "main",
+        "settings.review.auto_restack": "off",
+        "settings.review.automatic_cli": "on",
+        "settings.review.automatic_hosted": "on",
+        "settings.review.integration_branch": "",
+        "settings.review.max_files": "100",
+        "settings.review.mode": "independent",
+        "settings.review.paused": "off",
+        "settings.review.required_channels": "cli,hosted"
+      }
+    },
+    {
+      "id": "stacked",
+      "name": "Stacked PRs",
+      "text": "Big work is split into PRs that build on each other. They are reviewed and merged in order.",
+      "rules": "Split big work into PRs of 60 to 80 files, and never over 100.\nBase each PR on the one before it. They merge from the front.\nFix review findings with new commits. Never rebase a PR in the stack.\nDon't merge unless the user asks.",
+      "values": {
+        "settings.ci.watched_branches": "main",
+        "settings.review.auto_restack": "on",
+        "settings.review.automatic_cli": "on",
+        "settings.review.automatic_hosted": "on",
+        "settings.review.integration_branch": "",
+        "settings.review.max_files": "100",
+        "settings.review.mode": "stacked",
+        "settings.review.paused": "off",
+        "settings.review.required_channels": "cli,hosted"
+      }
+    },
+    {
+      "id": "develop",
+      "name": "Develop first",
+      "text": "Agents push finished work to develop. It moves into main in a stack of smaller PRs.",
+      "rules": "Push finished, tested work to develop.\nPRs into main are slices of develop: 60 to 80 files, and never over 100.\nBase each slice on the one before it. The develop into main PR stays last.\nFix review findings with new commits. Never rebase a slice.\nDon't merge unless the user asks.",
+      "values": {
+        "settings.ci.watched_branches": "main,develop",
+        "settings.review.auto_restack": "on",
+        "settings.review.automatic_cli": "on",
+        "settings.review.automatic_hosted": "on",
+        "settings.review.integration_branch": "develop",
+        "settings.review.max_files": "100",
+        "settings.review.mode": "stacked",
+        "settings.review.paused": "off",
+        "settings.review.required_channels": "cli,hosted"
+      }
+    }
+  ]
+}

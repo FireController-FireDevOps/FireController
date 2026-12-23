@@ -68,6 +68,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 }
 
 type arguments struct {
+	workStyle                  workStyleArguments
 	pagePicture                pagepicturemodel.Request
 	actionsDiagnostic          client.ActionsDiagnosticOptions
 	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
@@ -195,6 +196,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, jobStatusDefinitions()...)
 	definitions = append(definitions, varReadDefinition())
 	definitions = append(definitions, settingDefinitions()...)
+	definitions = append(definitions, workStyleDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectStatusDefinitions()...)
 	definitions = append(definitions, reviewBatchDefinitions()...)
@@ -228,13 +230,13 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			panic("mcpadapter: missing permission for " + tool.name)
 		}
 		write := settingWrite(tool.name) || healthWrite(tool.name) || reviewSchedulingWrite(tool.name) || projectMapWrite(tool.name) || trackingWrite(tool.name) || noteWrite(tool.name) || tool.name == "worker_pause_replace" || tool.name == "worker_wake_location_claim" || tool.name == "worker_role_replace" || tool.name == "project_role_set" || checkpointWrite(tool.name) || mutationTool(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
-		write = write || tool.name == "inbox_thread" || tool.name == "inbox_message_read"
+		write = write || tool.name == workStyleSet || tool.name == "inbox_thread" || tool.name == "inbox_message_read"
 		if policy.ReadOnly == write {
 			panic("mcpadapter: mismatched read-only annotation for " + tool.name)
 		}
 		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
 		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || tool.name == jobQuestionUpdateTool || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
-		destructive = destructive || tool.name == "review_queue_reorder" || tool.name == "review_finding_correct_fix"
+		destructive = destructive || tool.name == workStyleSet || tool.name == "review_queue_reorder" || tool.name == "review_finding_correct_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			defer func() { updates.Apply(response) }()
 			var args arguments
@@ -444,6 +446,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 						assessment, err = service.ReviewSourceCIAssessment(ctx, args.pullNumber)
 					}
 					value = client.AgentReviewCI(assessment)
+				case workStyleRead, workStyleSet:
+					value, err = runWorkStyle(ctx, service, tool.name, args.workStyle)
 				case pagePictureTool:
 					value, err = service.PagePicture(ctx, args.pagePicture)
 				case "actions_run_read":

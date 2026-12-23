@@ -44,7 +44,7 @@ func BrowserSessionOrigin(r *http.Request, required bool) error {
 func browserMutationAllowed(r *http.Request, project string) bool {
 	base := "/api/v1/projects/" + project + "/"
 	if r.Method == http.MethodPut {
-		if r.URL.Path == base+"presentation" {
+		if r.URL.Path == base+"presentation" || r.URL.Path == base+"work-style" {
 			return true
 		}
 		// Any shared project-scope setting; its handler checks the authority

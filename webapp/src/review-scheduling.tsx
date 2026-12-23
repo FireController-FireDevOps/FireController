@@ -12,9 +12,10 @@ import {
   type RefObject,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AuthorizingWorker } from './authorizing-worker';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { signalFor, useWorkspace } from './workspace';
-import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings, Worker } from './types';
+import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
 import type { ReviewPullSummary } from './types';
 import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
@@ -299,20 +300,7 @@ function ProjectSchedulingEditor({
   const [desired, setDesired] = useState(value.automatic_hosted);
   const [observedRevision, setObservedRevision] = useState(value.revision);
   const [savedDraft, setSavedDraft] = useState({ automatic: value.automatic_hosted, worker: '' });
-  const [cursor, setCursor] = useState('');
-  const [loaded, setLoaded] = useState<Worker[]>([]);
   const selected = session.worker && !session.worker.retired ? session.worker.id : '';
-  const workers = useQuery({
-    queryKey: [...key, 'scheduling-workers', cursor],
-    queryFn: ({ signal }) =>
-      session.api.workers({ limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
-    enabled: choose && !selected,
-    staleTime: 30_000,
-    retry: retryOverloaded,
-  });
-  const choices = [...loaded, ...(workers.data?.items ?? [])].filter(
-    (item, index, items) => !item.retired && items.findIndex((other) => other.id === item.id) === index,
-  );
   const action = useBrowserAction<{ worker: string; automatic: boolean; revision: number }, SchedulingReceipt>(
     'review-scheduling',
     (input, actionKey, signal) =>
@@ -367,46 +355,14 @@ function ProjectSchedulingEditor({
           Existing grants and review limits still apply.
         </p>
         {needsAuthorizer && !selected && (
-          <label>
-            Authorizing worker
-            <select
-              aria-label="Authorizing worker"
-              value={action.retained?.input.worker ?? worker}
-              disabled={action.locked}
-              required
-              onChange={(event) => setWorker(event.target.value)}
-            >
-              <option value="">Choose an active worker</option>
-              {choices.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <AuthorizingWorker
+            value={action.retained?.input.worker ?? worker}
+            change={setWorker}
+            disabled={action.locked}
+            load={choose}
+          />
         )}
         {needsAuthorizer && selected && <p>Authorizing worker: {session.worker?.name}</p>}
-        {needsAuthorizer && !selected && workers.isFetching && <small>Loading workers…</small>}
-        {needsAuthorizer && !selected && workers.error && (
-          <p role="alert">
-            Active workers could not be loaded.{' '}
-            <button type="button" onClick={() => void workers.refetch()}>
-              Retry workers
-            </button>
-          </p>
-        )}
-        {needsAuthorizer && !selected && workers.data?.has_more && (
-          <button
-            type="button"
-            disabled={workers.isFetching}
-            onClick={() => {
-              setLoaded(choices);
-              setCursor(workers.data?.cursor ?? '');
-            }}
-          >
-            Load more workers
-          </button>
-        )}
         <button
           type="submit"
           disabled={

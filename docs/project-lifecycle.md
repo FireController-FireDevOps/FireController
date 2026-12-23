@@ -79,7 +79,7 @@ Restoring from a deletion snapshot uses the ordinary [restore](backups.md) path 
 
 ## Reviews
 
-A new project has no review execution configuration. A manager turns reviews on with `reviews execution-configure --project PROJECT_ID --file CONFIG_JSON --key KEY` (MCP `review_execution_configure` with `target_project`), using `expected_revision` 0 and a `capability_id` the operator marked `manager_selectable` in the [review catalog](review-execution.md#operator-capabilities-and-project-configuration). Any other capability needs the instance administrator. Configuration never enrolls PRs or requests a review; automatic scheduling stays off until enabled separately.
+A new project has no review execution configuration. Usually the answer to ["How do you want to work?"](work-styles.md) sets it up. A manager can also turn reviews on directly with `reviews execution-configure --project PROJECT_ID --file CONFIG_JSON --key KEY` (MCP `review_execution_configure` with `target_project`), using `expected_revision` 0 and a `capability_id` the operator marked `manager_selectable` in the [review catalog](review-execution.md#operator-capabilities-and-project-configuration). Any other capability needs the instance administrator. Configuration never enrolls PRs or requests a review; automatic scheduling stays off until enabled separately.
 
 ## Workers and wake claims
 

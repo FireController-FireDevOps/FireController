@@ -705,6 +705,55 @@ export interface PresentationRevision {
   state: Presentation;
 }
 
+export interface WorkStylePreset {
+  id: 'jobs'|'simple'|'stacked'|'develop';
+  name: string;
+  text: string;
+  rules: string;
+  values: Record<string, string>;
+}
+
+export interface WorkStyleAmount {
+  id: 'light'|'standard'|'thorough';
+  name: string;
+  text: string;
+  values: Record<string, string>;
+}
+
+export interface WorkStyleSuggestion {
+  style: 'jobs'|'simple'|'stacked'|'develop';
+  reason: string;
+}
+
+export interface WorkStyleCurrent {
+  style: 'jobs'|'simple'|'stacked'|'develop';
+  amount: 'light'|'standard'|'thorough';
+  values: Record<string, string>;
+}
+
+export interface WorkStyleView {
+  styles: WorkStylePreset[];
+  amounts: WorkStyleAmount[];
+  current: WorkStyleCurrent;
+  reviews: 'ready'|'available'|'unavailable';
+  main_branch: string;
+  branch: string;
+  suggested?: WorkStyleSuggestion;
+  default_rounds: string;
+  basis: string;
+}
+
+export interface WorkStyleChange {
+  key: string;
+  before: string;
+  after: string;
+}
+
+export interface WorkStyleReceipt {
+  style: 'jobs'|'simple'|'stacked'|'develop';
+  changed: WorkStyleChange[];
+}
+
 export interface ReviewAcceptedSeverity {
   major: number;
   minor: number;
@@ -1609,6 +1658,13 @@ export const apiShapes = {
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
   SearchItem: { kind: 's', id: 's', finding: '?i', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
   SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
+  WorkStyleAmount: { id: 's', name: 's', text: 's', values: '{}s' },
+  WorkStyleChange: { key: 's', before: 's', after: 's' },
+  WorkStyleCurrent: { style: 's', amount: 's', values: '{}s' },
+  WorkStylePreset: { id: 's', name: 's', text: 's', rules: 's', values: '{}s' },
+  WorkStyleReceipt: { style: 's', changed: '[]@WorkStyleChange' },
+  WorkStyleSuggestion: { style: 's', reason: 's' },
+  WorkStyleView: { styles: '[]@WorkStylePreset', amounts: '[]@WorkStyleAmount', current: '@WorkStyleCurrent', reviews: 's', main_branch: 's', branch: 's', suggested: '?@WorkStyleSuggestion', default_rounds: 's', basis: 's' },
   Worker: { id: 's', project_id: 's', name: 's', retired: '?b' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
   WorkerPause: { worker_id: 's', revision: 'i', paused: 'b', reason: 's' },
@@ -1760,6 +1816,13 @@ export interface ApiShapeTypes {
   SearchCounts: SearchCounts;
   SearchItem: SearchItem;
   SearchResults: SearchResults;
+  WorkStyleAmount: WorkStyleAmount;
+  WorkStyleChange: WorkStyleChange;
+  WorkStyleCurrent: WorkStyleCurrent;
+  WorkStylePreset: WorkStylePreset;
+  WorkStyleReceipt: WorkStyleReceipt;
+  WorkStyleSuggestion: WorkStyleSuggestion;
+  WorkStyleView: WorkStyleView;
   Worker: Worker;
   WorkerContact: WorkerContact;
   WorkerPause: WorkerPause;

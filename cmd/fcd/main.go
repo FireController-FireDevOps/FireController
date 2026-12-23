@@ -47,6 +47,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 	"github.com/FireController-FireDevOps/FireController/internal/webui"
+	"github.com/FireController-FireDevOps/FireController/internal/workstyle"
 )
 
 func main() {
@@ -726,7 +727,9 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	projectmap.Register(mux, store)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)
-	opvars.Register(mux, store, append(execution.SettingStores(), instancehealth.SettingStores()...)...)
+	settingStores := append(execution.SettingStores(), instancehealth.SettingStores()...)
+	opvars.Register(mux, store, settingStores...)
+	workstyle.Register(mux, store, execution, opvars.NewProjectSettings(store, settingStores...))
 	inbox.Register(mux, store)
 	pagepicture.Register(mux, store, pagePictures, ctx)
 	coordimport.Register(mux, store)

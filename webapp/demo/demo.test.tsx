@@ -154,6 +154,7 @@ async function readEverything(at: DemoProject): Promise<void> {
   }
   for (const kind of [undefined, 'job', 'note', 'finding'] as const)
     await keep(api.search({ ...pageOf, query: 'a', kind }), 'SearchResults');
+  await keep(api.workStyle(''), 'WorkStyleView');
   await api.queueSorting();
   await api.reviewQueuePriority();
   await keep(api.reviewScheduling(), 'ReviewScheduling');
@@ -335,9 +336,24 @@ function knownLabels(): string[] {
 // Values with no example, each with the reason.
 const unread: Record<string, string> = {
   'QuestionReceipt.state': 'The demo saves nothing, so an answer never gets its receipt.',
+  'WorkStyleReceipt.style': 'The demo saves nothing, so a way of working never gets its receipt.',
   'MessageEvent.type': 'Nothing happens in the demo, so its event streams stay empty.',
 };
 const unshown: Record<string, string> = {
+  ...Object.fromEntries(
+    [
+      'WorkStyleCurrent.style=jobs',
+      'WorkStyleCurrent.style=simple',
+      'WorkStyleCurrent.style=stacked',
+      'WorkStyleCurrent.amount=light',
+      'WorkStyleCurrent.amount=thorough',
+      'WorkStyleSuggestion.style=jobs',
+      'WorkStyleSuggestion.style=simple',
+      'WorkStyleSuggestion.style=stacked',
+      'WorkStyleView.reviews=available',
+      'WorkStyleView.reviews=unavailable',
+    ].map((value) => [value, 'Every demo project works develop first; a visitor can pick the others on the page.']),
+  ),
   'DeliveryJob.status=completed': 'The server sends Delivery open jobs only.',
   ...Object.fromEntries(
     ['ReviewAttemptSummary', 'ReviewAttemptItem', 'ReviewPullStackWait'].flatMap((shape) =>
