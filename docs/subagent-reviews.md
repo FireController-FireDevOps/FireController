@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The matching daemon registers the project-scoped HTTP routes below. The matching CLI and MCP adapter do not expose the Subagent record/read/update commands or tools. Use the authorized HTTP API; administrator history import is not a substitute for a worker-attested review.
+The daemon registers the project-scoped HTTP routes below. Use the authorized HTTP API; administrator history import is not a substitute for a worker-attested review.
 
 ## Worker workflow
 
@@ -15,10 +15,6 @@ Optional `finalized:true` records already adjudicated results in that same call,
 `POST /api/v1/projects/{project_id}/reviews/subagent-reports/{run_id}/updates` accepts `expected_revision`, optional `decisions` and `fixes` arrays, and optional `finalize:true`. This release has no retiming operation, and rejects a `retime` field. Each decision supplies `finding`, `disposition` (`accepted` or `rejected`) and its own `reason`. Each fix supplies `finding`, required `expected_sha` (the finding's currently recorded fix SHA: empty when none exists, never the new fix), full lowercase `fix_sha` and `proof_note`. A wrong `expected_sha` or a fix for a finding that is not accepted returns HTTP 409 with `observation_conflict`, with nothing changed. At least one change is required, indexes are unique within each list, and the complete selected batch commits atomically. Omitted findings stay unchanged. A stable run revision guard does not become stale because unrelated queue observations advanced.
 
 Finalization requires a decision for every finding and freezes original counts. Later corrections and fix references preserve captured text, reviewed head, reviewer, original times and frozen counts. Fixes never create another review. Exact request-key replay returns the original compact `{id,state,revision}` receipt under current authorization; changed input conflicts. Source findings, current decisions and immutable history reuse the existing review workspace and renderer rather than a parallel report store or website component.
-
-## Client boundary
-
-Only the HTTP procedure above is available in this checkout. `subagent-record`, `subagent-read`, `subagent-update` and their MCP counterparts are not shipped here. Existing review-history reads remain available separately.
 
 ## Review authority
 
