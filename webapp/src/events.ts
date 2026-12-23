@@ -150,6 +150,7 @@ export async function runEventWatch<S, P>(source: EventWatchSource<S, P>, callba
     let connection: OpenStream | undefined;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let attachedAt: number | undefined;
+    let deliveryFailure: ApiError | undefined;
     const retired = () => connection?.signal?.aborted && connection.signal.reason instanceof ApiError && connection.signal.reason.code === 'stream_retired';
     const requireCurrent = () => { if (signal.aborted || connection?.signal?.aborted) throw abortError(); };
     try {
@@ -187,8 +188,8 @@ export async function runEventWatch<S, P>(source: EventWatchSource<S, P>, callba
           if (signal.aborted) break;
           try { await callbacks.events(page); }
           catch (error) {
-            if (error instanceof ApiError) throw error;
-            throw new ApiError('callback_failed', 'The event page could not be delivered to the view.');
+            deliveryFailure = error instanceof ApiError ? error : new ApiError('callback_failed', 'The event page could not be delivered to the view.');
+            throw deliveryFailure;
           }
           if (signal.aborted) break;
           cursor = source.pageCursor(page);
@@ -197,6 +198,9 @@ export async function runEventWatch<S, P>(source: EventWatchSource<S, P>, callba
       }
     } catch (caught) {
       if (signal.aborted) break;
+      // A callback already received this page. Retiring its transport does not
+      // make a failed delivery safe to retry, even for a transport-shaped error.
+      if (deliveryFailure) { callbacks.status('closed'); throw deliveryFailure; }
       const error = retired() ? new ApiError('stream_retired', 'The event connection was replaced.') : caught instanceof ApiError ? caught : new ApiError('stream_disconnected', 'The event stream disconnected.');
       if (error.code === 'stream_retired') continue;
       if (error.code === 'resync_required') {

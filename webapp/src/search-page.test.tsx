@@ -130,6 +130,20 @@ describe('search words', () => {
     ]);
   });
 
+  it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
+    expect(marked('café closes', 'cafe')).toEqual(['café']);
+    expect(marked('cafe closes', 'café')).toEqual(['cafe']);
+    expect(marked('café closes', 'cafe')).toEqual(['café']);
+    expect(marked('Study étude', 'étude')).toEqual(['étude']);
+    expect(marked('e étude é', 'é')).toEqual(['e', 'é']);
+    expect(marked('ΟΣΑ', 'ΟΣ')).toEqual(['ΟΣΑ']);
+    expect(marked('ΟΣ', 'ος')).toEqual(['ΟΣ']);
+    expect(marked('ộ', 'o')).toEqual([]);
+    expect(marked('ộ', 'o')).toEqual(['ộ']);
+    const text = 'Start café, ΟΣΑ and étude.';
+    expect(highlightParts(text, 'cafe ΟΣ etude').map(part => part.text).join('')).toBe(text);
+  });
+
   it('joins overlapping exact phrases without duplicating or omitting source text', () => {
     const text = 'Before backup, lock held tight; after';
     const query = '"backup lock" "lock held" "held tight"';

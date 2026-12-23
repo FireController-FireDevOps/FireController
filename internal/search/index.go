@@ -205,6 +205,12 @@ func damaged(err error) bool {
 var errOtherIndex = errors.New("the search index belongs to another version or instance")
 
 func openIndexFile(ctx context.Context, path, instance string) (_, _ *sql.DB, err error) {
+	// Both the checked/created inode and SQLite's file URI must name the
+	// same location, including when the daemon uses a relative data-dir.
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err = checkIndexFiles(path); err != nil {
 		return nil, nil, err
 	}

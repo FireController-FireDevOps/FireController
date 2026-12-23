@@ -72,23 +72,92 @@ type word struct {
 	runeStart  int
 }
 
-// splitWords follows the index's unicode61 rules: letters, digits and marks
-// make words, and everything else separates them.
+// unicode61 removes a defined set of Latin accents, not arbitrary Unicode
+// normalization. In default mode a single precomposed letter with multiple
+// accents (for example ộ) is deliberately not folded to ASCII. Keep these
+// groups in step with webapp/src/search-words.ts and the real SQLite test.
+var latinFoldGroups = []string{
+	"aÀÁÂÃÄÅàáâãäåĀāĂăĄąǍǎȀȁȂȃȦȧḀḁẠạẢả",
+	"bḂḃḄḅḆḇ",
+	"cÇçĆćĈĉĊċČč",
+	"dĎďḊḋḌḍḎḏḐḑḒḓ",
+	"eÈÉÊËèéêëĒēĔĕĖėĘęĚěȄȅȆȇȨȩḘḙḚḛẸẹẺẻẼẽ",
+	"fḞḟ",
+	"gĜĝĞğĠġĢģǦǧǴǵḠḡ",
+	"hĤĥȞȟḢḣḤḥḦḧḨḩḪḫẖ",
+	"iÌÍÎÏìíîïĨĩĪīĬĭĮįİǏǐȈȉȊȋḬḭỈỉỊị",
+	"jĴĵǰ",
+	"kĶķǨǩḰḱḲḳḴḵ",
+	"lĹĺĻļĽľḶḷḺḻḼḽ",
+	"mḾḿṀṁṂṃ",
+	"nÑñŃńŅņŇňǸǹṄṅṆṇṈṉṊṋ",
+	"oÒÓÔÕÖòóôõöŌōŎŏŐőƠơǑǒǪǫȌȍȎȏȮȯỌọỎỏ",
+	"pṔṕṖṗ",
+	"rŔŕŖŗŘřȐȑȒȓṘṙṚṛṞṟ",
+	"sŚśŜŝŞşŠšſȘșṠṡṢṣẛ",
+	"tŢţŤťȚțṪṫṬṭṮṯṰṱẗ",
+	"uÙÚÛÜùúûüŨũŪūŬŭŮůŰűŲųƯưǓǔȔȕȖȗṲṳṴṵṶṷỤụỦủ",
+	"vṼṽṾṿ",
+	"wŴŵẀẁẂẃẄẅẆẇẈẉẘ",
+	"xẊẋẌẍ",
+	"yÝýÿŶŷŸȲȳẎẏẙỲỳỴỵỶỷỸỹ",
+	"zŹźŻżŽžẐẑẒẓẔẕ",
+}
+var latinFold = func() map[rune]rune {
+	fold := make(map[rune]rune)
+	for _, group := range latinFoldGroups {
+		letters := []rune(group)
+		for _, r := range letters[1:] {
+			fold[r] = letters[0]
+		}
+	}
+	return fold
+}()
+
+// The unicode61 tokenizer consumes these combining diacritics within a
+// token and skips them otherwise. Other marks act as separators.
+func searchDiacritic(r rune) bool {
+	return (r >= 0x300 && r <= 0x304) || (r >= 0x306 && r <= 0x30c) ||
+		r == 0x30f || r == 0x311 || r == 0x31b ||
+		(r >= 0x323 && r <= 0x328) || r == 0x32d || r == 0x32e ||
+		r == 0x330 || r == 0x331
+}
+
+func foldSearchWord(text string) string {
+	var folded strings.Builder
+	for _, r := range text {
+		if searchDiacritic(r) {
+			continue
+		}
+		if to, ok := latinFold[r]; ok {
+			r = to
+		} else if r == 'ς' {
+			r = 'σ'
+		} else {
+			r = unicode.ToLower(r)
+		}
+		folded.WriteRune(r)
+	}
+	return folded.String()
+}
+
+// splitWords follows unicode61 token boundaries and folds the comparison
+// text only, leaving source byte/rune offsets intact for the snippet.
 func splitWords(text string) (words []word) {
 	start, runeStart, position := -1, 0, 0
 	for i, r := range text {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.Is(unicode.Co, r) {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r) {
 			if start < 0 {
 				start, runeStart = i, position
 			}
-		} else if start >= 0 {
-			words = append(words, word{strings.ToLower(text[start:i]), start, i, runeStart})
+		} else if !searchDiacritic(r) && start >= 0 {
+			words = append(words, word{foldSearchWord(text[start:i]), start, i, runeStart})
 			start = -1
 		}
 		position++
 	}
 	if start >= 0 {
-		words = append(words, word{strings.ToLower(text[start:]), start, len(text), runeStart})
+		words = append(words, word{foldSearchWord(text[start:]), start, len(text), runeStart})
 	}
 	return words
 }
@@ -164,7 +233,10 @@ func plainText(text, title string) string {
 	text = strings.TrimSpace(markupTags.ReplaceAllString(markupLinks.ReplaceAllString(text, "$1"), ""))
 	title = strings.TrimSpace(markupTags.ReplaceAllString(strings.TrimSuffix(title, "…"), ""))
 	if rest, ok := strings.CutPrefix(text, title); ok && title != "" {
-		return strings.TrimSpace(rest)
+		next, _ := utf8.DecodeRuneInString(rest)
+		if rest == "" || unicode.IsSpace(next) {
+			return strings.TrimSpace(rest)
+		}
 	}
 	return text
 }

@@ -3,12 +3,63 @@
 export type SearchTerm = { words: string[]; phrase: boolean };
 type Word = { text: string; start: number; end: number };
 
+// Same default unicode61 Latin accent fold as internal/search/words.go.
+// Do not apply broad NFD normalization: multi-accent precomposed forms can
+// remain distinct in SQLite's default remove_diacritics=1 mode.
+const latinFoldGroups = [
+  'aÀÁÂÃÄÅàáâãäåĀāĂăĄąǍǎȀȁȂȃȦȧḀḁẠạẢả',
+  'bḂḃḄḅḆḇ',
+  'cÇçĆćĈĉĊċČč',
+  'dĎďḊḋḌḍḎḏḐḑḒḓ',
+  'eÈÉÊËèéêëĒēĔĕĖėĘęĚěȄȅȆȇȨȩḘḙḚḛẸẹẺẻẼẽ',
+  'fḞḟ',
+  'gĜĝĞğĠġĢģǦǧǴǵḠḡ',
+  'hĤĥȞȟḢḣḤḥḦḧḨḩḪḫẖ',
+  'iÌÍÎÏìíîïĨĩĪīĬĭĮįİǏǐȈȉȊȋḬḭỈỉỊị',
+  'jĴĵǰ',
+  'kĶķǨǩḰḱḲḳḴḵ',
+  'lĹĺĻļĽľḶḷḺḻḼḽ',
+  'mḾḿṀṁṂṃ',
+  'nÑñŃńŅņŇňǸǹṄṅṆṇṈṉṊṋ',
+  'oÒÓÔÕÖòóôõöŌōŎŏŐőƠơǑǒǪǫȌȍȎȏȮȯỌọỎỏ',
+  'pṔṕṖṗ',
+  'rŔŕŖŗŘřȐȑȒȓṘṙṚṛṞṟ',
+  'sŚśŜŝŞşŠšſȘșṠṡṢṣẛ',
+  'tŢţŤťȚțṪṫṬṭṮṯṰṱẗ',
+  'uÙÚÛÜùúûüŨũŪūŬŭŮůŰűŲųƯưǓǔȔȕȖȗṲṳṴṵṶṷỤụỦủ',
+  'vṼṽṾṿ',
+  'wŴŵẀẁẂẃẄẅẆẇẈẉẘ',
+  'xẊẋẌẍ',
+  'yÝýÿŶŷŸȲȳẎẏẙỲỳỴỵỶỷỸỹ',
+  'zŹźŻżŽžẐẑẒẓẔẕ',
+];
+const latinFold = new Map<string, string>();
+for (const group of latinFoldGroups) {
+  const [target, ...letters] = [...group];
+  for (const letter of letters) latinFold.set(letter, target);
+}
+const diacritic = /[\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b\u0323-\u0328\u032d\u032e\u0330\u0331]/u;
+const token = /[\p{L}\p{N}\p{Co}]/u;
+
 function words(text: string): Word[] {
-  return [...text.matchAll(/[\p{L}\p{N}\p{M}\p{Co}]+/gu)].map((match) => ({
-    text: match[0].toLowerCase(),
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
+  const result: Word[] = [];
+  let at = 0, start = -1, folded = '';
+  const finish = () => {
+    if (start < 0) return;
+    result.push({ text: folded, start, end: at });
+    start = -1;
+    folded = '';
+  };
+  for (const character of text) {
+    if (token.test(character)) {
+      if (start < 0) start = at;
+      // Lowercase one code point at a time (not contextual final sigma).
+      folded += latinFold.get(character) ?? (character === 'ς' ? 'σ' : character.toLowerCase());
+    } else if (!diacritic.test(character)) finish();
+    at += character.length;
+  }
+  finish();
+  return result;
 }
 
 export function searchTerms(query: string): SearchTerm[] {
