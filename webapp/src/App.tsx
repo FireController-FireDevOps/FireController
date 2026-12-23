@@ -2676,6 +2676,15 @@ function ForwardedMessageNotice({
     </p>
   );
 }
+// An imported message's sender came from the import, not a signed-in send.
+export function HistoricalImportLabel({ message }: { message: Pick<InboxItem, 'historical_import'> }) {
+  if (!message.historical_import) return null;
+  return (
+    <span className="badge neutral" title="The sender was copied in by an import, not confirmed when it was sent.">
+      Imported history
+    </span>
+  );
+}
 function MessageKindLabel({ message }: { message: Pick<InboxItem, 'kind' | 'question_state'> }) {
   if (message.kind !== 'question') return <span>Report</span>;
   const state =
@@ -2718,6 +2727,7 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
       </Link>
       <div className="item-meta">
         <MessageKindLabel message={item} />
+        <HistoricalImportLabel message={item} />
         <span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span>
         {item.kind !== 'question' && item.acknowledged && <span>Acknowledged</span>}
       </div>
@@ -2783,6 +2793,7 @@ export function ConversationMessages({ id }: { id: string }) {
               </div>
               <p className="item-meta">
                 <MessageKindLabel message={message} />
+                <HistoricalImportLabel message={message} />
                 {message.close_reason && <span title="Reason closed as obsolete">{message.close_reason}</span>}
               </p>
               <ForwardedMessageNotice message={message} labels={labels} />
