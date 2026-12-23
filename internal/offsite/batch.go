@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -179,33 +178,129 @@ func (f batchDestinationFailures) aggregate() error {
 }
 
 func pathsOverlap(a, b string) bool {
+	return pathsOverlapResolved(a, b, resolveBatchPrefix, resolveBatchPrefix)
+}
+
+// Only the configured source may have one dangling symlink boundary. Prove
+// its intended target disjoint without weakening mutation-path validation.
+func sourcePathOverlaps(source, other string) bool {
+	return pathsOverlapResolved(source, other, resolveSourcePrefix, resolveBatchPrefix)
+}
+
+func resolveSourcePrefix(path string) (string, bool) {
+	return resolveBatchPrefixWithSourceLink(path, true)
+}
+
+func resolveDanglingSourceLink(path string) (string, bool) {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", false
+	}
+	target, err := os.Readlink(filepath.Join(parent, filepath.Base(path)))
+	if err != nil {
+		return "", false
+	}
+	// Leading current-directory components are relative to the link's
+	// parent. Don't strip one if the remainder could change the volume
+	// or turn into an absolute path.
+	for len(target) > 2 && target[0] == '.' && os.IsPathSeparator(target[1]) &&
+		!os.IsPathSeparator(target[2]) && filepath.VolumeName(target[2:]) == "" {
+		target = target[2:]
+	}
+	// Removing only trailing separators preserves the directory target.
+	for len(target) > len(filepath.VolumeName(target))+1 && os.IsPathSeparator(target[len(target)-1]) {
+		target = target[:len(target)-1]
+	}
+	if target != filepath.Clean(target) {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		if filepath.VolumeName(target) != "" || os.IsPathSeparator(target[0]) {
+			return "", false
+		}
+		target = filepath.Join(parent, target)
+	}
+	// Keep the target walker strict: no second dangling link or cycle.
+	return resolveBatchPrefix(filepath.Clean(target))
+}
+
+func pathsOverlapResolved(a, b string, resolveA, resolveB func(string) (string, bool)) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	a, b = resolvePrefix(a), resolvePrefix(b)
+	if pathWithin(a, b) || pathWithin(b, a) {
+		return true
+	}
+	a, okA := resolveA(a)
+	b, okB := resolveB(b)
+	if !okA || !okB {
+		// An unresolved alias is not proof that scratch and operator data are disjoint.
+		return true
+	}
 	if pathWithin(a, b) || pathWithin(b, a) {
 		return true
 	}
 	// Existing case aliases (and other aliases to the same inode) can have
 	// different string spellings. Compare actual existing path ancestors.
 	aa, bb := pathAncestors(a), pathAncestors(b)
-	for _, x := range aa {
-		for _, y := range bb {
+	for i, x := range aa {
+		for j, y := range bb {
 			if !os.SameFile(x.info, y.info) {
 				continue
 			}
-			xt, yt := x.tail, y.tail
-			if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && (x.missing || y.missing) {
-				// Conservatively reject uncreated case aliases on platforms
-				// that may have case-insensitive volumes.
-				xt, yt = strings.ToLower(xt), strings.ToLower(yt)
+			if pathWithin(x.tail, y.tail) || pathWithin(y.tail, x.tail) {
+				return true
 			}
-			if pathWithin(xt, yt) || pathWithin(yt, xt) {
+			// Uncreated names reveal no lookup semantics. Linux can
+			// case-fold per directory, so only trust real identity and
+			// conservatively reject case aliases at either unresolved
+			// boundary. Known distinct existing ancestors stay distinct.
+			if (i == 0 && x.missing || j == 0 && y.missing) &&
+				(foldedPathWithin(x.tail, y.tail) || foldedPathWithin(y.tail, x.tail)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func resolveBatchPrefix(path string) (string, bool) {
+	return resolveBatchPrefixWithSourceLink(path, false)
+}
+
+func resolveBatchPrefixWithSourceLink(path string, allowSourceLink bool) (string, bool) {
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return "", false
+			}
+			info, statErr := os.Lstat(path)
+			switch {
+			case errors.Is(statErr, os.ErrNotExist):
+				parent := filepath.Dir(path)
+				if parent == path {
+					return "", false
+				}
+				tail = append(tail, filepath.Base(path))
+				path = parent
+				continue
+			case statErr == nil && allowSourceLink && info.Mode()&os.ModeSymlink != 0:
+				var ok bool
+				resolved, ok = resolveDanglingSourceLink(path)
+				if !ok {
+					return "", false
+				}
+			default:
+				return "", false
+			}
+		}
+		for i := len(tail) - 1; i >= 0; i-- {
+			resolved = filepath.Join(resolved, tail[i])
+		}
+		return resolved, true
+	}
 }
 
 func pathWithin(path, root string) bool {
@@ -216,6 +311,29 @@ func pathWithin(path, root string) bool {
 		root += string(filepath.Separator)
 	}
 	return strings.HasPrefix(path, root)
+}
+
+// Compare whole path components, not a byte prefix: Unicode case-equivalent
+// components can contain different byte counts.
+func foldedPathWithin(path, root string) bool {
+	if root == "." {
+		return true
+	}
+	path, root = filepath.ToSlash(path), filepath.ToSlash(root)
+	for {
+		part, pathTail, pathMore := strings.Cut(path, "/")
+		expected, rootTail, rootMore := strings.Cut(root, "/")
+		if !strings.EqualFold(part, expected) {
+			return false
+		}
+		if !rootMore {
+			return true
+		}
+		if !pathMore {
+			return false
+		}
+		path, root = pathTail, rootTail
+	}
 }
 
 type existingAncestor struct {
@@ -355,7 +473,7 @@ func validateBatchConfiguration(b BatchConfig, configs []Config) error {
 		return failure("offsite_configuration_invalid")
 	}
 	for i, c := range configs {
-		if c.SourceRoot != configs[0].SourceRoot || c.InstanceID != configs[0].InstanceID || c.MaxBundleBytes != configs[0].MaxBundleBytes || pathsOverlap(b.StateDir, c.SourceRoot) || pathsOverlap(b.StateDir, c.StateDir) || pathsOverlap(b.StateDir, b.Configs[i]) || pathsOverlap(b.StateDir, c.RcloneConfig) || pathsOverlap(b.StateDir, c.RcloneBinary) {
+		if c.SourceRoot != configs[0].SourceRoot || c.InstanceID != configs[0].InstanceID || c.MaxBundleBytes != configs[0].MaxBundleBytes || sourcePathOverlaps(c.SourceRoot, b.StateDir) || pathsOverlap(b.StateDir, c.StateDir) || pathsOverlap(b.StateDir, b.Configs[i]) || pathsOverlap(b.StateDir, c.RcloneConfig) || pathsOverlap(b.StateDir, c.RcloneBinary) {
 			return failure("offsite_configuration_invalid")
 		}
 		for j := 0; j < i; j++ {
@@ -387,7 +505,10 @@ func validateBatchConfiguration(b BatchConfig, configs []Config) error {
 		if backupphase.ValidatePath(b.PhaseLease) != nil {
 			return failure("offsite_configuration_invalid")
 		}
-		for _, input := range append(append(mutable, configs[0].SourceRoot), protected...) {
+		if sourcePathOverlaps(configs[0].SourceRoot, b.PhaseLease) {
+			return failure("offsite_configuration_invalid")
+		}
+		for _, input := range append(mutable, protected...) {
 			if pathsOverlap(input, b.PhaseLease) {
 				return failure("offsite_configuration_invalid")
 			}
