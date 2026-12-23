@@ -303,16 +303,28 @@ func snippetFor(text string, terms []term) (string, int) {
 	}
 	const span = snippetRunes * 3 / 4
 	best, most := 0, 0
-	for i, first := range places {
-		held := map[int]bool{}
-		for _, p := range places[i:] {
-			if p.runeStart-first.runeStart > span {
-				break
+	// Count distinct terms in one sliding rune window. Both ends only move
+	// forward, so long texts with many matches stay linear.
+	counts := make([]int, len(terms))
+	held, right := 0, 0
+	for _, first := range places {
+		for right < len(places) && places[right].runeStart-first.runeStart <= span {
+			term := places[right].term
+			if counts[term] == 0 {
+				held++
 			}
-			held[p.term] = true
+			counts[term]++
+			right++
 		}
-		if len(held) > most {
-			best, most = first.start, len(held)
+		if held > most {
+			best, most = first.start, held
+			if most == len(terms) {
+				break // The first window holding every term wins.
+			}
+		}
+		counts[first.term]--
+		if counts[first.term] == 0 {
+			held--
 		}
 	}
 	start := best
