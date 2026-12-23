@@ -407,7 +407,7 @@ function validWorkerPause(value: unknown, worker: string): value is WorkerPause 
 const noteFields = ['id', 'project_id', 'revision', 'worker_id', 'job_id', 'phase', 'kind', 'status', 'created_at', 'updated_at'];
 const noteActors = ['actor_id', 'actor_worker_id', 'recorded_at'];
 function validNoteFields(value: Record<string, unknown>, project: string): boolean {
-  return id(value.id) && value.project_id === project && positive(value.revision) && (value.worker_id === '' || id(value.worker_id)) && (value.job_id === '' || id(value.job_id)) && coordinationText(value.phase, 200, value.phase !== '') && (value.worker_id !== '' || value.job_id !== '' || value.phase !== '') && (value.kind === 'reminder' || value.kind === 'source') && typeof value.status === 'string' && ['pending', 'consumed', 'dismissed'].includes(value.status) && (value.revision !== 1 || value.status === 'pending') && assessmentTime(value.created_at) && assessmentTime(value.updated_at);
+  return id(value.id) && value.project_id === project && positive(value.revision) && (value.worker_id === '' || retainedPrimaryID(value.worker_id)) && (value.job_id === '' || id(value.job_id)) && coordinationText(value.phase, 200, value.phase !== '') && (value.worker_id !== '' || value.job_id !== '' || value.phase !== '') && (value.kind === 'reminder' || value.kind === 'source') && typeof value.status === 'string' && ['pending', 'consumed', 'dismissed'].includes(value.status) && (value.revision !== 1 || value.status === 'pending') && assessmentTime(value.created_at) && assessmentTime(value.updated_at);
 }
 function validNoteActor(value: Record<string, unknown>): boolean {
   return id(value.actor_id) && (value.actor_worker_id === '' || id(value.actor_worker_id)) && assessmentTime(value.recorded_at) && value.recorded_at === value.updated_at;
@@ -569,6 +569,14 @@ function validRetainedDecisionTimestamp(value: unknown): value is string {
   const parsed = retainedTimestampForParse(value);
   // Padding one legacy hour digit may add one character to the bounded parse copy.
   return validCalendarTimestamp(retainedWideOffset(parsed)?.local ?? parsed, maxTimestampLength + 1);
+}
+// Compare already-validated retained instants with Go's nanosecond precision.
+// The parse copy normalizes offsets, and Go truncates fractions beyond nine digits.
+function compareRetainedInstants(a: string, b: string): number {
+  const millis = retainedTimestampMillis(a) - retainedTimestampMillis(b);
+  if (millis !== 0) return millis;
+  const subMillis = (value: string) => Number((/[.,](\d+)/u.exec(value)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
+  return subMillis(a) - subMillis(b);
 }
 function assessmentTime(value: unknown): value is string {
   return validCalendarTimestamp(value) && (Date.parse(value) !== -62135596800000 || /\.\d*[1-9]\d*(?:Z|[+-])/u.test(value));
@@ -1205,7 +1213,7 @@ export class Api {
     const value = await this.finiteGet(this.projectRoute('changes'), signal, undefined, 5 << 20, assessmentJSON);
     if (!record(value) || !keys(value, ['project_id', 'days', 'items'], ['truncated']) || value.project_id !== this.projectId || value.days !== 14 || value.truncated !== undefined && typeof value.truncated !== 'boolean' || !Array.isArray(value.items) || value.items.length > 300 || value.truncated === true && value.items.length !== 300 || !value.items.every(item => record(item) && keys(item, ['job_id', 'title', 'body', 'at']) && id(item.job_id) && contentText(item.title, 240) && item.title.trim() !== '' && !/\p{Cc}/u.test(item.title) && checkpointText(item.body, 2000, true) && validRetainedDecisionTimestamp(item.at)) || !conforms(value, 'JobChanges'))
       throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
-    for (let i = 1; i < value.items.length; i++) if (retainedTimestampMillis(value.items[i].at) > retainedTimestampMillis(value.items[i-1].at)) throw new ApiError('invalid_response', 'The service returned changes out of order.');
+    for (let i = 1; i < value.items.length; i++) if (compareRetainedInstants(value.items[i].at, value.items[i-1].at) > 0) throw new ApiError('invalid_response', 'The service returned changes out of order.');
     return value;
   }
   async search(options: PageOptions & {query: string; kind?: SearchItem['kind']}, signal?: AbortSignal): Promise<SearchResults> {

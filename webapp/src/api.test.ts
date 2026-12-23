@@ -108,6 +108,27 @@ describe('search retained job owners', () => {
     await expect(search({...noteItem, worker_id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
   });
 
+  it('opens an exact search result with a retained note worker selector', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const item = {...noteItem, worker_id: 'legacy:worker'};
+    const result = {project_id: 'project_one', query: 'backup', kind: 'note', counts: {job: 0, note: 1, finding: 0}, items: [item], has_more: false};
+    const note = {id: item.id, project_id: 'project_one', revision: 1, worker_id: item.worker_id, job_id: '', phase: '', kind: 'source', status: 'pending', created_at: item.at, updated_at: item.at, body: 'backup work', status_reason: ''};
+    const fetched = vi.fn().mockResolvedValueOnce(json(result)).mockResolvedValueOnce(json(note));
+    vi.stubGlobal('fetch', fetched);
+    const found = await client.search({query: 'backup', kind: 'note'});
+    await expect(client.note(found.items[0].id)).resolves.toEqual(note);
+    expect(new URL(String(fetched.mock.calls[1][0])).pathname).toBe('/api/v1/projects/project_one/notes/note_one');
+    const summary = {id: note.id, project_id: note.project_id, revision: note.revision, worker_id: note.worker_id, job_id: note.job_id, phase: note.phase, kind: note.kind, status: note.status, created_at: note.created_at, updated_at: note.updated_at, body_preview: note.body, body_truncated: false};
+    fetched.mockResolvedValueOnce(json({items: [summary], has_more: false}));
+    await expect(client.notes()).resolves.toEqual({items: [summary], has_more: false});
+    for (const worker_id of ['legacy/worker', 'worker space', '工'.repeat(43), 'worker%20', null]) {
+      fetched.mockResolvedValueOnce(json({...note, worker_id}));
+      await expect(client.note(note.id)).rejects.toMatchObject({code: 'invalid_response'});
+    }
+  });
+
   it('keeps the stricter finding and resource ID grammar', async () => {
     await expect(search({...findingItem, worker_id: 'legacy:worker'}, 'finding')).rejects.toMatchObject({code: 'invalid_response'});
     await expect(search({...noteItem, id: 'legacy:note', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
@@ -132,6 +153,25 @@ describe('search retained job owners', () => {
 });
 
 describe('retained Changes timestamps', () => {
+  it('orders retained Changes through nanosecond precision and allows equal offset-normalized instants', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = {job_id: 'job_one', title: 'First', body: 'What changed.'};
+    const read = (times: string[]) => {
+      const response = {project_id: 'project_one', days: 14, items: times.map(at => ({...change, at}))};
+      vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+      return {response, promise: client.changes()};
+    };
+    const good = read(['2026-12-23T9:30:00,000000002Z', '2026-12-24T09:30:00.000000002+24:00', '2026-12-23T10:30:00.000000001+01:00', '2026-12-23T09:30:00.0000000019Z', '2026-12-23T09:30:00Z']);
+    await expect(good.promise).resolves.toEqual(good.response);
+    for (const times of [
+      ['2026-12-23T09:30:00.000000001Z', '2026-12-23T09:30:00.000000002Z'],
+      ['2026-12-23T10:30:00.000000001+01:00', '2026-12-23T9:30:00,000000002Z'],
+      ['2026-12-23T09:30:00Z', '2026-12-24T09:30:00.000000001+24:00'],
+    ]) await expect(read(times).promise).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
   it('accepts original Go RFC3339Nano spellings and checks chronological order', async () => {
     setupLocation();
     const client = api();
