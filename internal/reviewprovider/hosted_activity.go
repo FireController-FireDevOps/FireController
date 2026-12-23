@@ -206,6 +206,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		}
 		if !matched || isActive && !active {
 			result.SourceID, result.StartedAt, result.CompletedAt, result.CheckStatus = r.ID, start, finish, r.Status
+			result.Conclusion = ""
 			if r.Conclusion != nil {
 				result.Conclusion = *r.Conclusion
 			}

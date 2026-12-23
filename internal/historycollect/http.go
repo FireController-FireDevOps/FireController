@@ -67,6 +67,12 @@ func (e *Engine) captureHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	// The capture read and its bounded body transfer share the client's
+	// 20-second budget, past the server's default write timeout.
+	if err := responseDeadline(w, 15); err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	value, err := e.Capture(r.Context(), scope, r.PathValue("collection_id"), r.PathValue("page_id"))
 	if err != nil {
 		core.WriteError(w, err)
@@ -218,6 +224,11 @@ func (e *Engine) changeHTTP(action string) http.HandlerFunc {
 		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
 		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		// Reserve response time after reading the body.
+		if err := responseDeadline(w, 0); err != nil {
 			core.WriteError(w, err)
 			return
 		}
