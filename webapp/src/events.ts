@@ -198,9 +198,10 @@ export async function runEventWatch<S, P>(source: EventWatchSource<S, P>, callba
       }
     } catch (caught) {
       if (signal.aborted) break;
-      // A callback already received this page. Retiring its transport does not
-      // make a failed delivery safe to retry, even for a transport-shaped error.
-      if (deliveryFailure) { callbacks.status('closed'); throw deliveryFailure; }
+      // A retired transport must not turn a failed delivery into a silent replay.
+      // On a current transport, typed callback errors still use the ordinary
+      // retry/resync classification below.
+      if (deliveryFailure && retired()) { callbacks.status('closed'); throw deliveryFailure; }
       const error = retired() ? new ApiError('stream_retired', 'The event connection was replaced.') : caught instanceof ApiError ? caught : new ApiError('stream_disconnected', 'The event stream disconnected.');
       if (error.code === 'stream_retired') continue;
       if (error.code === 'resync_required') {
