@@ -194,14 +194,7 @@ LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
-	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries e
- LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
- WHERE c.job_id IS NULL OR e.last_revision>c.revision
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.first_revision AND (h.title<>e.title OR h.created_at<>e.original_at))
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.last_revision AND (h.title<>e.title OR h.body<>e.body))
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.title=e.title AND h.revision>e.last_revision)
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision>=e.first_revision AND h.revision<=c.revision AND h.title='')
- LIMIT 1`).Scan(&bad)
+	err = db.QueryRowContext(ctx, jobChangeEntryHistoryConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
@@ -239,3 +232,26 @@ LIMIT 1`).Scan(&bad)
 	}
 	return nil
 }
+
+// The exact endpoint checks use the history primary key. Aggregate the
+// latest retained title and clear revisions once rather than rescanning
+// each job's history range for every durable change entry.
+const jobChangeEntryHistoryConsistency = `WITH latest AS MATERIALIZED (
+ SELECT h.project_id,h.job_id,h.title,max(h.revision) AS revision
+ FROM job_summary_history h
+ LEFT JOIN job_summaries c ON c.project_id=h.project_id AND c.job_id=h.job_id
+ WHERE h.title<>'' OR h.revision<=c.revision
+ GROUP BY h.project_id,h.job_id,h.title
+)
+SELECT 1 FROM job_change_entries e
+ LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
+ LEFT JOIN job_summary_history first ON first.project_id=e.project_id AND first.job_id=e.job_id AND first.revision=e.first_revision
+ LEFT JOIN job_summary_history last ON last.project_id=e.project_id AND last.job_id=e.job_id AND last.revision=e.last_revision
+ LEFT JOIN latest corrected ON corrected.project_id=e.project_id AND corrected.job_id=e.job_id AND corrected.title=e.title
+ LEFT JOIN latest cleared ON cleared.project_id=e.project_id AND cleared.job_id=e.job_id AND cleared.title=''
+ WHERE c.job_id IS NULL OR e.last_revision>c.revision
+ OR first.title<>e.title OR first.created_at<>e.original_at
+ OR last.title<>e.title OR last.body<>e.body
+ OR corrected.revision>e.last_revision
+ OR cleared.revision>=e.first_revision
+ LIMIT 1`
