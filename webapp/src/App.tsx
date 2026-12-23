@@ -1708,7 +1708,7 @@ export function Workspace({
             <NavLink to={`${home}/changes`}>What changed</NavLink>
             <NavLink to={`${home}/search`}>Search</NavLink>
             {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
-            {session.api.browserCapabilities.allow_writes && <NavLink to={`${home}/settings`}>Settings</NavLink>}
+            <NavLink to={`${home}/settings`}>Settings</NavLink>
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}

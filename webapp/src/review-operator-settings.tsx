@@ -87,7 +87,7 @@ function collision(error: unknown) {
 }
 
 export function DispatchHoldNotice() {
-  const { home, session } = useWorkspace();
+  const { home } = useWorkspace();
   const hosted = useReviewSetting(hostedDispatch);
   const cli = useReviewSetting(cliDispatch);
   const held = [
@@ -104,9 +104,7 @@ export function DispatchHoldNotice() {
             : `${label} dispatch on hold (${query.data?.scope}).`,
         )
         .join(' ')}{' '}
-      {session.api.browserCapabilities.allow_writes && (
-        <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
-      )}
+      <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
     </p>
   );
 }
@@ -188,6 +186,8 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   );
 }
 
+export const readOnlyRefusal = "You can't change this: your sign-in can only read this project.";
+
 // editRefusal says why this sign-in cannot change the project value, using the
 // write authority the descriptor names; undefined means it can.
 export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
@@ -197,7 +197,7 @@ export function editRefusal(descriptor: SettingDescriptor, capabilities: Browser
         ? 'a manager of the operations home project'
         : 'an instance administrator'
     } changes it with fc settings set ${descriptor.key}.`;
-  if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";
+  if (!capabilities.allow_writes) return readOnlyRefusal;
   if (
     (descriptor.write_authority?.project ?? 'project_admin') !== 'project_write' &&
     !capabilities.can_edit_presentation

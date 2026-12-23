@@ -128,20 +128,20 @@ const jobsPage = "page=jobs&size=desktop"
 func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
 	f := setup(t)
 	f.reply <- 200
-	w := f.get(t.Context(), "project-a", "worker", "page=job&id=job_1&size=phone")
+	w := f.get(t.Context(), "project-a", "worker", "page=jobs/job_1&size=phone&scroll_to=Progress")
 	var picture pagepicturemodel.Picture
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &picture) != nil || picture.Path != "/projects/project-a/jobs/job_1" || picture.Text != "words" || len(picture.Image) == 0 {
 		t.Fatalf("picture: %d %s", w.Code, w.Body)
 	}
 	asked := <-f.asked
-	if asked["origin"] != site || asked["path"] != picture.Path || asked["size"] != "phone" || strings.Contains(asked["cookie_value"], agentToken) {
+	if asked["origin"] != site || asked["path"] != picture.Path || asked["size"] != "phone" || asked["scroll_to"] != "Progress" || strings.Contains(asked["cookie_value"], agentToken) {
 		t.Fatalf("browser was asked for %v", asked)
 	}
 
 	// Refused before the browser is asked for anything.
 	code(t, f.get(t.Context(), "project-b", "worker", jobsPage), 403, "forbidden")
 	code(t, f.get(t.Context(), "project-a", "other", jobsPage), 403, "forbidden")
-	for _, query := range []string{"page=job&size=desktop", "page=job&id=../../project-b&size=desktop", "page=https://example.invalid&size=desktop", "page=jobs&size=desktop&url=https://example.invalid", ""} {
+	for _, query := range []string{"page=jobs/../../project-b&size=desktop", "page=/projects/project-b&size=desktop", "page=/oauth/apps&size=desktop", "page=https://example.invalid&size=desktop", "page=jobs&size=desktop&url=https://example.invalid", ""} {
 		code(t, f.get(t.Context(), "project-a", "worker", query), 400, "validation_failed")
 	}
 	if len(f.asked) != 0 {
@@ -163,6 +163,9 @@ func TestOffUnavailableAndFailedAnswers(t *testing.T) {
 	f := setup(t)
 	f.reply <- 502
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 502, pagepicturemodel.CodeFailed)
+	<-f.asked
+	f.reply <- 404
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 404, pagepicturemodel.CodeNoPage)
 	<-f.asked
 	f.set(t, settingsmodel.Off)
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 409, pagepicturemodel.CodeOff)

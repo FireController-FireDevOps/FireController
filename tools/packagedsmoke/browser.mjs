@@ -437,7 +437,7 @@ try {
   checkpoint = 'capabilities-check';
   need(readOnlyCapabilities.allow_writes===false && readOnlyCapabilities.can_edit_presentation===false);
 
-  need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true}).count()===0);
+  need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true}).count()===1);
   need(await page.locator('.sidebar').count() === 0);
   need(await page.locator('.mast .header-utilities .connection-note').count() === 1);
   need(await page.locator('.connection-note').count() === 1);

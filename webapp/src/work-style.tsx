@@ -5,7 +5,7 @@ import { ApiError, validSettingValue } from './api';
 import type { SettingDescriptor, WorkStyleSave } from './api';
 import { AuthorizingWorker } from './authorizing-worker';
 import { ActionNotice, useBrowserAction } from './browser-actions';
-import { settingLabels, settingText, useSettingsCatalog } from './review-operator-settings';
+import { readOnlyRefusal, settingLabels, settingText, useSettingsCatalog } from './review-operator-settings';
 import type { WorkStyleReceipt, WorkStyleView } from './types';
 import {
   changedKeys,
@@ -300,7 +300,9 @@ function WorkStyleForm({
         </div>
       ) : (
         <p className="work-note work-block">
-          You can't change this: it needs a project manager, and your sign-in can write but not manage this project.
+          {session.api.browserCapabilities.allow_writes
+            ? "You can't change this: it needs a project manager, and your sign-in can write but not manage this project."
+            : readOnlyRefusal}
         </p>
       )}
       {code === 'work_style_changed' ? (
