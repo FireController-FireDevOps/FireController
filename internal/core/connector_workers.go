@@ -21,3 +21,24 @@ func connectorMayActAs(ctx context.Context, q querier, credential, project, work
 	}
 	return ok, nil
 }
+
+// RequireConnectorWorker refuses a connector acting for a worker outside its
+// own binding, such as reporting another worker's health issue. Other
+// credentials are unaffected; the handler keeps its own project checks.
+func RequireConnectorWorker(ctx context.Context, q querier, scope Scope, worker string) error {
+	if !scope.connector || worker == scope.WorkerID {
+		return nil
+	}
+	credential, err := currentCredential(ctx, q, scope.tokenHash)
+	if err != nil {
+		return err
+	}
+	ok, err := connectorMayActAs(ctx, q, credential.id, scope.ProjectID, worker)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return Fail("forbidden", "The credential does not grant this worker operation.", 403)
+	}
+	return nil
+}

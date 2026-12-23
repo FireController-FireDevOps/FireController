@@ -181,3 +181,27 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 		t.Fatal("an operator with a colleague could not retire", r.Code, r.Body.String())
 	}
 }
+
+// The 64-role limit counts names, vacant ones included, so the refusal must
+// not suggest vacating; reusing an existing name still works.
+func TestRoleLimitCountsVacantNames(t *testing.T) {
+	f := setup(t)
+	set := func(role, worker string, revision int64, key string, want int) string {
+		t.Helper()
+		w := f.request(http.MethodPut, f.path(f.a, "roles/"+role), f.clientA, f.sender, key, map[string]any{"expected_revision": revision, "worker_id": worker})
+		if w.Code != want {
+			t.Fatal(role, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	for i := range 64 {
+		name := fmt.Sprintf("slot-%02d", i)
+		set(name, f.recipient, 0, "create-"+name, http.StatusOK)
+	}
+	set("slot-00", "", 1, "vacate", http.StatusOK)
+	body := set("extra-role", f.recipient, 0, "new-name", http.StatusConflict)
+	if !strings.Contains(body, "role_limit") || !strings.Contains(body, "reuse an existing role name") || !strings.Contains(body, "Vacating a role does not free its name") {
+		t.Fatal(body)
+	}
+	set("slot-00", f.sender, 2, "reuse", http.StatusOK)
+}

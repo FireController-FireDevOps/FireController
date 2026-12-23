@@ -131,16 +131,28 @@ var secretLike = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|\bmailto:)\S+|[
 // are not credentials.
 var identifierLike = regexp.MustCompile(`^([a-z]+(_[a-z]+)*_[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[a-z]+(_[a-z]+)+)$`)
 
-// redact bounds reported text and drops credential values, URLs and token-like strings.
+// Recognize rooted paths at text boundaries, not slashes within labels.
+const localPathRoot = `(?:/|~/|[A-Za-z]:[/\\]|\\\\)`
+
+var angleLocalPathLike = regexp.MustCompile(`<` + localPathRoot + `[^<>\r\n]*>`)
+
+var localPathLike = regexp.MustCompile(
+	`(^|[\s([={,:])(?:"` + localPathRoot + `[^"\r\n]*"|'` + localPathRoot + `[^'\r\n]*'|['"]?` + localPathRoot + `[^\s'"]+)`,
+)
+
+// redact bounds reported text and drops credential values, URLs, local paths
+// and token-like strings: reported details reach operators and phone pushes.
 func redact(value string) string {
 	value = authorizationField.ReplaceAllString(value, "${1}${2}[redacted]")
 	value = credentialField.ReplaceAllString(value, "${1}${2}[redacted]")
-	return short(secretLike.ReplaceAllStringFunc(value, func(match string) string {
+	value = secretLike.ReplaceAllStringFunc(value, func(match string) string {
 		if identifierLike.MatchString(match) && !strings.HasPrefix(match, bootstrapCredentialPrefix) {
 			return match
 		}
 		return "[redacted]"
-	}), 300)
+	})
+	value = angleLocalPathLike.ReplaceAllString(value, "<[redacted]>")
+	return short(localPathLike.ReplaceAllString(value, "${1}[redacted]"), 300)
 }
 
 // reportIssue lets a project write credential open or resolve one worker's
@@ -171,6 +183,10 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 		}
 		var pendingOpening string
 		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			// A connector reports only for workers it may act as.
+			if err := core.RequireConnectorWorker(ctx, tx, scope, worker); err != nil {
+				return nil, err
+			}
 			if err := core.CheckWorker(ctx, tx, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}
@@ -208,6 +224,12 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 				if err = resolve(ctx, tx, ops, issue, stamp(now), "reported resolved"); err != nil {
 					return nil, err
 				}
+				// Return the episode just resolved, not whichever is latest.
+				resolved, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=?`, issue.ID))
+				if err != nil {
+					return nil, err
+				}
+				return ReportResult{Outcome: body.State, Issue: &resolved}, nil
 			}
 			issue, err := scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE kind=? AND subject=? ORDER BY state='open' DESC,last_seen_at DESC LIMIT 1`, kind, subject))
 			if err != nil {

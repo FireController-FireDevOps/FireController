@@ -40,6 +40,6 @@ The service keeps a word index in its own file, `<data-dir>/search-index/words.s
 
 One background reader keeps it current. It follows the event log every few seconds, so a change is normally searchable within about 5 seconds, and compares everything at start and every 6 hours. It never uses the database writer.
 
-A search first reads the index, for that project only, and then reads each matching record from the database under the caller's current access. A record that has gone, or has changed and no longer matches, is left out, so a page can hold fewer results than its count suggests. When a job is renamed, its progress entries are indexed again under the new title. At most two searches run at once, each for up to 2 seconds.
+A search first reads the index, for that project only, and then reads each matching record from the database under the caller's current access. A record that has gone, or has changed and no longer matches, is left out, so a page can hold fewer results than its count suggests. To fill the page, a search looks at up to 100 more ranked matches of that kind. If those run out, a short or even empty page can still have a `cursor`: carry on with it rather than taking the search as finished. When a job is renamed, its progress entries are indexed again under the new title. At most two searches run at once, each for up to 2 seconds.
 
 `TestSearchStaysSmallAtRealSize` checks this against a database the size of the live one.

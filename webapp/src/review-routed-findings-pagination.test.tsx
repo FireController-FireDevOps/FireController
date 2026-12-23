@@ -5,7 +5,12 @@ import { ApiError } from './api';
 import { ReviewRoutedFindings } from './review-routed-findings';
 
 const fixture = vi.hoisted(() => ({
-  query: { error: null as ApiError | null, isFetching: false, refetch: vi.fn() },
+  query: {
+    error: null as ApiError | null,
+    data: undefined as { items: never[]; has_more: boolean } | undefined,
+    isFetching: false,
+    refetch: vi.fn(),
+  },
   paging: { cursor: 'continuation-token', number: 2, previous: vi.fn(), next: vi.fn() },
   fail: vi.fn(),
   removeQueries: vi.fn(),
@@ -44,6 +49,7 @@ function findRetry(element: ReactNode): (() => void) | undefined {
 describe('Routed findings continuation error', () => {
   beforeEach(() => {
     fixture.query.error = null;
+    fixture.query.data = undefined;
     fixture.query.isFetching = false;
     fixture.paging.number = 2;
     fixture.fail.mockClear();
@@ -78,6 +84,15 @@ describe('Routed findings continuation error', () => {
     const html = renderToStaticMarkup(<ReviewRoutedFindings />);
     expect(html).toContain('aria-label="Previous routed findings" disabled=""');
     expect(html).toContain('aria-disabled="true">Retry routed findings');
+  });
+
+  it('keeps the cached page beside a failed refresh', () => {
+    fixture.query.data = { items: [], has_more: true };
+    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
+    const html = renderToStaticMarkup(<ReviewRoutedFindings />);
+    expect(html).toContain('Routed findings could not be checked');
+    expect(html).toContain('No more routes on this page.');
+    expect(html).toContain('aria-label="Next routed findings" disabled=""');
   });
 
   it('offers only retry when loading the first page fails', () => {

@@ -377,11 +377,14 @@ describe('health banner', () => {
     const session = { project: { id: 'project_home' } } as unknown as Session;
     const plain = renderToStaticMarkup(<HealthBannerView list={list} session={session} />);
     expect(plain).toContain('href="/projects/project_home/health/related"');
+    // The stuck row itself opens its own issue.
+    expect(plain).toContain('href="/projects/project_home/health/detector">Review needs attention</a>');
     for (const healthStatus of ['all', 'resolved'] as const) {
       const filtered = renderToStaticMarkup(
         <HealthBannerView list={list} session={session} healthStatus={healthStatus} />,
       );
       expect(filtered).toContain(`href="/projects/project_home/health/related?status=${healthStatus}"`);
+      expect(filtered).toContain(`href="/projects/project_home/health/detector?status=${healthStatus}"`);
       expect(filtered.match(/related detail[.]/g)).toHaveLength(1);
     }
   });

@@ -46,7 +46,7 @@ func (c Config) Validate() error {
 		return nil
 	}
 	service, err := url.Parse(c.Service)
-	if err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "" {
+	if err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "" {
 		return errors.New("The page picture service must be an http or https origin without a path.")
 	}
 	site, err := url.Parse(c.Origin)

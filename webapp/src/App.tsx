@@ -120,6 +120,11 @@ function nonce(): string {
 function terminal(error: unknown): boolean {
   return error instanceof ApiError && terminalBrowserSession(error);
 }
+// The health banner polls on its own, so a terminal failure there must end
+// the session like any other read, unless this session is already closing.
+export function forwardTerminalHealthFailure(error: unknown, signal: AbortSignal, fail: (error: unknown) => void) {
+  if (!signal.aborted && terminal(error)) fail(error);
+}
 const discardActionWarning =
   'An action is still pending or its result is unknown. Keep this connection open to retry its original key and content. Leave this connection and discard that local recovery context?';
 
@@ -1590,6 +1595,9 @@ export function Workspace({
     failRef.current = fail;
   }, [fail]);
   const onFailure = useCallback((error: unknown) => failRef.current(error), []);
+  useEffect(() => {
+    forwardTerminalHealthFailure(health.error, session.controller.signal, onFailure);
+  }, [health.error, session.controller, onFailure]);
   useEffect(() => {
     if (!session.worker) return;
     const controller = new AbortController();

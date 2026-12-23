@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - develop
+      - claude/batch-test-15
 
 permissions:
   contents: read
