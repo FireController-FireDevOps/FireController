@@ -37,7 +37,9 @@ type importRevisionRow struct {
 // 100-entry preview used to make about 700 single-row reads inside one 2 s
 // read budget, which a slow machine could exceed (23 Dec 2026). Rows are kept
 // as read; planImport checks each exactly as the single-row readers did, in
-// the same order, so its plan and refusals are unchanged.
+// the same order, so its plan and refusals are unchanged. Every row loop
+// checks Err: a read cut short (deadline, cancel, busy database) must refuse,
+// not pass as a shorter list that would plan a mapped item as new.
 type importPlanFacts struct {
 	mappings, approvals, history map[string]ImportMapping
 	identities                   map[string]string
@@ -71,6 +73,9 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 			if err := scan(rows); err != nil {
 				return err
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
 		}
 		return rows.Close()
 	}
@@ -144,6 +149,9 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		f.entries[row.summary.ID] = row
 		pairs = append(pairs, [2]any{row.summary.ID, row.summary.Revision})
 	}
+	if err = rows.Err(); err != nil {
+		return f, err
+	}
 	if err = rows.Close(); err != nil {
 		return f, err
 	}
@@ -166,6 +174,9 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 			return f, err
 		}
 		f.revisions[importRevisionKey{id, row.value.Revision}] = row
+	}
+	if err = history.Err(); err != nil {
+		return f, err
 	}
 	return f, history.Close()
 }
