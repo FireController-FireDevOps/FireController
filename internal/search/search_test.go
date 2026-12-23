@@ -698,6 +698,10 @@ func TestSearchStaysSmallAtRealSize(t *testing.T) {
 	started := time.Now()
 	f.must(f.index.compare(t.Context()))
 	t.Logf("first pass over the records %s", time.Since(started).Round(time.Millisecond))
+	var pages, pageSize int64
+	f.must(f.index.reader.QueryRow("PRAGMA page_count").Scan(&pages))
+	f.must(f.index.reader.QueryRow("PRAGMA page_size").Scan(&pageSize))
+	t.Logf("logical index file size %d bytes (%d pages)", pages*pageSize, pages)
 
 	revision := 1
 	searching := func(query, rest string, want Counts) func() {
@@ -828,7 +832,8 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	f.must(err)
 	_, err = tx.Exec("INSERT INTO docs(id,source_id,project,kind,owner,part) SELECT id,id,project,'job','synthetic-job',0 FROM sources")
 	f.must(err)
-	_, err = tx.Exec("INSERT INTO words(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
+	f.must(ensureProjectWords(t.Context(), tx, "project_one"))
+	_, err = tx.Exec("INSERT INTO "+projectWords("project_one")+"(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
 	f.must(err)
 	f.must(tx.Commit())
 	// Ranking this many rows can pass the time limit under the race detector,
