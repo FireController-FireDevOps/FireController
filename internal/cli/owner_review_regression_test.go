@@ -63,3 +63,25 @@ func TestOwnerReviewGrantHelpAcceptsManageAlone(t *testing.T) {
 		t.Fatal(code, out.String(), err.String())
 	}
 }
+
+func TestCredentialGrantParsesItsWorkerChoice(t *testing.T) {
+	base := []string{"--token-sha256", strings.Repeat("a", 64), "--permission", "read", "--permission", "write", "--key", "k"}
+	parse := func(extra ...string) (*ownerManagementInvocation, bool) {
+		return parseOwnerManagement("credentials grant", append(append([]string{}, base...), extra...))
+	}
+	if in, ok := parse("--any-worker"); !ok || !in.grant.AnyWorker || in.grant.ConnectorWorkerID != "" {
+		t.Fatal("--any-worker was not accepted")
+	}
+	if in, ok := parse("--connector-worker", "worker_one"); !ok || in.grant.AnyWorker || in.grant.ConnectorWorkerID != "worker_one" {
+		t.Fatal("--connector-worker was not accepted")
+	}
+	// The service refuses this one, so the reader is told what to add.
+	if _, ok := parse(); !ok {
+		t.Fatal("a grant without a choice must reach the service")
+	}
+	for _, extra := range [][]string{{"--any-worker", "--any-worker"}, {"--any-worker", "--connector-worker", "worker_one"}, {"--any-worker=true"}} {
+		if _, ok := parse(extra...); ok {
+			t.Fatalf("accepted %v", extra)
+		}
+	}
+}

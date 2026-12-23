@@ -377,11 +377,16 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		if connector != (len(workers) > 0) {
-			if connector {
-				return nil, core.Fail("validation_failed", "This credential is a connector: select the workers it may act as here (worker_ids), or [\"*\"].", 400)
-			}
-			return nil, core.Fail("validation_failed", "This credential is a personal login; it acts as a worker chosen per request, so omit worker_ids.", 400)
+		// A personal login stays untied, so with read and write it acts as every
+		// worker here. The manager has to say so with ["*"].
+		everyWorker := !connector && permissions.write == 1 && permissions.manage == 0
+		switch {
+		case connector && len(workers) == 0:
+			return nil, core.Fail("validation_failed", "This credential is a connector: select the workers it may act as here (worker_ids), or [\"*\"].", 400)
+		case everyWorker && len(workers) == 0:
+			return nil, core.Fail("login_worker_required", "This login names no worker, so with read and write it would act as every worker here. Set worker_ids to [\"*\"] to allow that, or make a new login that names one worker.", 400)
+		case !connector && len(workers) > 0 && !(everyWorker && workers[0] == core.AllWorkers):
+			return nil, core.Fail("validation_failed", "This credential is a personal login, so it cannot be tied to workers here. Omit worker_ids, or use [\"*\"] with read and write.", 400)
 		}
 		var read, write, manage int
 		err = tx.QueryRowContext(ctx, `SELECT can_read,can_write,can_manage FROM grants WHERE credential_id=? AND project_id=?`, id, scope.ProjectID).Scan(&read, &write, &manage)
@@ -401,6 +406,9 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		for _, worker := range workers {
+			if !connector {
+				break // Binding would turn a personal login into a connector.
+			}
 			if err = core.BindConnectorCredential(ctx, tx, id, scope.ProjectID, worker); err != nil {
 				return nil, err
 			}

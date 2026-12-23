@@ -810,6 +810,10 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Action = "Read and retain the operation in details.operation_id with review_operation_read (CLI: reviews operation). Cancel only with queued-only review_operation_control when cancellation is intended; issued work must follow its original recovery path. Do not submit another key to bypass it."
 		}
 	}
+	if result.Code == "login_worker_required" {
+		result.Message = "A read and write login must say which worker it acts as; nothing was changed."
+		result.Action = "Name one worker with --connector-worker WORKER_ID (connector_worker_id over MCP or in a credentials update file). Use --any-worker (any_worker) only for a login that must act as every worker. When adding an existing login to a project, that choice is --worker '*' (MCP worker_ids [\"*\"])."
+	}
 	if status == http.StatusConflict {
 		switch result.Code {
 		case "review_busy":

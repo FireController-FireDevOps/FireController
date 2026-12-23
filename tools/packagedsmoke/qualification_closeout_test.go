@@ -113,7 +113,7 @@ func TestPackagedQualificationCoordination(t *testing.T) {
 		}
 		token := hex.EncodeToString(secret)
 		digest := sha256.Sum256([]byte(token))
-		seed(prefix+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "permissions": []string{"read", "write"}})
+		seed(prefix+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 		credential := filepath.Join(private, project+".token")
 		if err = os.WriteFile(credential, []byte(token+"\n"), 0600); err != nil {
 			t.Fatal("private credential unavailable")

@@ -40,7 +40,7 @@ func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
 	defer service.Close()
 	grant := func(token string, p []string) string {
 		sum := sha256.Sum256([]byte(token))
-		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": p})["id"].(string)
+		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": p})["id"].(string)
 	}
 	const ownerToken = "synthetic-private-manager-token"
 	grant(ownerToken, []string{"manage"})

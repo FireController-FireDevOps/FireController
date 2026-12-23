@@ -45,7 +45,7 @@ func TestReviewSchedulingClientActualHTTPControlsDoNotStartWork(t *testing.T) {
 	defer service.Close()
 	grant := func(token string, permissions []string) string {
 		sum := sha256.Sum256([]byte(token))
-		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})["id"].(string)
+		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions})["id"].(string)
 	}
 	writerID := grant("synthetic-scheduling-writer", []string{"read", "write"})
 	grant("synthetic-scheduling-reader", []string{"read"})

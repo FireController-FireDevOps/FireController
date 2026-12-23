@@ -195,7 +195,7 @@ func TestBrowserManagerLifecycleRoutes(t *testing.T) {
 	project := f.project(t, "owner/one")
 	manager, writer := "browser-lifecycle-manager-token-0123456789", "browser-lifecycle-writer-token-01234567890"
 	f.grantWith(t, project, manager, `"permissions":["manage"]`)
-	writerID := f.grantWith(t, project, writer, `"permissions":["read","write"]`)
+	writerID := f.grantWith(t, project, writer, `"any_worker":true,"permissions":["read","write"]`)
 	base := "/api/v1/projects/" + project
 	writerCookie := browserActionsLogin(t, f, project, writer, strings.Repeat("a", 32), false)
 	for _, call := range [][2]string{{"GET", base + "/credentials"}, {"POST", base + "/archive"}, {"POST", base + "/workers"}, {"DELETE", base + "/credentials/" + writerID}, {"PUT", base + "/credentials/" + writerID}} {

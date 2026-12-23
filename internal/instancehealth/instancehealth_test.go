@@ -88,7 +88,7 @@ func (f *fixture) create(path string, body any) string {
 
 func (f *fixture) grant(project, token string, permissions ...string) {
 	sum := sha256.Sum256([]byte(token))
-	f.create("/api/v1/projects/"+project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+	f.create("/api/v1/projects/"+project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions})
 }
 
 func setup(t *testing.T) *fixture {
