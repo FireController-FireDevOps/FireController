@@ -112,7 +112,8 @@ type Monitor struct {
 	webhookQuiet         int
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
-	normalPushAfter      string // process-local progress past held normal notices
+	branchAttempts       map[branchAttempt]reviewprovider.ActionsAttempt // from the last pass
+	normalPushAfter      string                                          // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
 	reviewIdleOpenOffset int
 	stuckCheckMu         sync.Mutex
