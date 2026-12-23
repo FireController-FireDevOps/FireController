@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 import helper_generation
@@ -758,6 +759,40 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
         return 0
 
 
+UPLOAD_STALL_SECONDS = 600  # longer than the host may go without reading, so its own limits act first
+
+
+@contextlib.contextmanager
+def ends_stalled_upload(session):
+    """End the connection if the upload stops moving: a blocked write can't end itself.
+
+    Yields a function to call after each write. Once the block exits, nothing
+    here can end the session, so an accepted rollout is never cut off."""
+    lock, done, moved = threading.Lock(), threading.Event(), time.monotonic()
+
+    def progressed():
+        nonlocal moved
+        moved = time.monotonic()
+
+    def watch():
+        while not done.wait(max(0, moved + UPLOAD_STALL_SECONDS - time.monotonic())):
+            with lock:
+                if not done.is_set() and time.monotonic() >= moved + UPLOAD_STALL_SECONDS:
+                    print("deploy upload stalled for %g s; ended the connection. The live service is unchanged"
+                          % UPLOAD_STALL_SECONDS, flush=True)
+                    session.kill()
+                    return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield progressed
+    finally:
+        with lock:
+            done.set()
+        watcher.join()
+
+
 def send_release(command, files):
     """Stream only after the same remote process that receives it has custody."""
     sent = False
@@ -771,10 +806,12 @@ def send_release(command, files):
             if sent or not isinstance(message, dict) or message.get("event") != "deploy_upload_ready":
                 continue
             try:
-                with session.stdin:
+                with ends_stalled_upload(session) as progressed, session.stdin:
                     for path in files:
                         with path.open("rb") as stream:
-                            shutil.copyfileobj(stream, session.stdin, 1 << 20)
+                            while block := stream.read(1 << 20):
+                                session.stdin.write(block)
+                                progressed()
                     session.stdin.write(b"\n")
                 sent = True
             except BrokenPipeError:

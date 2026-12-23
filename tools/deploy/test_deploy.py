@@ -1620,6 +1620,32 @@ class Prune(unittest.TestCase):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
 
 
+class SendRelease(unittest.TestCase):
+    def send(self, receiver, stall):
+        with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()) as output:
+            image = Path(work) / "image.tar"
+            image.write_bytes(bytes(2 << 20))  # more than a pipe holds
+            with patch.object(deploy, "UPLOAD_STALL_SECONDS", stall):
+                code = deploy.send_release([sys.executable, "-c", "import sys, time\n" + receiver], (image,))
+        return code, output.getvalue()
+
+    READY = "print('{\"event\": \"deploy_upload_ready\"}', flush=True)\n"
+
+    def test_stalled_receiver_ends_the_upload(self):
+        started = time.monotonic()
+        code, output = self.send(self.READY + "time.sleep(60)", .3)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertNotEqual(code, 0)
+        self.assertIn("deploy upload stalled for 0.3 s", output)
+
+    def test_waits_before_and_after_the_upload_are_never_cut_off(self):
+        code, output = self.send("time.sleep(1.2)\n" + self.READY + "assert len(sys.stdin.buffer.read()) == (2 << 20) + 1\n"
+                                 "time.sleep(1.2)\nprint('rolled out', flush=True)", .8)
+        self.assertEqual(code, 0, output)
+        self.assertIn("rolled out", output)
+        self.assertNotIn("stalled", output)
+
+
 class HeartbeatSettings(unittest.TestCase):
     def test_deploy_refuses_a_heartbeat_the_host_settings_cannot_run(self):
         script = (Path(deploy.__file__).parent.parent / "heartbeat" / "heartbeat.py").read_text()
