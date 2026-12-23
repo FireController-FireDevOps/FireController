@@ -157,7 +157,10 @@ func (c *Client) ApplyCoordinationImport(ctx context.Context, key, preview strin
 		return CoordinationImportReceipt{}, coordinationImportInvalid()
 	}
 	var result CoordinationImportReceipt
-	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("coordination", "imports", "apply"), nil, true, key, body, 200, true, &result, 64<<10, decodeReviewResponse); err != nil {
+	// A receipt can echo 25 job and 100 message source keys. Each key is
+	// at most 200 bytes, or 1200 after JSON escaping, plus fixed-size IDs
+	// and mapping fields. Bound this endpoint separately to fit that receipt.
+	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("coordination", "imports", "apply"), nil, true, key, body, 200, true, &result, 256<<10, decodeReviewResponse); err != nil {
 		return CoordinationImportReceipt{}, err
 	}
 	valid := result.Revision >= 1 && validCoordinationCounts(result.Counts, counts) && len(result.Mappings) == len(batch.Jobs)
