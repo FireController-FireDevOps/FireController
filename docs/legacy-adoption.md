@@ -32,6 +32,14 @@ A reply parent must be in the selected batch or have an existing retained mappin
 
 Exact replay preserves the original receipt. A new unchanged batch does not duplicate messages or undo subsequent native acknowledgement. Snapshot validation checks immutable originals and the monotone recipient-state path; inactive restore preserves both original source facts and later native handling. The old offline converter is no longer provided. A prepared message batch needs explicit selected IDs, worker mappings and an archive policy for source job/PR annotations unsupported by native message associations. Import neither chooses a backlog nor truncates text. Unmapped authors and dependencies refuse; an unknown original author requires its own explicit destination worker mapping.
 
+## Handoff of active imported work
+
+Before applying a batch that carries a non-completed job assigned to a destination worker or an unacknowledged message addressed to one, identify the affected destination workers from the prepared batch and plan an explicit handoff. After the apply receipt is confirmed, including when recovered by exact-key replay, check which imported work still requires attention using the receipt mappings and current destination records. Arrange a handoff with each affected worker through an existing authorized coordination channel and retain any outstanding handoff with the project coordinator until the worker has reconciled its current work. A worker who is paused or unavailable remains an outstanding handoff; importing does not authorize resuming or waking that worker against its current controls.
+
+The import receipt confirms retained records, not notification delivery. Import does not manufacture historical send or assignment events. Neither [Remote MCP worker attention](remote-mcp.md#events) nor an already approved [Codex wake binding](worker-wake.md) receives an automatic wake for this imported work; exact apply replay does not create one either. Do not reapply with a new key or change wake approval to obtain delivery.
+
+Each receiving worker uses its own destination binding to read its current inbox and assigned jobs, following all pages (`fc inbox list --unacknowledged` and `fc jobs assigned`, or MCP `inbox_list` and `jobs_assigned`). The handoff prompts those ordinary reads: it does not acknowledge imported messages, activate parked work, resume source processes or grant additional authority.
+
 ## Selected completed review history
 
 The optional source-specific `prepare_source_reviews.py` prepares explicitly selected completed, finalized review runs and their known findings from a sealed export. It produces a bounded [additive review transfer](review-import.md#additive-mixed-producer-transfer), independently of effective round-control preparation. A canonical policy frame is not a display-history export: it does not contain finding text, individual decisions or fix proof.

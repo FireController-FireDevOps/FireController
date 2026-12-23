@@ -508,6 +508,29 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	return emit(stdout, stderr, value)
 }
 
+// privateTextMutationOption matches bare value-taking flags in the command
+// families whose text values can look like global options. Match their full
+// value grammar, not only the text/file flags, so a value cannot masquerade as
+// the next option. Assigned forms and note booleans take no following token.
+func privateTextMutationOption(command, operation, argument string) bool {
+	switch command + " " + operation {
+	case "jobs create":
+		return argument == "--key" || argument == "--title" || argument == "--brief" ||
+			argument == "--brief-file" || argument == "--worker" || argument == "--status"
+	case "inbox send":
+		return argument == "--key" || argument == "--to" || argument == "--body" ||
+			argument == "--body-file" || argument == "--reply-to"
+	case "notes add", "notes update":
+		switch argument {
+		case "--key", "--worker", "--job", "--phase", "--kind", "--body", "--body-file":
+			return true
+		case "--expect-revision", "--status", "--reason":
+			return operation == "update"
+		}
+	}
+	return false
+}
+
 // splitInvocationOptions extracts global options using the real invocation grammar.
 func splitInvocationOptions(args []string) (invocation, []string, bool) {
 	var call invocation
@@ -536,6 +559,11 @@ func splitInvocationOptions(args []string) (invocation, []string, bool) {
 		if len(remaining) >= 2 && remaining[0] == "jobs" &&
 			(remaining[1] == "update" || remaining[1] == "checklist-set") &&
 			jobProgressOption(remaining[1], argument) && i+1 < len(args) {
+			remaining = append(remaining, argument, args[i+1])
+			i++
+			continue
+		}
+		if len(remaining) >= 2 && i+1 < len(args) && privateTextMutationOption(remaining[0], remaining[1], argument) {
 			remaining = append(remaining, argument, args[i+1])
 			i++
 			continue

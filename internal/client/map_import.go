@@ -356,7 +356,18 @@ func (c *Client) ApplyMapImport(ctx context.Context, key, hash string, raw []byt
 		}
 		return v, err
 	}
-	if v.SourceKey != d.Source.Key || v.Revision < 1 || v.Created < 0 || v.Updated < 0 || v.Unchanged < 0 || v.Created > 100 || v.Updated > 100 || v.Unchanged > 100 || v.Created+v.Updated+v.Unchanged != int64(len(d.Entries)) || v.Outcome != "imported" && v.Outcome != "unchanged" || v.Outcome == "unchanged" && (v.Created != 0 || v.Updated != 0) {
+	var creationEligible, updateEligible int64
+	for _, item := range d.Entries {
+		if item.ExpectedRevision == 0 {
+			creationEligible++
+		} else {
+			updateEligible++
+		}
+	}
+	total := int64(len(d.Entries))
+	if v.SourceKey != d.Source.Key || v.Revision < 1 || v.Created < 0 || v.Created > creationEligible || v.Updated < 0 || v.Updated > updateEligible || v.Unchanged < 0 || v.Unchanged != total-v.Created-v.Updated ||
+		v.Revision == 1 && (creationEligible != total || v.Outcome == "imported" && v.Created != total) ||
+		v.Outcome != "imported" && v.Outcome != "unchanged" || v.Outcome == "unchanged" && (v.Created != 0 || v.Updated != 0) {
 		return MapImportReceipt{}, unknownMutation("invalid_response", "The service returned an invalid map import receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return v, nil
