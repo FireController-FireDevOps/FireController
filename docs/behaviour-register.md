@@ -409,3 +409,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
 - **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
+
+### One press holds every wake and phone alert, and loses none
+
+- **Rule.** [Quiet time](alerts.md#quiet-time) stops all agent wake-ups and phone alerts on the instance, critical ones included. It ends by itself. What was sent meanwhile is kept, and what still matters is delivered afterwards. Agents already working carry on.
+- **Origin.** The user, 22 Dec 2026 (approved the quiet switch). The length, who can press it and holding critical alerts were our choices.
+- **Pinned by.** `internal/opvars/quiet_test.go`; `tools/wake/quiet_test.go`; `internal/instancehealth/quiet_test.go`; `internal/jobs/question_push_test.go`: `TestQuietTimeHoldsQuestionNotifications`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`; `webapp/src/quiet-time.test.tsx`.

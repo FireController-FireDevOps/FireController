@@ -101,6 +101,7 @@ func main() {
 	go updates.run(ctx)
 	for _, w := range config.Workers {
 		n := newNotifier(config, w, cursors)
+		n.setting = w.setting
 		wg.Add(2)
 		go func() { defer wg.Done(); listen(ctx, w, n) }()
 		go func() { defer wg.Done(); n.run(ctx) }()

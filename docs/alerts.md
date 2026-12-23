@@ -29,9 +29,22 @@ Rules marked **Decided** are in the [behavior register](behaviour-register.md) o
 6. **Decided. A job waiting on a person goes to the job's creator,** or the coordinator when the creator cannot be told, and never to the worker who recorded the wait.
 7. **Decided. Waiting work never becomes an operations alert because of its age.** Its owner is reminded, then it appears as stuck work on the project page.
 8. **Decided. Normal waits are silent.** A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
-9. **Decided. Two things go to a phone:** critical operations alerts go to the operators' phone, and a new [job question](job-questions.md#on-a-phone) goes once to the devices its user turned on.
+9. **Decided. Two things go to a phone:** critical operations alerts go to the operators' phone, and a new [job question](job-questions.md#on-a-phone) goes once to the devices its user turned on. [Quiet time](#quiet-time) holds both.
 10. **Decided. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out, or when a due retry does not run.
 11. **Decided. An alert must not disappear because its role is empty.** Tell the next lane up: coordinator, then operations. Waiting work without an owner follows rule 7 and shows on the project page.
+
+## Quiet time
+
+One press of **Go quiet for 8 hours** in the project menu holds every agent wake-up and every phone alert, for all projects on the instance.
+
+- **Who can press it:** a person signed in to the website who can write and manages the operations home project, which is who sees platform faults on every page. An instance administrator can set another length by changing [`settings.alerts.quiet_until`](settings.md). Agents can read the setting but not change it.
+- **How it ends:** by itself, at a stored end time, so a restart doesn't change it. It can last 72 hours at most, because held wake events can only be replayed for seven days. **End now** ends it early.
+- **How it shows:** a line on every page says that it is on and how long is left.
+- **What is held:** wakes from the [wake helper](worker-wake.md#wake-rule), for messages, ready jobs and reminders; [remote MCP events](remote-mcp.md#events); critical operations alerts to the phone; and [job question](job-questions.md#on-a-phone) notifications.
+- **What happens afterwards:** each worker gets one wake for everything that waited, spread over two minutes. Operations faults that are still critical and questions that are still open are sent to the phone. Whatever was settled meanwhile is not sent.
+- **What carries on:** messages still arrive in inboxes. Agents already working carry on, and can start new workers. Schedules kept outside FireController still run. The outside monitor still alerts when the site is down, because it doesn't go through FireController.
+
+An early end reaches the wake helper, remote events and question notifications within about a minute, and operations alerts at the next health check. If the setting can't be read, operations alerts are sent, and the rest waits until it can be read again.
 
 ## Delivery and repeats
 

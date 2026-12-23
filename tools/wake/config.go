@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // Config holds only local settings and secrets. Which chat each worker lives
@@ -88,6 +90,15 @@ func (w *Worker) name() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.Name
+}
+
+// setting reads an operator setting with the worker's own login.
+func (w *Worker) setting(ctx context.Context, key string) (settingsmodel.Detail, error) {
+	c := w.client.Load()
+	if c == nil {
+		return settingsmodel.Detail{}, errors.New("not connected")
+	}
+	return c.Setting(ctx, key)
 }
 
 // problemKey identifies the worker for open problems, whichever profile is active.
