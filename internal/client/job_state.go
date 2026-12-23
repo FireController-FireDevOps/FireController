@@ -69,7 +69,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.BlockedBy == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.WhatChanged == nil {
 		return p, mutationValidation()
 	}
-	if q := p.WhatChanged; q != nil && (q.Title == nil || q.Body == nil || !validSummaryText(*q.Title, *q.Body)) {
+	if q := p.WhatChanged; q != nil && (q.Title == nil || q.Body == nil || !validSummaryText(*q.Title, *q.Body) || q.ExpectedRevision != nil && (*q.ExpectedRevision < 0 || *q.ExpectedRevision == math.MaxInt64)) {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {

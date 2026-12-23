@@ -1,10 +1,12 @@
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { DetailJoin } from './detail-separator';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import type { JobChange } from './types';
-import { ReadState, signalFor, useWorkspace } from './workspace';
+import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
 import './changes-page.css';
 
 const possibleStartDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -45,14 +47,24 @@ function ChangeRow({ item }: { item: JobChange }) {
   );
 }
 
-export function ChangesPage() {
-  const { session, key } = useWorkspace();
-  useMinuteRefresh(true);
-  const read = useQuery({
+export function changesQueryOptions(session: Session, key: readonly string[]) {
+  return queryOptions({
     queryKey: [...key, 'changes'],
     queryFn: ({ signal }) => session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
     staleTime: 60_000,
+    // The service owns the calendar-day cutoff, including its timezone.
+    // Refresh its projection instead of deriving an approximate local cutoff.
+    refetchInterval: ({ state: { error } }) =>
+      error instanceof ApiError && terminalBrowserSession(error) ? false : 60_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
+}
+
+export function ChangesPage() {
+  const { session, key } = useWorkspace();
+  useMinuteRefresh(true);
+  const read = useQuery(changesQueryOptions(session, key));
   const changes = read.data?.project_id === session.project.id ? read.data : undefined;
   return (
     <>
