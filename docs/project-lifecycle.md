@@ -70,7 +70,7 @@ See [Worker retirement](worker-retirement.md). Clearing a claim invalidates futu
 Have the administrator register the project, then create the first worker separately as above. If no target-project management profile exists, the instance administrator registers the digest of a separate private credential through the [scoped setup API](../skills/firecontroller-onboard/SKILL.md#new-installation-or-project), explicitly with `permissions: ["manage"]` and no connector worker binding. Project registration alone grants no credential, and a read/write credential cannot grant access. Bind the new credential to a private profile for the verified instance, target project and worker using the setup procedure, then verify the binding with `doctor`. Do not put the instance administrator credential into that profile. Once a management-capable profile is bound to the **target project**, use it for ordinary project-client grants:
 
 ```sh
-fc --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
+fc --profiles-file /private/agent/profiles.json --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
 ```
 
 This grant command has no `--project` option and creates a project credential, not a worker-bound connector. If the integration specifically needs worker-bound access, use the [connector credential API](local-api.md#connector-credential-mutations) with an explicit worker binding. Keep instance administrator credentials out of ordinary worker profiles. Create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands).
