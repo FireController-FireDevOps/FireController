@@ -187,7 +187,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
     add('settings', 'review-enrollment-defaults');
-    add('project-roles');
+    add('project-roles'); add('project-role-history');
   }
   for (const { event_type: type, resource_id: id } of items) {
     if (type === 'project.presentation_changed') {

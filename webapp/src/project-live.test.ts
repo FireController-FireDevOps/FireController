@@ -283,7 +283,10 @@ describe('live private project views', () => {
     const roles = f.add(['project-roles']);
     const inactiveRoles = f.add(['project-roles', 'inactive'], false);
     const roleHistory = f.add(['project-role-history', 'builder', '']);
-    const otherProject = f.add(['project-roles'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const inactiveHistory = f.add(['project-role-history', 'contact', ''], false);
+    const otherProjectKey = ['fc', 'session', 'instance', 'other', 'worker'];
+    const otherProject = f.add(['project-roles'], true, otherProjectKey);
+    const otherHistory = f.add(['project-role-history', 'builder', ''], true, otherProjectKey);
     const signal = new AbortController().signal;
     try {
       await refreshProjectMetadata(f.client, key, page([{ event_type: 'workers.renamed', resource_id: 'worker_one' }]), signal);
@@ -294,7 +297,12 @@ describe('live private project views', () => {
       expect(roles.state()?.data).toBe('committed');
       expect(inactiveRoles.reads()).toBe(0);
       expect(inactiveRoles.state()?.isInvalidated).toBe(true);
-      for (const query of [roleHistory, otherProject]) {
+      // A retirement only affects the derived current pointer state. Full
+      // replay may have missed an actual role change and must refresh history.
+      expect(roleHistory.reads()).toBe(trigger === 'full replay' ? 1 : 0);
+      expect(inactiveHistory.reads()).toBe(0);
+      expect(inactiveHistory.state()?.isInvalidated).toBe(trigger === 'full replay');
+      for (const query of [otherProject, otherHistory]) {
         expect(query.reads()).toBe(0);
         expect(query.state()?.isInvalidated).toBe(false);
       }
