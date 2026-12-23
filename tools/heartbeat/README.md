@@ -21,6 +21,10 @@ name can contain ASCII letters, digits, dots, underscores or hyphens.
 `restore-proof.json` remains owned by instance health. Up to eight destinations
 are supported.
 
+`heartbeat.py --check-config` reports whether the settings suit that version
+of the script. A deploy runs it on the host before it builds, and refuses when
+a needed value is missing.
+
 A reachability-only installation does not need this directory or these
 backup settings. A configured backup heartbeat fails if its expectations
 are missing or invalid, if any expected mirror is missing, from another
@@ -31,7 +35,8 @@ and the ping body identify failed destinations only by their one-based position
 in the configured list, without mirror basenames or publisher labels.
 
 The service hides the application's state directory behind a read-only
-temporary filesystem. It binds back only the exact configuration and script,
-and the redacted mirror directory if present at startup, all read-only.
+temporary filesystem. It binds back only the exact configuration and script, read-only, and the redacted
+mirror directory if present at startup, where the backup check writes its own
+result, `heartbeat.json`, for instance health.
 It does not create missing host paths or bind database, backup, or offsite
 storage into the namespace.

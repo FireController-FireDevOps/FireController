@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -168,6 +169,48 @@ func TestDeployWaitHealthLifecycle(t *testing.T) {
 	check()
 	if _, ok := issues(t, f.store)["deploy_wait/open"]; ok {
 		t.Fatal("stale host record left an open issue")
+	}
+}
+
+func TestOutsideBackupCheckStuckOnFailedOpensAnIssue(t *testing.T) {
+	f := setup(t)
+	now := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
+	path := filepath.Join(f.dir, "heartbeat.json")
+	monitor := instancehealth.New(f.store, instancehealth.Config{
+		DataDir: f.dir, OutsideCheckFile: path, Now: func() time.Time { return now },
+	})
+	check := func(failingFor time.Duration, problem string) string {
+		t.Helper()
+		value := backuphealth.OutsideCheck{Version: 1, ObservedAt: now.Format(time.RFC3339), Problem: problem}
+		if problem != "" {
+			value.FailingSince = now.Add(-failingFor).Format(time.RFC3339)
+		}
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err = monitor.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var detail string
+		err = f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='backup_offsite' AND subject='outside check' AND state='open'`).Scan(&detail)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return detail
+	}
+	const problem = "backup instance not configured or invalid"
+	if detail := check(59*time.Minute, problem); detail != "" {
+		t.Fatalf("a short failure opened an issue: %q", detail)
+	}
+	if detail := check(2*time.Hour, problem); !strings.Contains(detail, problem) {
+		t.Fatalf("a stuck check opened no issue naming its problem: %q", detail)
+	}
+	if detail := check(0, ""); detail != "" {
+		t.Fatalf("a passing check left the issue open: %q", detail)
 	}
 }
 

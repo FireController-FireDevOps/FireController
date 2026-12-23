@@ -1483,6 +1483,31 @@ class Prune(unittest.TestCase):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
 
 
+class HeartbeatSettings(unittest.TestCase):
+    def test_deploy_refuses_a_heartbeat_the_host_settings_cannot_run(self):
+        script = (Path(deploy.__file__).parent.parent / "heartbeat" / "heartbeat.py").read_text()
+        with tempfile.TemporaryDirectory() as root:
+            settings = Path(root, "operator-heartbeat", "heartbeats.json")
+            settings.parent.mkdir()
+
+            def check(config, **options):
+                settings.write_text(json.dumps(config))
+                a = SimpleNamespace(ssh=["sh", "-c"], data_root=root, settings_values={}, urgent=None, recover_crashloop=False)
+                a.__dict__.update(options)
+                printed = io.StringIO()
+                with patch.object(deploy, "out", return_value=script), contextlib.redirect_stdout(printed):
+                    deploy.require_heartbeat_settings(a, "a" * 40)
+                return printed.getvalue()
+
+            old = {"backup_ping_url": "https://example.invalid/private"}
+            with self.assertRaisesRegex(SystemExit, "backup instance not configured or invalid.*live service is unchanged") as refused:
+                check(old)
+            self.assertNotIn("private", str(refused.exception).replace("private settings", ""))
+            self.assertIn("warning", check(old, urgent="site down"))
+            self.assertIn("warning", check(old, recover_crashloop=True))
+            self.assertEqual(check({**old, "backup_instance_id": "instance_" + "1" * 32, "backup_mirrors": ["s3.json"]}), "")
+
+
 class RestoreProofInstall(unittest.TestCase):
     def test_stages_batch_queue_policy_with_the_proof_unit(self):
         def stage(command, stdout=None):

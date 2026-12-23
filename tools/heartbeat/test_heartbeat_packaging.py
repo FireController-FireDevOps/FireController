@@ -9,7 +9,7 @@ import heartbeat
 
 
 class HeartbeatPackagingTests(unittest.TestCase):
-    def test_unit_uses_read_only_namespace_allowlist(self):
+    def test_unit_uses_a_namespace_allowlist_that_can_write_only_results(self):
         unit = Path(__file__).with_name("firecontroller-heartbeat.service").read_text()
         settings = {}
         for line in unit.splitlines():
@@ -21,11 +21,11 @@ class HeartbeatPackagingTests(unittest.TestCase):
         script = f"{root}/operator-health-tools/heartbeat.py"
         health = f"{root}/operator-health"
         self.assertEqual(settings["TemporaryFileSystem"], [root + ":ro"])
-        self.assertEqual(settings["BindReadOnlyPaths"], [config, script, f"-{health}:{health}:norbind"])
+        self.assertEqual(settings["BindReadOnlyPaths"], [config, script])
+        self.assertEqual(settings["BindPaths"], [f"-{health}:{health}:norbind"])
+        self.assertEqual(settings["ReadWritePaths"], ["-" + health])
         self.assertEqual(settings["ConditionPathExists"], [config])
         self.assertEqual(settings["ProtectSystem"], ["strict"])
-        self.assertNotIn("BindPaths", settings)
-        self.assertNotIn("ReadWritePaths", settings)
         self.assertNotIn("ExecStartPre", settings)
 
     def test_missing_mirror_directory_preserves_reachability(self):

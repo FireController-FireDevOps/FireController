@@ -378,6 +378,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
                 for operation in ("prepare_client_bundles", "refresh_local_clients", "publish_plugin"):
                     stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
+                stack.enter_context(mock.patch.object(deploy, "require_heartbeat_settings"))
                 lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 receipt = tmp / "postflight-receipt.json"
