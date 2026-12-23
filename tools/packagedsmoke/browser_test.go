@@ -166,6 +166,7 @@ func TestPackagedBrowserSmoke(t *testing.T) {
 		FixtureWrites            int    `json:"fixture_writes"`
 		SessionPosts             int    `json:"session_posts"`
 		SessionDeletes           int    `json:"session_deletes"`
+		SessionRenewals          int    `json:"session_renewals"`
 		ActionWrites             int    `json:"action_writes"`
 		MetadataReconnect        bool   `json:"metadata_reconnect"`
 		InjectedMetadataFailures int    `json:"injected_metadata_failures"`
@@ -174,14 +175,14 @@ func TestPackagedBrowserSmoke(t *testing.T) {
 		MetadataStreams          int    `json:"metadata_streams"`
 		InboxStreams             int    `json:"inbox_streams"`
 	}
-	if len(lines) != 2 || json.Unmarshal(lines[1], &result) != nil || result.State != "PASS" || result.FixtureWrites != 15 || result.SessionPosts != 2 || result.SessionDeletes != 2 || result.ActionWrites != 7 || !result.MetadataReconnect || result.InjectedMetadataFailures != 1 || result.InjectedConsoleErrors < 0 || result.InjectedConsoleErrors > 1 || result.PresentationReads != 4 || result.MetadataStreams != 3 || result.InboxStreams != 2 {
+	if len(lines) != 2 || json.Unmarshal(lines[1], &result) != nil || result.State != "PASS" || result.FixtureWrites != 15 || result.SessionPosts != 2 || result.SessionDeletes != 2 || result.SessionRenewals != 1 || result.ActionWrites != 7 || !result.MetadataReconnect || result.InjectedMetadataFailures != 1 || result.InjectedConsoleErrors < 0 || result.InjectedConsoleErrors > 1 || result.PresentationReads != 4 || result.MetadataStreams != 3 || result.InboxStreams != 2 {
 		t.Fatal("invalid packaged browser result")
 	}
 	daemon.stop(t)
 	if external.Load() != 0 {
 		t.Fatal("browser smoke attempted external HTTP")
 	}
-	t.Logf("packaged browser passed: total=%s viewport=390 fixture_writes=15 session_posts=2 session_deletes=2 browser_action_writes=7 metadata_reconnect=true injected_metadata_failures=1 injected_console_errors=%d presentation_reads=4 metadata_streams=3 inbox_streams=2 daemon_external_http=0 page_external_http=0 blocked_engine_requests=%d owned_processes=0", time.Since(started).Round(time.Millisecond), result.InjectedConsoleErrors, engine.Load())
+	t.Logf("packaged browser passed: total=%s viewport=390 fixture_writes=15 session_posts=2 session_deletes=2 session_renewals=1 browser_action_writes=7 metadata_reconnect=true injected_metadata_failures=1 injected_console_errors=%d presentation_reads=4 metadata_streams=3 inbox_streams=2 daemon_external_http=0 page_external_http=0 blocked_engine_requests=%d owned_processes=0", time.Since(started).Round(time.Millisecond), result.InjectedConsoleErrors, engine.Load())
 }
 
 // The only early driver output is its owned Chromium group ID. Keep all output
@@ -292,6 +293,15 @@ func (o *browserOutput) safePhase() string {
 			}
 			return record.Phase
 		case "fixture-update", "live-update", "metadata-failure", "metadata-reconnect", "metadata-live-update", "live-jobs", "live-workers", "live-notes", "live-reviews", "reload", "disconnect", "explicit-actions-connect", "explicit-actions-send", "explicit-actions-settings", "explicit-actions-uncertain":
+			if record.Phase == "reload" {
+				switch record.Checkpoint {
+				case "renew-absolute-expiry", "recover-tab-metadata":
+					switch record.FailureKind {
+					case "assertion", "timeout", "driver":
+						return "reload/" + record.Checkpoint + " kind=" + record.FailureKind
+					}
+				}
+			}
 			if record.Phase == "live-reviews" {
 				switch record.Checkpoint {
 				case "reviews-navigation", "reviews-unconfigured", "reviews-initial-write", "reviews-initial-open", "reviews-initial-retained", "reviews-update-write", "reviews-updated-open", "reviews-updated-retained", "reviews-hosted-pill", "reviews-retained-marker", "reviews-worker-selection", "reviews-literal-markup", "reviews-path":

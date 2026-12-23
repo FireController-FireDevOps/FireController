@@ -1,7 +1,7 @@
+export type { Project, Worker, ProjectMapPhase, ProjectMapLink, ProjectMapSummary, ProjectMapEntry, ProjectMapHistorySummary, ProjectMapRevision, JobWorkstream, JobWorkstreamHistoryEntry, NoteSummary, Note, NoteHistorySummary, NoteRevision } from './generated/api-types';
+import type { NoteSummary } from './generated/api-types';
 export interface PageOptions {limit?: number; cursor?: string}
 export interface Page<T> {items: T[]; cursor?: string; has_more: boolean}
-export interface Project {id: string; handle?: string; name: string; github_repository_id: number; repository: string}
-export interface Worker {id: string; project_id: string; name: string; retired?: boolean}
 export interface JobSummary {id: string; title: string; worker_id: string; status: 'active'|'parked'|'blocked'|'completed'; revision: number; progress_summary?: string; blocker?: string; progress_truncated?: boolean; blocker_truncated?: boolean}
 export interface JobProgress {summary: string; next: string; blocker: string; evidence: string[]}
 export interface JobResumeChecklist {revision: number; remaining: ChecklistItem[]; completed: number; total: number}
@@ -18,15 +18,7 @@ export interface ChecklistItem {id: string; text: string; done: boolean}
 export interface JobChecklist {job_id: string; job_revision: number; revision: number; items: ChecklistItem[]}
 export interface ChecklistHistoryEntry {revision: number; job_revision: number; actor_id: string; worker_id: string; items: ChecklistItem[]; created_at: string}
 export type ProjectMapKind = 'workstream'|'return_point'|'section';
-export interface ProjectMapPhase {id: string; name: string; state: string; archived: boolean}
-export interface ProjectMapLink {label: string; url: string}
-export interface ProjectMapSummary {id: string; kind: ProjectMapKind; title: string; state: string; archived: boolean; revision: number}
-export interface ProjectMapEntry extends ProjectMapSummary {project_id: string; description: string; where: string; next: string; trigger: string; phases: ProjectMapPhase[]; links: ProjectMapLink[]; position?: number; created_at: string; updated_at: string}
-export interface ProjectMapHistorySummary {revision: number; actor_id: string; created_at: string}
-export interface ProjectMapRevision extends ProjectMapHistorySummary {state: ProjectMapEntry}
 export interface ProjectMapOptions extends PageOptions {kind?: ProjectMapKind; archived?: boolean}
-export interface JobWorkstream {job_id: string; workstream_id: string; workstream_title: string; revision: number}
-export interface JobWorkstreamHistoryEntry {revision: number; workstream_id: string; workstream_title: string; job_revision: number; actor_id: string; created_at: string}
 export interface JobOptions extends PageOptions {worker_id?: string; status?: JobSummary['status'] | 'open'}
 export interface InboxOptions extends PageOptions {unread?: boolean; unacknowledged?: boolean}
 export interface InboxItem {id: string; conversation_id: string; sender_worker_id: string; recipient_worker_id: string; preview: string; preview_truncated: boolean; seen: boolean; acknowledged: boolean; created_at: string}
@@ -85,7 +77,3 @@ export interface WorkerPauseHistoryEntry extends WorkerPause {actor_id: string; 
 export type NoteKind = 'reminder'|'source';
 export type NoteStatus = 'pending'|'consumed'|'dismissed';
 export interface NoteOptions extends PageOptions {worker_id?: string; job_id?: string; phase?: string; kind?: NoteKind; status?: NoteStatus|'all'; include_assigned_jobs?: boolean}
-export interface NoteSummary {id: string; project_id: string; revision: number; worker_id: string; job_id: string; phase: string; kind: NoteKind; status: NoteStatus; created_at: string; updated_at: string; body_preview: string; body_truncated: boolean}
-export interface Note {id: string; project_id: string; revision: number; worker_id: string; job_id: string; phase: string; kind: NoteKind; status: NoteStatus; created_at: string; updated_at: string; body: string; status_reason: string}
-export interface NoteHistorySummary extends NoteSummary {actor_id: string; actor_worker_id: string; recorded_at: string}
-export interface NoteRevision extends Note {actor_id: string; actor_worker_id: string; recorded_at: string}

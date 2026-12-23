@@ -2,7 +2,7 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver, type QueryKey } from
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { projectEventTypes } from './project-event-types';
-import { isEditorialChainInvalidated, refreshEditorialFirstPage, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
+import { isCurrentProjectView, isEditorialChainInvalidated, refreshEditorialFirstPage, refreshProjectMetadata, subscribeEditorialInvalidation } from './project-metadata';
 import { validMetadataPage } from './presentation';
 import type { ProjectMetadataEvent, ProjectMetadataPage } from './types';
 
@@ -595,4 +595,11 @@ it('replaces an ordinary editorial chain started while a sibling was refreshing'
     expect(firstPages).toBe(2);
     expect(continuations).toBe(0);
   } finally { releaseCatalogue(); releaseOrdinary(); stopCatalogue(); stopEditor(); f.close(); }
+});
+
+it('accepts only a verified stable handle or canonical project within the current lifetime', () => {
+  const life=new AbortController();
+  expect(isCurrentProjectView('project_one','/projects/one/jobs/j',life,life,'one')).toBe(true);
+  expect(isCurrentProjectView('project_one','/projects/one-other/jobs/j',life,life,'one')).toBe(false);
+  expect(isCurrentProjectView('project_one','/projects/one/jobs/j',life,new AbortController(),'one')).toBe(false);
 });

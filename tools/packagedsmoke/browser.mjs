@@ -276,7 +276,7 @@ try {
     fixtureWrites++;
     return receipt;
   };
-  let sessionPosts = 0, sessionDeletes = 0, forbiddenWrites = 0, actionWrites = 0, errors = 0, external = 0;
+  let sessionPosts = 0, sessionDeletes = 0, sessionRenewals = 0, forbiddenWrites = 0, actionWrites = 0, errors = 0, external = 0;
   let explicitActions = false, controlledMessageFailure = false;
   let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, injectedResponses = 0, injectedConsoleErrors = 0;
   let injectedRequest;
@@ -307,6 +307,7 @@ try {
     }
     if (url.pathname === prefix + '/browser-session' && request.method() === 'POST') sessionPosts++;
     else if (url.pathname === prefix + '/browser-session' && request.method() === 'DELETE') sessionDeletes++;
+    else if (url.pathname === prefix + '/browser-session/renew' && request.method() === 'POST') sessionRenewals++;
     else if (explicitActions && ((request.method() === 'POST' && (url.pathname === prefix + '/messages' || /^messages\/[^/]+\/(?:seen|ack)$/.test(url.pathname.slice(prefix.length + 1)))) || (request.method() === 'PUT' && url.pathname === prefix + '/presentation'))) actionWrites++;
     else forbiddenWrites++;
   });
@@ -611,6 +612,34 @@ try {
   await page.getByText('Live inbox connected', {exact:true}).waitFor();
   need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams === 3 && presentationReads === 4 && inboxStreams === 2);
 
+  const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams};
+  // Real installed cookie renewal: advance only the local activity clock, not
+  // the server's signed absolute expiry or any of the browser request timers.
+  checkpoint = 'renew-absolute-expiry';
+  const renewedResponse = page.waitForResponse(response => new URL(response.url()).pathname === prefix + '/browser-session/renew');
+  await page.evaluate(() => {
+    const original = performance.now.bind(performance);
+    Object.defineProperty(performance, 'now', {configurable: true, value: () => original() + 300001});
+    window.dispatchEvent(new Event('pointerdown'));
+  });
+  const renewed = await renewedResponse;
+  need(renewed.status() === 200);
+  const renewedView = await renewed.json();
+  need(renewedView.session_id === sessionID && renewedView.expires_at === JSON.parse(selectedBinding).expiresAt);
+  await expect.poll(() => sessionRenewals).toBe(1);
+  await expect.poll(() => metadataStreams).toBeGreaterThan(3);
+  await expect.poll(() => inboxStreams).toBeGreaterThan(2);
+  await page.getByText('Live inbox connected', {exact:true}).waitFor();
+  need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === selectedBinding);
+
+  checkpoint = 'recover-tab-metadata';
+  await page.evaluate(key => sessionStorage.removeItem(key), bindingKey);
+  await page.reload();
+  await page.getByRole('heading', {name:title, exact:true}).waitFor();
+  await page.getByText('Live inbox connected', {exact:true}).waitFor();
+  need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === selectedBinding);
+  need(sessionPosts === 1 && sessionRenewals === 1);
+
   phase = 'disconnect';
   checkpoint = 'readonly-settings';
   await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true}).click();
@@ -628,7 +657,7 @@ try {
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   need(sessionPosts === 1 && sessionDeletes === 1 && forbiddenWrites === 0 && errors === 0 && external === 0);
 
-  const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams};
+
   phase = 'explicit-actions-connect';
   checkpoint = 'connect-history';
   await page.waitForURL(config.origin + '/');
@@ -793,7 +822,7 @@ try {
   await browser.close(); browser = undefined;
   checkpoint = 'close-server';
   await server.close(); server = undefined;
-  console.log(JSON.stringify({state:'PASS', fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts}));
+  console.log(JSON.stringify({state:'PASS', fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts}));
 } catch (error) {
   // Only fixed categories leave this process; raw exception text may contain credentials.
   const failure_kind = classifyBrowserFailure(error);

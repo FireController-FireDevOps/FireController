@@ -15,3 +15,9 @@ The renewed encrypted cookie retains the original write and administrator allowa
 ## Proof boundary
 
 Verify unchanged selector, security, initial capability ceilings, current authorization and absolute expiry; strict body, Origin and authentication; project/tab isolation and absence of domain/provider effects. Deployment and physical-phone observations require separate evidence.
+
+## Browser activity
+
+The installed browser attempts renewal after visible interaction, at most once per five minutes per project connection. Idle time alone never schedules renewal. Cookie replacement is serialized with sign-in, switching and logout through the existing origin-wide Web Lock. A successful renewal updates the effective capability flags and reopens the live event connections from their processed cursors without remounting views or discarding pending action context. A lost response can reopen the streams using the current cookie; the original signed deadline remains authoritative.
+
+Missing tab metadata on reload or browser history restoration may be rehydrated from a bounded exact-project local record. Recovery also requires the original history entry’s matching public instance/project/session marker, so a newer same-project selector from another tab cannot be adopted accidentally. Deliberately new tabs still establish independent selectors; they do not automatically attach to another tab’s cookie. A stable handle is only a metadata candidate: resolve the connection using the exact retained project ID and require the current server to verify that handle before displaying the selected route. Never resume through an unverified alias or credential. The current-session GET must verify the exact instance, project and session before rendering private data. Expired and malformed records are not restored, and retiring one selector cannot erase a newer same-project recovery record.

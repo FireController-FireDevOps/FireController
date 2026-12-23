@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { browserSessionKey, clearBrowserSession, loadBrowserSession, saveBrowserSession, sessionExpiry, terminalBrowserSession, type BrowserSessionBinding } from './browser-session';
+import { describe, expect, it, vi } from 'vitest';
+import { browserSessionKey, browserRecoveryKey, clearBrowserSession, forgetBrowserSession, renewedBrowserSessionBinding, historyRecoveryIdentity, rememberHistoryRecovery, loadBrowserSession, saveBrowserSession, sessionExpiry, terminalBrowserSession, type BrowserSessionBinding } from './browser-session';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -91,5 +91,59 @@ describe('per-tab browser session binding', () => {
     const failedWrite = { getItem: storage.getItem, removeItem: storage.removeItem, setItem() { throw new Error('quota denied'); } };
     expect(saveBrowserSession({ ...binding, selectedworkerID: 'worker_two' }, failedWrite, now)).toBe(false);
     expect(loadBrowserSession('project_one', undefined, storage, now)).toBeNull();
+  });
+});
+
+describe('cookie-bound recovery metadata', () => {
+  it('rehydrates exact project metadata without a credential and retains absolute expiry', () => {
+    const tab = memoryStorage(), durable = memoryStorage(), recreated = memoryStorage();
+    const project = {...binding, projectID: 'release.β', selectedworkerID: '_worker'};
+    expect(saveBrowserSession(project, tab, now, durable)).toBe(true);
+    expect(loadBrowserSession('release.β', undefined, recreated, now, durable, false)).toBeNull();
+    expect(recreated.getItem(browserSessionKey)).toBeNull();
+    expect(loadBrowserSession('release.β', undefined, recreated, now, durable)).toEqual(project);
+    expect(loadBrowserSession('other', undefined, memoryStorage(), now, durable)).toBeNull();
+    expect(loadBrowserSession('release.β', undefined, memoryStorage(), Date.parse(binding.expiresAt), durable)).toBeNull();
+    expect(durable.getItem(browserRecoveryKey)).toBeNull();
+  });
+  it('locates a saved stable handle only as metadata for exact ID verification', () => {
+    const tab=memoryStorage(), durable=memoryStorage();
+    const entry={...binding,projectHandle:'stable-one'};
+    expect(saveBrowserSession(entry,tab,now,durable)).toBe(true);
+    expect(loadBrowserSession('stable-one',undefined,memoryStorage(),now,durable)).toEqual(entry);
+    expect(loadBrowserSession('unverified',undefined,memoryStorage(),now,durable)).toBeNull();
+    expect(saveBrowserSession({...entry,projectHandle:'bad/alias'},tab,now,durable)).toBe(false);
+  });
+  it('binds reload recovery to its own history selector instead of another tab’s newer record', () => {
+    const oldTab=memoryStorage(),newTab=memoryStorage(),durable=memoryStorage();
+    const state={idx:4,key:'router',usr:{view:'private'}};
+    const target={state,replaceState:vi.fn()};
+    rememberHistoryRecovery(binding,target);
+    const saved=target.replaceState.mock.calls[0][0];
+    expect(saved).toMatchObject(state);
+    const marker=historyRecoveryIdentity(saved)!;
+    expect(marker).toEqual({projectID:binding.projectID,instanceID:binding.instanceID,sessionID:binding.sessionID});
+    saveBrowserSession(binding,oldTab,now,durable);
+    expect(loadBrowserSession(binding.projectID,undefined,memoryStorage(),now,durable,true,marker)).toEqual(binding);
+    saveBrowserSession({...binding,sessionID:'b'.repeat(32)},newTab,now,durable);
+    expect(loadBrowserSession(binding.projectID,undefined,memoryStorage(),now,durable,true,marker)).toBeNull();
+  });
+  it('does not erase a newer same-project selector when retiring the old one', () => {
+    const oldTab = memoryStorage(), newTab = memoryStorage(), durable = memoryStorage();
+    const newer = {...binding, sessionID: 'b'.repeat(32)};
+    expect(saveBrowserSession(binding, oldTab, now, durable)).toBe(true);
+    expect(saveBrowserSession(newer, newTab, now, durable)).toBe(true);
+    expect(saveBrowserSession({...binding, selectedworkerID: 'stale_worker'}, oldTab, now, durable, false)).toBe(true);
+    forgetBrowserSession(binding, oldTab, durable);
+    expect(oldTab.getItem(browserSessionKey)).toBeNull();
+    expect(loadBrowserSession(binding.projectID, undefined, memoryStorage(), now, durable)).toEqual(newer);
+    expect(newTab.getItem(browserSessionKey)).not.toBeNull();
+  });
+  it('rejects mismatched selectors, instance, project and any expiry change on renewal', () => {
+    const response = {session_id: binding.sessionID, instance_id: binding.instanceID, project_id: binding.projectID, expires_at: binding.expiresAt};
+    expect(renewedBrowserSessionBinding(binding, response)).toEqual(binding);
+    for (const invalid of [{session_id: 'b'.repeat(32)}, {instance_id: 'other'}, {project_id: 'other'}, {expires_at: '2026-10-17T12:00:00Z'}]) {
+      expect(renewedBrowserSessionBinding(binding, {...response, ...invalid})).toBeNull();
+    }
   });
 });

@@ -43,3 +43,7 @@ The selected project and connection context remain visible. Use the current proj
 ### Current review channel pills
 
 Hosted and CLI retained results use the known state and counts; pending or incomplete results must not be displayed as final. Preserve channel and comparison identity, known cooldowns and current held reasons. A prior stopped attempt is retained history, not proof that a newer request is stopped. Review counts, provider execution, source freshness and merge permission are separate.
+
+## Session continuity
+
+A visible private connection can renew its cookie without re-entering the credential, without extending the original absolute expiry. Replaced event connections resume at their processed cursors. A reload or history restoration can recover missing bounded public metadata and verify its existing cookie; a deliberately new tab still establishes its own connection. an unverified alias, expired selector or terminal refusal requires a new connection. A write-permission downgrade disables mutation controls without discarding an in-memory draft or uncertain action's original key and content. See [browser session renewal](browser-session-renewal.md) for the authorization boundary.

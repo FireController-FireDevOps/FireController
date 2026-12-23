@@ -29,7 +29,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } fr
 import type { FormEvent } from 'react';
 import { Link, NavLink, Route, Routes, matchPath, useBlocker, useLocation, useMatch, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserCookieLease } from './api';
+import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserSessionView, type BrowserCookieLease } from './api';
+import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
+import { canonicalProjectLocation, projectMatches, projectHome } from './project-address';
 import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
 import type { Session } from './workspace';
 import { PublicSiteRouter } from './public-site';
@@ -41,7 +43,7 @@ import { ProjectSwitcher } from './project-workspace';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView, notesPath } from './coordination';
 import { refreshEventQueries } from './queries';
-import { clearBrowserSession, loadBrowserSession, newSessionID, saveBrowserSession, terminalBrowserSession, workerIdentity, type BrowserSessionBinding } from './browser-session';
+import { clearBrowserSession, forgetBrowserSession, historyRecoveryIdentity, rememberHistoryRecovery, loadBrowserSession, newSessionID, renewedBrowserSessionBinding, saveBrowserSession, terminalBrowserSession, workerIdentity, type BrowserSessionBinding } from './browser-session';
 import { applyPresentationRoot } from './presentation';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshMetadataView, verifiedWorkerFirstPage, workerOrderKey } from './project-metadata';
@@ -61,8 +63,8 @@ function retainedTime(value: string): string {
 }
 const discardActionWarning = 'An action is still pending or its result is unknown. Keep this connection open to retry its original key and content. Leave this connection and discard that local recovery context?';
 
-export function leavesActionProject(projectId: string, pathname: string): boolean {
-  return matchPath('/projects/:projectId/*', pathname)?.params.projectId !== projectId;
+export function leavesActionProject(projectId: string, pathname: string, handle?: string): boolean {
+  return !projectMatches({id: projectId, handle}, matchPath('/projects/:projectId/*', pathname)?.params.projectId);
 }
 
 // Session cleanup belongs to this document even after connection state clears
@@ -107,6 +109,17 @@ function PrivateApp() {
   const [disconnectBusy, setDisconnectBusy] = useState(false);
   const [switchNotice, setSwitchNotice] = useState('');
   const saved = useRef<BrowserSessionBinding | null>(null);
+  // A new deliberately opened tab gets its own selector and credential
+  // exchange. Durable metadata only repairs a lost record on reload/history.
+  const lostTabIdentity = useRef(
+    performance.getEntriesByType('navigation').some(entry =>
+      (entry as PerformanceNavigationTiming).type === 'reload' ||
+      (entry as PerformanceNavigationTiming).type === 'back_forward')
+      ? historyRecoveryIdentity(history.state) : undefined);
+  useLayoutEffect(() => {
+    if (session && projectMatches(session.project, routeProject)) rememberHistoryRecovery(session.binding);
+  }, [session, location.key, routeProject]);
+
   const [resumable, setResumable] = useState<BrowserSessionBinding | null>(null);
   const [reconnect, setReconnect] = useState(0);
   const [notice, setNotice] = useState('');
@@ -147,7 +160,7 @@ function PrivateApp() {
   // Back navigation and transitions to the separate public application.
   const blocker = useBlocker(({ nextLocation }) => {
     const live = current.current;
-    return Boolean(live && live.actions.unresolved > 0 && leavesActionProject(live.project.id, nextLocation.pathname));
+    return Boolean(live && live.actions.unresolved > 0 && leavesActionProject(live.project.id, nextLocation.pathname, live.project.handle));
   });
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
@@ -159,7 +172,7 @@ function PrivateApp() {
       switching.current.controller.abort();
       switching.current = null; setSwitchBusy(false);
     }
-    if (current.current && routeProject !== current.current.project.id) clear('Connect to open this project.');
+    if (current.current && !projectMatches(current.current.project, routeProject)) clear('Connect to open this project.');
     if (pending.current && location.key !== pending.current.routeKey) clear('Connect to open this project.');
   }, [routeProject, location.key, clear]);
   useEffect(() => () => {
@@ -172,7 +185,9 @@ function PrivateApp() {
   }, [queryClient]);
   useEffect(() => {
     if (current.current || pending.current) return;
-    const binding = loadBrowserSession(routeProject, expireBinding);
+    const identity = lostTabIdentity.current;
+    lostTabIdentity.current = undefined;
+    const binding = loadBrowserSession(routeProject, expireBinding, undefined, undefined, undefined, Boolean(identity), identity);
     saved.current = binding; setResumable(binding);
     if (binding) void connect(binding.projectID, undefined, binding);
   }, [routeProject, reconnect]);
@@ -187,6 +202,11 @@ function PrivateApp() {
     try {
       const project = await api.connect(controller.signal);
       if (!active()) return;
+      if (restored && !projectMatches(project, routeProject)) {
+        forgetBrowserSession(restored);
+        saved.current = null; setResumable(null);
+        throw new ApiError('invalid_binding','The saved project address no longer matches its verified project.');
+      }
       if (!api.instanceId) throw new ApiError('invalid_response', 'The service identity is unavailable.');
       const adopt = async (lease?: BrowserCookieLease) => {
         let adopted = false;
@@ -198,16 +218,22 @@ function PrivateApp() {
             if (!active()) return;
             binding = { version: 1, projectID: started.project_id, instanceID: started.instance_id, sessionID: started.session_id, expiresAt: started.expires_at, selectedworkerID: '' };
           }
+          if (restored) {
+            const verified = api.browserSession;
+            if (!verified) throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
+            binding = { ...binding, expiresAt: verified.expires_at };
+          }
           const presentationSnapshot = await api.presentation(controller.signal);
           if (!active()) return;
           const worker = binding.selectedworkerID ? await restoredWorker(api, binding.selectedworkerID, controller.signal) : null;
           if (!active()) return;
-          binding = { ...binding, selectedworkerID: worker?.id ?? '' };
-          if (!saveBrowserSession(binding)) throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
+          const {projectHandle: _oldHandle, ...stableBinding} = binding;
+          binding = { ...stableBinding, ...(project.handle ? {projectHandle: project.handle} : {}), selectedworkerID: worker?.id ?? '' };
+          if (!saveBrowserSession(binding, undefined, undefined, undefined, !restored)) throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
           saved.current = binding; setResumable(binding);
           const next: Session = { api, project, instanceId: api.instanceId!, nonce: nonce(), controller: new AbortController(), projectController: controller, presentationSnapshot, worker, binding, actions: new BrowserActionMemory() };
           pending.current = null; current.current = next; setAppearance(presentationSnapshot.presentation); setMetadataStatus('connecting'); setSession(next); setConnecting(false);
-          if (routeProject !== project.id) navigate(`/projects/${encodeURIComponent(project.id)}`);
+          if (routeProject !== project.id) navigate(canonicalProjectLocation(project, location), {replace: projectMatches(project, routeProject)});
           adopted = true;
         } finally {
           if (!restored && !adopted) await api.endBrowserSession(undefined, lease).catch(() => {});
@@ -264,13 +290,14 @@ function PrivateApp() {
           const binding: BrowserSessionBinding = {
             version: 1,
             projectID: project.id,
+            ...(project.handle ? {projectHandle: project.handle} : {}),
             instanceID: old.instanceId,
             sessionID: selector,
             expiresAt: verified.expires_at,
             selectedworkerID: '',
           };
           if (!saveBrowserSession(binding)) {
-            saveBrowserSession(old.binding);
+            saveBrowserSession(old.binding, undefined, undefined, undefined, false);
             throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
           }
           const next: Session = {
@@ -290,6 +317,7 @@ function PrivateApp() {
           adopted = true;
           saved.current = binding;
           setResumable(binding);
+          forgetBrowserSession(old.binding);
           old.controller.abort();
           old.projectController.abort();
           old.api.close();
@@ -299,7 +327,7 @@ function PrivateApp() {
           setMetadataStatus('connecting');
           setSession(next);
           setSwitchBusy(false);
-          navigate(`/projects/${encodeURIComponent(project.id)}`, { replace: true });
+          navigate(projectHome(project), { replace: true });
           await old.api.endBrowserSession(undefined, lease).catch(() => {});
         } finally {
           if (!adopted && dispatched) await api.endBrowserSession(undefined, lease).catch(() => {});
@@ -347,7 +375,7 @@ function PrivateApp() {
       void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
       queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
       const binding = { ...old.binding, selectedworkerID: worker.id };
-      if (!saveBrowserSession(binding)) {
+      if (!saveBrowserSession(binding, undefined, undefined, undefined, false)) {
         clear('The selected worker could not be retained. Enable session storage and connect again.');
         return;
       }
@@ -355,17 +383,47 @@ function PrivateApp() {
       const next = { ...old, worker, binding, nonce: nonce(), controller: new AbortController() };
       current.current = next; setSession(next);
     }
-    if (old.worker !== null || conversationMatch?.params.projectId !== old.project.id) {
+    if (old.worker !== null || !projectMatches(old.project, conversationMatch?.params.projectId)) {
       navigate(`/projects/${encodeURIComponent(old.project.id)}/inbox`);
     }
   }
   // This lifetime is project-bound: selecting an inbox worker replaces only
   // its content/message controller and does not restart the metadata feed.
   const projectLifetime = session?.projectController;
+  const renewal = useRef<BrowserSessionRenewal<BrowserSessionView> | null>(null);
+  useEffect(() => {
+    if (!session || !projectLifetime) return;
+    const api = session.api;
+    const active = () => current.current?.api === api &&
+      current.current.projectController === projectLifetime && !projectLifetime.signal.aborted;
+    const admit = () => active() && !switching.current && !disconnecting.current;
+    const owner = new BrowserSessionRenewal({
+      renew: signal => api.renewBrowserSession(AbortSignal.any([signal, projectLifetime.signal])),
+      current: admit,
+      visible: () => document.visibilityState === 'visible',
+      initialAttemptAt: performance.now(),
+      success: value => {
+        if (!admit()) return;
+        const live = current.current!;
+        const binding = renewedBrowserSessionBinding(live.binding, value);
+        if (!binding) { clear('The browser session could not be verified. Connect again.'); return; }
+        if (!saveBrowserSession(binding, undefined, undefined, undefined, false)) { clear('The browser session could not be retained safely. Connect again.'); return; }
+        live.binding = binding;
+        saved.current = binding;
+        setResumable(binding);
+      },
+      failure: error => { if (admit() && terminal(error)) clear(errorText(error)); },
+    });
+    renewal.current = owner;
+    const stop = listenForSessionActivity(owner, window, document);
+    return () => { if (renewal.current === owner) renewal.current = null; stop(); };
+  }, [projectLifetime, clear]);
+  useEffect(() => { void renewal.current?.activity(); }, [location.key, projectLifetime]);
+
   const metadataAttempt = metadataRetry?.lifetime === projectLifetime ? metadataRetry?.attempt ?? 0 : 0;
   function reconnectProjectUpdates() {
     const live = current.current;
-    if (!live || !canRecoverWorkerOrder(metadataStatus) || !isCurrentProjectView(live.project.id, route.current.pathname, live.projectController, projectLifetime)) return;
+    if (!live || !canRecoverWorkerOrder(metadataStatus) || !isCurrentProjectView(live.project.id, route.current.pathname, live.projectController, projectLifetime, live.project.handle)) return;
     setMetadataStatus('connecting');
     setMetadataRetry(previous => ({ lifetime: live.projectController, attempt: previous?.lifetime === live.projectController ? previous.attempt + 1 : 1 }));
   }
@@ -377,9 +435,9 @@ function PrivateApp() {
     return () => window.removeEventListener('beforeunload', guard);
   }, [projectLifetime]);
   useEffect(() => {
-    if (!session || !projectLifetime || routeProject !== session.project.id) return;
+    if (!session || !projectLifetime || !projectMatches(session.project, routeProject)) return;
     const api = session.api;
-    const valid = () => isCurrentProjectView(session.project.id, route.current.pathname, projectLifetime, current.current?.projectController);
+    const valid = () => isCurrentProjectView(session.project.id, route.current.pathname, projectLifetime, current.current?.projectController, session.project.handle);
     const attempt = startMetadataAttempt(api, session.presentationSnapshot, {
       lifetime: projectLifetime.signal, current: valid, retry: metadataAttempt > 0,
       refresh: (page, signal, presentation, editorialTerminal) =>
@@ -399,7 +457,7 @@ function PrivateApp() {
     });
     return () => attempt.cancel();
   }, [projectLifetime, metadataAttempt, routeProject, queryClient, clear]);
-  const connected = session && routeProject === session.project.id;
+  const connected = session && projectMatches(session.project, routeProject);
   const visibleAppearance = connected ? appearance : undefined;
   const projects = connected ? session.api.browserSession?.projects ?? [] : [];
   useLayoutEffect(() => { applyPresentationRoot(document.documentElement, document, visibleAppearance); }, [visibleAppearance]);
@@ -519,7 +577,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   useReadingPosition(
     readingRoot,
     JSON.stringify([session.instanceId, session.project.id, session.worker?.id ?? '', location.pathname]),
-    sameTabReload.current && Boolean(inboxReading?.params.projectId === session.project.id),
+    sameTabReload.current && Boolean(projectMatches(session.project, inboxReading?.params.projectId)),
   );
   const health = useHealthBannerIssues(session, true);
   const healthRoute = useMatch('/projects/:projectId/health/:issueId?');
