@@ -14,6 +14,10 @@ after its grace time. The configuration file holds the two ping URLs and is
 owner-private; without it the run does nothing. Ping URLs must be direct
 HTTPS endpoints and are never printed. Redirects are not followed.
 No model or provider calls.
+
+The backup check also leaves its redacted result beside the health mirrors, so
+instance health can report a check that stays failed. A deploy runs the new
+script with --check-config against the host's settings before it ships.
 """
 import argparse
 import datetime
@@ -24,6 +28,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -35,7 +40,8 @@ MAX_MIRRORS = 8
 MAX_MIRROR_BYTES = 8 << 10
 INSTANCE_ID = re.compile(r"instance_[0-9a-f]{32}")
 MIRROR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,122}\.json")
-SKIP_MIRRORS = {"restore-proof.json"}  # instance health owns the weekly proof
+RECORD = "heartbeat.json"  # this script's own result
+SKIP_MIRRORS = {"restore-proof.json", "deploy-wait.json", RECORD}  # results that are not a destination's
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -73,8 +79,8 @@ def read_mirror(path):
         raise ValueError("invalid backup mirror") from None
 
 
-def backup_problems(health_dir, now, expected_instance, expected_mirrors):
-    """Short labels for unhealthy configured destinations, never directory discovery."""
+def settings_problems(expected_instance, expected_mirrors):
+    """What the backup check needs from the host settings and does not have."""
     if not isinstance(expected_instance, str) or not INSTANCE_ID.fullmatch(expected_instance):
         return ["backup instance not configured or invalid"]
     if (not isinstance(expected_mirrors, list) or not 1 <= len(expected_mirrors) <= MAX_MIRRORS
@@ -82,7 +88,14 @@ def backup_problems(health_dir, now, expected_instance, expected_mirrors):
                    or name in SKIP_MIRRORS for name in expected_mirrors)
             or len(set(expected_mirrors)) != len(expected_mirrors)):
         return ["backup mirrors not configured or invalid"]
-    problems = []
+    return []
+
+
+def backup_problems(health_dir, now, expected_instance, expected_mirrors):
+    """Short labels for unhealthy configured destinations, never directory discovery."""
+    problems = settings_problems(expected_instance, expected_mirrors)
+    if problems:
+        return problems
     for position, filename in enumerate(expected_mirrors, start=1):
         destination = f"destination {position}"
         try:
@@ -112,6 +125,58 @@ def backup_problems(health_dir, now, expected_instance, expected_mirrors):
         except (OSError, ValueError, OverflowError, KeyError, TypeError):
             problems.append(destination + ": unreadable mirror")
     return problems
+
+
+def record_backup_check(health_dir, problems, now):
+    """Leave the result, and since when it has failed, for the daemon's instance health."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    path = os.path.join(health_dir, RECORD)
+    since = None
+    if problems:
+        since = now
+        try:
+            since = min(now, parse_time(read_mirror(path)["failing_since"]))
+        except (OSError, ValueError, OverflowError, KeyError, TypeError):
+            pass  # The last run passed or left no usable result.
+    stamp = lambda at: at.strftime("%Y-%m-%dT%H:%M:%SZ") if at else ""
+    value = {"version": 1, "observed_at": stamp(now), "failing_since": stamp(since),
+             "problem": re.sub(r"[0-9]+ min old", "too old", problems[0]) if problems else ""}
+    temporary = None
+    try:
+        owner = os.stat(health_dir)
+        fd, temporary = tempfile.mkstemp(prefix=".heartbeat-", dir=health_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f)
+            os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
+        os.replace(temporary, path)
+        temporary = None
+    except OSError:
+        pass  # The pings are the check; this only repeats its result locally.
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def check_config(path):
+    """Whether this version can run with the host's settings. Never prints a value."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        return 0  # The heartbeat is optional.
+    except (OSError, ValueError, RecursionError):
+        config = None
+    problems = ["settings file unreadable"]
+    if isinstance(config, dict):
+        problems = []
+        if config.get("backup_ping_url"):
+            problems = settings_problems(config.get("backup_instance_id"), config.get("backup_mirrors"))
+    print("\n".join(problems) or "ok")
+    return 3 if problems else 0
+
 
 def ready_once(url, timeout):
     try:
@@ -255,7 +320,10 @@ def main(argv=None, now=None):
     p.add_argument("--ready-retry-seconds", type=float, default=45,
                    help="keep retrying /readyz this long before sending the reachability /fail ping")
     p.add_argument("--ready-retry-interval", type=float, default=15)
+    p.add_argument("--check-config", action="store_true", help="only check that the settings suit this version; sends no ping")
     a = p.parse_args(argv)
+    if a.check_config:
+        return check_config(a.config)
     try:
         with open(a.config, encoding="utf-8") as f:
             config = json.load(f)
@@ -277,6 +345,7 @@ def main(argv=None, now=None):
         sent = ping(url, not problems, "\n".join(problems) or "offsite backups current", a.timeout)
         report["backup"] = {"ok": not problems, "problems": problems, "sent": sent}
         failed = failed or not sent
+        record_backup_check(a.health, problems, now)
     print(json.dumps(report))
     return 1 if failed else 0
 

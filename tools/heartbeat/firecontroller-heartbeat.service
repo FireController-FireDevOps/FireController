@@ -25,5 +25,7 @@ RestrictSUIDSGID=yes
 TemporaryFileSystem=/var/lib/firecontroller:ro
 BindReadOnlyPaths=/var/lib/firecontroller/operator-heartbeat/heartbeats.json
 BindReadOnlyPaths=/var/lib/firecontroller/operator-health-tools/heartbeat.py
-BindReadOnlyPaths=-/var/lib/firecontroller/operator-health:/var/lib/firecontroller/operator-health:norbind
+# The backup check leaves its result beside the mirrors it reads.
+BindPaths=-/var/lib/firecontroller/operator-health:/var/lib/firecontroller/operator-health:norbind
+ReadWritePaths=-/var/lib/firecontroller/operator-health
 ExecStart=/usr/bin/python3 -I /var/lib/firecontroller/operator-health-tools/heartbeat.py --config /var/lib/firecontroller/operator-heartbeat/heartbeats.json --health /var/lib/firecontroller/operator-health --readyz https://controller.example.net/readyz

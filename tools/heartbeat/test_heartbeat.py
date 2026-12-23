@@ -207,7 +207,7 @@ class HeartbeatTests(unittest.TestCase):
                     clock.now.return_value = NOW
                     with patch.object(heartbeat, "ready", side_effect=extended_readiness), patch.object(
                         heartbeat.PING_OPENER, "open", side_effect=server.ping
-                    ):
+                    ), patch.object(heartbeat, "record_backup_check"):
                         self.assertEqual(heartbeat.main([
                             "--config", self.config, "--health", self.health,
                             "--readyz", server.url + "/readyz",
@@ -498,6 +498,7 @@ class HeartbeatTests(unittest.TestCase):
             patch("builtins.open", mock_open(read_data=json.dumps(config))),
             patch.object(heartbeat, "read_mirror", side_effect=readbacks),
             patch.object(heartbeat, "ping", return_value=True) as ping,
+            patch.object(heartbeat, "record_backup_check"),
             redirect_stdout(stdout),
         ):
             self.assertEqual(heartbeat.main(["--config", "synthetic-config", "--health",
@@ -506,6 +507,51 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue()), {
             "backup": {"ok": False, "problems": expected, "sent": True},
         })
+
+    def test_backup_result_keeps_when_it_started_failing_until_it_passes(self):
+        config = {"reachability_ping_url": "", "backup_ping_url": "https://example.invalid/backup"}
+
+        def run(minutes, **settings):
+            with open(self.config, "w") as f:
+                json.dump({**config, **settings}, f)
+            with patch.object(heartbeat, "ping", return_value=True), redirect_stdout(io.StringIO()):
+                heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "unused"],
+                               now=NOW + datetime.timedelta(minutes=minutes))
+            path = os.path.join(self.health, "heartbeat.json")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with open(path) as f:
+                return json.load(f)
+
+        failed = {"version": 1, "observed_at": "2026-12-06T00:00:00Z", "failing_since": "2026-12-06T00:00:00Z",
+                  "problem": "backup instance not configured or invalid"}
+        self.assertEqual(run(0), failed)
+        self.assertEqual(run(5), {**failed, "observed_at": "2026-12-06T00:05:00Z"})
+        self.write("s3.json", mirror(0, 200))
+        self.assertEqual(run(1, **expectations("s3.json"))["problem"], "destination 1: newest upload too old")
+        self.write("s3.json", mirror(0, 5))
+        self.assertEqual(run(2, **expectations("s3.json")),
+                         {"version": 1, "observed_at": "2026-12-06T00:02:00Z", "failing_since": "", "problem": ""})
+        self.assertEqual(sorted(os.listdir(self.health)), ["heartbeat.json", "s3.json"])
+
+    def test_check_config_names_missing_settings_without_values_or_pings(self):
+        secret = "https://example.invalid/private"
+        for config, code, said in (
+                (None, 0, ""),
+                ({"reachability_ping_url": secret}, 0, "ok"),
+                ({"backup_ping_url": secret}, 3, "backup instance not configured or invalid"),
+                ({"backup_ping_url": secret, "backup_instance_id": INSTANCE}, 3, "backup mirrors not configured or invalid"),
+                ({"backup_ping_url": secret, **expectations("s3.json")}, 0, "ok"),
+                ([secret], 3, "settings file unreadable")):
+            with self.subTest(said=said):
+                if config is not None:
+                    with open(self.config, "w") as f:
+                        json.dump(config, f)
+                output = io.StringIO()
+                with patch.object(heartbeat, "ping") as ping, redirect_stdout(output):
+                    self.assertEqual(heartbeat.main(["--check-config", "--config", self.config, "--health", self.health,
+                                                     "--readyz", "unused"]), code)
+                ping.assert_not_called()
+                self.assertEqual(output.getvalue().strip(), said)
 
     def test_missing_config_does_nothing(self):
         self.assertEqual(heartbeat.main(["--config", self.config, "--health", self.health, "--readyz", "http://127.0.0.1:1/"], now=NOW), 0)

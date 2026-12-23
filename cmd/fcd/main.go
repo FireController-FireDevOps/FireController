@@ -423,11 +423,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnostic(stderr, "configuration_invalid", "The --restore-proof-health-file must be a clean absolute path.")
 		return 2
 	}
-	var deployWaitFile string
+	var deployWaitFile, outsideCheckFile string
 	if *restoreProofFile != "" {
 		deployWaitFile = filepath.Join(filepath.Dir(*restoreProofFile), "deploy-wait.json")
+		outsideCheckFile = filepath.Join(filepath.Dir(*restoreProofFile), "heartbeat.json")
 	}
-	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), RefusedWebhooks: refusedWebhooks, Report: func(err error) { diagnosticError(stderr, err) }})
+	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, OutsideCheckFile: outsideCheckFile, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), RefusedWebhooks: refusedWebhooks, Report: func(err error) { diagnosticError(stderr, err) }})
 	questions := jobs.NewQuestionPusher(store, nil, func(err error) { diagnosticError(stderr, err) })
 	if err = boot.ReportPrevious(ctx); err != nil {
 		diagnosticError(stderr, err)

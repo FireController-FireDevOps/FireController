@@ -158,6 +158,8 @@ def main(argv=None):
         raise SystemExit("refusing: pinned deploy tree is not at " + pinned)
     phase = os.environ[PHASE_ENV]
     if phase == "build":
+        if not a.dry_run:
+            require_heartbeat_settings(a, pinned)
         build(a, pinned, tmp)
         return 0
     if phase == "host":
@@ -807,6 +809,27 @@ HEARTBEAT = ("heartbeat.py", "firecontroller-heartbeat.service", "firecontroller
 
 
 HEARTBEAT_URL = "https://controller.example.net"  # placeholder in the heartbeat unit
+
+
+def require_heartbeat_settings(a, source):
+    """Refuse before building when the new heartbeat cannot run with the host's private settings.
+
+    From 21 Dec 2026 a deployed heartbeat needed two settings the host did not
+    have, and its backup check failed on every run for a day and a half."""
+    script = out(["git", "--no-replace-objects", "-C", str(REPO), "show", source + ":tools/heartbeat/" + HEARTBEAT[0]])
+    settings = a.data_root + "/operator-heartbeat/heartbeats.json"
+    result = subprocess.run(a.ssh + [shlex.join(["python3", "-I", "-", "--check-config", "--config", settings,
+                                                "--health", a.data_root + "/operator-health", "--readyz", settings_url(a)])],
+                            input=script, capture_output=True, text=True, timeout=60)
+    if result.returncode == 0:
+        return
+    problem = (result.stdout.strip() if result.returncode == 3 else "could not check: " + result.stderr.strip())[-300:]
+    message = ("the new heartbeat cannot use " + settings + " on the host (" + problem
+               + "); add what tools/heartbeat/README.md lists for this release")
+    if a.recover_crashloop or a.urgent:
+        print("warning: " + message, flush=True)
+        return
+    raise SystemExit("refusing: " + message + ". The live service is unchanged")
 
 
 def settings_url(a):

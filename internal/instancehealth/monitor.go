@@ -72,6 +72,7 @@ type Config struct {
 	OffsiteFiles     []string
 	RestoreProofFile string
 	DeployWaitFile   string
+	OutsideCheckFile string
 	CgroupDir        string
 	LocalBackup      func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
 	Pusher           *Pusher
@@ -379,12 +380,42 @@ func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 		}
 		m.backupFinding(&f, "backup_offsite", subject, row, now)
 	}
+	if m.outsideCheck(&f, now) {
+		verified[outsideCheckSubject] = true
+	}
 	if !complete {
 		// An unreadable report has no verified destination label. Its
 		// positional fallback must not clear an unseen named issue.
 		f.resolveOnly = verified
 	}
 	return f
+}
+
+const outsideCheckSubject = "outside check"
+
+// outsideCheck reports a host heartbeat whose backup check stays failed while
+// the copies themselves look fine, so it could not warn about a stale one. A
+// heartbeat that stops running is the external monitor's to report. It returns
+// whether there is a current result.
+func (m *Monitor) outsideCheck(f *finding, now time.Time) bool {
+	if m.config.OutsideCheckFile == "" {
+		return false
+	}
+	check, err := backuphealth.ReadOutsideCheck(m.config.OutsideCheckFile)
+	observed, since := parse(check.ObservedAt), parse(check.FailingSince)
+	if err != nil || observed.IsZero() || observed.After(now) || now.Sub(observed) > 30*time.Minute {
+		return false
+	}
+	if since.IsZero() || now.Sub(since) < unknownGrace {
+		return true
+	}
+	if len(f.problems) > 0 {
+		f.keep[outsideCheckSubject] = true
+		return true
+	}
+	f.problems = append(f.problems, observation{kind: f.kind, subject: outsideCheckSubject, severity: "warning", escalate: backupEscalate,
+		detail: "The heartbeat's backup check has failed for " + duration(now.Sub(since)) + " (" + check.Problem + ") while the copies look fine here, so it could not warn about an old copy. Check operator-heartbeat/heartbeats.json on the host."})
+	return true
 }
 
 func (m *Monitor) restoreProof(now time.Time, limits thresholds) finding {

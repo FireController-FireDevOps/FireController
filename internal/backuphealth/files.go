@@ -93,6 +93,26 @@ func ReadDeployWait(path string) (DeployWait, error) {
 	return result, nil
 }
 
+// OutsideCheck is the host heartbeat's own result for the backup check it
+// reports to the external monitor. FailingSince is empty while it passes.
+type OutsideCheck struct {
+	Version      int    `json:"version"`
+	ObservedAt   string `json:"observed_at"`
+	FailingSince string `json:"failing_since"`
+	Problem      string `json:"problem"`
+}
+
+var outsideProblemPattern = regexp.MustCompile(`^[a-z0-9 :]{0,100}$`)
+
+func ReadOutsideCheck(path string) (OutsideCheck, error) {
+	var result OutsideCheck
+	body, err := readPrivate(path)
+	if err != nil || strictjson.Decode(body, &result) != nil || result.Version != 1 || !outsideProblemPattern.MatchString(result.Problem) {
+		return OutsideCheck{}, ErrInvalid
+	}
+	return result, nil
+}
+
 // WriteMirror atomically replaces only a private regular output in an existing
 // private real directory. Symlinks and arbitrary existing output types refuse.
 func WriteMirror(path string, value Mirror) error {
