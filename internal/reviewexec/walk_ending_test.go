@@ -107,8 +107,32 @@ func walkEndCases() []walkEndCase {
 
 // However a walk ends, and whatever the end before it was, a ready PR gets
 // another walk by itself: nothing here files a request or changes a PR. Only a
-// final provider failure holds the lane.
-func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
+// final provider failure holds the lane. The pairs are split by the first end
+// into three tests of similar length, so CI can run them in different shards.
+func TestEveryWalkEndingAfterRestartLeadsToAnotherWalk(t *testing.T) {
+	everyWalkEndingLeadsToAnotherWalk(t, "restart")
+}
+
+func TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk(t *testing.T) {
+	everyWalkEndingLeadsToAnotherWalk(t, "source_fetch_timeout")
+}
+
+func TestEveryOtherWalkEndingLeadsToAnotherWalk(t *testing.T) {
+	var others []string
+	for _, kind := range walkEndKinds {
+		if kind != "restart" && kind != "source_fetch_timeout" {
+			others = append(others, kind)
+		}
+	}
+	everyWalkEndingLeadsToAnotherWalk(t, others...)
+}
+
+// walkEndKinds stand for each way one end can affect the next: the same row
+// resumed or retried, and a new row after an interruption, a verdict or a pick.
+var walkEndKinds = []string{"restart", "source_fetch_timeout", automaticLocalReadHold, "overtaken", "review_inflight", "project_file_limit", "selected"}
+
+// everyWalkEndingLeadsToAnotherWalk runs every pair whose first end is one of firsts.
+func everyWalkEndingLeadsToAnotherWalk(t *testing.T, firsts ...string) {
 	cases := walkEndCases()
 	pair := func(channel string, first, second walkEndCase) {
 		t.Run(channel+"/"+first.name+"/"+second.name, func(t *testing.T) {
@@ -159,11 +183,9 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 			}
 		})
 	}
-	// kinds stand for each way one end can affect the next: the same row resumed
-	// or retried, and a new row after an interruption, a verdict or a pick.
-	kinds := []string{"restart", "source_fetch_timeout", automaticLocalReadHold, "overtaken", "review_inflight", "project_file_limit", "selected"}
+	kinds := walkEndKinds
 	for _, first := range cases {
-		if !slices.Contains(kinds, first.name) {
+		if !slices.Contains(kinds, first.name) || !slices.Contains(firsts, first.name) {
 			continue
 		}
 		resumed := first.name == "restart" || first.name == "source_fetch_timeout"
