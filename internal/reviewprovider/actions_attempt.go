@@ -48,6 +48,38 @@ type ActionsAttempt struct {
 	Jobs         []ActionsJob `json:"jobs"`
 }
 
+// JobsWithoutMachine names the jobs GitHub never gave a machine when they are
+// the only reason the attempt did not pass, so nothing in it was tested and
+// found wrong. One job may have failed as well if it started only after every
+// other job had ended: such a job (FireController's validate) reports on the
+// others and fails because of them. Any other failure returns nil.
+func (a ActionsAttempt) JobsWithoutMachine() []string {
+	var names []string
+	var summary *ActionsJob
+	var ended time.Time
+	for i, job := range a.Jobs {
+		switch {
+		case job.NoRunner:
+			names = append(names, job.Name)
+		case job.Conclusion == "skipped":
+			continue
+		case job.Conclusion == "success" || job.Conclusion == "neutral":
+		case job.Conclusion == "failure" && summary == nil:
+			summary = &a.Jobs[i]
+			continue
+		default:
+			return nil
+		}
+		if job.CompletedAt.After(ended) {
+			ended = job.CompletedAt
+		}
+	}
+	if summary != nil && (ended.IsZero() || summary.StartedAt.Before(ended)) {
+		return nil
+	}
+	return names
+}
+
 type githubActionsRun struct {
 	pullRequests json.RawMessage
 	ID           int64   `json:"id,required"`

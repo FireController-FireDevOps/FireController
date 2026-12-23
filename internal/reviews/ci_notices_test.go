@@ -163,7 +163,7 @@ func TestCINoticeSaysWhenGitHubHadNoMachine(t *testing.T) {
 		if len(got) != 3 {
 			t.Fatalf("sent %d notices, want 3: %+v", len(got), got)
 		}
-		for i, want := range []string{"No job failed, but GitHub had no free machine for Native smoke (macos-latest).", "No job failed, but GitHub had no free machine for one of its jobs.", after.body} {
+		for i, want := range []string{"No test failed, but GitHub had no free machine for Native smoke (macos-latest).", "No test failed, but GitHub had no free machine for one of its jobs.", after.body} {
 			if !strings.Contains(got[i].body, want) || got[i].kind != "" {
 				t.Errorf("notice %d: %+v, want %q", i, got[i], want)
 			}
