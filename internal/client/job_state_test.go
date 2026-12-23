@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -470,4 +471,24 @@ func TestUnifiedJobClientMalformedChecklistReceiptIsUnknown(t *testing.T) {
 	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != 1 {
 		t.Fatal("malformed dispatched checklist receipt must be uncertain", err, calls.Load())
 	}
+}
+
+func TestUnifiedJobClientRetainedBlockerReadLimit(t *testing.T) {
+	good := validCurrentJob()
+	for i := 0; i < jobblocker.MaxReadableEntries; i++ {
+		good.Blockers = append(good.Blockers, jobblocker.Entry{ID: "blocker-" + strconv.Itoa(i), Kind: jobblocker.Text, Text: "waiting"})
+	}
+	c, _ := progressResponseClient(t, progressJSON(t, good))
+	if got, err := c.Job(t.Context(), good.ID); err != nil || len(got.Blockers) != jobblocker.MaxReadableEntries {
+		t.Fatal("retained blockers refused", err)
+	}
+	historical := client.JobState{ID: good.ID, ProjectID: good.ProjectID, Title: good.Title, Brief: good.Brief, Status: good.Status, Revision: 1, CreatedAt: good.CreatedAt, UpdatedAt: good.UpdatedAt, Blockers: good.Blockers}
+	c, _ = progressResponseClient(t, progressJSON(t, client.Page[client.JobHistoryEntry]{Items: []client.JobHistoryEntry{{Revision: 1, ActorID: "actor-one", State: historical, CreatedAt: good.UpdatedAt}}}))
+	if got, err := c.JobHistory(t.Context(), good.ID, client.PageOptions{}); err != nil || len(got.Items[0].State.Blockers) != jobblocker.MaxReadableEntries {
+		t.Fatal("retained history refused", err)
+	}
+	good.Blockers = append(good.Blockers, jobblocker.Entry{ID: "extra", Kind: jobblocker.Text, Text: "waiting"})
+	c, _ = progressResponseClient(t, progressJSON(t, good))
+	_, err := c.Job(t.Context(), good.ID)
+	checkError(t, err, "invalid_response")
 }

@@ -482,3 +482,110 @@ describe('SSE parser and message watch', () => {
     expect(snapshotCallback).toBe(0);
   });
 });
+
+describe('replacement of only the retired cookie transport', () => {
+  it.each([
+    { label: 'ordinary callback failure', failure: new Error('delivery failed') },
+    { label: 'typed callback refusal', failure: new ApiError('forbidden', 'delivery refused', 403) },
+    { label: 'transport-shaped callback failure', failure: new ApiError('resync_required', 'delivery failed', 409) },
+  ])('keeps $label terminal even after connection retirement', async ({ failure }) => {
+    const owner = new AbortController(),
+      first = new AbortController();
+    let rejectDelivery!: (error: Error) => void;
+    const delivery = new Promise<void>((_resolve, reject) => {
+      rejectDelivery = reject;
+    });
+    const cursors: string[] = [],
+      statuses: string[] = [];
+    const source = makeSource({
+      openStream: async (_worker, cursor, _limit, signal) => {
+        cursors.push(cursor);
+        return cursors.length === 1
+          ? { ...controlledStream(frame, first.signal, false), signal: first.signal }
+          : controlledStream('', signal, false);
+      },
+    });
+    const events = vi.fn(() => delivery),
+      snap = vi.fn();
+    let terminal: unknown;
+    const watch = runMessageWatch(
+      source,
+      workerId,
+      {},
+      callbacks({
+        snapshot: snap,
+        events,
+        status: (value) => statuses.push(value),
+      }),
+      owner.signal,
+    ).catch((error) => {
+      terminal = error;
+    });
+    try {
+      await flushMicrotasks();
+      expect(events).toHaveBeenCalledTimes(1);
+      first.abort(new ApiError('stream_retired', 'old transport'));
+      rejectDelivery(failure);
+      await flushMicrotasks();
+      expect(cursors).toEqual(['snapshot_cursor']);
+      expect(events).toHaveBeenCalledTimes(1);
+      expect(snap).toHaveBeenCalledTimes(1);
+      expect(statuses.at(-1)).toBe('closed');
+      if (failure instanceof ApiError) expect(terminal).toBe(failure);
+      else expect(terminal).toMatchObject({ code: 'callback_failed' });
+    } finally {
+      owner.abort();
+      await watch;
+    }
+  });
+
+  it('reattaches from the processed cursor and ignores an old response refusal after retirement', async () => {
+    const owner = new AbortController(),
+      first = new AbortController(),
+      second = new AbortController(),
+      third = new AbortController();
+    let resolveRefusal!: (error: ApiError) => void;
+    const refusal = new Promise<ApiError>((resolve) => {
+      resolveRefusal = resolve;
+    });
+    const cursors: string[] = [],
+      pages: string[] = [];
+    const source = makeSource({
+      openStream: async (_worker, cursor) => {
+        cursors.push(cursor);
+        const n = cursors.length;
+        if (n === 1) return { ...controlledStream(frame, first.signal, false), signal: first.signal };
+        if (n === 2)
+          return { response: response('{}', 403, 'application/json'), close: () => {}, signal: second.signal };
+        return { ...controlledStream('', third.signal, false), signal: third.signal };
+      },
+      readFailure: () => refusal,
+    });
+    const snap = vi.fn();
+    const watch = runMessageWatch(
+      source,
+      workerId,
+      {},
+      callbacks({
+        snapshot: snap,
+        events: (page) => {
+          pages.push(page.cursor);
+        },
+      }),
+      owner.signal,
+    );
+    await flushMicrotasks();
+    expect(pages).toEqual(['processed_cursor']);
+    first.abort(new ApiError('stream_retired', 'old transport'));
+    await flushMicrotasks();
+    expect(cursors).toEqual(['snapshot_cursor', 'processed_cursor']);
+    second.abort(new ApiError('stream_retired', 'old transport'));
+    resolveRefusal(new ApiError('forbidden', 'old response', 403));
+    await flushMicrotasks();
+    expect(cursors).toEqual(['snapshot_cursor', 'processed_cursor', 'processed_cursor']);
+    expect(snap).toHaveBeenCalledTimes(1);
+    owner.abort();
+    third.abort();
+    await watch;
+  });
+});

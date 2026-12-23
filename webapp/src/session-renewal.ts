@@ -25,11 +25,11 @@ export class BrowserSessionRenewal<T> {
     if (this.inFlight) return this.inFlight;
     const now = this.options.now?.() ?? performance.now();
     if (this.lastAttempt !== undefined && now - this.lastAttempt < renewalThrottleMilliseconds) return;
-    this.lastAttempt = now;
     const current = () => !this.controller.signal.aborted && this.options.current();
     const pending = Promise.resolve()
       .then(() => {
-        if (!current()) return;
+        if (!current() || !this.options.visible()) return;
+        this.lastAttempt = now;
         return this.options.renew(this.controller.signal).then((value) => {
           if (current()) this.options.success(value);
         });

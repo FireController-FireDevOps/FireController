@@ -99,6 +99,39 @@ describe('explicit browser actions', () => {
     expect(count).toBe(1);
     expect(actions.get('worker_one/reply')).toBeUndefined();
   });
+  it('retains original action custody when a retry is refused after an unknown outcome', async () => {
+    const memory = new BrowserActionMemory(() => 'original_key');
+    const signal = new AbortController().signal;
+    const input = { body: 'original' };
+    await expect(
+      memory.run(
+        'send',
+        input,
+        async () => {
+          throw new ApiError('connection_failed', 'lost response', 0, true);
+        },
+        signal,
+      ),
+    ).rejects.toMatchObject({ outcomeUnknown: true });
+    await expect(
+      memory.run(
+        'send',
+        { body: 'new draft' },
+        async () => {
+          throw new ApiError('forbidden', 'refused', 403);
+        },
+        signal,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(memory.get('send')).toMatchObject({ key: 'original_key', input, uncertain: true });
+    const execute = vi.fn(async (value, key) => ({ value, key }));
+    await expect(memory.run('send', { body: 'new draft' }, execute, signal)).resolves.toEqual({
+      value: input,
+      key: 'original_key',
+    });
+    expect(memory.unresolved).toBe(0);
+  });
+
   it('notifies a remounted view when a deferred pending action becomes uncertain without changing the unresolved count', async () => {
     const actions = new BrowserActionMemory(() => 'original_key');
     const slot = JSON.stringify(['worker_one', 'send', 'new']);

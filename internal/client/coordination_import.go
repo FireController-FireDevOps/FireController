@@ -140,8 +140,27 @@ func (c *Client) PreviewCoordinationImport(ctx context.Context, raw json.RawMess
 	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("coordination", "imports", "preview"), nil, true, "", raw, 200, false, &result, 8<<10, decodeReviewResponse); err != nil {
 		return CoordinationImportPreview{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || result.ExpectedRevision != *batch.ExpectedRevision || result.PayloadSHA256 != payloadSHA ||
+	if result.ExpectedRevision != *batch.ExpectedRevision || result.PayloadSHA256 != payloadSHA ||
 		!controlHex(result.PreviewSHA256, 64) || !validCoordinationCounts(result.Counts, counts) {
+		return CoordinationImportPreview{}, invalidResponse()
+	}
+	expectedProject := c.identity.ProjectID
+	// Local profiles may name a stable handle instead of an opaque project ID.
+	// Resolve its canonical identity through the same authorized, project-scoped
+	// read. Connector clients (no credential file) already carry exact roster IDs. Keep the selected
+	// profile unchanged, and do not accept mutable public aliases or foreign IDs.
+	if c.credentialFile != "" && handlePattern.MatchString(expectedProject) {
+		var project ProjectSummary
+		if err = c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, 200, false, &project, 8<<10, decodeResponse); err != nil {
+			return CoordinationImportPreview{}, err
+		}
+		if !validID(project.ID) || !handlePattern.MatchString(project.Handle) ||
+			(project.ID != expectedProject && project.Handle != expectedProject) || project.RepositoryID != batch.RepositoryID {
+			return CoordinationImportPreview{}, invalidResponse()
+		}
+		expectedProject = project.ID
+	}
+	if result.ProjectID != expectedProject {
 		return CoordinationImportPreview{}, invalidResponse()
 	}
 	return result, nil
@@ -157,7 +176,10 @@ func (c *Client) ApplyCoordinationImport(ctx context.Context, key, preview strin
 		return CoordinationImportReceipt{}, coordinationImportInvalid()
 	}
 	var result CoordinationImportReceipt
-	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("coordination", "imports", "apply"), nil, true, key, body, 200, true, &result, 64<<10, decodeReviewResponse); err != nil {
+	// A receipt can echo 25 job and 100 message source keys. Each key is
+	// at most 200 bytes, or 1200 after JSON escaping, plus fixed-size IDs
+	// and mapping fields. Bound this endpoint separately to fit that receipt.
+	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("coordination", "imports", "apply"), nil, true, key, body, 200, true, &result, 256<<10, decodeReviewResponse); err != nil {
 		return CoordinationImportReceipt{}, err
 	}
 	valid := result.Revision >= 1 && validCoordinationCounts(result.Counts, counts) && len(result.Mappings) == len(batch.Jobs)

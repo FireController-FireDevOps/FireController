@@ -44,7 +44,9 @@ func validStoredJobHistory(item historyEntry, projectID, jobID string) bool {
 	}
 	if raw, ok := fields["blockers"]; ok {
 		var blockers []jobblocker.Entry
-		if json.Unmarshal(raw, &blockers) != nil || len(blockers) > jobblocker.MaxEntries+1 {
+		// Recovery edits can retain a bounded compatibility set of typed
+		// waits in their snapshots. Keep all other history limits unchanged.
+		if json.Unmarshal(raw, &blockers) != nil || len(blockers) > jobblocker.MaxReadableEntries {
 			return false
 		}
 		seen := map[string]bool{}

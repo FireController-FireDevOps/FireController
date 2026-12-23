@@ -112,7 +112,19 @@ const backgroundReadTimeout = 10 * time.Second
 func (s *Store) BackgroundRead(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
 	ctx, cancel := context.WithTimeout(ctx, backgroundReadTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		s.readerPool.observe(s.db, time.Now())
+		return storageError(err)
+	}
+	defer conn.Close()
+	// modernc's ReadOnly option selects a deferred transaction, but does
+	// not prohibit writing. Restore or discard this pooled connection on exit.
+	defer restorePreviewConnection(conn)
+	if _, err = conn.ExecContext(ctx, "PRAGMA query_only=ON"); err != nil {
+		return storageError(err)
+	}
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	s.readerPool.observe(s.db, time.Now())
 	if err != nil {
 		return storageError(err)

@@ -122,7 +122,7 @@ func jobProgressDefinitions() []definition {
 	}
 	item := schema(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "text": text(1024), "done": map[string]any{"type": "boolean"}}, "id", "text", "done")
 	return []definition{
-		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed. When the work is done, set result with status completed; if the job needs_check, leave the status and ask a chat that didn't build it to record check in a later edit. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
+		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed (title at most 240 UTF-8 bytes, body at most 2,000 UTF-8 bytes). When the work is done, set result with status completed; if the job needs_check, leave the status and ask a chat that didn't build it to record check in a later edit. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
 		{"job_log_read", "Read what happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and done_when, the result and any check, and when its agent went quiet. One page of exact history; job_read has the current state.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_progress_history", "Read one explicit current-progress archive page, newest first; no automatic continuation or source-archive fanout.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_checklist_read", "Read the current ordered checklist and current job revision; an empty initial checklist has revision zero.", schema(map[string]any{"job_id": id}, "job_id")},
@@ -150,7 +150,10 @@ func jobUpdateSchema() map[string]any {
 	properties["quiet_timeout_seconds"] = map[string]any{"type": "integer", "minimum": 0, "maximum": jobblocker.MaxQuietSeconds}
 	properties["what_changed"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"title", "body"},
 		"description": "Once a change people will notice is live, say in plain words what is different for them: no IDs, commits or review progress. It appears on the What changed page and is stored as the job's shareable summary. A new title adds an entry, the same title corrects it, both empty withdraws them.",
-		"properties":  map[string]any{"title": map[string]any{"type": "string", "maxLength": 240}, "body": map[string]any{"type": "string", "maxLength": 2000}}}
+		"properties": map[string]any{
+			"title": map[string]any{"type": "string", "maxLength": 240, "description": "At most 240 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"body":  map[string]any{"type": "string", "maxLength": 2000, "description": "At most 2,000 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+		}}
 	properties["done_when"] = doneWhenSchema()
 	properties["needs_check"] = needsCheckSchema()
 	properties["approved_work"] = approvedWorkSchema()

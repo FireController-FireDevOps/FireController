@@ -5,12 +5,15 @@ package search
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +26,7 @@ import (
 const (
 	// indexVersion covers the tables below and what load puts in them. A file
 	// of another version is thrown away and rebuilt.
-	indexVersion = "1"
+	indexVersion = "3"
 	pollInterval = 3 * time.Second
 	// A full comparison finds rows that changed without an event, such as
 	// progress removed by retention.
@@ -32,13 +35,17 @@ const (
 	eventPage       = 2000
 )
 
+// Both indexed documents and the current-record matcher use indexText before
+// SQLite tokenizes them. The ASCII tokenizer preserves those prepared words.
+const ftsTokenizer = "tokenize='ascii'"
+
 var indexSchema = []string{
 	`CREATE TABLE state(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
-	`CREATE TABLE sources(id INTEGER PRIMARY KEY,project TEXT NOT NULL,source TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,UNIQUE(project,source,key))`,
+	`CREATE TABLE sources(id INTEGER PRIMARY KEY,project TEXT NOT NULL,source TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,title_hash TEXT NOT NULL,UNIQUE(project,source,key))`,
 	`CREATE TABLE docs(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL,project TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,part INTEGER NOT NULL)`,
 	`CREATE INDEX docs_source ON docs(source_id)`,
 	// Contentless: only word positions are stored, never the text.
-	`CREATE VIRTUAL TABLE words USING fts5(title,body,ids,content='',contentless_delete=1,tokenize='unicode61',prefix='2 3')`,
+	`CREATE VIRTUAL TABLE words USING fts5(title,body,ids,content='',contentless_delete=1,` + ftsTokenizer + `,prefix='2 3')`,
 }
 
 // Index owns the side file. It never writes to the main database.
@@ -81,7 +88,9 @@ func (x *Index) Run(ctx context.Context) <-chan struct{} {
 				compared = time.Time{}
 				x.close()
 				if damaged(err) {
-					x.remove()
+					if removeErr := x.remove(); removeErr != nil {
+						slog.WarnContext(ctx, "search_index_disposal_failed")
+					}
 				}
 				select {
 				case <-ctx.Done():
@@ -123,6 +132,9 @@ func (x *Index) open(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(x.path), 0700); err != nil {
 		return err
 	}
+	if err := core.CheckPrivateDataDirectory(filepath.Dir(x.path)); err != nil {
+		return err
+	}
 	for attempt := 0; ; attempt++ {
 		reader, writer, err := openIndexFile(ctx, x.path, x.store.InstanceID())
 		if err == nil {
@@ -137,17 +149,43 @@ func (x *Index) open(ctx context.Context) error {
 			x.mu.Unlock()
 			return nil
 		}
-		if attempt > 0 || ctx.Err() != nil {
+		if attempt > 0 || ctx.Err() != nil || (!errors.Is(err, errOtherIndex) && !damaged(err)) {
 			return err
 		}
-		x.remove()
+		if removeErr := x.remove(); removeErr != nil {
+			return errors.Join(err, removeErr)
+		}
 	}
 }
 
-func (x *Index) remove() {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(x.path + suffix)
+// Refuse unexpected inodes or shared permissions before opening or disposal.
+// The owner-restricted index directory is the trust boundary.
+func checkIndexFiles(path string) error {
+	if err := core.CheckPrivateDataDirectory(filepath.Dir(path)); err != nil {
+		return err
 	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, err := os.Lstat(path + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			return errors.New("unsafe search index file")
+		}
+	}
+	return nil
+}
+
+func (x *Index) remove() error {
+	if err := checkIndexFiles(x.path); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(x.path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (x *Index) close() {
@@ -173,11 +211,22 @@ func damaged(err error) bool {
 var errOtherIndex = errors.New("the search index belongs to another version or instance")
 
 func openIndexFile(ctx context.Context, path, instance string) (_, _ *sql.DB, err error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
+	// Both the checked/created inode and SQLite's file URI must name the
+	// same location, including when the daemon uses a relative data-dir.
+	path, err = filepath.Abs(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err = f.Close(); err != nil {
+	if err = checkIndexFiles(path); err != nil {
+		return nil, nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err == nil {
+		err = f.Close()
+	} else if errors.Is(err, os.ErrExist) {
+		err = checkIndexFiles(path)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
 	slash := filepath.ToSlash(path)
@@ -254,6 +303,23 @@ func writeState(ctx context.Context, tx *sql.Tx, key, value string) error {
 // ref names one stored record the index follows.
 type ref struct{ project, source, key string }
 
+// sourceVersion identifies the text indexed for a source. Progress itself is
+// immutable, but repeats the job's current title. Hash that title rather than
+// storing its text in the side file.
+type sourceVersion struct {
+	revision  int64
+	titleHash string
+}
+
+func progressVersion(title string) sourceVersion {
+	sum := sha256.Sum256([]byte(title))
+	return sourceVersion{revision: 1, titleHash: hex.EncodeToString(sum[:])}
+}
+
+// Import events identify only their own project's new job mappings. The
+// project-prefixed primary key scopes the lookup, without reading item_json.
+const importedJobRefsSQL = `SELECT project_id,job_id,0 FROM coordination_import_records WHERE project_id=? AND import_revision=?`
+
 const (
 	sourceJob      = "job"
 	sourceProgress = "progress"
@@ -264,7 +330,7 @@ const (
 // compare makes the index match every current record, then follows events
 // from the point the comparison was read at.
 func (x *Index) compare(ctx context.Context) error {
-	current := map[ref]int64{}
+	current := map[ref]sourceVersion{}
 	var cursor int64
 	if err := x.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&cursor); err != nil {
@@ -272,7 +338,7 @@ func (x *Index) compare(ctx context.Context) error {
 		}
 		for _, source := range []struct{ name, query string }{
 			{sourceJob, `SELECT project_id,id,revision FROM jobs`},
-			{sourceProgress, `SELECT project_id,sequence,1 FROM job_progress_history`},
+			{sourceProgress, `SELECT p.project_id,p.sequence,j.title FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id`},
 			{sourceNote, `SELECT project_id,id,revision FROM notes`},
 			{sourceRun, `SELECT c.project_id,c.id,m.version_revision FROM review_current_runs c JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision`},
 		} {
@@ -284,7 +350,7 @@ func (x *Index) compare(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	rows, err := x.writer.QueryContext(ctx, `SELECT project,source,key,revision FROM sources`)
+	rows, err := x.writer.QueryContext(ctx, `SELECT project,source,key,revision,title_hash FROM sources`)
 	if err != nil {
 		return err
 	}
@@ -292,14 +358,14 @@ func (x *Index) compare(ctx context.Context) error {
 	var changed []ref
 	for rows.Next() {
 		var r ref
-		var revision int64
-		if err = rows.Scan(&r.project, &r.source, &r.key, &revision); err != nil {
+		var version sourceVersion
+		if err = rows.Scan(&r.project, &r.source, &r.key, &version.revision, &version.titleHash); err != nil {
 			return err
 		}
-		if now, ok := current[r]; !ok || now != revision {
+		if now, ok := current[r]; !ok || now != version {
 			changed = append(changed, r)
 		}
-		if current[r] == revision {
+		if now, ok := current[r]; ok && now == version {
 			delete(current, r)
 		}
 	}
@@ -337,7 +403,7 @@ func (x *Index) follow(ctx context.Context) error {
 		return errOtherIndex
 	}
 	for more := true; more; {
-		changed := map[ref]int64{}
+		changed := map[ref]sourceVersion{}
 		started := cursor
 		if err = x.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			type event struct {
@@ -357,7 +423,7 @@ func (x *Index) follow(ctx context.Context) error {
 					return err
 				}
 				read++
-				if strings.HasPrefix(e.kind, "job.") || strings.HasPrefix(e.kind, "note.") || e.kind == "review.observed" {
+				if strings.HasPrefix(e.kind, "job.") || strings.HasPrefix(e.kind, "note.") || e.kind == "review.observed" || e.kind == "coordination.imported" {
 					events = append(events, e)
 				}
 			}
@@ -369,17 +435,25 @@ func (x *Index) follow(ctx context.Context) error {
 			for _, e := range events {
 				switch {
 				case strings.HasPrefix(e.kind, "note."):
-					changed[ref{e.project, sourceNote, e.resource}] = 0
+					changed[ref{e.project, sourceNote, e.resource}] = sourceVersion{}
 				case e.kind == "review.observed":
 					// The event's revision is the snapshot its runs start at.
 					err = readRefs(ctx, tx, sourceRun, changed, `SELECT project_id,id,0 FROM review_run_memberships WHERE project_id=? AND start_revision=?`, e.project, e.revision)
-				default:
-					job := ref{e.project, sourceJob, e.resource}
-					if _, done := changed[job]; done {
-						continue
+				case e.kind == "coordination.imported":
+					// Prepared imports write native jobs and progress without
+					// individual job events. The event revision identifies the
+					// exact batch in this project, not every historical import.
+					imported := map[ref]sourceVersion{}
+					if err = readRefs(ctx, tx, sourceJob, imported, importedJobRefsSQL, e.project, e.revision); err != nil {
+						return err
 					}
-					changed[job] = 0
-					err = readRefs(ctx, tx, sourceProgress, changed, `SELECT project_id,sequence,0 FROM job_progress_history WHERE project_id=? AND job_id=?`, e.project, e.resource)
+					for job := range imported {
+						if err = readJobRefs(ctx, tx, changed, job); err != nil {
+							return err
+						}
+					}
+				default:
+					err = readJobRefs(ctx, tx, changed, ref{e.project, sourceJob, e.resource})
 				}
 				if err != nil {
 					return err
@@ -393,13 +467,14 @@ func (x *Index) follow(ctx context.Context) error {
 			return nil
 		}
 		refs := make([]ref, 0, len(changed))
-		for r := range changed {
-			if r.source == sourceProgress { // Written once, never edited.
-				var known bool
-				if err = x.writer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sources WHERE project=? AND source=? AND key=?)`, r.project, r.source, r.key).Scan(&known); err != nil {
+		for r, version := range changed {
+			if r.source == sourceProgress {
+				var indexed sourceVersion
+				err = x.writer.QueryRowContext(ctx, `SELECT revision,title_hash FROM sources WHERE project=? AND source=? AND key=?`, r.project, r.source, r.key).Scan(&indexed.revision, &indexed.titleHash)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				if known {
+				if err == nil && indexed == version {
 					continue
 				}
 			}
@@ -415,7 +490,17 @@ func (x *Index) follow(ctx context.Context) error {
 	return nil
 }
 
-func readRefs(ctx context.Context, tx *sql.Tx, source string, into map[ref]int64, query string, args ...any) error {
+// readJobRefs gathers a job and its retained progress once per event page.
+// The project/job index bounds the progress read to this job.
+func readJobRefs(ctx context.Context, tx *sql.Tx, into map[ref]sourceVersion, job ref) error {
+	if _, done := into[job]; done {
+		return nil
+	}
+	into[job] = sourceVersion{}
+	return readRefs(ctx, tx, sourceProgress, into, `SELECT p.project_id,p.sequence,j.title FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id WHERE p.project_id=? AND p.job_id=?`, job.project, job.key)
+}
+
+func readRefs(ctx context.Context, tx *sql.Tx, source string, into map[ref]sourceVersion, query string, args ...any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -423,11 +508,17 @@ func readRefs(ctx context.Context, tx *sql.Tx, source string, into map[ref]int64
 	defer rows.Close()
 	for rows.Next() {
 		r := ref{source: source}
-		var revision int64
-		if err = rows.Scan(&r.project, &r.key, &revision); err != nil {
+		var version sourceVersion
+		if source == sourceProgress {
+			var title string
+			if err = rows.Scan(&r.project, &r.key, &title); err != nil {
+				return err
+			}
+			version = progressVersion(title)
+		} else if err = rows.Scan(&r.project, &r.key, &version.revision); err != nil {
 			return err
 		}
-		into[r] = revision
+		into[r] = version
 	}
 	return rows.Err()
 }
@@ -469,14 +560,14 @@ func (x *Index) update(ctx context.Context, refs []ref) error {
 		batch := refs[:min(batchSize, len(refs))]
 		refs = refs[len(batch):]
 		type loaded struct {
-			revision int64
-			docs     []doc
-			found    bool
+			version sourceVersion
+			docs    []doc
+			found   bool
 		}
 		records := make([]loaded, len(batch))
 		if err := x.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
 			for i, r := range batch {
-				if records[i].revision, records[i].docs, err = load(ctx, tx, r); errors.Is(err, sql.ErrNoRows) {
+				if records[i].version, records[i].docs, err = load(ctx, tx, r); errors.Is(err, sql.ErrNoRows) {
 					continue
 				} else if err != nil {
 					return err
@@ -489,7 +580,7 @@ func (x *Index) update(ctx context.Context, refs []ref) error {
 		}
 		if err := x.write(ctx, func(tx *sql.Tx) error {
 			for i, r := range batch {
-				if err := replace(ctx, tx, r, records[i].found, records[i].revision, records[i].docs); err != nil {
+				if err := replace(ctx, tx, r, records[i].found, records[i].version, records[i].docs); err != nil {
 					return err
 				}
 			}
@@ -501,7 +592,7 @@ func (x *Index) update(ctx context.Context, refs []ref) error {
 	return nil
 }
 
-func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, revision int64, docs []doc) error {
+func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceVersion, docs []doc) error {
 	var id int64
 	err := tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE project=? AND source=? AND key=?`, r.project, r.source, r.key).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -517,7 +608,7 @@ func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, revision int64,
 	if !found {
 		return nil
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO sources(project,source,key,revision) VALUES(?,?,?,?)`, r.project, r.source, r.key, revision)
+	result, err := tx.ExecContext(ctx, `INSERT INTO sources(project,source,key,revision,title_hash) VALUES(?,?,?,?,?)`, r.project, r.source, r.key, version.revision, version.titleHash)
 	if err != nil {
 		return err
 	}
@@ -533,7 +624,7 @@ func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, revision int64,
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO words(rowid,title,body,ids) VALUES(?,?,?,?)`, row, d.title, d.body, d.ids); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO words(rowid,title,body,ids) VALUES(?,?,?,?)`, row, indexText(d.title), indexText(d.body), indexText(d.ids)); err != nil {
 			return err
 		}
 	}

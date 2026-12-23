@@ -1,7 +1,7 @@
 import type { HostedAttemptDiagnostic } from './review-hosted-attempt';
 import { validReviewSize } from './review-size';
 import { conforms } from './shape';
-import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
+import { retainedTimestampMillis, retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewSourceReadiness } from './review-source-readiness';
 import { githubRepositoryURL } from './github-links';
 import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
@@ -507,6 +507,14 @@ function timestamp(value: unknown, maxLength = maxTimestampLength): value is str
     calendar.getUTCDate() === day &&
     Number(value.slice(11, 13)) < 24
   );
+}
+// Compare already-validated retained instants with Go's nanosecond precision.
+// The parse copy normalizes offsets, and Go truncates fractions beyond nine digits.
+function compareRetainedInstants(a: string, b: string): number {
+  const millis = retainedTimestampMillis(a) - retainedTimestampMillis(b);
+  if (millis !== 0) return millis;
+  const subMillis = (value: string) => Number((/[.,](\d+)/u.exec(value)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
+  return subMillis(a) - subMillis(b);
 }
 function validRetainedDecisionTimestamp(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > maxTimestampLength) return false;
@@ -3412,7 +3420,17 @@ export class Api {
     if (
       !conforms(value, 'JobChanges') ||
       value.project_id !== this.projectId ||
-      !value.items.every((item) => idPattern.test(item.job_id))
+      value.days !== 14 ||
+      value.items.length > 300 ||
+      (value.truncated === true && value.items.length !== 300) ||
+      !value.items.every(
+        (item, index) =>
+          idPattern.test(item.job_id) &&
+          contentText(item.title, 240) &&
+          contentText(item.body, 2000, true) &&
+          validRetainedDecisionTimestamp(item.at) &&
+          (index === 0 || compareRetainedInstants(item.at, value.items[index - 1].at) <= 0),
+      )
     )
       throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
     return value;
@@ -3421,20 +3439,33 @@ export class Api {
     options: PageOptions & { query: string; kind?: SearchItem['kind'] },
     signal?: AbortSignal,
   ): Promise<SearchResults> {
+    if (!options.kind && options.cursor !== undefined)
+      throw new ApiError('invalid_request', 'Choose a search kind before requesting another page.');
     const query = pageOptions(options);
+    const limit = options.limit ?? (options.kind ? 20 : 5);
     query.set('q', options.query);
     if (options.kind) query.set('kind', options.kind);
     const value = await this.finiteGet(withQuery(this.projectRoute('search'), query), signal);
     if (
       !conforms(value, 'SearchResults') ||
       value.project_id !== this.projectId ||
+      value.query !== options.query ||
       value.kind !== options.kind ||
-      (value.has_more ? !cursor(value.cursor) : value.cursor !== undefined) ||
+      (value.has_more ? !options.kind || !cursor(value.cursor) : value.cursor !== undefined) ||
+      !(['job', 'note', 'finding'] as const).every(
+        (kind) =>
+          nonnegative(value.counts[kind]) &&
+          value.items.filter((item) => item.kind === kind).length <= Math.min(limit, value.counts[kind]),
+      ) ||
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
           idPattern.test(item.id) &&
-          (item.kind === 'finding') === nonnegative(item.finding),
+          (item.kind === 'finding'
+            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number)
+            : item.finding === undefined) &&
+          (validRetainedDecisionTimestamp(item.at) || (item.kind === 'finding' && item.at === '')) &&
+          (item.pull_number === undefined || pullNumber(item.pull_number)),
       )
     )
       throw new ApiError('invalid_response', 'The service returned invalid search results.');

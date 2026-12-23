@@ -164,7 +164,7 @@ The [native review workspace](review-workspace.md#administrator-observations) ow
 
 The [source refresh contract](review-source.md) owns its explicit POST, operation read and observed-policy read. Its short default wait returns a completed result directly where possible, with a pending receipt only when the work remains active; ordinary review reads never trigger that refresh.
 
-The [prepared coordination import](legacy-adoption.md) owns administrator preview/apply for selected jobs/checkpoints and historical messages. [Prepared operational adoption](review-round-controls.md#prepared-operational-adoption) owns the separate round-setting preview/apply routes and source provenance. These deliberate setup operations perform no provider work and do not manufacture review credit or historical delivery events.
+The [prepared coordination import](legacy-adoption.md) owns administrator preview/apply for selected jobs/checkpoints and historical messages. [Prepared operational adoption](review-round-controls.md#prepared-operational-adoption) owns the separate round-setting preview/apply routes and source provenance. These deliberate setup operations perform no provider work and do not manufacture review credit or historical delivery events. The [prepared map import](map-import.md#preview-and-application) preview accepts `compact=true` for the plan without the normalized document; its full response remains the default.
 
 ## Worker primary job
 

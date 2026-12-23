@@ -1,8 +1,10 @@
 package jobs_test
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -48,6 +50,15 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 	if items := read(); len(items) != 1 || items[0].At != first[0].At || items[0].Body != fixed["body"] {
 		t.Fatalf("corrected = %+v, first = %+v", items, first)
 	}
+	if got := edit("first", 1, map[string]any{"what_changed": note}); got.Revision != 2 || got.Outcome != "updated" {
+		t.Fatalf("same-key replay = %+v", got)
+	}
+	if got := read(); len(got) != 1 || got[0].Body != fixed["body"] {
+		t.Fatalf("replayed stale note changed history = %+v", got)
+	}
+	if r := a.callWorker("PATCH", base, token, worker, "stale", map[string]any{"expected_revision": 1, "what_changed": note}); r.Code != 409 {
+		t.Fatalf("stale new key = %d %s", r.Code, r.Body)
+	}
 	// A new title is a further change from the same job; the first one stays.
 	edit("second", 3, map[string]any{"status": "completed", "what_changed": map[string]any{"title": "Backups retry", "body": "A failed one runs again."}})
 	if items := read(); len(items) != 2 || items[0].Title != "Backups retry" || items[1].Body != fixed["body"] {
@@ -61,7 +72,7 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		t.Fatalf("withdrawn notes listed: %+v", items)
 	}
 
-	for _, bad := range []map[string]any{{"title": "Only a title", "body": ""}, {"title": strings.Repeat("x", 241), "body": "Text"}} {
+	for _, bad := range []map[string]any{{}, {"title": ""}, {"body": ""}, {"title": nil, "body": ""}, {"title": "", "body": nil}, {"title": "Only a title", "body": ""}, {"title": strings.Repeat("x", 241), "body": "Text"}} {
 		if r := a.call("PATCH", base, token, "bad", map[string]any{"expected_revision": 5, "what_changed": bad}); r.Code != 400 {
 			t.Fatalf("invalid note = %d %s", r.Code, r.Body)
 		}
@@ -70,5 +81,99 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		if r := a.call("GET", "/api/v1/projects/"+project+"/changes?days="+days, token, "", nil); r.Code != 400 {
 			t.Fatalf("days=%s = %d", days, r.Code)
 		}
+	}
+}
+
+func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
+	a, project, token, worker, path := progressFixture(t)
+	base := "/api/v1/projects/" + project + "/jobs"
+	firstJob := strings.TrimPrefix(path, base+"/")
+	created := a.call("POST", base, token, "other-changes-job", map[string]any{"title": "other changes", "status": "active"})
+	progressOK(t, created, 201)
+	var receipt client.JobReceipt
+	decodeResponse(t, created, &receipt)
+	secondJob := receipt.ID
+	const count = 20_000
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.AddDate(0, 0, -20).Format(time.RFC3339Nano)
+	original := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	corrected := now.Add(-time.Hour).Format(time.RFC3339Nano)
+	newest := now.Format(time.RFC3339Nano)
+	insert := func(job string, rev int, title, body, at string) {
+		t.Helper()
+		_, err := a.store.DB().Exec(`INSERT INTO job_summary_history
+			(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
+			VALUES(?,?,?,1,?,?,'synthetic-actor',?,?)`, project, job, rev, title, body, worker, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed retained rows, not 20,000 individual HTTP writes. The distinct
+	// titles exercise the worst case of the previous repeated linear search.
+	insert(firstJob, 1, "Old title", "Old prose", old)
+	if _, err := a.store.DB().Exec(`WITH RECURSIVE seq(n) AS
+		(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?)
+		INSERT INTO job_summary_history
+		(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
+		SELECT ?,?,n+1,1,printf('Note %05d',n),'original body','synthetic-actor',?,? FROM seq`,
+		count, project, firstJob, worker, original); err != nil {
+		t.Fatal(err)
+	}
+	insert(firstJob, count+2, "Note 00001", "corrected body", corrected)
+	insert(firstJob, count+3, "Old title", "Old prose corrected today", corrected)
+	insert(secondJob, 1, "Note 00001", "other old body", original)
+	insert(secondJob, 2, "", "", corrected)
+	insert(secondJob, 3, "Note 00001", "other new body", newest)
+	read := func() []jobs.Change {
+		t.Helper()
+		tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		got, err := jobs.ReadChanges(t.Context(), tx, project, now.AddDate(0, 0, -14))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	items := read()
+	if len(items) != count+1 {
+		t.Fatalf("got %d changes, want %d", len(items), count+1)
+	}
+	if got := items[0]; got.JobID != secondJob || got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest {
+		t.Fatalf("other job's cleared/re-added title: %+v", got)
+	}
+	if got := items[1]; got.JobID != firstJob || got.Title != "Note 00001" || got.Body != "corrected body" || got.At != original {
+		t.Fatalf("correction must retain original date: %+v", got)
+	}
+	if got := items[len(items)-1]; got.JobID != firstJob || got.Title != "Note 20000" || got.Body != "original body" || got.At != original {
+		t.Fatalf("equal-time ordering changed: %+v", got)
+	}
+	// The public response remains bounded after reconstruction.
+	r := a.call("GET", "/api/v1/projects/"+project+"/changes", token, "", nil)
+	progressOK(t, r, 200)
+	var out jobs.Changes
+	decodeResponse(t, r, &out)
+	if len(out.Items) != 300 || !out.Truncated || out.Items[0] != items[0] || out.Items[299] != items[299] {
+		t.Fatalf("unexpected bounded response: %d changes, truncated=%v", len(out.Items), out.Truncated)
+	}
+	// Clearing a large set must also reset the map so a formerly used title
+	// is a new note, not a correction at an index of withdrawn history.
+	insert(firstJob, count+4, "", "", newest)
+	insert(firstJob, count+5, "Note 20000", "newly authored", newest)
+	items = read()
+	if len(items) != 2 {
+		t.Fatalf("clear and re-add kept %d notes", len(items))
+	}
+	byJob := make(map[string]jobs.Change)
+	for _, item := range items {
+		byJob[item.JobID] = item
+	}
+	if got := byJob[firstJob]; got.Title != "Note 20000" || got.Body != "newly authored" || got.At != newest {
+		t.Fatalf("re-added first job note: %+v", got)
+	}
+	if got := byJob[secondJob]; got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest {
+		t.Fatalf("clearing first job changed other job: %+v", got)
 	}
 }
