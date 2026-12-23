@@ -35,12 +35,71 @@ func (f *finding) fields() []any {
 	return []any{&f.position, &f.title, &f.detail, &f.severity, &f.disposition, &f.reason, &f.proof, &f.fix, &f.pull, &f.channel, &f.head, &f.at, &f.revision}
 }
 
+// Revalidate only changed indexed documents and progress whose indexed job title
+// can change without changing the immutable progress revision. Use the same
+// SQLite tokenizer as the index, including its accent folding and phrase/column
+// boundaries, rather than mistaking snippet selection for query satisfaction.
+// The request-private database stays in memory and never touches owner storage.
+type currentMatcher struct {
+	db         *sql.DB
+	expression string
+}
+
+func (m *currentMatcher) close() {
+	if m.db != nil {
+		_ = m.db.Close()
+	}
+}
+
+func (m *currentMatcher) matches(ctx context.Context, d doc) (bool, error) {
+	if m.db == nil {
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			return false, err
+		}
+		m.db = db
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		if _, err = db.ExecContext(ctx, "PRAGMA temp_store=MEMORY"); err != nil {
+			return false, err
+		}
+		if _, err = db.ExecContext(ctx, `CREATE VIRTUAL TABLE current_words USING fts5(title,body,ids,content='',contentless_delete=1,tokenize='unicode61')`); err != nil {
+			return false, err
+		}
+	}
+	if _, err := m.db.ExecContext(ctx, `INSERT INTO current_words(rowid,title,body,ids) VALUES(1,?,?,?)`, d.title, d.body, d.ids); err != nil {
+		return false, err
+	}
+	var found bool
+	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM current_words WHERE current_words MATCH ?)`, m.expression).Scan(&found); err != nil {
+		return false, err
+	}
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM current_words WHERE rowid=1`); err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+func jobDocument(id, title, brief, worker string) doc {
+	return doc{owner: id, title: title, body: brief, ids: id + " " + worker}
+}
+
+func noteDocument(id, body, job, worker, phase string) doc {
+	title, rest := noteTitle(body)
+	return doc{owner: id, title: title, body: rest, ids: joinText(id, job, worker, phase)}
+}
+
+func (f finding) document(run string) doc {
+	return doc{owner: run, part: f.position, title: f.title, body: joinText(f.detail, f.reason, f.proof),
+		ids: joinText(run, "PR "+strconv.FormatInt(f.pull, 10), f.channel, f.severity, f.disposition, f.head, f.fix)}
+}
+
 func load(ctx context.Context, tx *sql.Tx, r ref) (revision int64, docs []doc, err error) {
 	switch r.source {
 	case sourceJob:
 		var title, brief, worker string
 		err = tx.QueryRowContext(ctx, `SELECT revision,title,brief,coalesce(worker_id,'') FROM jobs WHERE project_id=? AND id=?`, r.project, r.key).Scan(&revision, &title, &brief, &worker)
-		return revision, []doc{{owner: r.key, title: title, body: brief, ids: r.key + " " + worker}}, err
+		return revision, []doc{jobDocument(r.key, title, brief, worker)}, err
 	case sourceProgress:
 		var job, title, summary, next, blocker, evidence string
 		err = tx.QueryRowContext(ctx, `SELECT p.job_id,j.title,p.summary,p.next,p.blocker,p.evidence_json FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id WHERE p.sequence=CAST(? AS INTEGER) AND p.project_id=?`, r.key, r.project).Scan(&job, &title, &summary, &next, &blocker, &evidence)
@@ -53,8 +112,7 @@ func load(ctx context.Context, tx *sql.Tx, r ref) (revision int64, docs []doc, e
 	case sourceNote:
 		var body, job, worker, phase string
 		err = tx.QueryRowContext(ctx, `SELECT revision,body,coalesce(job_id,''),coalesce(worker_id,''),phase FROM notes WHERE project_id=? AND id=?`, r.project, r.key).Scan(&revision, &body, &job, &worker, &phase)
-		title, rest := noteTitle(body)
-		return revision, []doc{{owner: r.key, title: title, body: rest, ids: joinText(r.key, job, worker, phase)}}, err
+		return revision, []doc{noteDocument(r.key, body, job, worker, phase)}, err
 	case sourceRun:
 		// A run with no findings is recorded too, so it is not read again.
 		err = tx.QueryRowContext(ctx, `SELECT m.version_revision FROM review_current_runs c JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.id=?`, r.project, r.key).Scan(&revision)
@@ -71,8 +129,7 @@ func load(ctx context.Context, tx *sql.Tx, r ref) (revision int64, docs []doc, e
 			if err = rows.Scan(f.fields()...); err != nil {
 				return 0, nil, err
 			}
-			docs = append(docs, doc{owner: r.key, part: f.position, title: f.title, body: joinText(f.detail, f.reason, f.proof),
-				ids: joinText(r.key, "PR "+strconv.FormatInt(f.pull, 10), f.channel, f.severity, f.disposition, f.head, f.fix)})
+			docs = append(docs, f.document(r.key))
 		}
 		return revision, docs, rows.Err()
 	}
@@ -140,9 +197,10 @@ type part struct{ name, text, at string }
 
 // read returns the hit as it is stored now. It is skipped when the record is
 // gone, or has changed and no longer holds the words.
-func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term) (Item, bool, error) {
+func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term, matcher *currentMatcher) (Item, bool, error) {
 	item := Item{Kind: h.kind, ID: h.owner}
 	var parts []part
+	var currentDoc doc
 	var err error
 	revision := h.revision
 	switch h.kind {
@@ -154,11 +212,12 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term)
 		if err != nil {
 			break
 		}
+		currentDoc = jobDocument(h.owner, item.Title, brief, item.WorkerID)
 		if h.source == sourceProgress {
 			var summary, next, blocker, evidence, at string
 			var entry int64
 			err = tx.QueryRowContext(ctx, `SELECT summary,next,blocker,evidence_json,created_at,job_revision FROM job_progress_history WHERE sequence=CAST(? AS INTEGER) AND project_id=? AND job_id=?`, h.key, project, h.owner).Scan(&summary, &next, &blocker, &evidence, &at, &entry)
-			revision = h.revision
+			currentDoc = doc{owner: h.owner, title: item.Title, body: joinText(summary, next, blocker, evidenceText(evidence))}
 			if entry == current {
 				at = ""
 				parts = append(parts, part{"progress", summary, at}, part{"next", next, at}, part{"blocker", blocker, at}, part{"evidence", evidenceText(evidence), at})
@@ -168,16 +227,17 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term)
 		}
 		parts = append(parts, part{"brief", brief, ""})
 	case "note":
-		var body string
-		err = tx.QueryRowContext(ctx, `SELECT body,status,coalesce(job_id,''),coalesce(worker_id,''),revision,updated_at FROM notes WHERE project_id=? AND id=?`, project, h.owner).
-			Scan(&body, &item.Status, &item.JobID, &item.WorkerID, &revision, &item.At)
-		var rest string
-		item.Title, rest = noteTitle(body)
-		parts = append(parts, part{"note", rest, ""})
+		var body, phase string
+		err = tx.QueryRowContext(ctx, `SELECT body,status,coalesce(job_id,''),coalesce(worker_id,''),phase,revision,updated_at FROM notes WHERE project_id=? AND id=?`, project, h.owner).
+			Scan(&body, &item.Status, &item.JobID, &item.WorkerID, &phase, &revision, &item.At)
+		currentDoc = noteDocument(h.owner, body, item.JobID, item.WorkerID, phase)
+		item.Title = currentDoc.title
+		parts = append(parts, part{"note", currentDoc.body, ""})
 	case "finding":
 		var f finding
 		err = tx.QueryRowContext(ctx, findingRow+` AND f.position=?`, project, h.owner, h.part).Scan(f.fields()...)
 		revision = f.revision
+		currentDoc = f.document(h.owner)
 		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, f.severity
 		item.PullNumber, item.Channel, item.At = f.pull, f.channel, f.at
 		parts = append(parts, part{"finding", f.detail, ""}, part{"decision", f.reason, ""}, part{"fix", f.proof, ""})
@@ -187,6 +247,12 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term)
 	}
 	if err != nil {
 		return item, false, err
+	}
+	if revision != h.revision || h.source == sourceProgress {
+		found, err := matcher.matches(ctx, currentDoc)
+		if err != nil || !found {
+			return item, false, err
+		}
 	}
 	best, most := parts[0], 0
 	for _, p := range parts {
@@ -198,9 +264,6 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term)
 	item.Field, item.Title = best.name, cutText(item.Title, 200)
 	if best.at != "" {
 		item.At = best.at
-	}
-	if _, titled := snippetFor(item.Title, terms); most == 0 && titled == 0 && revision != h.revision {
-		return item, false, nil
 	}
 	return item, true, nil
 }

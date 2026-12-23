@@ -53,6 +53,7 @@ func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 	var found []dated
 	first := 0 // where the current job's notes start
 	job := ""
+	titles := make(map[string]int) // current job's retained title → absolute slice index
 	for rows.Next() {
 		var item dated
 		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At); err != nil {
@@ -63,15 +64,19 @@ func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 		}
 		if item.JobID != job {
 			job, first = item.JobID, len(found)
+			titles = make(map[string]int)
 		}
 		if item.Title == "" {
+			clear(found[first:])
 			found = found[:first]
+			titles = make(map[string]int)
 			continue
 		}
-		if i := slices.IndexFunc(found[first:], func(d dated) bool { return d.Title == item.Title }); i >= 0 {
-			found[first+i].Body = item.Body
+		if i, ok := titles[item.Title]; ok {
+			found[i].Body = item.Body
 			continue
 		}
+		titles[item.Title] = len(found)
 		found = append(found, item)
 	}
 	if err = rows.Err(); err != nil {

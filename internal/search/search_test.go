@@ -338,6 +338,57 @@ func TestSnippetShowsTheBestStretch(t *testing.T) {
 	}
 }
 
+func TestSnippetWindowMeasuresRunes(t *testing.T) {
+	terms, _ := parseQuery("alpha beta")
+	got, held := snippetFor("alpha "+strings.Repeat("雪", 65)+" beta", terms)
+	if held != 2 || !strings.Contains(got, "alpha") || !strings.Contains(got, "beta") {
+		t.Fatalf("unicode snippet holds %d: %q", held, got)
+	}
+}
+
+func TestStaleSearchRevalidatesAllTermsAndCurrentColumns(t *testing.T) {
+	f := newFixture(t)
+	note := f.write("POST", "project_one/notes", map[string]any{
+		"worker_id": "worker_one", "job_id": "", "phase": "phasemarker", "kind": "source", "body": "Heading\nalpha beta café"})
+	job := f.job("one", "Oldtitle", "Private brief")
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "retainedkeyword"}})
+	f.write("POST", "project_one/reviews/observations", review(0, "run", "alpha beta"))
+	f.must(f.index.follow(t.Context()))
+
+	// Do not follow the index after writes. Counts intentionally describe its old view.
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 1, "body": "# alpha\nbeta café"})
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 2, "title": "Newtitle", "status": "parked"})
+	f.write("POST", "project_one/reviews/observations", review(1, "run", "alpha gamma"))
+	for _, query := range []string{note, "worker_one", "phasemarker", "cafe beta", "caf bet", "alpha beta"} {
+		got := f.search("one", query, "&kind=note")
+		if len(got.Items) != 1 || got.Items[0].ID != note {
+			t.Fatalf("current note %q: %+v", query, got)
+		}
+	}
+	if got := f.search("one", `"alpha beta"`, "&kind=note"); len(got.Items) != 0 || got.Counts.Note != 1 {
+		t.Fatalf("phrase no longer in one indexed column: %+v", got)
+	}
+	if got := f.search("one", job, "&kind=job"); len(got.Items) != 1 || got.Items[0].ID != job || got.Items[0].Status != "parked" {
+		t.Fatalf("unchanged job ID after edit: %+v", got)
+	}
+	if got := f.search("one", "oldtitle retainedkeyword", "&kind=job"); len(got.Items) != 0 {
+		t.Fatalf("old indexed progress title still matched: %+v", got)
+	}
+	if got := f.search("one", "retainedkeyword", "&kind=job"); len(got.Items) != 1 || got.Items[0].ID != job {
+		t.Fatalf("retained progress lost: %+v", got)
+	}
+	if got := f.search("one", "alpha beta", "&kind=finding"); len(got.Items) != 0 {
+		t.Fatalf("finding lost query term: %+v", got)
+	}
+	if got := f.search("one", "3438 guard", "&kind=finding"); len(got.Items) != 1 || got.Items[0].PullNumber != 3438 {
+		t.Fatalf("unchanged finding metadata after edit: %+v", got)
+	}
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 2, "body": "# alpha\ncafé gamma"})
+	if got := f.search("one", "alpha beta", "&kind=note"); len(got.Items) != 0 || got.Counts.Note != 1 {
+		t.Fatalf("note lost query term: %+v", got)
+	}
+}
+
 // The live database on 22 Dec 2026, rounded up. The follower runs every few
 // seconds and a search on every request, so neither may read whole tables.
 func TestSearchStaysSmallAtRealSize(t *testing.T) {

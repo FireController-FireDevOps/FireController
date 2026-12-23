@@ -86,14 +86,16 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 			return out, validation("The cursor is invalid.")
 		}
 	}
-	hits, err := x.find(ctx, scope.ProjectID, match(terms), kind, offset, int64(limit), &out.Counts)
+	matcher := currentMatcher{expression: match(terms)}
+	defer matcher.close()
+	hits, err := x.find(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), &out.Counts)
 	if err != nil {
 		return out, err
 	}
 	// Always read, even without hits: this is where current access is checked.
 	if err = x.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		for _, h := range hits {
-			item, found, err := h.read(ctx, tx, scope.ProjectID, terms)
+			item, found, err := h.read(ctx, tx, scope.ProjectID, terms, &matcher)
 			if err != nil {
 				return err
 			}

@@ -60,6 +60,17 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
+	// Explicit empty CLI cursors have the same first-page semantics as omission.
+	for _, args := range [][]string{
+		{"search", "jobs", "echidna", "--limit", "1", "--cursor="},
+		{"search", "jobs", "echidna", "--limit", "1", "--cursor", ""},
+		{"search", "all", "echidna", "--cursor="},
+	} {
+		var got client.SearchResults
+		if json.Unmarshal([]byte(invoke(args...)), &got) != nil || len(got.Items) != 1 || got.Items[0].ID != job || got.Cursor != "" || got.HasMore {
+			t.Fatalf("empty cursor did not select the first page: %v, %+v", args, got)
+		}
+	}
 	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear", "--what-changed=", "--what-changed-detail=")
 	if json.Unmarshal([]byte(invoke("jobs", "changes")), &changes) != nil || len(changes.Items) != 0 {
 		t.Fatal(changes)
@@ -68,7 +79,7 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 
 func TestSearchAndWhatChangedCLIRejectBeforeProfile(t *testing.T) {
 	base := []string{"jobs", "update", "job-one", "--key", "key", "--expect-revision", "1"}
-	for _, args := range [][]string{append(append([]string{}, base...), "--what-changed=title"), append(append([]string{}, base...), "--what-changed-detail="), {"search", "all", "word", "--cursor", "cursor"}, {"search", "jobs", "word", "--limit", "101"}, {"jobs", "changes", "--days", "31"}} {
+	for _, args := range [][]string{append(append([]string{}, base...), "--what-changed=title"), append(append([]string{}, base...), "--what-changed-detail="), {"search", "all", "word", "--cursor", "cursor"}, {"search", "jobs", "word", "--limit", "101"}, {"search", "jobs", "word", "--limit="}, {"search", "jobs", "word", "--cursor"}, {"search", "jobs", "word", "--cursor=", "--cursor="}, {"jobs", "changes", "--days", "31"}} {
 		code, out, _ := run(append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, args...), nil)
 		if code != cli.ExitUsage || out != "" {
 			t.Fatalf("invalid command reached profile: %v", args)
