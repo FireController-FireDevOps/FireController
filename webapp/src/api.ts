@@ -507,6 +507,14 @@ function timestamp(value: unknown, maxLength = maxTimestampLength): value is str
     Number(value.slice(11, 13)) < 24
   );
 }
+// Compare already-validated retained instants with Go's nanosecond precision.
+// The parse copy normalizes offsets, and Go truncates fractions beyond nine digits.
+function compareRetainedInstants(a: string, b: string): number {
+  const millis = retainedTimestampMillis(a) - retainedTimestampMillis(b);
+  if (millis !== 0) return millis;
+  const subMillis = (value: string) => Number((/[.,](\d+)/u.exec(value)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
+  return subMillis(a) - subMillis(b);
+}
 function validRetainedDecisionTimestamp(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > maxTimestampLength) return false;
   const parsed = retainedTimestampForParse(value);
@@ -3416,8 +3424,8 @@ export class Api {
           idPattern.test(item.job_id) &&
           contentText(item.title, 240) &&
           contentText(item.body, 2000, true) &&
-          timestamp(item.at) &&
-          (index === 0 || retainedTimestampMillis(item.at) <= retainedTimestampMillis(value.items[index - 1].at)),
+          validRetainedDecisionTimestamp(item.at) &&
+          (index === 0 || compareRetainedInstants(item.at, value.items[index - 1].at) <= 0),
       )
     )
       throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');

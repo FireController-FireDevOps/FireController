@@ -527,6 +527,10 @@ func privateTextMutationOption(command, operation, argument string) bool {
 		case "--expect-revision", "--status", "--reason":
 			return operation == "update"
 		}
+	case "map import-apply":
+		return argument == "--file" || argument == "--preview-sha256" || argument == "--key"
+	case "import apply":
+		return argument == "--file" || argument == "--preview" || argument == "--key"
 	}
 	return false
 }

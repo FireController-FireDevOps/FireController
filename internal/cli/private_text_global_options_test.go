@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"fmt"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +64,58 @@ func TestPrivateTextMutationParsesLiteralEarlierOptionValues(t *testing.T) {
 	got, ok = parseInvocation([]string{"notes", "update", "note-one", "--reason", "--body", "--profile", "admin", "--key", "k", "--expect-revision", "1", "--status", "dismissed"})
 	if !ok || got.profile != "admin" || got.notes == nil || got.notes.update.StatusReason == nil || *got.notes.update.StatusReason != "--body" {
 		t.Fatal("literal note reason lost actual profile", ok)
+	}
+}
+
+func TestPreparedImportApplyPreservesLiteralMutationKeys(t *testing.T) {
+	for _, family := range []struct {
+		command, operation, previewFlag string
+	}{
+		{"map", "import-apply", "--preview-sha256"},
+		{"import", "apply", "--preview"},
+	} {
+		for _, key := range []string{"--profile", "--profiles-file", "--profile=wrong", "--profiles-file=/wrong/path"} {
+			for _, assigned := range []bool{false, true} {
+				t.Run(family.command+"/"+key+fmt.Sprint("/assigned=", assigned), func(t *testing.T) {
+					prefix := []string{family.command, family.operation, "--file", filepath.Join(t.TempDir(), "archive.json"), family.previewFlag, strings.Repeat("a", 64)}
+					for _, globals := range [][]string{nil, {"--profile", "admin", "--profiles-file=/fixture/profiles.json"}} {
+						args := append([]string(nil), prefix...)
+						if assigned {
+							args = append(args, "--key="+key)
+						} else {
+							args = append(args, "--key", key)
+						}
+						args = append(args, globals...)
+						got, ok := parseInvocation(args)
+						if !ok {
+							t.Fatalf("valid literal mutation key rejected: %q", key)
+						}
+						var actualKey string
+						switch family.command {
+						case "map":
+							if got.mapImport == nil {
+								t.Fatal("map mutation missing")
+							}
+							actualKey = got.mapImport.key
+						case "import":
+							if got.coordinationImport == nil {
+								t.Fatal("coordination mutation missing")
+							}
+							actualKey = got.coordinationImport.key
+						}
+						if actualKey != key {
+							t.Fatalf("key changed: got %q want %q", actualKey, key)
+						}
+						if len(globals) == 0 {
+							if got.hasProfile || got.hasProfilesFile {
+								t.Fatal("key interpreted as global option")
+							}
+						} else if !got.hasProfile || got.profile != "admin" || !got.hasProfilesFile || got.profilesFile != "/fixture/profiles.json" {
+							t.Fatal("actual global options lost or replaced")
+						}
+					}
+				})
+			}
+		}
 	}
 }
