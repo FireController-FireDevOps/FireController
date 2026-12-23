@@ -39,7 +39,7 @@ class GenerationPackageTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve(strict=True)
         self.fcd = self.root / 'fcd'
         self.rclone = self.root / 'rclone'
         self.output = self.root / 'generation.tar'
@@ -74,6 +74,19 @@ class GenerationPackageTests(unittest.TestCase):
         self.assertEqual(receipt['image'], IMAGE)
         self.assertEqual(receipt['package_sha256'], digest(archive))
         self.assertIs(receipt['installation_ready'], False)
+
+    def test_assemble_accepts_symlink_temp_parent_but_not_operator_paths(self):
+        alias = self.root / "temp-alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with patch.object(generation_package.tempfile, "gettempdir", return_value=str(alias)):
+            self.assert_receipt(self.assemble(), self.output)
+            with self.assertRaises(generation_package.Invalid):
+                self.assemble(alias / "unsafe.tar")
+            self.assertFalse((self.root / "unsafe.tar").exists())
+            with patch.object(self, "rclone", alias / self.rclone.name):
+                with self.assertRaises(generation_package.Invalid):
+                    self.assemble(self.root / "unsafe-executable.tar")
+            self.assertFalse((self.root / "unsafe-executable.tar").exists())
 
     def test_assemble_refuses_nonprivate_output_parent(self):
         parent = self.root / "shared"
