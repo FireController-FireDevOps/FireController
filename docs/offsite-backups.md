@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The optional rclone push, compact status and fetch commands are implemented. Packaged plain and encrypted round trips pass against loopback S3 and an independent Docker MinIO fixture, including cloud retention, authentication failure, corruption refusal and inactive recovery with source data removed. Focused race tests cover uncertain publication, restart, cancellation and ownership boundaries. Real OneDrive/Google Drive/MEGA authorization and cloud recovery remain pending until an account is connected. Local retention rules are unchanged. Local creation uses hidden staging and atomic publication; an interruption can leave hidden staging for separate cleanup, as described in [local backups](backups.md).
+The optional rclone push, compact status and fetch commands are implemented. Packaged plain and encrypted round trips pass against loopback S3 and an independent Docker MinIO fixture, including cloud retention, authentication failure, corruption refusal and inactive recovery with source data removed. Focused race tests cover uncertain publication, restart, cancellation and ownership boundaries. A real encrypted OneDrive copy was fetched, restored and started on another machine on 23 December 2026 ([rebuilding after a lost server](rebuild-lost-server.md)). MEGA remains untried. Local retention rules are unchanged. Local creation uses hidden staging and atomic publication; an interruption can leave hidden staging for separate cleanup, as described in [local backups](backups.md).
 
 ## One backup format, optional transport
 
@@ -53,7 +53,7 @@ Before enabling scheduling, run one push, inspect compact status, fetch the late
 
 ## Required proof
 
-Exercise actual rclone upload/download against a disposable local S3-compatible service, including encrypted transport, unchanged-source retry, restart after an uncertain publication, independent retention, corruption, permission/authentication failure and bounded cancellation. Download and inspect a complete native bundle and restore it inactive with source data unavailable. Keep fixture credentials and containers private and remove owned test resources afterward. These checks establish the common transfer boundary, not AWS-specific behavior, physical durability or real OneDrive/Google Drive/MEGA account authorization. Live cloud upload/download/restore remains pending until an account is connected.
+Exercise actual rclone upload/download against a disposable local S3-compatible service, including encrypted transport, unchanged-source retry, restart after an uncertain publication, independent retention, corruption, permission/authentication failure and bounded cancellation. Download and inspect a complete native bundle and restore it inactive with source data unavailable. Keep fixture credentials and containers private and remove owned test resources afterward. These checks establish the common transfer boundary, not AWS-specific behavior, physical durability or real OneDrive/Google Drive/MEGA account authorization. The [lost-server practice](rebuild-lost-server.md#what-the-practice-showed) covers a real OneDrive download and restore.
 
 Google account connection and maintainer branding are described in [Google Drive setup](google-drive-setup.md).
 

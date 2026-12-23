@@ -148,7 +148,7 @@ Optional [review-result waits](review-execution.md#collecting-review-results) ca
 
 Before relocating an instance, stop its existing writer, capture a consistent database snapshot and required private files, and verify integrity, identities and retained records at the destination. Switch clients only after destination checks pass and keep the predecessor stopped. A stale predecessor is not a rollback database after new writes reach the destination. The [architecture recovery contract](architecture.md#storage-operations-and-growth) owns disaster restore, credential rotation and fencing; a planned relocation is distinct from disaster restore.
 
-Local [operator backup, inspection, inactive restore and managed scheduling](backups.md) are implemented. Remote/browser backup controls and automatic off-host transfer remain unimplemented. A migration backup does not establish an installed recurring backup policy or off-host durability.
+Local [operator backup, inspection, inactive restore and managed scheduling](backups.md) are implemented. Automatic transfer elsewhere is a separate [offsite helper](offsite-backups.md); remote/browser backup controls remain unimplemented. If the server is lost, follow [rebuilding after a lost server](rebuild-lost-server.md).
 
 ## Startup schema migrations
 
