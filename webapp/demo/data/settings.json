@@ -924,6 +924,24 @@
     "restart_required": false
   },
   {
+    "key": "settings.alerts.quiet_until",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "instance_admin"
+    },
+    "description": "Hold every agent wake and phone alert until this time, then send what still matters. Set a duration such as 8h, or a UTC time, at most 72 hours ahead; reset it to end quiet time now. Agents already working carry on.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "instance"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_wake_or_phone_alert",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
     "key": "settings.pages.pictures",
     "type": "enum",
     "read_authority": "project_read",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // Config holds only local settings and secrets. Which chat each worker lives
@@ -34,6 +36,9 @@ type Config struct {
 	// StuckMinutes is how long a queued Codex wake may wait before it is
 	// reported as stuck (default 30).
 	StuckMinutes int `json:"stuck_minutes,omitempty"`
+	// OutageMinutes tells project coordinators when FireController has not
+	// answered for this long, and when it is back. Zero, the default, is off.
+	OutageMinutes int `json:"outage_minutes,omitempty"`
 	// Host names this machine in wake locations (default: the hostname).
 	Host string `json:"host,omitempty"`
 	// RoutineTokens maps a claude.ai routine id (trig_...) to its API token file.
@@ -88,6 +93,15 @@ func (w *Worker) name() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.Name
+}
+
+// setting reads an operator setting with the worker's own login.
+func (w *Worker) setting(ctx context.Context, key string) (settingsmodel.Detail, error) {
+	c := w.client.Load()
+	if c == nil {
+		return settingsmodel.Detail{}, errors.New("not connected")
+	}
+	return c.Setting(ctx, key)
 }
 
 // problemKey identifies the worker for open problems, whichever profile is active.
@@ -197,8 +211,8 @@ func (c *Config) validate() error {
 	if c.StuckMinutes == 0 {
 		c.StuckMinutes = 30
 	}
-	if c.SettleSeconds < 0 || c.MinIntervalSeconds < 0 || c.StuckMinutes < 0 {
-		return errors.New("settle_seconds and min_interval_seconds must not be negative")
+	if c.SettleSeconds < 0 || c.MinIntervalSeconds < 0 || c.StuckMinutes < 0 || c.OutageMinutes < 0 {
+		return errors.New("settle_seconds, min_interval_seconds, stuck_minutes and outage_minutes must not be negative")
 	}
 	if c.QuietHours != nil {
 		if _, err := clock(c.QuietHours.Start); err != nil {

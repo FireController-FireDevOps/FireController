@@ -2291,6 +2291,27 @@ select {
   background: #eef1f6;
   color: #26303f;
 }
+/* Quiet time: a line on every page while wakes and phone alerts are held. */
+.quiet-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 8px 16px;
+  padding: 8px 12px;
+  border: 1px solid #8a94a6;
+  border-radius: 6px;
+  background: #eef1f6;
+  color: #26303f;
+}
+.quiet-note {
+  max-width: 230px;
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--fc-surface_muted, #57636c);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
 /* Wide screens: the notices are compact badges in the sticky header, each
    opening its list over the page. */
 .mast-notices {

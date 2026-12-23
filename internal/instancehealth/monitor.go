@@ -936,6 +936,16 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
+	// During quiet time critical alerts wait too. One still open afterwards is
+	// sent then. If FireController itself goes down, the outside monitor alerts.
+	// An unreadable setting never holds an alert.
+	var quiet time.Time
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		quiet, err = opvars.QuietEnd(ctx, tx)
+		return err
+	}); err == nil && now.Before(quiet) {
+		return nil
+	}
 	const pageLimit = 20
 	const clearWindow = 7 * 24 * time.Hour
 	repeatCutoff := stamp(now.Add(-pushRepeatAfter))
