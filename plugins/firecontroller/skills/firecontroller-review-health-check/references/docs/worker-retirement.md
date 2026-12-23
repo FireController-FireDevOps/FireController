@@ -14,6 +14,10 @@ The retirement transaction moves each unacknowledged incoming message to the act
 
 Each message keeps its ID, sender, body, conversation, reply link, original time and kind. Moving the recipient on the existing message preserves conversation roots, replies and direct references. The new recipient gets an unread receipt and a normal `message.sent` event for that delivery. Replaying retirement with the same key returns the original receipt. Each forwarding event retains the former recipient and the retiring principal, with the worker identity when present. The inbox, selected message read and conversation show the latest transfer as `forwarded_on_retirement`. Controller notices retain their origin and existing HTTP opt-in. Forwarded messages follow the [usual pending rules](local-api.md#durable-messages), including notices previously suppressed by the Controller attention rules. Handled messages stay with the retired worker. Original delivery and receipt events remain available through the retained history.
 
+## Messages sent after retirement
+
+A new message to a retired worker, including a reply to one of its earlier messages, is refused with `409 worker_retired`. Nothing is stored, forwarded or woken, so the sender has to send it again to an active worker or to a [role](project-roles.md). Only a reply on a [page question](page-questions.md#answering) is still accepted, because its sender is a worker that starts out retired.
+
 ## Host chat archive
 
 An installed `fc-wake` with an existing manager profile and a configured project checkout observes worker retirement and restoration for that project. It archives a retired worker's local Codex chat with a host-wake claim after confirming the claim still belongs to the retired worker and no active worker in the host's visible project inventory claims the same chat. Existing retired workers establish the initial baseline. The helper records its archive intent locally and unarchives its own archives when a worker returns with the same claim. FireController keeps its worker and job history independently of the host chat.
@@ -24,7 +28,7 @@ FireController and the host helper use the wake location kind and host-wake enro
 
 ## Agent and browser operations
 
-Use `workers retirement WORKER_ID` to preview and `workers retire WORKER_ID --key KEY` to retire with project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. In the browser, open the worker's retirement panel to see blocker links and messages to forward. Use `workers list --include-retired` or the browser archive view for retired workers. Keep the original key after an uncertain mutation outcome.
+Use `workers retirement WORKER_ID` to preview and `workers retire WORKER_ID --key KEY` to retire with project-write permission. MCP exposes `worker_retirement_read` and `worker_retire`. In the browser, open the worker's retirement panel to see how many jobs, notes and messages are in the way, each linking to its list. Use `workers list --include-retired` or the browser archive view for retired workers. Keep the original key after an uncertain mutation outcome.
 
 The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` for preview and `POST` to the sibling `/retire` route with an empty JSON object and explicit idempotency key. A successful retirement returns the retained worker ID, revision two and `retired`. A separate request for an already retired worker returns `unchanged`. A `worker_retirement_blocked` response includes the current job and note blocker handles. A project reader can inspect an inbox. Only the bound recipient can change a message's seen or acknowledged state.
 

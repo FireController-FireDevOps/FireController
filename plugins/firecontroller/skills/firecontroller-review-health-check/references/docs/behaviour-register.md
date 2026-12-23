@@ -69,10 +69,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B08 An unreadable CodeRabbit review is shown raw, never read by AI
 
-- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
+- **Rule:** when the parser can't read a finished Hosted review, the controller keeps CodeRabbit's raw comments with PR, round, file and line and shows them as "couldn't read" in the tool (`review_hosted_unread_read`, `reviews hosted-unread`) and on the PR page, for the review agent to record by hand. A finding whose layout alone is unknown is imported as its raw text, marked "Layout not recognised", and decided like any other; an unreadable severity is said to be unknown, never guessed. The merge stays held until an agent has compared the review with the import, recorded by hand anything it lacks, and released it. No AI or API key runs in the controller. Each case also becomes a parser fix with a test.
 - **Why:** an unread review used to hold its lane with nothing a person or agent could act on.
-- **Origin:** b8f35df7 (11 Dec 2026).
-- **Pinned by:** `internal/reviewexec/hosted_unread_comments_test.go`: `TestReadUnreadHostedShowsTheRawReview`; `internal/reviewruntime/hosted_unread_comments_test.go`.
+- **Origin:** b8f35df7 (11 Dec 2026); raw-text findings agreed by the user, 22 Dec 2026, if well checked; the hold kept by the coordinator, 23 Dec 2026.
+- **Pinned by:** `internal/reviewexec/hosted_unread_comments_test.go`: `TestReadUnreadHostedShowsTheRawReview`; `internal/reviewruntime/hosted_unread_comments_test.go`; `internal/reviewprovider/hosted_unrecognised_test.go`; `internal/reviewexec/hosted_partly_read_test.go`.
 
 ### B09 Every controller fault carries a plain-lookup triage bundle
 
@@ -111,10 +111,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B14 Hosted dispatch is serial until CodeRabbit confirms the run, then moves on
 
-- **Rule:** automatic Hosted dispatch starts nothing else until CodeRabbit has visibly started the current review (its check run or progress comment for that review's trigger), so the front PR gets the slot on a one-per-hour plan. Once it is confirmed running, the next PR in queue order may ask whether another review can start. A stated CodeRabbit cooldown on any Hosted request of the project is the project's: it holds every Hosted request, automatic or asked for, until the stated time, even after the request that was told is cancelled or its PR gets a new commit. Meanwhile the first PR in queue order lines up without asking CodeRabbit, so queue order decides who goes first when it ends, and every waiting Hosted card shows the time left. Projects never share an allowance cooldown; a chat cooldown holds every lane on the account and its stopped request retries by itself afterwards.
+- **Rule:** automatic Hosted dispatch starts nothing else until CodeRabbit has visibly started the current review (its check run or progress comment for that review's trigger), so the front PR gets the slot on a one-per-hour plan. Once it is confirmed running, the next PR in queue order may ask whether another review can start. A stated CodeRabbit cooldown on any Hosted request of the project is the project's: it holds every Hosted request, automatic or asked for, until the stated time, even after the request that was told is cancelled or its PR gets a new commit. Meanwhile the first PR in queue order lines up without asking CodeRabbit, so queue order decides who goes first when it ends, and every waiting Hosted card shows the time left. Projects never share an allowance cooldown; a chat cooldown holds every lane on the account, and a request it stopped before the review was posted, automatic or asked for, goes back to its place in the queue and starts by itself afterwards. The user also wants a health alert whenever a chat limit is hit, and a status text that names it; both are still to be built, and until then a request waiting this way raises no notice or alert.
 - **Why:** paid and trial plans allow more than one review at a time; serial one-at-a-time reviews waste them, while a one-per-hour plan must not spam allowance queries. One PR's answer is valid for all of them.
-- **Origin:** the user, 12 Dec 2026; the wait shared by every request and shown on every card, 22 Dec 2026.
-- **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`; `internal/reviewexec/hosted_shared_cooldown_test.go`: `TestHostedCooldownIsSharedAfterItsRequestIsCancelled`, `TestHostedCooldownLinesUpTheNextPRPastAPausedOne`; `internal/reviewexec/hosted_reopen_priority_regression_test.go`: `TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
+- **Origin:** the user, 12 Dec 2026; the wait shared by every request and shown on every card, 22 Dec 2026; a review stopped by a chat cooldown goes back to its place in the queue and starts again by itself, asked-for ones included, 23 Dec 2026 ("Yes, it should retry after the chat limit, of course"); the health alert and the clearer status text, asked for the same day.
+- **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`, `TestHostedChatCooldownNeverRequeuesAskedOrPostedWork`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeSilentWhileChatCooldownWaits`; `internal/reviewexec/hosted_shared_cooldown_test.go`: `TestHostedCooldownIsSharedAfterItsRequestIsCancelled`, `TestHostedCooldownLinesUpTheNextPRPastAPausedOne`; `internal/reviewexec/hosted_reopen_priority_regression_test.go`: `TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
 
 ### B15 One request provisions a worker and queues its chat
 
@@ -125,7 +125,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/450c395fd476d29736ae48936233b41f0cea5d13/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/aca044b43fed9c4c23f1f33da01d817500b81c7d/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -399,10 +399,28 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (a worker mistyped its chat ID while claiming again and went quiet with no alert).
 - **Pinned by.** `tools/wake/last_chat_test.go`; `internal/jobs/wake_location_missing_test.go`: `TestMissingWakeChatTellsTheCoordinatorOncePerClaim`; `internal/cli/project_lifecycle_host_wake_test.go`: `TestWakeClaimReadsTheChatItRunsIn`.
 
+### Findings have three severities
+
+- **Rule.** Major, Minor and Trivial are the only severities, the same everywhere: counts, lists, search, agent reads and scores. A finding CodeRabbit calls Critical is Major, including findings stored before this rule; their stored record is not rewritten. A finding whose severity can't be read is shown as unknown.
+- **Origin.** The user, 23 Dec 2026 ("the apps, as far as I'm concerned, only supports 3 types").
+- **Pinned by.** `internal/reviews/timeline_test.go`; `internal/reviewexec/adjudication_severity_test.go`; `internal/reviewprovider/hosted_findings_test.go`.
+
+### Review rounds are scored major 5, minor 2, trivial 1
+
+- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. See [the review graphs](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
+- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
+
+### "Levelled off" is advice only
+
+- **Rule.** A PR's page says "Levelled off", with the reason beside it, when its last 3 Hosted and CLI rounds together found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
+- **Origin.** The user, 23 Dec 2026.
+- **Pinned by.** `internal/reviews/levelled_off_test.go`: `TestLevelledOffRule`.
+
 ### Findings are listed by severity, then decision
 
-- **Rule.** An expanded review on a PR's page, and the single review page, list findings Critical, Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
-- **Origin.** The user, 22 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
+- **Rule.** An expanded review on a PR's page, and the single review page, list findings Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
+- **Origin.** The user, 22 Dec 2026; three severities, 23 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
 
 ### Agents' questions go to the user's own inbox
@@ -416,3 +434,21 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
 - **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
+
+### The website's pages stay plain
+
+- **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a menu, with one line per setting. Notes stay out of the navigation.
+- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended").
+- **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
+
+### One press holds every wake and phone alert, and loses none
+
+- **Rule.** [Quiet time](alerts.md#quiet-time) stops all agent wake-ups and phone alerts on the instance, critical ones included. It ends by itself. What was sent meanwhile is kept, and what still matters is delivered afterwards. Agents already working carry on.
+- **Origin.** The user, 22 Dec 2026 (approved the quiet switch). The length, who can press it and holding critical alerts were our choices.
+- **Pinned by.** `internal/opvars/quiet_test.go`; `tools/wake/quiet_test.go`; `internal/instancehealth/quiet_test.go`; `internal/jobs/question_push_test.go`: `TestQuietTimeHoldsQuestionNotifications`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`; `webapp/src/quiet-time.test.tsx`.
+
+### Coordinators hear about an outage from the PC, once down and once back
+
+- **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
+- **Origin.** The user, 5 Dec 2026 (the idea) and 22 Dec 2026 (approved building it). The time limit, who hears it and the wording were our choices.
+- **Pinned by.** `tools/wake/outage_test.go`.

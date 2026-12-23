@@ -15,7 +15,7 @@ The outcome of each capture is compared with what the last deployed build read f
 - no longer recognises CodeRabbit's in-progress notice; or
 - doesn't read the findings the live service has imported since the last deploy.
 
-Reading more than before is reported and never stops a deploy. Findings pair by CodeRabbit's own key, then by file and line, so a reworded title isn't a loss.
+Reading more than before is reported and never stops a deploy. Findings pair by CodeRabbit's own key, then its fingerprint, then by file and line, so a reworded title, or raw text that a later build reads properly, isn't a loss.
 
 When the change is intended, rerun with `--accept-review-replay`; that build's reading becomes the new comparison. The same flag passes a replay that couldn't finish. `--recover-crashloop` never waits on this check. The results live in `/var/lib/firecontroller/predeploy-replay/` and hold only IDs, states and hashes; `deployed.json` moves forward only after a rollout is verified. The first deploy with no `deployed.json` records it and compares nothing.
 
@@ -23,7 +23,7 @@ The replay shares the host with the live controller, so it runs in its own `syst
 
 ## Recordings in CI
 
-[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/450c395fd476d29736ae48936233b41f0cea5d13/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
+[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/aca044b43fed9c4c23f1f33da01d817500b81c7d/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
 
 A recording holds no review text. The recorder keeps CodeRabbit's own template lines, its markup, line numbers, and the phrases and marker names the reader looks for, and replaces every other word, commit, ID and name with a made-up one. The same word always gets the same replacement within a recording. `words.txt` lists every real word the recordings keep; `TestRecordedReviewsHoldNoReviewedText` fails on any other.
 

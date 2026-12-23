@@ -29,9 +29,22 @@ Rules marked **Decided** are in the [behavior register](behaviour-register.md) o
 6. **Decided. A job waiting on a person goes to the job's creator,** or the coordinator when the creator cannot be told, and never to the worker who recorded the wait.
 7. **Decided. Waiting work never becomes an operations alert because of its age.** Its owner is reminded, then it appears as stuck work on the project page.
 8. **Decided. Normal waits are silent.** A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
-9. **Decided. Two things go to a phone:** critical operations alerts go to the operators' phone, and a new [job question](job-questions.md#on-a-phone) goes once to the devices its user turned on.
+9. **Decided. Two things go to a phone:** critical operations alerts go to the operators' phone, and a new [job question](job-questions.md#on-a-phone) goes once to the devices its user turned on. [Quiet time](#quiet-time) holds both.
 10. **Decided. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out, or when a due retry does not run.
 11. **Decided. An alert must not disappear because its role is empty.** Tell the next lane up: coordinator, then operations. Waiting work without an owner follows rule 7 and shows on the project page.
+
+## Quiet time
+
+One press of **Go quiet for 8 hours** in the project menu holds every agent wake-up and every phone alert, for all projects on the instance.
+
+- **Who can press it:** a person signed in to the website who can write and manages the operations home project, which is who sees platform faults on every page. An instance administrator can set another length by changing [`settings.alerts.quiet_until`](settings.md). Agents can read the setting but not change it.
+- **How it ends:** by itself, at a stored end time, so a restart doesn't change it. It can last 72 hours at most, because held wake events can only be replayed for seven days. **End now** ends it early.
+- **How it shows:** a line on every page says that it is on and how long is left.
+- **What is held:** wakes from the [wake helper](worker-wake.md#wake-rule), for messages, ready jobs and reminders; [remote MCP events](remote-mcp.md#events); critical operations alerts to the phone; and [job question](job-questions.md#on-a-phone) notifications.
+- **What happens afterwards:** each worker gets one wake for everything that waited, spread over two minutes. Operations faults that are still critical and questions that are still open are sent to the phone. Whatever was settled meanwhile is not sent.
+- **What carries on:** messages still arrive in inboxes. Agents already working carry on, and can start new workers. Schedules kept outside FireController still run. The outside monitor still alerts when the site is down, because it doesn't go through FireController.
+
+An early end reaches the wake helper, remote events and question notifications within about a minute, and operations alerts at the next health check. If the setting can't be read, operations alerts are sent, and the rest waits until it can be read again.
 
 ## Delivery and repeats
 
@@ -66,6 +79,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `stuck_review_operation` | A finished Hosted review could not be imported for 5 minutes, or at once if its request has already ended | Operations, and the project page. The PR owner has `review-capture-attention` | Operator reminders; critical after 3 hours | It is recovered or released | The reader needs a code fix |
 | `stuck_review_operation` | A Hosted review was imported on an open PR, but some of its findings could not be read | Operations, and the project page. The PR owner reads it in `review-ready` | Operator reminders; critical after 3 hours | It is released, or the PR closes | The reader needs a code fix. The PR's merge is held meanwhile |
 | `stuck_review_operation` | A review stopped on a fault and automatic retries ran out or did not run | Operations and PR owner, and the project page | Operator reminders to operations, never critical; owner reminders to the PR owner | A newer review runs, or the stop is 3 days old | Operations fixes the cause; the owner has to ask for the review again |
+| `stuck_review_operation` | Checks of a project's automatic review queue have kept [failing](review-scheduling.md#queue-order-decides-the-next-slot) after their retries, for example because GitHub refuses access | Operations | Operator reminders; never critical | A check works, automatic scheduling is off, or no queued PR needs a review | No review can start there, and only an operator can repair access or stored data |
 | `branch_ci_failed` | A [watched branch](instance-health.md#watched-branch-ci) is red | Coordinator; operations if there is none | Owner reminders; for operations, operator reminders, critical after 1 hour | The branch is green or no longer watched | A red shared branch is the project's work |
 | `branch_ci_failed` | A [scheduled workflow](instance-health.md#watched-branch-ci) failed its latest scheduled run on a watched branch | Coordinator; operations if there is none | A message when it opens, then one a day, at most three; for operations, operator reminders | The workflow passes, is disabled or deleted, or its branch is no longer watched | Nobody is waiting on a scheduled run, so its failure is easy to miss |
 | `coordinator:branch-red` | The same red branch, or a different set of failures, when the [coordinator feed](project-roles.md#coordinator-feed) is on or quiet | Coordinator. Skipped for an operator in the operations home project | Once per set of failures. It replaces the opening `branch_ci_failed` message | The branch is green or no longer watched | As above |
@@ -95,6 +109,6 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Coordinator | Once | Acknowledged | The coordinator tidies up the chat |
 | `wake-chat-missing` | A worker claimed its wake-ups for a chat that does not exist on that machine | Coordinator; operations if there is none, or if the coordinator itself can't be woken | Once per claim | Acknowledged | The coordinator gets the worker to claim again. Until then its wakes go to its last working chat |
 
-The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop.
+The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop. That alert is for people. Project coordinators can be [told by the wake helper](worker-wake.md#when-firecontroller-is-down).
 
 These also reach an inbox or wake a worker, but they are messages rather than alerts: messages between workers, [page questions](page-questions.md) to the coordinator, and jobs becoming ready for their assignee.

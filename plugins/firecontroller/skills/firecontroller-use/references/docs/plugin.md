@@ -10,7 +10,7 @@ Use a complete, non-shallow Git checkout at the release's exact revision for eit
 
 To prepare a separate archive for an existing App-backed account plugin, run `tools/release/package-clients.py account-plugin-archive --source REVISION --base-manifest BASE_MANIFEST --output ARCHIVE`. Use that plugin's current `.codex-plugin/plugin.json` and a new archive path. The archive does not infer or migrate external connector files or non-default skills paths.
 
-`tools/release/package-clients.py build-plugin --source REVISION --output DIR` writes the marketplace for one exact revision. The skills are the same self-contained copies the [client bundle](releases.md#install-local-skills) installs: links to `docs/` point at release-matched copies inside each skill. The tree holds:
+`tools/release/package-clients.py build-plugin --source REVISION --output DIR` writes the marketplace for one exact revision. Choose an output directory that does not exist, using a canonical path through trusted directory ancestors rather than a symlink or junction. On POSIX the generated tree is owner-private throughout generation. The tool refuses to replace an existing output directory or modify the permissions of existing ancestors. The skills are the same self-contained copies the [client bundle](releases.md#install-local-skills) installs: links to `docs/` point at release-matched copies inside each skill. The tree holds:
 
 - `.claude-plugin/marketplace.json` for Claude Code, and `.agents/plugins/marketplace.json` for Codex, both listing one plugin, `firecontroller`.
 - `plugins/firecontroller/` with `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `skills/`.
