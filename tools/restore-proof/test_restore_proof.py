@@ -16,7 +16,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import mock_open, patch
+from unittest.mock import call, mock_open, patch
 
 
 PROOF = Path(__file__).resolve().parent
@@ -546,7 +546,8 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "invalid_helper_output"))
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0], attempts[1])
-        sleep.assert_called_once()
+        # Waiting for a real process to end also sleeps, for a moment at a time.
+        self.assertEqual(sleep.call_args_list.count(call(600)), 1)
         database.assert_not_called()
         mirror = json.loads(self.mirror.read_text())
         self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "invalid_helper_output"))
