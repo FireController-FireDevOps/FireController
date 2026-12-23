@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The service implements additive administrator HTTP preview/apply and private provenance/history reads for prepared map imports. The packaged CLI proof in [historical checkpoints](records/map-import.md) describes earlier builds, not a CLI workflow in this checkout. Historical provider collection and public website approval are separate boundaries.
+The service implements additive administrator HTTP preview/apply and private provenance/history reads for prepared map imports. Historical provider collection and public website approval are separate boundaries.
 
 ## Acceptance
 
@@ -30,8 +30,4 @@ Stable source mappings also prevent duplicates when identical input is deliberat
 
 ## Client availability
 
-Prepared map import is an administrator HTTP workflow through the routes above. This release has no packaged CLI or MCP command for these prepared map-import operations. Keep any prepared document owner-private and retain the exact document, approved fingerprint, idempotency key and binding for an uncertain apply result. Use the same authenticated instance/project/worker binding for preview and apply.
-
-## Proof records
-
-Executed proof, QA and validation records for this contract are in [records/map-import.md](records/map-import.md).
+Prepared map import is an administrator HTTP workflow through the routes above. Keep any prepared document owner-private and retain the exact document, approved fingerprint, idempotency key and binding for an uncertain apply result. Use the same authenticated instance/project/worker binding for preview and apply.

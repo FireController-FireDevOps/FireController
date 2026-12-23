@@ -1,6 +1,6 @@
 # Project Lifecycle
 
-This document covers project registration, project access, archive and restore, and worker setup. Project deletion, repository rebinding and worker restoration are unavailable in this release.
+This document covers project registration, project access, archive and restore, and worker setup.
 
 ## Who can do what
 
@@ -37,7 +37,7 @@ A browser sign-in fixes its project list when it signs in, so it sees a newly ad
 
 `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` with `{expected_permissions, permissions}` replaces a grant's permissions in this project and keeps its token, worker binding and other projects' grants. `manage` implies `read` and `write`, so the three levels are read, read and write, and manage. `expected_permissions` is the set the caller last saw; if the grant changed since, the server refuses with `409 credential_permissions_changed` and the current set. [Local API](local-api.md) owns the wire details.
 
-This checkout has no browser Access panel for credential changes. Use the documented HTTP route or `fc credentials update` from an authorized management profile.
+Use the documented HTTP route or `fc credentials update` from an authorized management profile.
 
 ## Labels
 
@@ -45,7 +45,7 @@ This checkout has no browser Access panel for credential changes. Use the docume
 
 ## Repository transfer or rename
 
-A rename or transfer may leave the recorded repository name stale. This release does not ship a repository-rebinding endpoint, CLI or MCP operation. Have the instance operator inspect the affected configuration and provider state; do not create a duplicate project or promise an automatic rebind.
+A rename or transfer may leave the recorded repository name stale. Have the instance operator inspect the affected configuration and provider state; do not create a duplicate project or promise an automatic rebind.
 
 ## Archive and restore
 
@@ -57,17 +57,13 @@ A rename or transfer may leave the recorded repository name stale. This release 
 
 Archiving does not stop provider work that is already running. Pause review execution first if that matters.
 
-## Delete
-
-Project deletion is unavailable in this release. There is no supported delete endpoint or deletion receipt. [Archiving](#archive-and-restore) keeps the repository binding, data, grants and workers.
-
 ## Reviews
 
 A new project has no review execution configuration. Ask the instance administrator to bind the capability supported by this release and verify the readback before initiating a review.
 
 ## Workers and wake claims
 
-[Worker retirement](worker-retirement.md) is supported; worker restoration is unavailable. Clearing a claim invalidates future wake checks but does not recall an accepted wake or stop a helper that already passed its final check. For a coordinated handoff, [stop the old helpers and wait for their queue children](worker-wake.md#moving-a-binding-without-a-late-wake-from-the-old-helper).
+See [Worker retirement](worker-retirement.md). Clearing a claim invalidates future wake checks but does not recall an accepted wake or stop a helper that already passed its final check. For a coordinated handoff, [stop the old helpers and wait for their queue children](worker-wake.md#moving-a-binding-without-a-late-wake-from-the-old-helper).
 
 ## Onboarding a project end to end
 

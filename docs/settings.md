@@ -1,6 +1,6 @@
 # Operator settings
 
-This checkout has no generic typed-settings HTTP registry, generic settings CLI command, MCP settings tools, or matching generic Settings-page control. Dispatch holds and automatic branch restacking are not exposed. Use the feature-specific controls documented below; these controls are not substitutes for an unavailable dispatch hold.
+Use the feature-specific controls documented below.
 
 ## Settings kept in their own record
 
@@ -10,8 +10,8 @@ The [operator configuration reference](design/operations/settings.md) explains t
 
 ## Access and tools
 
-Use only the feature-specific commands and registered MCP tools advertised by the matching client and connected instance. The owning contract defines the required access, exact request and idempotency behavior. The generic Settings page and generic settings mutation routes are not provided in this checkout.
+Use only the feature-specific commands and registered MCP tools advertised by the matching client and connected instance. The owning contract defines the required access, exact request and idempotency behavior.
 
 ## Storage and restore
 
-Retained records do not establish the availability of a write control. Backup and inactive restore follow the [backup contract](backups.md) and matching-version recovery rules. Do not assume a generic registry, inherited override or dispatch-hold state can be written here.
+Retained records do not establish the availability of a write control. Backup and inactive restore follow the [backup contract](backups.md) and matching-version recovery rules.
