@@ -552,3 +552,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
 - **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
 - **Pinned by.** `webapp/src/number-field.test.tsx`.
+
+### A stuck review reaches the coordinator once
+
+- **Rule.** When a PR's review work has waited long enough for its owner's first reminder, the project's coordinator gets one copy of it, so an owner waiting on the coordinator isn't stuck unseen. Never the opening notice, never a later reminder, nothing if the wait cleared first, and nothing extra when the owner is the coordinator. See [alerts](alerts.md).
+- **Origin.** The user, 23 Dec 2026 (#230's two notices reached only its review worker, who was waiting on the coordinator; "as long as it's not too spammy").
+- **Pinned by.** `internal/instancehealth/review_idle_coordinator_test.go`: `TestStuckReviewReminderCopiesCoordinatorOnce`.
