@@ -23,7 +23,8 @@ For a paused job:
 
 - **Progress:** Work paused after local checks completed. Unpublished changes are saved.
 - **Next:** When resumed, publish the prepared changes and continue outstanding review fixes.
-- **Typed blocker:** waiting for the named person's answer. Use a person blocker when they have an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
+- **Question for the user:** when only the user can decide, ask on the job with `job_question_ask` / `jobs ask`. Say what you need in one plain question that makes sense on its own, with two to four options and your recommendation when the choices are clear. Name the one step that waits in `held_step`, don't take that step until the question is settled, and carry on with everything else. Use `whole_job` only when nothing else can move. A picked option settles it. For a typed answer, accept it, ask again or withdraw with `job_question_update` / `jobs question`. Don't ask again what the user has answered.
+- **Typed blocker:** waiting for another worker. Use a person blocker when they have an eligible project worker ID; otherwise use a text blocker. Send the question separately through an authorized channel.
 
 The full job can retain a short, clearly labelled resume section identifying saved changes and remaining validation. Review findings and their exact decisions/fix proof remain in native review records rather than a duplicated review inventory in the brief.
 

@@ -1,6 +1,6 @@
 {
   "name": "firecontroller",
-  "version": "0.1.8790",
+  "version": "0.1.8840",
   "description": "Skills for working with a FireController instance: jobs, messages, notes and PR reviews.",
   "author": {
     "name": "FireController",

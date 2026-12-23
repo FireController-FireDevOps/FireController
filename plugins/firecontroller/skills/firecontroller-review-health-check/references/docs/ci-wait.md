@@ -196,7 +196,7 @@ for current status in the meantime; it does not replace the durable notice.
 
 The one bounded instance-local supervisor can resume eligible work after
 a daemon restart on the same instance. It rechecks the original connector
-and reader configuration and never follows a changed comparison or rerun.
+and reader, and that the project is not paused, and never follows a changed comparison or rerun.
 Pausing the worker invalidates existing watches; resuming does not re-enroll them.
 The successful exact named job, not the required-CI verdict or merge
 permission, triggers one Controller-origin notice to the enrolling worker.
