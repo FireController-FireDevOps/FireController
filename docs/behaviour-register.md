@@ -14,6 +14,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). The user wants full rounds.
 - A delay or quiet period before `develop` CI starts after a push (Dec 2026).
+- Before v1, support for old versions beyond what our own setup needs (12 Dec 2026). Reject review findings that ask for it.
 
 ## Entries
 
