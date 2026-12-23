@@ -4087,6 +4087,8 @@ export class Api {
       headers.set('X-FC-Job-Questions', '1');
       headers.set('X-FC-Job-Finish', '1');
     }
+    if (path === this.projectRoute('jobs') || path.startsWith(this.projectRoute('jobs') + '?'))
+      headers.set('X-FC-Job-Finish', '1');
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
     if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {
       headers.set('X-FC-Queue-Topology', 'v1');

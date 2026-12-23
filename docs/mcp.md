@@ -82,7 +82,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_revision_read` | Required job_id and positive revision; one retained full-state snapshot including its original brief, with no paging/current context/provider work. Missing history returns not_found. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
-| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result or check](job-finish.md) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
+| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check](job-finish.md) or [approved_work](job-state.md#approved-work) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
 | `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options and recommended. [Asks the user](job-questions.md) and returns a compact receipt. |
 | `job_question_update` | Required job_id, question_id, expected_revision, idempotency_key and action (accept, follow_up or withdraw); text for the last two. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
@@ -188,7 +188,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_checkpoint_read` | Required publication_id; compact stored publication state, without provider work. |
 | `review_checkpoint_recover` | Required idempotency_key/publication_id/expected_revision; optional retry_unposted (default false) and wait_seconds (0–900/default 2). Observation-only recovery by default; uncertain posts are never blindly repeated. |
 | `review_source_readiness` | Required pull_number; compact retained observations evaluated with current local policy, without provider work or merge authorization. |
-| `jobs_create` | Required idempotency_key/title; optional brief/worker_id/status/done_when/needs_check; compact job receipt. |
+| `jobs_create` | Required idempotency_key/title; optional brief/worker_id/status/done_when/needs_check/approved_work; compact job receipt. |
 | `worker_pause_replace` | Required idempotency_key/expected_revision/paused/reason; guarded pause for optional same-project worker_id (defaults to the acting worker), with empty reason required for resume. |
 | `job_primary_replace` | Required idempotency_key/expected_revision/job_id; guarded focus replacement; optional same-project worker_id defaults to the acting worker, and empty job ID clears. |
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |

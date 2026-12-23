@@ -119,15 +119,16 @@ type job struct {
 }
 
 type compactJob struct {
-	ID                string `json:"id"`
-	Title             string `json:"title"`
-	WorkerID          string `json:"worker_id"`
-	Status            string `json:"status"`
-	Revision          int64  `json:"revision"`
-	ProgressSummary   string `json:"progress_summary"`
-	Blocker           string `json:"blocker"`
-	ProgressTruncated bool   `json:"progress_truncated"`
-	BlockerTruncated  bool   `json:"blocker_truncated"`
+	ID                string   `json:"id"`
+	Title             string   `json:"title"`
+	WorkerID          string   `json:"worker_id"`
+	Status            string   `json:"status"`
+	Revision          int64    `json:"revision"`
+	ProgressSummary   string   `json:"progress_summary"`
+	Blocker           string   `json:"blocker"`
+	ProgressTruncated bool     `json:"progress_truncated"`
+	BlockerTruncated  bool     `json:"blocker_truncated"`
+	Work              *jobWork `json:"work,omitempty"`
 }
 
 type createRequest struct {
@@ -136,8 +137,9 @@ type createRequest struct {
 	WorkerID string `json:"worker_id"`
 	Status   string `json:"status"`
 	// Omitted when empty, so a retried older request still matches its receipt.
-	DoneWhen   string `json:"done_when,omitempty"`
-	NeedsCheck bool   `json:"needs_check,omitempty"`
+	DoneWhen     string `json:"done_when,omitempty"`
+	NeedsCheck   bool   `json:"needs_check,omitempty"`
+	ApprovedWork string `json:"approved_work,omitempty"`
 }
 
 type editRequest struct {
@@ -155,6 +157,7 @@ type editRequest struct {
 	NeedsCheck          *bool             `json:"needs_check,omitempty"`
 	Result              *resultInput      `json:"result,omitempty"`
 	Check               *checkInput       `json:"check,omitempty"`
+	ApprovedWork        *string           `json:"approved_work,omitempty"`
 	// question is set only by the job question code, never by a request.
 	question *questionWait
 }
@@ -210,7 +213,7 @@ func createJob(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if err := validateFinish(&req.DoneWhen, nil, nil); err != nil {
+		if err := validateFinish(&req.DoneWhen, &req.ApprovedWork, nil, nil); err != nil {
 			core.WriteError(w, err)
 			return
 		}
@@ -408,6 +411,24 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		rows.Close()
+		if wantsJobFinish(r) && len(result.Items) > 0 {
+			ids := make([]string, len(result.Items))
+			for i, item := range result.Items {
+				ids[i] = item.ID
+			}
+			err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+				work, err := readJobWork(ctx, tx, scope.ProjectID, ids, time.Now())
+				for i := range result.Items {
+					result.Items[i].Work = work[result.Items[i].ID]
+				}
+				return err
+			})
+			if err != nil {
+				core.WriteError(w, err)
+				return
+			}
+		}
 		if result.HasMore && lastID != "" {
 			after := lastID
 			if status == "open" {
@@ -443,6 +464,11 @@ func getJob(store *core.Store) http.HandlerFunc {
 			}
 			if err == nil && wantsJobFinish(r) {
 				item.Finish, err = readJobFinish(ctx, tx, scope.ProjectID, item.ID)
+			}
+			if err == nil && wantsJobFinish(r) {
+				var work map[string]*jobWork
+				work, err = readJobWork(ctx, tx, scope.ProjectID, []string{item.ID}, time.Now())
+				item.Work = work[item.ID]
 			}
 			return err
 		})
@@ -663,7 +689,8 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
-	resetQuiet := next.Status == "active" && (progressChanged || len(logged) > 0 || finalClear || next.WorkerID != current.WorkerID || current.Status != "active")
+	// The clock is when the job last moved, whatever its status is.
+	resetQuiet := progressChanged || len(logged) > 0 || finalClear || next.WorkerID != current.WorkerID || next.Status != current.Status
 	if resetQuiet || timeout != previousTimeout {
 		quietSince := int64(0)
 		if resetQuiet {
@@ -901,7 +928,7 @@ func validateEdit(req editRequest) error {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
 	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil && req.WhatChanged == nil &&
-		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil {
+		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -920,7 +947,7 @@ func validateEdit(req editRequest) error {
 	if req.WhatChanged != nil && !validSummary(req.WhatChanged.Title, req.WhatChanged.Body) {
 		return core.Fail("validation_failed", "what_changed needs a title up to 240 bytes and a body up to 2000 bytes, or both empty to clear.", http.StatusBadRequest)
 	}
-	if err := validateFinish(req.DoneWhen, req.Result, req.Check); err != nil {
+	if err := validateFinish(req.DoneWhen, req.ApprovedWork, req.Result, req.Check); err != nil {
 		return err
 	}
 	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {

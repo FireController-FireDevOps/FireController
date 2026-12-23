@@ -18,6 +18,7 @@ const (
 	maxDeliveredBytes  = 4 << 10
 	maxHowCheckedBytes = 2000
 	maxCheckNoteBytes  = 2000
+	maxApprovedBytes   = 1000
 	// A job read carries the original "Done when" and the newest versions.
 	doneWhenVersionsShown = 5
 
@@ -30,6 +31,7 @@ const (
 	logResult       = "result"
 	logCheckMatches = "check_matches"
 	logCheckDiffers = "check_differs"
+	logApproved     = "approved"
 )
 
 // jobFinishHeader asks for finish on a job read. Older clients refuse fields
@@ -66,6 +68,8 @@ type jobFinish struct {
 	// Versions are the original "Done when" and the newest ones, newest first.
 	Versions []doneWhenVersion `json:"done_when_versions"`
 	holderID string
+	// approvedWork is what the user has said yes to and isn't finished.
+	approvedWork string
 }
 
 // resultInput records the result on a job edit.
@@ -84,9 +88,12 @@ func (c *checkInput) passes() bool { return c != nil && c.Matches != nil && *c.M
 
 type logEntry struct{ kind, body, detail string }
 
-func validateFinish(doneWhen *string, result *resultInput, check *checkInput) error {
+func validateFinish(doneWhen, approvedWork *string, result *resultInput, check *checkInput) error {
 	if doneWhen != nil && !validCheckpointText(*doneWhen, maxDoneWhenBytes, false) {
 		return core.Fail("validation_failed", "done_when must be plain text of at most 2000 bytes.", http.StatusBadRequest)
+	}
+	if approvedWork != nil && !validCheckpointText(*approvedWork, maxApprovedBytes, false) {
+		return core.Fail("validation_failed", "approved_work must be plain text of at most 1000 bytes.", http.StatusBadRequest)
 	}
 	if result != nil && (!validCheckpointText(result.Delivered, maxDeliveredBytes, true) || !validCheckpointText(result.HowChecked, maxHowCheckedBytes, false)) {
 		return core.Fail("validation_failed", "result needs delivered, at most 4096 bytes, and can say how_checked, at most 2000 bytes.", http.StatusBadRequest)
@@ -102,9 +109,9 @@ func readFinish(ctx context.Context, q queryer, project, id string) (jobFinish, 
 	var result jobResult
 	var check jobCheck
 	var state string
-	err := q.QueryRowContext(ctx, `SELECT done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at
+	err := q.QueryRowContext(ctx, `SELECT done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work
 		FROM job_finish WHERE project_id=? AND job_id=?`, project, id).Scan(&f.DoneWhen, &f.NeedsCheck, &result.Delivered, &result.HowChecked, &result.WorkerID,
-		&f.holderID, &result.CreatedAt, &state, &check.Note, &check.WorkerID, &check.CreatedAt)
+		&f.holderID, &result.CreatedAt, &state, &check.Note, &check.WorkerID, &check.CreatedAt, &f.approvedWork)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, nil
 	}
@@ -134,9 +141,9 @@ func storeFinish(ctx context.Context, tx *sql.Tx, project, id string, f jobFinis
 			state = checkMatches
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO job_finish(project_id,job_id,done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, project, id, f.DoneWhen, f.NeedsCheck, result.Delivered, result.HowChecked, result.WorkerID, f.holderID, result.CreatedAt,
-		state, check.Note, check.WorkerID, check.CreatedAt)
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO job_finish(project_id,job_id,done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, project, id, f.DoneWhen, f.NeedsCheck, result.Delivered, result.HowChecked, result.WorkerID, f.holderID, result.CreatedAt,
+		state, check.Note, check.WorkerID, check.CreatedAt, f.approvedWork)
 	return err
 }
 
@@ -248,6 +255,20 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 		}
 		return f, nil, core.Fail("check_required", "This job needs a check before it can finish. Ask another worker to compare the result with done_when and record it with job_update check.", http.StatusConflict)
 	}
+	if req.ApprovedWork != nil && *req.ApprovedWork != "" && next.Status == "completed" {
+		return f, nil, core.Fail("approved_work_left", "A finished job has no approved work left. Keep it open, or leave approved_work empty.", http.StatusConflict)
+	}
+	approved := f.approvedWork
+	if req.ApprovedWork != nil {
+		approved = *req.ApprovedWork
+	}
+	if next.Status == "completed" {
+		approved = ""
+	}
+	if approved != f.approvedWork {
+		f.approvedWork = approved
+		entries = append(entries, logEntry{kind: logApproved, body: approved})
+	}
 	return f, entries, nil
 }
 
@@ -263,13 +284,13 @@ func tellCheckDiffers(ctx context.Context, tx *sql.Tx, scope core.Scope, j job, 
 
 // startFinish records what a new job already says about its end.
 func startFinish(ctx context.Context, tx *sql.Tx, scope core.Scope, j job, req createRequest) error {
-	if req.DoneWhen == "" && !req.NeedsCheck {
+	if req.DoneWhen == "" && !req.NeedsCheck && req.ApprovedWork == "" {
 		return nil
 	}
 	if req.NeedsCheck && j.Status == "completed" {
 		return core.Fail("check_required", "A job that needs a check can't be created as completed.", http.StatusConflict)
 	}
-	edit := editRequest{DoneWhen: &req.DoneWhen, NeedsCheck: &req.NeedsCheck}
+	edit := editRequest{DoneWhen: &req.DoneWhen, NeedsCheck: &req.NeedsCheck, ApprovedWork: &req.ApprovedWork}
 	f, entries, err := applyFinishEdit(scope, jobFinish{}, j, &j, edit, j.CreatedAt)
 	if err != nil {
 		return err

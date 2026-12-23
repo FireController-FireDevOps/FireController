@@ -8,6 +8,11 @@ import (
 
 type finishView struct {
 	jobValue
+	Work *struct {
+		State, Reason string
+		ApprovedWork  string `json:"approved_work"`
+		LastMovedAt   string `json:"last_moved_at"`
+	}
 	Finish *struct {
 		DoneWhen   string `json:"done_when"`
 		NeedsCheck bool   `json:"needs_check"`
@@ -150,4 +155,58 @@ func TestResultRecordedForTheAssigneeIsNotTheirsToCheck(t *testing.T) {
 	f.edit(job, third, 409, "question_unsettled", yes)
 	f.want(f.agent("PATCH", "/jobs/"+job+"/questions/"+ask, f.builder, map[string]any{"expected_revision": 1, "action": "withdraw", "text": "Not needed"}), 200, "")
 	f.edit(job, third, 200, "", yes)
+}
+
+func TestJobSaysWhetherAnyoneIsWorkingOnIt(t *testing.T) {
+	f := newQuestionFixture(t)
+	job := f.job(f.builder, "active")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(state, reason, approved string) {
+		t.Helper()
+		work := f.finish(job).Work
+		if work == nil || work.State != state || work.Reason != reason || work.ApprovedWork != approved || work.LastMovedAt == "" {
+			t.Fatalf("work = %+v, want %s %s %q", work, state, reason, approved)
+		}
+		r := httptest.NewRequest("GET", "/api/v1/projects/"+f.project+"/jobs?status=open", nil)
+		r.Header.Set("Authorization", "Bearer "+f.token)
+		r.Header.Set("X-FC-Job-Finish", "1")
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, r)
+		var list struct{ Items []finishView }
+		decodeResponse(t, f.want(w, 200, ""), &list)
+		if len(list.Items) != 1 || list.Items[0].Work == nil || *list.Items[0].Work != *work {
+			t.Fatalf("the list disagrees with the job: %+v", list.Items)
+		}
+	}
+	quiet := func() {
+		exec(`UPDATE job_wait_clocks SET quiet_since_unix=1`)
+		exec(`UPDATE jobs SET created_at='2026-01-01T00:00:00Z'`)
+	}
+	want("working", "", "")
+	f.edit(job, f.asker, 200, "", map[string]any{"approved_work": "Parts 2 and 3"})
+	quiet()
+	want("nobody", "quiet", "Parts 2 and 3")
+	// A title is not work, but an update is.
+	f.edit(job, f.builder, 200, "", map[string]any{"title": "Renamed"})
+	want("nobody", "quiet", "Parts 2 and 3")
+	f.edit(job, f.builder, 200, "", map[string]any{"progress": map[string]any{"summary": "Part 2 done"}})
+	want("working", "", "Parts 2 and 3")
+	f.edit(job, f.builder, 200, "", map[string]any{"worker_id": ""})
+	want("nobody", "unassigned", "Parts 2 and 3")
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "parked", "add_blocker": map[string]any{"kind": "text", "text": "Later"}})
+	want("nobody", "parked", "Parts 2 and 3")
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "active", "worker_id": f.builder})
+	want("waiting", "", "Parts 2 and 3")
+	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed", "approved_work": "Part 3"})
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed"})
+	if v := f.finish(job); v.Work != nil {
+		t.Fatalf("a finished job is still being worked on: %+v", v.Work)
+	}
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "parked"})
+	want("nobody", "parked", "")
 }

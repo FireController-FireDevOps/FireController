@@ -24,6 +24,8 @@ type CreateJobRequest struct {
 	// confirm it before the job can finish.
 	DoneWhen   string `json:"done_when,omitempty"`
 	NeedsCheck bool   `json:"needs_check,omitempty"`
+	// ApprovedWork is what the user said yes to and isn't finished.
+	ApprovedWork string `json:"approved_work,omitempty"`
 }
 
 type UpdateJobRequest struct {
@@ -41,6 +43,7 @@ type UpdateJobRequest struct {
 	NeedsCheck          *bool             `json:"needs_check,omitempty"`
 	Result              *JobResultInput   `json:"result,omitempty"`
 	Check               *JobCheckInput    `json:"check,omitempty"`
+	ApprovedWork        *string           `json:"approved_work,omitempty"`
 }
 
 // WhatChanged is the job's shareable summary, written with a job edit.
@@ -114,15 +117,16 @@ type Worker struct {
 	Name      string `json:"name"`
 }
 type JobSummary struct {
-	ID                string `json:"id"`
-	Title             string `json:"title"`
-	WorkerID          string `json:"worker_id"`
-	Status            string `json:"status"`
-	Revision          int64  `json:"revision"`
-	ProgressSummary   string `json:"progress_summary"`
-	Blocker           string `json:"blocker"`
-	ProgressTruncated bool   `json:"progress_truncated"`
-	BlockerTruncated  bool   `json:"blocker_truncated"`
+	ID                string   `json:"id"`
+	Title             string   `json:"title"`
+	WorkerID          string   `json:"worker_id"`
+	Status            string   `json:"status"`
+	Revision          int64    `json:"revision"`
+	ProgressSummary   string   `json:"progress_summary"`
+	Blocker           string   `json:"blocker"`
+	ProgressTruncated bool     `json:"progress_truncated"`
+	BlockerTruncated  bool     `json:"blocker_truncated"`
+	Work              *JobWork `json:"work,omitempty"`
 }
 type Job struct {
 	ID                  string              `json:"id"`
@@ -143,6 +147,7 @@ type Job struct {
 	InstructionsBy      *JobWriter          `json:"instructions_by,omitempty"`
 	Questions           []JobQuestion       `json:"questions,omitempty"`
 	Finish              *JobFinish          `json:"finish,omitempty"`
+	Work                *JobWork            `json:"work,omitempty"`
 }
 
 // JobWriter says who created a job or last changed its brief: the project's

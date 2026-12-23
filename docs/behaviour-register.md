@@ -458,3 +458,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a worker who didn't build it confirms that the result matches. Without it, a job finishes in one edit.
 - **Origin.** The user, 23 Dec 2026 (approved the optional check). Who counts as another worker, and that only another worker can switch it off, were our choices.
 - **Pinned by.** `internal/jobs/finish_test.go`: `TestJobResultAndDoneWhen`, `TestJobNeedsACheckByAnotherWorker`, `TestResultRecordedForTheAssigneeIsNotTheirsToCheck`; `webapp/src/job-finish.test.tsx`.
+
+### Approved work can't be parked and forgotten
+
+- **Rule.** Every unfinished job shows [whether anyone is working on it](job-state.md#who-is-working-on-it) and when it last moved, from FireController's own records. When the user has approved work on a job and nobody is doing it, the project coordinator is told and reminded, also when the job is parked or paused.
+- **Origin.** The user, 23 Dec 2026 (asked why approved work was not being done). Telling the coordinator, the two hours and the separate `approved_work` line were our choices.
+- **Pinned by.** `internal/jobs/finish_test.go`: `TestJobSaysWhetherAnyoneIsWorkingOnIt`; `internal/instancehealth/job_attention_test.go`: `TestApprovedWorkNobodyIsDoingReachesCoordinator`; `webapp/src/job-work.test.tsx`.

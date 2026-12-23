@@ -67,7 +67,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
 	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil &&
-		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil {
+		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {
@@ -95,7 +95,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 	if p.WhatChanged != nil && !validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) {
 		return p, mutationValidation()
 	}
-	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.Result != nil && !p.Result.valid() || p.Check != nil && !p.Check.valid() {
+	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.ApprovedWork != nil && !validApprovedWork(*p.ApprovedWork) || p.Result != nil && !p.Result.valid() || p.Check != nil && !p.Check.valid() {
 		return p, mutationValidation()
 	}
 	if p.Status != nil && !validStatus(*p.Status) {
@@ -192,7 +192,7 @@ func validProgressPreview(text string, truncated bool) bool {
 }
 
 func (c *Client) validJobCurrent(v Job) bool {
-	if !validJobQuestions(v.ID, v.Questions) || !validJobFinish(v.Finish) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
+	if !validJobQuestions(v.ID, v.Questions) || !validJobFinish(v.Finish) || !validJobWork(v.Work) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
 		return false
 	}
 	check := v.Checklist

@@ -179,3 +179,60 @@ func TestQuietJobOnPausedWorkerReachesCoordinator(t *testing.T) {
 	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'')`, f.other, coordinator)
 	check(430*time.Minute, map[string]int{coordinator: 0, creator: 1, idle: 0})
 }
+
+// Approved work left on a stopped job must reach someone who can start it, and
+// an ordinary parked job must not.
+func TestApprovedWorkNobodyIsDoingReachesCoordinator(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	builder := f.create(project+"/workers", map[string]any{"name": "Builder"})
+	coordinator := f.create(project+"/workers", map[string]any{"name": "Coordinator"})
+	const token = "synthetic-approved-attention-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles(project_id,role,worker_id,revision,updated_at,actor_id) VALUES(?,'coordinator',?,1,'2026-12-22T00:00:00Z','test')`, f.other, coordinator); err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, path string, want int, body map[string]any) string {
+		t.Helper()
+		r := f.do(method, path, token, builder, body)
+		var got client.JobReceipt
+		if r.Code != want || json.Unmarshal(r.Body.Bytes(), &got) != nil {
+			t.Fatal(method, path, r.Code, r.Body.String())
+		}
+		return got.ID
+	}
+	parked := func(title, approved string) string {
+		return send(http.MethodPost, project+"/jobs", 201, map[string]any{"title": title, "worker_id": builder, "status": "parked", "approved_work": approved})
+	}
+	plain, approved, gate := parked("Plain", ""), parked("Approved", "The other two parts"), parked("Gate", "")
+	waits := parked("Waits", "The last part")
+	send(http.MethodPatch, project+"/jobs/"+waits, 200, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "job", "job_id": gate}})
+	// Only text says why this one waits, and nobody is reminded of that.
+	send(http.MethodPatch, project+"/jobs/"+approved, 200, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": "Paused for now"}})
+	start := time.Now().UTC()
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func(age time.Duration, want int) {
+		t.Helper()
+		now = start.Add(age)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		notices := strings.Join(pending(t, f.store, coordinator), "\n")
+		if strings.Count(notices, approved) != want || want > 0 && !strings.Contains(notices, "The other two parts") {
+			t.Fatalf("after %s the coordinator has: %s", age, notices)
+		}
+		if strings.Contains(notices, plain) || strings.Contains(notices, waits) || len(pending(t, f.store, builder)) != 0 {
+			t.Fatalf("after %s someone was told about a job that may wait: %s", age, notices)
+		}
+	}
+	check(119*time.Minute, 0)
+	check(121*time.Minute, 1)
+	check(185*time.Minute, 1)
+	send(http.MethodPatch, project+"/jobs/"+approved, 200, map[string]any{"expected_revision": 2, "approved_work": ""})
+	check(190*time.Minute, 0)
+}

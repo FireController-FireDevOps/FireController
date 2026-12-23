@@ -152,6 +152,7 @@ func jobUpdateSchema() map[string]any {
 		"properties":  map[string]any{"title": map[string]any{"type": "string", "maxLength": 240}, "body": map[string]any{"type": "string", "maxLength": 2000}}}
 	properties["done_when"] = doneWhenSchema()
 	properties["needs_check"] = needsCheckSchema()
+	properties["approved_work"] = approvedWorkSchema()
 	properties["result"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"delivered"},
 		"description": "What was delivered and how you checked it, once, at the end. Leave how_checked out if nobody checked; the job then says so.",
 		"properties":  map[string]any{"delivered": map[string]any{"type": "string", "minLength": 1, "maxLength": 4 << 10}, "how_checked": map[string]any{"type": "string", "maxLength": 2000}}}
@@ -167,6 +168,10 @@ func jobUpdateSchema() map[string]any {
 
 func doneWhenSchema() map[string]any {
 	return map[string]any{"type": "string", "maxLength": 2000, "description": "What finished looks like, in use and not just merged, including any limits. Written once at the start; every change stays visible on the job."}
+}
+
+func approvedWorkSchema() map[string]any {
+	return map[string]any{"type": "string", "maxLength": 1000, "description": "What the user has said yes to on this job and isn't finished, in a line. While it is set, FireController alerts when nobody is working on the job, even if it is parked. Shorten it as parts finish; empty it when they are done or no longer wanted."}
 }
 
 func needsCheckSchema() map[string]any {

@@ -2,7 +2,8 @@ package core
 
 // job_finish holds what a job agreed to deliver and how it ended. builder_id is
 // the worker that recorded the result and holder_id the assignee at that moment:
-// neither can check it. A job without a row has recorded none of this. See
+// neither can check it. approved_work is what the user said yes to and isn't
+// finished. A job without a row has recorded none of this. See
 // docs/job-finish.md.
 const jobFinishTableSQL = `CREATE TABLE job_finish (
  project_id TEXT NOT NULL,
@@ -18,6 +19,7 @@ const jobFinishTableSQL = `CREATE TABLE job_finish (
  check_note TEXT NOT NULL,
  checker_id TEXT NOT NULL,
  check_at TEXT NOT NULL,
+ approved_work TEXT NOT NULL,
  PRIMARY KEY(project_id,job_id),
  CHECK(needs_check=0 OR done_when<>''),
  CHECK(check_state='' OR (delivered<>'' AND checker_id<>'')),

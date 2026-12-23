@@ -58,6 +58,7 @@ export type DemoJob = {
     result?: { at: number; delivered: string; howChecked: string };
     check?: { at: number; by: string; matches: boolean; note: string };
   };
+  approved?: string;
   published?: string;
   workstream?: string;
   created: number;

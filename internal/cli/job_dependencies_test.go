@@ -47,6 +47,7 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 		{"quiet", []string{"--quiet-timeout-seconds", "3600", "--evidence", "proof:one"}, `{"expected_revision":7,"quiet_timeout_seconds":3600,"progress":{"evidence":["proof:one"]}}`},
 		{"done when", []string{"--done-when", "People use it", "--needs-check", "true"}, `{"expected_revision":7,"done_when":"People use it","needs_check":true}`},
 		{"result", []string{"--status", "completed", "--result", "Built", "--how-checked", "Ran it"}, `{"expected_revision":7,"status":"completed","result":{"delivered":"Built","how_checked":"Ran it"}}`},
+		{"approved work", []string{"--approved-work", ""}, `{"expected_revision":7,"approved_work":""}`},
 		{"check", []string{"--check-matches", "false", "--check-note", "A part is missing"}, `{"expected_revision":7,"check":{"matches":false,"note":"A part is missing"}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {

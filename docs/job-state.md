@@ -10,7 +10,7 @@ The service, CLI, MCP adapter and browser implement the selected model below, re
 
 A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope in the brief, what finished looks like in ["Done when"](job-finish.md), and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
 
-`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result` and `check`](job-finish.md) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
+`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result` and `check`](job-finish.md), and [`approved_work`](#approved-work) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
 
 The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
 
@@ -36,11 +36,31 @@ A person or text blocker on active work opens one owned notice to the creator or
 
 A [question to the user](job-questions.md) that holds the whole job adds its own linked wait. It sends no notice to the creator, and only settling the question clears it.
 
+## Who is working on it
+
+Every unfinished job says whether anyone is working on it and when it last moved. FireController works this out from what it recorded; an agent can't set it. A job read and the job list include it as `work` when the request has the header `X-FC-Job-Finish: 1`, and the website shows it on the job page and in the job list.
+
+| `state` | When |
+| --- | --- |
+| `waiting` | The job has a live blocker. On a parked job only another job, a PR, CI or an open question to the user counts. |
+| `working` | It is active, its assignee is neither paused nor retired, and it moved within its quiet threshold. |
+| `nobody` | Anything else. `reason` is `parked`, `stopped` (blocked without a blocker), `unassigned`, `worker_paused`, `worker_retired` or `quiet`. |
+
+A job moves when its progress, assignee, status, ["Done when", result or check](job-finish.md) or approved work changes, or its last blocker clears. A new title, brief or message doesn't count. FireController sees job records, not what a chat is doing, so an agent that works for hours without an update shows as quiet.
+
+### Approved work
+
+`approved_work` says, in a line, what the user has said yes to on this job and isn't finished. An agent writes it when the user approves something that isn't being done straight away, shortens it as parts finish, and empties it when nothing is left or the user no longer wants it. Finishing the job empties it. It holds 1,000 bytes. The user's yes itself is not checked: FireController records which worker wrote it.
+
+While it is set, the job can't be forgotten by parking it: see below.
+
 ## Quiet work
 
 An active job with zero live blockers becomes quiet after two hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.
 
-A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project coordinator when there is no active assignee. From the first reminder, one hour later, it goes to the creator or coordinator. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. When the assigned worker is [paused](worker-pause.md), the notice skips it and goes to the project coordinator, or to the creator when the coordinator is missing or paused too. It gives the pause reason. Pausing the worker later moves the next reminder there, without an extra notice. The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
+A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project coordinator when there is no active assignee. From the first reminder, one hour later, it goes to the creator or coordinator. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. When the assigned worker is [paused](worker-pause.md), the notice skips it and goes to the project coordinator, or to the creator when the coordinator is missing or paused too. It gives the pause reason. Pausing the worker later moves the next reminder there, without an extra notice. A parked job, or a blocked one without a blocker, also counts as quiet while it has [approved work](#approved-work) left. That notice goes to the project coordinator, or to the job's creator when the coordinator is missing or paused, because whoever stopped the job won't move it. It stops when the job is active again, waits for a job, PR, CI or an open question to the user, or has no approved work left. Text on a parked job doesn't stop it, because nobody is reminded of that text.
+
+The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
 
 ## Default reads
 

@@ -37,7 +37,7 @@ func TestJobUpdateDiscoveryKeepsRootAndProgressFieldsTyped(t *testing.T) {
 		if !ok {
 			t.Fatal("root properties missing")
 		}
-		for _, name := range []string{"job_id", "idempotency_key", "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "done_when", "needs_check", "result", "check"} {
+		for _, name := range []string{"job_id", "idempotency_key", "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "done_when", "needs_check", "result", "check", "approved_work"} {
 			if props[name] == nil {
 				t.Fatal("undiscoverable field", name)
 			}

@@ -38,6 +38,7 @@ import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
+import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
 import { JobFinish } from './job-finish';
 import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
@@ -1900,6 +1901,7 @@ function JobList({ filters }: { filters: JobFilters }) {
         signalFor(session, signal),
       ),
     staleTime: Infinity,
+    refetchInterval: workRefresh,
   });
   const labels = useQuery(cachedWorkerLabelsQuery(key)).data?.items;
   const questions = useProjectQuestions();
@@ -2005,7 +2007,10 @@ function JobRow({
           {job.progress_truncated && <span aria-label="Progress preview truncated">…</span>}
         </div>
       )}
-      <p className="question-meta">{worker || 'Nobody has it'}</p>
+      <ApprovedWork job={job} />
+      <p className="question-meta">
+        <JobWorkLine job={job} name={worker} />
+      </p>
     </li>
   );
 }
@@ -2091,6 +2096,7 @@ export function JobDetail() {
     queryKey: [...key, 'job', jobId],
     queryFn: ({ signal }) => session.api.job(jobId, signalFor(session, signal)),
     staleTime: Infinity,
+    refetchInterval: workRefresh,
   });
   const job = query.data;
   return (
@@ -2106,18 +2112,17 @@ export function JobDetail() {
               <p className="job-standing">
                 <JobStanding job={job} />
                 <span>
-                  {job.worker_id ? (
-                    <>
+                  <JobWorkLine
+                    job={job}
+                    name={
                       <Link to={`${home}/workers/${encodeURIComponent(job.worker_id)}`}>
                         <WorkerName id={job.worker_id} />
-                      </Link>{' '}
-                      has it
-                    </>
-                  ) : (
-                    'Nobody has it'
-                  )}
+                      </Link>
+                    }
+                  />
                 </span>
               </p>
+              <ApprovedWork job={job} />
             </div>
             <JobQuestions key={`questions-${jobId}`} job={job} />
             <JobFinish job={job} />
