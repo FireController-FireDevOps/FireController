@@ -463,6 +463,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
     next: (cursor: string) => movePage(() => paging.next(cursor)),
   };
   const page = query.data;
+  const terminal = isTerminalReadFailure(query.error);
   const deferredTotal = useDeferredTotal(number, ready && !query.isPending);
   const [showDeferred, setShowDeferred] = useState(false);
   // Refresh drops every other cached page of this view, so Previous loads a
@@ -537,37 +538,42 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
       </div>
       {showDeferred ? (
         <ReviewDeferredFindings number={number} />
-      ) : query.error ? (
-        <>
-          <ReadFailure
-            error={query.error}
-            retry={() => void query.refetch()}
-            busy={query.isFetching}
-            controlRef={refreshRef}
-          />
-          {paging.number > 1 && !isTerminalReadFailure(query.error) && (
-            <Pager paging={pagerPaging} label="routed findings" busy={query.isFetching} />
-          )}
-        </>
-      ) : !page ? (
-        <p className="review-routed-checking" role="status">
-          Checking routed findings…
-        </p>
       ) : (
         <>
-          {page.items.length ? (
-            <ul className="review-routed-list">
-              {page.items.map((item) => (
-                <RoutedFindingRow key={`${item.kind}:${item.id}`} item={item} number={number} />
-              ))}
-            </ul>
-          ) : (
-            <p className="review-routed-empty">
-              {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
+          {/* A failed refresh keeps the cached page beside its error. */}
+          {query.error && (
+            <ReadFailure
+              error={query.error}
+              retry={() => void query.refetch()}
+              busy={query.isFetching}
+              controlRef={refreshRef}
+            />
+          )}
+          {!terminal && !page && !query.error && (
+            <p className="review-routed-checking" role="status">
+              Checking routed findings…
             </p>
           )}
-          {(paging.number > 1 || page.has_more) && (
-            <Pager paging={pagerPaging} page={page} label="routed findings" busy={query.isFetching} />
+          {!terminal &&
+            page &&
+            (page.items.length ? (
+              <ul className="review-routed-list">
+                {page.items.map((item) => (
+                  <RoutedFindingRow key={`${item.kind}:${item.id}`} item={item} number={number} />
+                ))}
+              </ul>
+            ) : (
+              <p className="review-routed-empty">
+                {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
+              </p>
+            ))}
+          {!terminal && (paging.number > 1 || (!query.error && page?.has_more)) && (
+            <Pager
+              paging={pagerPaging}
+              page={query.error ? undefined : page}
+              label="routed findings"
+              busy={query.isFetching}
+            />
           )}
         </>
       )}
