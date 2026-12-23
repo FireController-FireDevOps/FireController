@@ -321,9 +321,10 @@ export async function runEventWatch<S, P>(
       }
     } catch (caught) {
       if (signal.aborted) break;
-      // The view already received this page. Retiring its transport does not
-      // make a failed delivery safe to retry, even for a transport-shaped error.
-      if (deliveryFailure) {
+      // A retired transport must not turn a failed delivery into a silent replay.
+      // On a current transport, typed callback errors still use the ordinary
+      // retry/resync classification below.
+      if (deliveryFailure && retired()) {
         callbacks.status('closed');
         throw deliveryFailure;
       }
