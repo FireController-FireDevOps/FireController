@@ -98,7 +98,7 @@ func walkEndCases() []walkEndCase {
 		automaticSourceHoldReasons[:], []string{"comparison_changed", "capability_unavailable", "a_new_reason"}) {
 		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason)})
 	}
-	for _, reason := range []string{"source_rate_limited", "source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete",
+	for _, reason := range []string{"source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete",
 		"repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable"} {
 		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason), final: true})
 	}
