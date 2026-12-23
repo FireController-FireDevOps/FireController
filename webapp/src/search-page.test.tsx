@@ -104,6 +104,20 @@ describe('search page', () => {
     expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
   });
 
+  it('distinguishes too many UTF-8 bytes from an invalid word count', () => {
+    fixture.query.data = results({ query: 'é'.repeat(100), items: [], counts: { job: 0, note: 0, finding: 0 } });
+    const exact = page('/projects/project_one/search?q=' + encodeURIComponent('é'.repeat(100)));
+    expect(exact).toContain('Nothing matches these words.');
+    expect(exact).not.toContain('UTF-8 bytes');
+    const over = page('/projects/project_one/search?q=' + encodeURIComponent('é'.repeat(101)));
+    expect(over).toContain('Search text must be at most 200 UTF-8 bytes.');
+    expect(over).not.toContain('Search for 1 to 12 words.');
+    expect(over).not.toContain('Nothing matches these words.');
+    const words = page('/projects/project_one/search?q=' + encodeURIComponent('a b c d e f g h i j k l m'));
+    expect(words).toContain('Search for 1 to 12 words.');
+    expect(words).not.toContain('UTF-8 bytes');
+  });
+
   it('offers a retry while search starts up', () => {
     fixture.query.error = new ApiError('search_unavailable', 'later', 503);
     const html = page('/projects/project_one/search?q=backup');
@@ -128,6 +142,19 @@ describe('search words', () => {
       { words: ['backup'], phrase: false },
       { words: ['lo'], phrase: false },
     ]);
+  });
+
+  it('joins overlapping exact phrases without duplicating or omitting source text', () => {
+    const text = 'Before backup, lock held tight; after';
+    const query = '"backup lock" "lock held" "held tight"';
+    expect(highlightParts(text, query)).toEqual([
+      { text: 'Before ', match: false },
+      { text: 'backup, lock held tight', match: true },
+      { text: '; after', match: false },
+    ]);
+    expect(marked('a b a b a', '"a b a"')).toEqual(['a b a b a']);
+    expect(marked('backup lock', 'backup lock')).toEqual(['backup', 'lock']);
+    expect(highlightParts(text, query).map(part => part.text).join('')).toBe(text);
   });
 
   it('marks whole words, longer words and exact phrases only', () => {

@@ -69,24 +69,26 @@ func match(terms []term) string {
 type word struct {
 	text       string
 	start, end int
+	runeStart  int
 }
 
 // splitWords follows the index's unicode61 rules: letters, digits and marks
 // make words, and everything else separates them.
 func splitWords(text string) (words []word) {
-	start := -1
+	start, runeStart, position := -1, 0, 0
 	for i, r := range text {
 		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.Is(unicode.Co, r) {
 			if start < 0 {
-				start = i
+				start, runeStart = i, position
 			}
 		} else if start >= 0 {
-			words = append(words, word{strings.ToLower(text[start:i]), start, i})
+			words = append(words, word{strings.ToLower(text[start:i]), start, i, runeStart})
 			start = -1
 		}
+		position++
 	}
 	if start >= 0 {
-		words = append(words, word{strings.ToLower(text[start:]), start, len(text)})
+		words = append(words, word{strings.ToLower(text[start:]), start, len(text), runeStart})
 	}
 	return words
 }
@@ -107,13 +109,13 @@ func (t term) at(words []word) bool {
 // snippetFor cuts the stretch of text that holds the most terms, and says how
 // many it holds. Without any it returns the start of the text.
 func snippetFor(text string, terms []term) (string, int) {
-	type place struct{ start, term int }
+	type place struct{ start, runeStart, term int }
 	var places []place
 	words := splitWords(text)
 	for i := range words {
 		for n, t := range terms {
 			if t.at(words[i:]) {
-				places = append(places, place{words[i].start, n})
+				places = append(places, place{words[i].start, words[i].runeStart, n})
 			}
 		}
 	}
@@ -122,7 +124,7 @@ func snippetFor(text string, terms []term) (string, int) {
 	for i, first := range places {
 		held := map[int]bool{}
 		for _, p := range places[i:] {
-			if p.start-first.start > span {
+			if p.runeStart-first.runeStart > span {
 				break
 			}
 			held[p.term] = true

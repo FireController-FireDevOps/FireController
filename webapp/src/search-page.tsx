@@ -188,7 +188,8 @@ export function SearchPage() {
   const [draft, setDraft] = useState(query);
   useEffect(() => setDraft(query), [query]);
   const terms = useMemo(() => searchTerms(query), [query]);
-  const tooLong = terms.length > maxWords || new TextEncoder().encode(query).length > maxBytes;
+  const tooManyBytes = new TextEncoder().encode(query).length > maxBytes;
+  const invalidWords = terms.length === 0 || terms.length > maxWords;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     (document.activeElement as HTMLElement | null)?.blur?.();
@@ -219,9 +220,9 @@ export function SearchPage() {
         </button>
       </form>
       {query &&
-        (terms.length === 0 || tooLong ? (
+        (tooManyBytes || invalidWords ? (
           <p className="notice" role="status">
-            Search for 1 to {maxWords} words.
+            {tooManyBytes ? `Search text must be at most ${maxBytes} UTF-8 bytes.` : `Search for 1 to ${maxWords} words.`}
           </p>
         ) : (
           <SearchResultsView key={`${kind ?? ''}/${query}`} query={query} kind={kind} />

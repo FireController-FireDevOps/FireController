@@ -30,8 +30,7 @@ export function searchTerms(query: string): SearchTerm[] {
 export function highlightParts(text: string, query: string): { text: string; match: boolean }[] {
   const terms = searchTerms(query);
   const found = words(text);
-  const parts: { text: string; match: boolean }[] = [];
-  let at = 0;
+  const ranges: { start: number; end: number }[] = [];
   for (let i = 0; i < found.length; i++) {
     const length = Math.max(
       0,
@@ -46,11 +45,20 @@ export function highlightParts(text: string, query: string): { text: string; mat
       }),
     );
     if (!length) continue;
+    const start = found[i].start;
     const end = found[i + length - 1].end;
-    if (found[i].start > at) parts.push({ text: text.slice(at, found[i].start), match: false });
-    parts.push({ text: text.slice(found[i].start, end), match: true });
-    at = end;
-    i += length - 1;
+    const previous = ranges[ranges.length - 1];
+    // A later phrase can start inside an earlier one and extend its match.
+    // Inspect every word, then join only overlapping ranges.
+    if (previous && start < previous.end) previous.end = Math.max(previous.end, end);
+    else ranges.push({ start, end });
+  }
+  const parts: { text: string; match: boolean }[] = [];
+  let at = 0;
+  for (const range of ranges) {
+    if (range.start > at) parts.push({ text: text.slice(at, range.start), match: false });
+    parts.push({ text: text.slice(range.start, range.end), match: true });
+    at = range.end;
   }
   if (at < text.length) parts.push({ text: text.slice(at), match: false });
   return parts;

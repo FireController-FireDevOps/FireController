@@ -40,10 +40,8 @@ func parseSearch(operation string, args []string) (*client.SearchOptions, bool) 
 			}
 			value = args[i]
 		}
-		if value == "" {
-			return nil, false
-		}
 		if flag == "--cursor" {
+			// An explicitly empty cursor is the first page, like omission.
 			out.Cursor = value
 			continue
 		}
