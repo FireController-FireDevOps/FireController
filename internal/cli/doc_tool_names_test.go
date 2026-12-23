@@ -68,7 +68,11 @@ func docCodeSpans(t *testing.T) []docSpan {
 			if err != nil {
 				return err
 			}
-			name := filepath.ToSlash(strings.TrimPrefix(path, docRepoRoot+string(filepath.Separator)))
+			rel, err := filepath.Rel(docRepoRoot, path)
+			if err != nil {
+				return err
+			}
+			name := filepath.ToSlash(rel)
 			fenced := false
 			for i, line := range strings.Split(string(body), "\n") {
 				trimmed := strings.TrimSpace(line)
@@ -93,67 +97,61 @@ func docCodeSpans(t *testing.T) []docSpan {
 	return spans
 }
 
-// fcCommandWords returns the leading command words, consuming global profile
-// options wherever they are interposed among those words.
-func fcCommandWords(span string) ([]string, bool) {
-	fields := strings.Fields(strings.TrimPrefix(span, "$ "))
-	if len(fields) == 0 || (fields[0] != "fc" && !strings.HasSuffix(fields[0], "/fc")) {
-		return nil, false
+// fcCommandArgs tokenizes one documented shell line. It recognizes quoting
+// and escaped characters, but never expands variables or executes shell code.
+// Command and option validation belongs to the real CLI parser.
+func fcCommandArgs(span string) (args []string, command, malformed bool) {
+	span = strings.TrimSpace(strings.TrimPrefix(span, "$ "))
+	first, rest, _ := strings.Cut(span, " ")
+	if first != "fc" && !strings.HasSuffix(first, "/fc") {
+		// Tabs also separate an executable from its arguments.
+		fields := strings.Fields(span)
+		if len(fields) == 0 || (fields[0] != "fc" && !strings.HasSuffix(fields[0], "/fc")) {
+			return nil, false, false
+		}
+		rest = strings.TrimSpace(strings.TrimPrefix(span, fields[0]))
 	}
-	fields = fields[1:]
-	seen := map[string]bool{}
-	var words []string
-	for len(fields) > 0 {
-		flag, value, assigned := strings.Cut(fields[0], "=")
-		if flag != "--profile" && flag != "--profiles-file" {
-			if len(words) == 0 {
-				if fields[0] == "--help" || fields[0] == "-h" {
-					return []string{"help"}, len(fields) != 1
-				}
-				if strings.HasPrefix(fields[0], "-") {
-					return nil, true
-				}
-			}
-			if fields[0] == "--help" {
-				words = append(words, fields[0])
-				fields = fields[1:]
-				continue
-			}
-			if !docWord.MatchString(fields[0]) {
-				break
-			}
-			words = append(words, fields[0])
-			fields = fields[1:]
-			continue
-		}
-		if seen[flag] {
-			return nil, true
-		}
-		seen[flag] = true
-		fields = fields[1:]
-		if !assigned {
-			if len(fields) == 0 || strings.HasPrefix(fields[0], "--") {
-				return nil, true
-			}
-			value, fields = fields[0], fields[1:]
-		}
-		// A quoted example value is still one global option argument.
-		if len(value) > 0 && (value[0] == '\'' || value[0] == '"') {
-			quote := value[0]
-			for len(value) == 1 || value[len(value)-1] != quote {
-				if len(fields) == 0 {
-					return nil, true
-				}
-				value += " " + fields[0]
-				fields = fields[1:]
-			}
-			value = value[1 : len(value)-1]
-		}
-		if value == "" {
-			return nil, true
+	var word strings.Builder
+	var quote rune
+	started, escaped := false, false
+	flush := func() {
+		if started {
+			args = append(args, word.String())
+			word.Reset()
+			started = false
 		}
 	}
-	return words, len(seen) > 0 && len(words) == 0
+	for _, ch := range rest {
+		switch {
+		case escaped:
+			word.WriteRune(ch)
+			escaped = false
+		case ch == '\\' && quote != '\'':
+			started, escaped = true, true
+		case quote != 0:
+			if ch == quote {
+				quote = 0
+			} else {
+				word.WriteRune(ch)
+			}
+		case ch == '\'' || ch == '"':
+			started, quote = true, ch
+		case ch == ' ' || ch == '\t':
+			flush()
+		default:
+			started = true
+			word.WriteRune(ch)
+		}
+	}
+	if quote != 0 {
+		return nil, true, true
+	}
+	if escaped {
+		// A terminal backslash denotes a documented continuation line.
+		word.WriteRune('\\')
+	}
+	flush()
+	return args, true, false
 }
 
 type docRouteSource struct {
@@ -292,20 +290,59 @@ func docRouteValues(node ast.Node, selector string, comparison token.Token) []st
 	return values
 }
 
-func documentedCLIPath(words []string, routes map[string]bool) bool {
-	path := strings.Join(words, " ")
-	// Help is a separate local discovery grammar, not every routed path.
-	if len(words) > 1 && (words[0] == "help" || words[len(words)-1] == "help" || words[len(words)-1] == "--help") {
-		call, ok := parseInvocation(words)
-		return ok && (call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
+// Template arguments may be symbolic IDs, optional grammar, or a shell
+// continuation. They are not complete runnable examples. In that case only
+// verify their exact routed command name, not invented argument values.
+var docTemplateArg = regexp.MustCompile(`(^|[:=/])[A-Z][A-Z0-9_]*($|[:/])`)
+
+func documentedCLIInvocation(args []string, routes map[string]bool) bool {
+	call, parsed := parseInvocation(args)
+	_, remaining, valid := splitInvocationOptions(args)
+	if !valid || len(remaining) == 0 {
+		return false
 	}
-	if routes[path] {
+	// Help examples must match actual local help, even if the parser
+	// otherwise accepts "help" as a resource identity (e.g. jobs read help).
+	n := 0
+	for n < len(remaining) && docWord.MatchString(remaining[n]) {
+		n++
+	}
+	help := remaining[0] == "help" || (n > 0 && remaining[n-1] == "help") ||
+		(n < len(remaining) && (remaining[n] == "--help" || remaining[n] == "-h"))
+	if help {
+		return parsed && (call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
+	}
+	if parsed {
 		return true
 	}
-	// Bare group references describe a family, not a runnable operation.
-	// Only a prefix of an actual routed command can be a group reference.
-	for route := range routes {
-		if strings.HasPrefix(route, path+" ") {
+	// Do not fall back from invalid help in a template or option tail.
+	for _, arg := range remaining[n:] {
+		if arg == "--help" || arg == "-h" {
+			return false
+		}
+	}
+	if n == 0 {
+		return false
+	}
+	path := strings.Join(remaining[:n], " ")
+	if n == len(remaining) {
+		if routes[path] {
+			return true
+		}
+		// Bare group references describe a family, not an invocation.
+		for route := range routes {
+			if strings.HasPrefix(route, path+" ") {
+				return true
+			}
+		}
+		return false
+	}
+	if !routes[path] {
+		return false
+	}
+	for _, arg := range remaining[n:] {
+		if docTemplateArg.MatchString(arg) || strings.HasPrefix(arg, "[") ||
+			strings.Contains(arg, "|") || arg == "\\" || strings.Contains(arg, "$") {
 			return true
 		}
 	}
@@ -348,6 +385,16 @@ func documentedToolName(span string) string {
 		return match[1]
 	}
 	return ""
+}
+
+// unknownDocumentedMCPTool requires exact registration for explicit calls.
+// Bare identifiers still need conservative heuristics to avoid treating fields
+// and storage names as tools.
+func unknownDocumentedMCPTool(span, name string, tools, prefixes, verbs map[string]bool) bool {
+	if docToolCall.MatchString(span) {
+		return !tools[name]
+	}
+	return unknownMCPTool(name, tools, prefixes, verbs)
 }
 
 // unknownMCPTool reports whether name is shaped like a tool of this tree
@@ -411,27 +458,27 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 	}
 	commands, toolNames := 0, 0
 	for _, span := range docCodeSpans(t) {
-		words, malformed := fcCommandWords(span.text)
+		args, command, malformed := fcCommandArgs(span.text)
 		if malformed {
-			t.Errorf("%s:%d has malformed fc global options", span.file, span.line)
+			t.Errorf("%s:%d has malformed fc example quoting", span.file, span.line)
 			continue
 		}
-		if len(words) > 0 {
-			if unavailableDocCommand(span, words) {
-				if documentedCLIPath(words, cliPaths) {
+		if command && len(args) > 0 {
+			if unavailableDocCommand(span, args) {
+				if documentedCLIInvocation(args, cliPaths) {
 					t.Errorf("%s:%d describes an available CLI command as unavailable", span.file, span.line)
 				}
 				continue
 			}
 			commands++
-			if !documentedCLIPath(words, cliPaths) {
-				t.Errorf("%s:%d names `fc %s`, but this tree's CLI has no such command path", span.file, span.line, strings.Join(words, " "))
+			if !documentedCLIInvocation(args, cliPaths) {
+				t.Errorf("%s:%d names invalid fc command or arguments: %s", span.file, span.line, span.text)
 			}
 			continue
 		}
 		if name := documentedToolName(span.text); name != "" {
 			toolNames++
-			if unknownMCPTool(name, tools, prefixes, verbs) {
+			if unknownDocumentedMCPTool(span.text, name, tools, prefixes, verbs) {
 				t.Errorf("%s:%d names MCP tool `%s`, which this tree does not have (docs/mcp.md lists its tools)", span.file, span.line, name)
 			}
 		}
@@ -452,7 +499,7 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		{`prefix inbox_list()`, "", false},
 	} {
 		name := documentedToolName(test.span)
-		if name != test.name || unknownMCPTool(name, tools, prefixes, verbs) != test.unknown {
+		if name != test.name || unknownDocumentedMCPTool(test.span, name, tools, prefixes, verbs) != test.unknown {
 			t.Errorf("documentedToolName(%q) = %q; want name %q and unknown %v", test.span, name, test.name, test.unknown)
 		}
 	}
@@ -476,33 +523,92 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 			t.Errorf("unknownMCPTool(%q) = %v, want %v", test.name, got, test.want)
 		}
 	}
-	for _, example := range []string{
-		"fc credentials grant --key KEY",
-		"fc credentials --profile MANAGER grant --key KEY",
-		"fc credentials --profile=MANAGER --profiles-file /private/profiles.json grant --key KEY",
-		"fc --profile TARGET_PROJECT_MANAGER credentials grant --key KEY",
-		"fc --profiles-file /private/profiles.json --profile=TARGET_PROJECT_MANAGER credentials grant --key KEY",
-		"fc --profile TARGET_PROJECT_MANAGER --profiles-file=/private/profiles.json credentials grant --key KEY",
-		`fc --profiles-file "/private/path with spaces/profiles.json" --profile TARGET_PROJECT_MANAGER credentials grant --key KEY`,
+	for _, test := range []struct {
+		span string
+		want bool
+	}{
+		{"job_read()", false},
+		{"job_teleport()", true},
+		{"job_teleport(id=JOB_ID)", true},
+		{"inbox_messages()", true},
+		{"job_teleport", false},
+		{"job_id", false},
+		{"inbox_messages", false},
 	} {
-		words, malformed := fcCommandWords(example)
-		if malformed || strings.Join(words, " ") != "credentials grant" || !documentedCLIPath(words, cliPaths) {
-			t.Errorf("fc command extraction/registration failed for %q: %v", example, words)
+		name := documentedToolName(test.span)
+		known := map[string]bool{"job_read": true}
+		if got := unknownDocumentedMCPTool(test.span, name, known, map[string]bool{"job": true}, map[string]bool{"read": true}); got != test.want {
+			t.Errorf("unknownDocumentedMCPTool(%q) = %v, want %v", test.span, got, test.want)
 		}
 	}
-	for _, example := range []string{"fc --profile", "fc --profile=", "fc --profiles-file --profile MANAGER", "fc --profile MANAGER --profile OTHER jobs read JOB_ID", "fc credentials --profile", "fc --profile MANAGER credentials --profile OTHER grant --key KEY", "fc --unknown jobs read JOB_ID"} {
-		if _, malformed := fcCommandWords(example); !malformed {
-			t.Errorf("accepted malformed global options in %q", example)
+	// Tokenization and parser checks have distinct roles: fully concrete
+	// examples must pass parseInvocation, while named partial paths and
+	// templates explicitly test the limited documentation fallback.
+	grant := " grant --credential-file /private/worker.token --permission read --key retained-key"
+	for _, test := range []struct {
+		span string
+		want bool
+	}{
+		{"fc credentials" + grant, true},
+		{"fc credentials --profile manager" + grant, true},
+		{"fc credentials --profile=manager --profiles-file /private/profiles.json" + grant, true},
+		{"fc --profile manager credentials" + grant, true},
+		{"fc --profiles-file /private/profiles.json --profile=manager credentials" + grant, true},
+		{"fc --profile manager --profiles-file=/private/profiles.json credentials" + grant, true},
+		{"fc --profiles-file \"/private/path with spaces/profiles.json\" --profile manager credentials" + grant, true},
+		{"fc --profile", false},
+		{"fc --profile=", false},
+		{"fc --profiles-file --profile manager", false},
+		{"fc --profile manager --profile other jobs read job-id", false},
+		{"fc credentials --profile", false},
+		{"fc --profile manager credentials --profile other" + grant, false},
+		{"fc --unknown jobs read job-id", false},
+		{"fc credentials --unknown" + grant, false},
+		{"fc credentials retire worker-id --key retained-key", false},
+		{"fc credentials --profile manager retire worker-id --key retained-key", false},
+		{"fc --profiles-file /private/profiles.json credentials --profile manager retire worker-id --key retained-key", false},
+		{"fc --profile manager credentials retire worker-id --key retained-key", false},
+		{"fc help workers retire", true},
+		{"fc workers help", true},
+		{"fc workers retire --help", true},
+		{"fc jobs read --help", true},
+		{"fc jobs read job-id --include-blockers", true},
+		{"fc workers retire worker-id --key retained-key", true},
+		{"fc reviews rounds --help", true},
+		{"fc reviews rounds read --help", true},
+		{"fc help credentials retire", false},
+		{"fc help jobs read", false},
+		{"fc workers retire help", false},
+		{"fc jobs help", false},
+	} {
+		args, command, malformed := fcCommandArgs(test.span)
+		_, parsed := parseInvocation(args)
+		if !command || malformed || parsed != test.want || documentedCLIInvocation(args, cliPaths) != test.want {
+			t.Errorf("documented invocation %q: parser=%v, want %v", test.span, parsed, test.want)
 		}
 	}
-	for _, command := range []string{"fc workers retire WORKER_ID --key KEY", "fc jobs read JOB_ID --include-blockers", "fc help workers retire", "fc workers help", "fc workers retire --help", "fc jobs read --help", "fc reviews rounds --help", "fc reviews rounds read --help"} {
-		if words, malformed := fcCommandWords(command); malformed || !documentedCLIPath(words, cliPaths) {
-			t.Errorf("missing registered path %q: %v", command, words)
+	for _, test := range []struct {
+		span string
+		want bool
+	}{
+		{"fc jobs", true},
+		{"fc jobs read", true},
+		{"fc jobs read JOB_ID --include-blockers", true},
+		{"fc reviews rounds read --pr NUMBER --channel cli", true},
+		{"fc jobs typo", false},
+		{"fc credentials retire WORKER_ID --key KEY", false},
+		{"fc credentials --unknown grant --key KEY", false},
+		{"fc jobs read --bogus", false},
+		{"fc jobs read --help JOB_ID", false},
+		{"fc jobs read help", false},
+		{"fc --profile manager --profile OTHER jobs read JOB_ID", false},
+	} {
+		args, command, malformed := fcCommandArgs(test.span)
+		if !command || malformed || documentedCLIInvocation(args, cliPaths) != test.want {
+			t.Errorf("documented path/template %q: want %v", test.span, test.want)
 		}
 	}
-	for _, command := range []string{"fc credentials retire WORKER_ID --key KEY", "fc credentials --profile MANAGER retire WORKER_ID --key KEY", "fc --profiles-file /private/profiles.json credentials --profile MANAGER retire WORKER_ID --key KEY", "fc --profile MANAGER credentials retire WORKER_ID --key KEY", "fc help credentials retire", "fc help jobs read", "fc workers retire help", "fc jobs help", "fc jobs read help"} {
-		if words, malformed := fcCommandWords(command); malformed || documentedCLIPath(words, cliPaths) {
-			t.Errorf("accepted an unregistered group/operation pair %q: %v", command, words)
-		}
+	if _, _, malformed := fcCommandArgs("fc --profiles-file \"unterminated"); !malformed {
+		t.Error("accepted unterminated documentation argument")
 	}
 }

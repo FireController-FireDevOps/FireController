@@ -578,11 +578,35 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(marker.read_text(), "keep this")
 
+    def test_failed_plugin_output_is_removed_and_can_be_retried(self):
+        files = {"one.txt": b"one", "nested/two.txt": b"two",
+                 "source.json": b'{"version":"0.1.1"}'}
+        original_write = Path.write_bytes
+
+        def fail_after_write(path, body):
+            result = original_write(path, body)
+            if path.name == "two.txt":
+                raise OSError("simulated full disk")
+            return result
+
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            output = Path(temporary) / "marketplace"
+            with patch.object(clients, "plugin_files", return_value=files):
+                with patch.object(Path, "write_bytes", fail_after_write):
+                    with self.assertRaisesRegex(OSError, "simulated full disk"):
+                        clients.build_plugin("a" * 40, output)
+                self.assertFalse(output.exists())
+                clients.build_plugin("a" * 40, output)
+                self.assertEqual((output / "nested/two.txt").read_bytes(), b"two")
+                with self.assertRaises(FileExistsError):
+                    clients.build_plugin("a" * 40, output)
+                self.assertEqual((output / "one.txt").read_bytes(), b"one")
+
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
         tracked = ("LICENSE", "NOTICE", "docs", "skills")
-        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=env)
+        archived = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "HEAD", *tracked], cwd=root, env=env)
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "source"
             fixture.mkdir()
@@ -601,7 +625,17 @@ class OfflinePluginOutputTests(unittest.TestCase):
             subprocess.run(git + ["add", "-f", "--", "NOTICE"], check=True, env=env)
             subprocess.run(git + ["commit", "-qm", "candidate fixture"], check=True, env=env)
             revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
-            files = clients.plugin_files(revision, root=fixture, published_source=label)
+            subprocess.run(git + ["config", "--local", "core.autocrlf", "true"], check=True, env=env)
+            stored_notice = subprocess.check_output(git + ["show", revision + ":NOTICE"], env=env)
+            self.assertEqual(stored_notice, candidate_notice)
+            with patch.dict(os.environ, env, clear=True):
+                files = clients.plugin_files(revision, root=fixture, published_source=label)
+                with patch.object(clients, "__file__", str(fixture / "tools/release/package-clients.py")), \
+                        patch.object(clients, "qualified_native_binaries", return_value={"fc": b"fixture", "fcd": b"fixture", "fcmcp": b"fixture"}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    clients.package(Path(tmp) / "unused-bin", "linux-amd64", Path(tmp) / "release", revision)
+                with tarfile.open(Path(tmp) / "release/firecontroller-linux-amd64.tar.gz") as bundle:
+                    self.assertEqual(bundle.extractfile("NOTICE").read(), stored_notice)
         self.assertNotEqual(revision, label)
         self.assertEqual(files["plugins/firecontroller/NOTICE"], candidate_notice)
         marker = json.loads(files["source.json"])
@@ -1099,6 +1133,32 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"copy mode is not supported.*--managed-current"):
                 self.install(apply=True)
         self.assertFalse(self.installed.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
+    def test_interrupted_copy_rolls_back_new_links_even_after_link_commits(self):
+        reference = "skills/firecontroller-use/references/operations.md"
+        self.files[reference] = b"Packaged instructions."
+        self.write_bundle()
+        existing = self.installed / "firecontroller-reviews/SKILL.md"
+        mkdir_private_fixture(existing.parent, parents=True)
+        existing.write_bytes(self.files["skills/firecontroller-reviews/SKILL.md"])
+        existing.chmod(0o600)
+        original_link = os.link
+
+        def interrupt_after_link(source, target):
+            original_link(source, target)
+            if Path(target).name == "operations.md":
+                raise KeyboardInterrupt()
+
+        with patch.object(clients.os, "link", side_effect=interrupt_after_link):
+            with self.assertRaises(KeyboardInterrupt):
+                self.install(apply=True)
+        self.assertEqual(existing.read_bytes(), self.files["skills/firecontroller-reviews/SKILL.md"])
+        self.assertFalse((self.installed / "firecontroller-use/SKILL.md").exists())
+        self.assertFalse((self.installed / "firecontroller-use/references/operations.md").exists())
+        self.install(apply=True)
+        self.assertEqual((self.installed / "firecontroller-use/references/operations.md").read_bytes(),
+                         self.files[reference])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_differing_local_files_preserve_entire_scope_and_report_all_paths(self):

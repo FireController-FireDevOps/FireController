@@ -1,7 +1,5 @@
 # Job State
 
-> Links labeled historical donor describe that source revision. They do not establish support or qualification for this checkout. Verify the current connected instance's tools before using those workflows.
-
 **In short:** each job holds a standing brief (what the work is) and one current progress record and a list of live blockers. An agent updates progress as it works, and the next agent or session reads the job to carry on. Recent versions are kept as history, and a job can also have an optional [checklist](job-progress.md). The rest of this page is the detailed reference.
 
 ## Implementation status
@@ -26,17 +24,13 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 | `person` | `worker_id`, `text` | A project writer records the named worker's answer in a clear request. A named worker without project write access sends their answer to a writer. |
 | `text` | `text` | A project writer clears it by ID. |
 
-Only the three kinds above can be added. GitHub `ci` and `pr_merged` waits are unavailable in this checkout. Use a person or text blocker when a job needs a recorded wait for an external check or merge; clear it explicitly after verification. [GitHub observation](github-observation.md) is separate from creating job blockers.
+Only the three kinds above can be added. Use a person or text blocker when a job needs a recorded wait for an external check or merge; clear it explicitly after verification. [GitHub observation](github-observation.md) is separate from creating job blockers.
 
 A clear creates one job revision and a separate retained `job.blocker_cleared` audit event identifying the blocker and its reason or source proof. The audit reason is retained inline or in its linked Jobs-owned audit record, not exposed in `jobs history`. Completing a prerequisite releases that wait without removing the dependency. The limit of 20 stored waits counts every retained wait, including person, text and other non-job waits and completed prerequisites, not just live ones. Completed prerequisites are not shown with live blocker IDs. To remove dependencies that no longer apply, supply the complete replacement `blocked_by` list, keeping any dependencies that should block the job again if reopened. To resume a blocked job after removing its last live prerequisite this way, also set `status: "active"` in the replacement request; unlike `clear_blocker`, replacing `blocked_by` alone does not automatically resume it. The service keeps the job blocked if any other live wait remains. Reopening the prerequisite blocks active dependents again. When the last live wait is satisfied and the blocked job returns to active, the service records a job revision. If the job has a current assignee, it also emits `job.ready` for that worker. This is not an inbox message, and a native incoming-message wait does not wake for it; read current job state instead. An explicit clear of the last wait automatically resumes the job only when the request omits `status`; explicit `status: "blocked"` keeps it blocked. Individual clears keep the remaining waits and do not make the job ready. Parked and completed work stays stopped.
 
 ## Blocker notices
 
 Adding a person or text blocker records the wait, but does not create an automatic notice or reminder. If someone needs to answer or act, send an explicit inbox message to the responsible person.
-
-## Quiet work
-
-The database retains the historical `quiet_timeout_seconds` field, but this checkout does not run a quiet-work monitor or send quiet-work notices. Job updates and the CLI do not expose a quiet-timeout override. See [stuck work (historical donor)](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/instance-health.md#stuck-work) for the earlier design.
 
 ## Default reads
 
@@ -54,7 +48,7 @@ Job lists remain compact: existing identity/title/status/worker/revision fields 
 
 ## Compact status read
 
-The HTTP endpoint `GET /api/v1/projects/{project_id}/jobs/{job_id}/status` provides a small current-state check. This checkout exposes no compact job-status command or MCP tool; use the [full job read](#default-reads) through those clients. The response contains `id`, `title`, `worker_id`, `status`, `revision`, `updated_at`, `progress_summary`, `next`, `blocker`, `progress_truncated`, `next_truncated`, `blocker_truncated` and `evidence_count`. All fields are explicit, including empty previews and false flags. Progress summary is at most 1,024 UTF-8 bytes; next and blocker are at most 512 bytes each. Shortening takes a valid UTF-8 prefix without adding prose, and sets the corresponding flag. Evidence is represented only by its count, never its reference strings.
+The HTTP endpoint `GET /api/v1/projects/{project_id}/jobs/{job_id}/status` provides a small current-state check. For CLI and MCP, use the [full job read](#default-reads). The response contains `id`, `title`, `worker_id`, `status`, `revision`, `updated_at`, `progress_summary`, `next`, `blocker`, `progress_truncated`, `next_truncated`, `blocker_truncated` and `evidence_count`. All fields are explicit, including empty previews and false flags. Progress summary is at most 1,024 UTF-8 bytes; next and blocker are at most 512 bytes each. Shortening takes a valid UTF-8 prefix without adding prose, and sets the corresponding flag. Evidence is represented only by its count, never its reference strings.
 
 The read requires ordinary project read authorization and observes job metadata and validated current progress in one transaction. It selects no private brief, checklist, attached notes or history, performs no provider calls or mutations, and rejects unsupported query parameters. The encoded response is limited to 20 KiB, including JSON escaping. These previews are status aids, not sufficient resume context; read the complete current job before continuing its work. The full job read and stored content remain unchanged, and no schema migration is needed.
 
