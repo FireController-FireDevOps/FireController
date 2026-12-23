@@ -348,9 +348,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The queue merge control follows GitHub state after reviews close
 
-- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
-- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026.
-- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
+- **Rule.** A project writer can merge a clean queued PR or turn on GitHub auto-merge after its [review closes](review-workspace.md), and can turn auto-merge off at any time. While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
@@ -465,6 +465,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
 - **Origin.** The user, 5 Dec 2026 (the idea) and 22 Dec 2026 (approved building it). The time limit, who hears it and the wording were our choices.
 - **Pinned by.** `tools/wake/outage_test.go`.
+
+### New findings block a merge through the merge gate, not by turning auto-merge off
+
+- **Rule.** When a finding is routed to a PR or settled, the [merge gate](github-merge-gate.md) rechecks it straight away instead of waiting for its next pass. Auto-merge stays on: the PR waits while findings are open and carries on once they're settled. This only blocks where GitHub requires the gate's status.
+- **Origin.** The user, 23 Dec 2026, choosing the check over switching auto-merge off, and wanting no constant checking.
+- **Pinned by.** `TestMergeGateReviewChangeRequestsPassOnlyForChangedHold`, `TestRoutedFindingWakesMergeGate`.
 
 ### A PR that isn't based on the one before it shows its base in red
 
