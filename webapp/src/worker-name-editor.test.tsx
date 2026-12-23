@@ -16,7 +16,13 @@ vi.mock('./workspace', () => ({
 
 function workspace(actions = new BrowserActionMemory(() => 'rename-original')) {
   context.value = {
-    session: { api: {}, actions, controller: new AbortController(), worker: { id: 'worker_one', name: 'Worker' } },
+    session: {
+      api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true } },
+      actions,
+      controller: new AbortController(),
+      projectController: new AbortController(),
+      worker: { id: 'worker_one', name: 'Worker' },
+    },
     key: ['test', 'worker_one'],
     fail: vi.fn(),
   };

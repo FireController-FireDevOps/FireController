@@ -164,6 +164,8 @@ export async function refreshProjectMetadata(
       'changes',
       'workers',
       'worker-retirement',
+      'project-roles',
+      'project-role-history',
       'worker',
       'worker-pause',
       'worker-pause-history',
@@ -256,6 +258,7 @@ export async function refreshProjectMetadata(
       add('workers');
       add('worker', id);
       add('worker-retirement', id);
+      if (type === 'workers.retired') add('project-roles');
     } else if (type === 'worker.pause_changed') {
       add('delivery');
       add('worker-pause', id);
