@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
@@ -338,7 +339,8 @@ func TestSnippetShowsTheBestStretch(t *testing.T) {
 
 // Compare the folded tokens with the actual pinned SQLite tokenizer, not a
 // second hand-maintained expectation. Check every mapped Latin form and mark
-// alongside tricky cases, including default mode's multi-accent exception.
+// alongside tricky cases, including default mode's multi-accent exception,
+// and every cased letter/number in the current Go Unicode table.
 func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -354,7 +356,7 @@ func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inputs := []string{"café", "café", "étude", "ộ", "ộ", "ά", "ά", "ΟΣΑ", "ΟΣ", "ος", "ς", "a̸b", "́a", "á1́b", "雪", "a-b", "Ꭰ", "ꭰ", "Ᏸ", "ᏸ", "Ꭰꭰ"}
+	inputs := []string{"café", "café", "étude", "ộ", "ộ", "ά", "ά", "ΟΣΑ", "ΟΣ", "ος", "ς", "a̸b", "́a", "á1́b", "雪", "a-b", "Ꭰ", "ꭰ", "Ᏸ", "ᏸ", "Ꭰꭰ", "µs", "μs", "ϐ", "ϑ", "ϕ", "ϖ", "ϰ", "ϱ", "ϵ", "ι", "Å"}
 	for _, group := range latinFoldGroups {
 		for _, r := range group {
 			inputs = append(inputs, string(r))
@@ -362,6 +364,11 @@ func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 	}
 	for r := rune(0x300); r <= 0x36f; r++ {
 		inputs = append(inputs, "a"+string(r)+"b")
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if (unicode.IsLetter(r) || unicode.IsNumber(r)) && (unicode.SimpleFold(r) != r || unicode.ToLower(r) != r || unicode.ToUpper(r) != r) {
+			inputs = append(inputs, string(r))
+		}
 	}
 	for i, input := range inputs {
 		if _, err := db.Exec(`INSERT INTO words(rowid,body) VALUES (?,?)`, i+1, input); err != nil {
@@ -392,6 +399,21 @@ func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 		}
 		if !slices.Equal(folded, actual[i+1]) {
 			t.Errorf("%q: Go %q, SQLite %q", input, folded, actual[i+1])
+		}
+	}
+}
+
+func TestUnicode61AliasSnippetMatchesFTSWords(t *testing.T) {
+	for _, fixture := range []struct{ text, query string }{
+		{"µs", "μs"}, {"μs", "µs"}, {"ι", "ι"}, {"ι", "ι"}, {"Ångström", "angstrom"},
+	} {
+		terms, ok := parseQuery(fixture.query)
+		if !ok {
+			t.Fatal(fixture.query)
+		}
+		got, held := snippetFor(strings.Repeat("padding words ", 40)+fixture.text, terms)
+		if held != 1 || !strings.Contains(got, fixture.text) {
+			t.Errorf("query %q did not find text %q: %q (%d)", fixture.query, fixture.text, got, held)
 		}
 	}
 }

@@ -158,6 +158,55 @@ describe('search words', () => {
     expect(highlightParts(text, 'cafe ΟΣ etude').map(part => part.text).join('')).toBe(text);
   });
 
+  it('uses the unicode61 aliases for Greek letters, micro sign and Angstrom sign', () => {
+    const pairs = [['µ', 'μ'], ['ϐ', 'β'], ['ϑ', 'θ'], ['ϕ', 'φ'], ['ϖ', 'π'], ['ϰ', 'κ'], ['ϱ', 'ρ'], ['ϵ', 'ε'], ['ι', 'ι'], ['Å', 'a']];
+    for (const [source, folded] of pairs) {
+      expect(searchTerms(source)).toEqual([{ words: [folded], phrase: false }]);
+      expect(marked(source, folded)).toEqual([source]);
+      expect(marked(folded, source)).toEqual([folded]);
+    }
+    expect(marked('µs μs', 'μs')).toEqual(['µs', 'μs']);
+    expect(marked('Ångström', 'angstrom')).toEqual(['Ångström']);
+  });
+
+  it('preserves the case of letters whose newer lowercase mappings unicode61 lacks', () => {
+    // One representative of each independently observed SQLite identity range.
+    const samples = [
+      '\u{37f}',
+      '\u{528}',
+      '\u{1c89}',
+      '\u{1c90}',
+      '\u{1cbd}',
+      '\u{2c2f}',
+      '\u{a698}',
+      '\u{a796}',
+      '\u{a7ab}',
+      '\u{a7b0}',
+      '\u{a7b6}',
+      '\u{a7c5}',
+      '\u{a7c9}',
+      '\u{a7cc}',
+      '\u{a7f5}',
+      '\u{104b0}',
+      '\u{10570}',
+      '\u{1057c}',
+      '\u{1058c}',
+      '\u{10594}',
+      '\u{10c80}',
+      '\u{10d50}',
+      '\u{118a0}',
+      '\u{16e40}',
+      '\u{16ea0}',
+      '\u{1e900}',
+    ];
+    for (const source of samples) {
+      expect(searchTerms(source)).toEqual([{ words: [source], phrase: false }]);
+      expect(marked(source, source)).toEqual([source]);
+      const lower = source.toLowerCase();
+      if (lower !== source) expect(marked(source, lower)).toEqual([]);
+    }
+  });
+
   it('keeps Cherokee case distinct as unicode61 does', () => {
     expect(searchTerms('Ꭰ')).toEqual([{ words: ['Ꭰ'], phrase: false }]);
     expect(searchTerms('ꭰ')).toEqual([{ words: ['ꭰ'], phrase: false }]);
