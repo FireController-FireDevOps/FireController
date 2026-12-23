@@ -24,7 +24,9 @@ case "${1:-}" in
         printf 'Race policy: %s\n' "$mode" >> "$GITHUB_STEP_SUMMARY"
         ;;
     native)
-        if [[ "$RACE_MODE" == full && "$MACOS_REUSE" != true ]]; then
+        # Develop pushes skip macOS to save scarce hosted Macs; PRs into main still run it.
+        if [[ "$RACE_MODE" == full && "$MACOS_REUSE" != true &&
+              ! ( "$EVENT_NAME" == push && "$SOURCE_REF" == refs/heads/develop ) ]]; then
             printf '%s\n' 'os=["windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
         else
             printf '%s\n' 'os=["windows-latest"]' >> "$GITHUB_OUTPUT"

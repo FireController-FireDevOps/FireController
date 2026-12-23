@@ -140,14 +140,15 @@ class ValidateCiTests(unittest.TestCase):
         self.assert_rejected(**{**reuse, "CONTAINER_RESULT": "success"})
 
 
-    def test_develop_push_accepts_only_an_unstarted_macos_smoke(self):
+    def test_develop_push_runs_windows_only_and_main_keeps_macos(self):
         push = dict(EVENT_NAME="push", SAME_REPOSITORY="false", BASE_REF="", SOURCE_REF="refs/heads/develop", DEVELOPMENT="true")
-        self.assertEqual(self.gate(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="true", **push).returncode, 0)
-        self.assert_rejected(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="false", **push)
-        self.assert_rejected(NATIVE_RESULT="cancelled", **push)
-        main = dict(push, SOURCE_REF="refs/heads/main")
-        self.assert_rejected(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="true", **main)
-        self.assert_rejected(NATIVE_RESULT="cancelled", MACOS_UNACQUIRED="true")
+        self.assertEqual(self.gate(NATIVE_OS='["windows-latest"]', **push).returncode, 0)
+        self.assert_rejected(**push)
+        self.assert_rejected(NATIVE_OS='["windows-latest"]', NATIVE_RESULT="cancelled", **push)
+        main = dict(push, SOURCE_REF="refs/heads/main", DEVELOPMENT="false")
+        self.assertEqual(self.gate(**main).returncode, 0)
+        self.assert_rejected(NATIVE_OS='["windows-latest"]', **main)
+        self.assert_rejected(NATIVE_RESULT="cancelled", **main)
 
 if __name__ == "__main__":
     unittest.main()
