@@ -53,13 +53,16 @@ type managedKeeperUnusable struct{ id, reason string }
 func (e *managedKeeperUnusable) Error() string { return "managed keeper " + e.reason }
 
 // classifyKeeperFailure separates proof of a bad protected copy from a check
-// that could not finish. Only a missing root or a definite validation failure
-// is proof; cancellation, deadlines and other errors remain unknown.
-func classifyKeeperFailure(ctx context.Context, path, id string, err error) error {
+// that could not finish. Only a missing root beside a witnessed destination or
+// a definite validation failure is proof; cancellation, deadlines and other
+// errors remain unknown.
+func (m *Manager) classifyKeeperFailure(ctx context.Context, id string, err error) error {
 	if ctx.Err() != nil || errors.Is(err, errManagedVerificationInterrupted) && !isBackupInvalid(err) {
 		return err
 	}
-	if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+	if missing, witnessErr := m.provenMissing(ctx, id); witnessErr != nil {
+		return witnessErr
+	} else if missing {
 		return &managedKeeperUnusable{id: id, reason: "missing"}
 	}
 	if isBackupInvalid(err) {
@@ -258,6 +261,14 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 				}
 				return err
 			}
+			// A missing candidate is not a failed deletion: set it aside
+			// like a missing keeper, once a sibling witnesses the destination.
+			// Without one, nothing is recorded and retention stops here.
+			if missing, witnessErr := m.provenMissing(ctx, b.id); witnessErr != nil {
+				return witnessErr
+			} else if missing {
+				return &managedKeeperUnusable{id: b.id, reason: "missing"}
+			}
 			return m.cleanupFailed(ctx, b.id)
 		}
 		candidates++
@@ -329,7 +340,7 @@ func (m *Manager) verifyKeepersObserved(ctx context.Context, keep int, verified 
 	}
 	if !m.justValidated(b) {
 		if _, _, err := m.verifyOwnedBundleForRetention(ctx, b, true); err != nil {
-			return classifyKeeperFailure(ctx, filepath.Join(b.destination, b.id), b.id, err)
+			return m.classifyKeeperFailure(ctx, b.id, err)
 		}
 	}
 	if verified != nil {

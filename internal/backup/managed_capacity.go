@@ -47,7 +47,9 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 		path := filepath.Join(m.config.Destination, id)
 		size, err := bundleDiskBytes(ctx, path)
 		if err != nil {
-			if _, statErr := os.Lstat(path); ctx.Err() == nil && errors.Is(statErr, os.ErrNotExist) {
+			if missing, witnessErr := m.provenMissing(ctx, id); witnessErr != nil {
+				return 0, false, witnessErr
+			} else if missing {
 				return 0, false, &managedKeeperUnusable{id: id, reason: "missing"}
 			}
 			return 0, false, err
@@ -169,6 +171,13 @@ func (m *Manager) retainedByteBudgetReached(ctx context.Context) (bool, error) {
 		}
 		size, err := bundleDiskBytes(ctx, filepath.Join(m.config.Destination, id))
 		if err != nil {
+			// A copy proven missing holds no bytes; an unwitnessed absence
+			// or any other unmeasurable copy is never counted as zero.
+			if missing, witnessErr := m.provenMissing(ctx, id); witnessErr != nil {
+				return false, witnessErr
+			} else if missing {
+				continue
+			}
 			return false, err
 		}
 		if size >= remaining {
@@ -188,6 +197,10 @@ func (m *Manager) retainedByteBudgetReached(ctx context.Context) (bool, error) {
 func (m *Manager) admitSnapshotGrowth(ctx context.Context) (result error) {
 	diagnostics := beginCreateDiagnostics(ctx, "growth_admission")
 	defer func() { diagnostics.finish(result) }()
+	// A fresh copy must not land on a replacement for a missing volume.
+	if err := m.newestRetainedRootMissing(ctx); err != nil {
+		return err
+	}
 	held, err := m.deletionCustodyHeld(ctx)
 	if err != nil {
 		return err

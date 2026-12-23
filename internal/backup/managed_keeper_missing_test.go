@@ -97,3 +97,57 @@ func TestManagedKeeperSetAsideRequiresMatchingManifestDigest(t *testing.T) {
 		t.Fatalf("read-only inventory changed retained ownership: %s", state)
 	}
 }
+
+// An empty stand-in for a missing backup volume holds no registered copy, so
+// nothing is set aside and no fresh backup lands there. Once the volume is
+// back, the same copies are retained as before.
+func TestMissingBackupVolumeSetsNothingAsideAndHoldsCreation(t *testing.T) {
+	f, m := newManagedFixture(t, 3)
+	if reports := runManaged(t, m, 2); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	before, err := ReadStatus(t.Context(), f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := m.config.Destination
+	away := filepath.Join(t.TempDir(), "volume")
+	if err := os.Rename(root, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.maintain(t.Context()); err == nil {
+		t.Fatal("an unwitnessed destination passed retention")
+	}
+	if err := m.admitSnapshotGrowth(t.Context()); err == nil {
+		t.Fatal("a fresh snapshot was admitted onto an empty stand-in")
+	}
+	var unusable int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_unusable`).Scan(&unusable); err != nil || unusable != 0 {
+		t.Fatal("copies were set aside against a missing volume", unusable, err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatal("something was written to the stand-in", entries, err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range bundles {
+		if retentionBundleState(t, m, b) != "retained" {
+			t.Fatal("a missing volume changed retained ownership")
+		}
+	}
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal("the returned volume did not resume backups", err)
+	}
+	after, err := ReadStatus(t.Context(), f.dir)
+	if err != nil || after.LastSuccess == nil || after.LastSuccess.ID == before.LastSuccess.ID {
+		t.Fatal("no fresh backup after the volume returned", err)
+	}
+}
