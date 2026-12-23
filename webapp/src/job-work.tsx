@@ -3,12 +3,13 @@ import { DetailJoin } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import type { Job } from './types';
 
-type Working = Pick<Job, 'work' | 'worker_id'>;
+type Working = Pick<Job, 'status' | 'work' | 'worker_id'>;
 
 /** Work that stops makes no event, so an open page asks again now and then. */
 export const workRefresh = 5 * 60_000;
 
-function who({ work, worker_id }: Working, name: ReactNode): ReactNode {
+function who({ status, work, worker_id }: Working, name: ReactNode): ReactNode {
+  if (status === 'completed') return worker_id ? <>{name} had it</> : 'Nobody had it';
   if (!worker_id) return 'Nobody has it';
   if (work?.state === 'working') return <>{name} is working on it</>;
   switch (work?.reason) {
