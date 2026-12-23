@@ -164,7 +164,7 @@ func DecodeMapImportDocument(raw []byte) (MapImportDocument, error) {
 		}
 	}
 	at, e := time.Parse(time.RFC3339Nano, s.CollectedAt)
-	if e != nil || at.IsZero() || at.Year() < 1 || at.Year() > 9999 {
+	if e != nil || at.IsZero() {
 		return d, mapImportValidation()
 	}
 	s.CollectedAt = at.UTC().Format(time.RFC3339Nano)
