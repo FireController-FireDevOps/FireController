@@ -104,7 +104,7 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "reviews progress":
 		out.Usage += " PR [PR...]"
 		out.Required = []string{"PR (1 to 100 different pull request numbers)"}
-		out.Semantics = []string{"Where each PR stands on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_lane_hold), as the website shows it.", "One retained read; no provider work."}
+		out.Semantics = []string{"Where each PR stands on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, wait_chat_limit, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_cooldown_chat_limit, hosted_lane_hold), as the website shows it.", "One retained read; no provider work."}
 		out.Example += " 41 42"
 		out.Documentation = "docs/review-round-controls.md"
 	case "health stuck":

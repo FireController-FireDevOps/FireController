@@ -110,7 +110,7 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
 		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
-		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "12" || preserved != 2 {
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "13" || preserved != 2 {
 		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
 	}
 }

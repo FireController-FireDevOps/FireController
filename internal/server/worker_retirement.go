@@ -32,14 +32,15 @@ type workerRetirementStatus struct {
 // Drive each arm from the target worker's own index range. The jobs-first
 // CROSS JOIN keeps the second arm from scanning a project's unrelated notes.
 // UNION counts a note that matches both its direct and job target only once.
+// Mistakes log entries are the coordinator's to close, so they never block.
 const workerRetirementPendingNotes = `SELECT id,count(*) OVER() FROM (
  SELECT n.id FROM notes AS n INDEXED BY notes_project_worker_created
- WHERE n.project_id=? AND n.worker_id=? AND n.status='pending'
+ WHERE n.project_id=? AND n.worker_id=? AND n.status='pending' AND n.phase<>'` + inbox.NoteFriction + `'
  UNION
  SELECT n.id FROM jobs AS j INDEXED BY jobs_project_worker_order
  CROSS JOIN notes AS n INDEXED BY notes_project_job_created
  ON n.project_id=j.project_id AND n.job_id=j.id
- WHERE j.project_id=? AND j.worker_id=? AND n.status='pending'
+ WHERE j.project_id=? AND j.worker_id=? AND n.status='pending' AND n.phase<>'` + inbox.NoteFriction + `'
 )`
 
 func retirementItems(rows *sql.Rows, err error) (workerRetirementItems, error) {

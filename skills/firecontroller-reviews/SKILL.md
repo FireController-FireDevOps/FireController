@@ -47,7 +47,7 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 - **Resolve a thread** once its fix is in, or once a decision not to fix it here is recorded. An accepted finding stays open until its fix lands. Leave threads people wrote for them to close.
 - **Don't comment in CodeRabbit's threads.** Comments use up an hourly chat limit the whole account shares, and FireController needs it to ask about allowance.
 - **Ask for another full review** only when current findings are handled and none is running or rate limited. Handle requests already posted before asking for new ones.
-- **Don't hold a PR in draft to wait for CI.** Mark it ready when the work is finished; reviews and CI run side by side.
+- **Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) when you start adding something new to it. Fixing review findings, however big, doesn't count. Mark it ready once everything it's meant to do is in; passing checks alone don't make it ready. Don't hold a finished PR in draft to wait for CI: reviews run alongside it and don't start on a draft.
 - **When told to finish and close a PR's reviews,** close its lanes before pushing the last fix, or that push can start another round.
 - **Say "N more reviews",** or "N more after this" while one is pending. "More" never includes the pending one.
 

@@ -3365,6 +3365,7 @@ export class Api {
           include_queued_since: 'true',
           include_deployment_draining: 'true',
           include_hosted_cooldown: 'true',
+          include_chat_limit: 'true',
         }),
       ),
       signal,

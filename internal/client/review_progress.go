@@ -83,9 +83,11 @@ func (c *Client) NextReviews(ctx context.Context) (NextReviews, error) {
 type ReviewProgress struct {
 	HostedLaneHold      *ReviewHostedLaneHold `json:"hosted_lane_hold,omitempty"`
 	HostedCooldownUntil string                `json:"hosted_cooldown_until,omitempty"`
-	ProjectID           string                `json:"project_id"`
-	EvaluatedAt         string                `json:"evaluated_at"`
-	Items               []ReviewProgressItem  `json:"items"`
+	// HostedCooldownChatLimit says that cooldown is CodeRabbit's chat limit.
+	HostedCooldownChatLimit bool                 `json:"hosted_cooldown_chat_limit,omitempty"`
+	ProjectID               string               `json:"project_id"`
+	EvaluatedAt             string               `json:"evaluated_at"`
+	Items                   []ReviewProgressItem `json:"items"`
 }
 
 type ReviewHostedLaneHold struct {
@@ -105,6 +107,7 @@ type ReviewProgressChannel struct {
 	AbandonedHostedActivity     []ReviewActivityEvidence  `json:"abandoned_hosted_activity,omitempty"`
 	CancelledWait               *ReviewCancelledWait      `json:"cancelled_wait,omitempty"`
 	Wait                        *ReviewOperationWait      `json:"wait,omitempty"`
+	WaitChatLimit               bool                      `json:"wait_chat_limit,omitempty"`
 	Queue                       *ReviewQueuedPosition     `json:"queue,omitempty"`
 	SourceRetry                 *ReviewSourceRetry        `json:"source_retry,omitempty"`
 	ReplyWait                   *ReviewReplyWait          `json:"reply_wait,omitempty"`
@@ -204,7 +207,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		selected[i] = strconv.FormatInt(number, 10)
 	}
 	query := url.Values{"pull_numbers": {strings.Join(selected, ",")}, "view": {"stages"}}
-	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown"} {
+	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit"} {
 		query.Set(name, "true")
 	}
 	var out ReviewProgress

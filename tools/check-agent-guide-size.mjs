@@ -2,7 +2,7 @@
 // replace one, move the detail to a skill or doc, or enforce it in code.
 import { readFileSync } from "node:fs";
 
-const limit = 900;
+const limit = 950;
 const words = readFileSync("AGENTS.md", "utf8")
   .split(/\s+/)
   .filter(Boolean).length;

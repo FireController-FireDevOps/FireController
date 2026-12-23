@@ -22,6 +22,11 @@ import (
 
 func priorityCooldown(t *testing.T, f *attemptFixture, request Receipt, number int64, delay time.Duration) time.Time {
 	t.Helper()
+	return priorityCooldownFor(t, f, request, number, delay, "provider_cooldown_observed")
+}
+
+func priorityCooldownFor(t *testing.T, f *attemptFixture, request Receipt, number int64, delay time.Duration, reason string) time.Time {
+	t.Helper()
 	a := f.start(t, attemptProject, request)
 	anchor := attemptAnchor(attemptProject, number)
 	q, _, err := f.e.BeginHostedAllowanceQuery(t.Context(), attemptProject, a.ID, 1, anchor, reviewprovider.Author{ID: 12, Login: "poster", Kind: "User"}, reviewprovider.Author{ID: 30, Login: "coderabbitai[bot]", Kind: "Bot"})
@@ -36,7 +41,7 @@ func priorityCooldown(t *testing.T, f *attemptFixture, request Receipt, number i
 	observed := time.Now().UTC()
 	response := q.Comment.CreatedAt.Add(time.Nanosecond)
 	due := response.Add(delay)
-	in := HostedAllowanceInput{QueryID: q.ID, Anchor: anchor, ObservedAt: observed.Format(time.RFC3339Nano), ChangedFiles: 2, CaptureID: "review_capture_" + digest[:32], CaptureSHA256: digest, CaptureBytes: 1234, Observation: reviewprovider.HostedAllowanceObservation{State: "cooldown_observed", Reason: "provider_cooldown_observed", QueryCommentID: q.Comment.ID, ResponseCommentID: 92, QueryCreatedAt: q.Comment.CreatedAt, ResponseCreatedAt: response, RetryNotBefore: due}}
+	in := HostedAllowanceInput{QueryID: q.ID, Anchor: anchor, ObservedAt: observed.Format(time.RFC3339Nano), ChangedFiles: 2, CaptureID: "review_capture_" + digest[:32], CaptureSHA256: digest, CaptureBytes: 1234, Observation: reviewprovider.HostedAllowanceObservation{State: "cooldown_observed", Reason: reason, QueryCommentID: q.Comment.ID, ResponseCommentID: 92, QueryCreatedAt: q.Comment.CreatedAt, ResponseCreatedAt: response, RetryNotBefore: due}}
 	if _, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, HostedObservationInput{Kind: "allowance_query", CaptureID: in.CaptureID, CaptureSHA256: digest, CaptureBytes: in.CaptureBytes, StartedAt: q.Comment.CreatedAt.Format(time.RFC3339Nano), FinishedAt: in.ObservedAt, ObservedAt: in.ObservedAt, ExpectedAnchor: anchor, Intent: q.Intent}); err != nil {
 		t.Fatal(err)
 	}
