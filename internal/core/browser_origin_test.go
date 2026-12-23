@@ -90,6 +90,7 @@ func TestQueueSortingBrowserRouteIsNarrow(t *testing.T) {
 		{http.MethodPut, "settings/settings.review.summary_posts", true},
 		{http.MethodPut, "settings/settings.inbox.reminder_first_seconds", true},
 		{http.MethodPut, "settings/settings.review.cli_slots", false},
+		{http.MethodPut, "settings/settings.alerts.quiet_until", true},
 		{http.MethodPut, "settings/settings.wake.routine_interval_seconds.worker_0123456789abcdef0123456789abcdef", false},
 		{http.MethodPut, "settings/settings.unknown", false},
 		{http.MethodPost, "reviews/queue-priority", true},
