@@ -7,12 +7,14 @@ import (
 	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
+const maxSearchArguments = 32 << 10
+
 func searchArguments(raw json.RawMessage) (arguments, error) {
 	var args arguments
 	var supplied map[string]json.RawMessage
 	// JSON can escape each ASCII byte as six bytes; allow the 4096-byte cursor
 	// and 200-byte query in that form while retaining a finite wire bound.
-	if len(raw) > 32768 || strictjson.Validate(raw) != nil || json.Unmarshal(raw, &supplied) != nil {
+	if len(raw) > maxSearchArguments || strictjson.Validate(raw) != nil || json.Unmarshal(raw, &supplied) != nil {
 		return args, invalidArguments()
 	}
 	if field, ok := supplied["limit"]; ok {

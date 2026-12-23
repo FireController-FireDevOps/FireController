@@ -22,6 +22,8 @@ const (
 	overviewSize = 5
 	maxOffset    = 1000
 	queryTimeout = 2 * time.Second
+	// Overread only a bounded number of ranked owners to replace stale matches.
+	staleLookahead = 100
 	// Bound candidate metadata retained between the index read and authorized read.
 	// A broader result fails explicitly rather than dropping alternate matches.
 	maxCandidates = 10_000
@@ -50,7 +52,7 @@ type Results struct {
 
 type hit struct {
 	kind, owner, source, key string
-	part, revision           int64
+	part, revision, place    int64
 }
 
 const hitsSQL = `WITH hits AS MATERIALIZED (SELECT rowid AS id,bm25({{words}},5.0,1.0,8.0) AS score FROM {{words}} WHERE {{words}} MATCH ?1),
@@ -94,17 +96,23 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 	}
 	matcher := currentMatcher{expression: match(terms)}
 	defer matcher.close()
-	hits, err := x.find(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), &out.Counts)
+	hits, err := x.find(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit)+staleLookahead, &out.Counts)
 	if err != nil {
 		return out, err
 	}
 	// Always read, even without hits: this is where current access is checked.
+	returned := map[string]int{}
+	searched := map[string]int64{}
 	if err = x.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		// Candidates are ordered by owner rank and then document rank. An
 		// owner is emitted only once, after a current document matches.
 		var last hit
 		var emitted bool
 		for _, h := range hits {
+			if returned[h.kind] >= limit {
+				continue
+			}
+			searched[h.kind] = h.place
 			if h.kind != last.kind || h.owner != last.owner || h.part != last.part {
 				last, emitted = h, false
 			}
@@ -117,6 +125,7 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 			}
 			if found {
 				out.Items = append(out.Items, item)
+				returned[h.kind]++
 				emitted = true
 			}
 		}
@@ -124,9 +133,9 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 	}); err != nil {
 		return Results{ProjectID: scope.ProjectID, Items: []Item{}}, err
 	}
-	next := offset + int64(limit)
+	next := searched[kind]
 	total := map[string]int64{"job": out.Counts.Job, "note": out.Counts.Note, "finding": out.Counts.Finding}[kind]
-	if total > next && next <= maxOffset {
+	if next > offset && total > next && next <= maxOffset {
 		out.HasMore, out.Cursor = true, x.store.Cursor(scope, filter, strconv.FormatInt(next, 10))
 	}
 	return out, nil
@@ -170,8 +179,8 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 	var candidates int
 	for rows.Next() {
 		var h hit
-		var place, total int64
-		if err = rows.Scan(&h.kind, &h.owner, &h.part, &place, &total, &h.source, &h.key, &h.revision); err != nil {
+		var total int64
+		if err = rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision); err != nil {
 			return nil, searchError(ctx, err)
 		}
 		switch h.kind {
@@ -182,7 +191,7 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 		case "finding":
 			counts.Finding = total
 		}
-		if (kind == "" || h.kind == kind) && place > offset && place <= offset+limit {
+		if (kind == "" || h.kind == kind) && h.place > offset && h.place <= offset+limit {
 			candidates++
 			if candidates > maxCandidates {
 				return nil, core.Fail("search_unavailable", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusServiceUnavailable)
