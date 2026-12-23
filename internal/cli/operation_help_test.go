@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,5 +63,23 @@ func TestJobSummaryHelpSeparatesReadFromMutation(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestInboxDeliveryHelpPointsToCurrentDocumentation(t *testing.T) {
+	var out, errout bytes.Buffer
+	if code := RunContext(t.Context(), []string{"--profiles-file", "/missing/private-profile.json", "inbox", "delivery", "--help"}, nil, &out, &errout); code != ExitSuccess || errout.Len() != 0 {
+		t.Fatalf("inbox delivery help: %d %s", code, &errout)
+	}
+	var help operationHelpResponse
+	if err := json.Unmarshal(out.Bytes(), &help); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile(filepath.Join(docRepoRoot, help.Documentation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(doc, []byte("inbox delivery MESSAGE_ID")) {
+		t.Fatalf("help documentation %q does not describe inbox delivery", help.Documentation)
 	}
 }

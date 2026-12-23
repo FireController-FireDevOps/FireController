@@ -2,13 +2,13 @@
 
 ## Implementation status
 
-The worker-pause API, storage, typed client, CLI and MCP adapters are implemented. The [historical proof record](records/worker-pause.md#focused-proof-status) documents the original validation checkpoints. Read-only [worker browser views](browser-coordination.md) expose current pause and explicit history; that owner records their separate proof. [Primary focus](worker-focus.md) and ordinary job status already work independently.
+The worker-pause API, storage, typed client, CLI and MCP adapters are implemented. Focused normal/race tests, full combined validation and actual packaged proof pass at the checkpoints below. Read-only [worker browser views](browser-coordination.md) expose current pause and explicit history; that owner records their separate proof. [Primary focus](worker-focus.md) and ordinary job status already work independently.
 
 ## Explicit state
 
 A worker has an explicit paused flag within its project, an optional short reason and an independent revision. The initial state is `{worker_id, revision:0, paused:false, reason:""}`. Pausing records a coordination choice; it does not stop an agent, deny mutations, change job status or assignment, clear primary focus, acknowledge messages, or pause review execution. New assignments, progress writes, reconnects and ordinary restarts preserve the pause. Resuming explicitly clears the flag and reason without changing jobs.
 
-A reason is valid UTF-8, at most 1024 bytes and contains no control characters except newline and tab. A paused worker may have an empty reason. An unpaused replacement requires an empty reason. Reasons remain private project data and are not included in compact events. There is no heartbeat, inferred presence, automatic resume or combined checkpoint mutation. A caller can separately append an ordinary job checkpoint using its existing guarded API.
+A reason is valid UTF-8, at most 1024 bytes and contains no control characters except newline and tab. A paused worker may have an empty reason. An unpaused replacement requires an empty reason. Reasons remain private project data and are not included in compact events. Pause does not infer presence or resume an agent automatically. A caller can separately update [current job progress](job-state.md) through the ordinary guarded job update; that does not change the worker pause.
 
 ## API and history
 
@@ -30,30 +30,14 @@ This slice adds jobs schema five with `worker_pause_state` and `worker_pause_his
 
 Typed client operations read, replace and page history. Profile-bound CLI commands are `workers pause-state`, `workers pause-history`, `workers pause --reason TEXT --expect-revision N --key KEY`, and `workers resume --expect-revision N --key KEY`. `--reason` is explicit for pause, including an empty string. MCP tools are `worker_pause_read`, `worker_pause_replace` and `worker_pause_history`; replacement requires the same full state as the API. Tool calls inherit project/worker from the private profile. Strict validation precedes credential/network access, the existing five-second total budget applies, and uncertain responses recover with the original key. Reads perform no provider work, durable writes, automatic history reads or message acknowledgments.
 
+CLI and MCP `doctor` verify the instance and read the bound worker through the existing worker read. In this checkout, the result does not include the retained worker pause. Read it explicitly with `workers pause-state` (CLI) or `worker_pause_read` (MCP). A pause is coordination information and does not make a successful doctor result permission to resume.
+
 The explicit [worker-details browser view](browser-coordination.md) reads pause and its reason without inferring agent presence or changing job presentation. History is deliberately opened and cursor-paged. Routine project and worker lists do not add one automatic pause request per worker.
 
 ## Required proof
 
 Functional proof covers default state, pause/reason correction/resume, no-op, stale and racing replacements, changed-key conflict, original-key replay after later changes and restart, authorization/revocation/cross-project isolation, target versus actor attribution, bounded history and cursor binding, revision overflow, and atomic rollback. Jobs, primary focus, messages and review settings must remain unchanged. A new assignment and ordinary progress while paused must retain the pause. Backup/inspection/inactive restore preserve current state and history; malformed current/history schemas fail before writes. Actual CLI and official-SDK MCP calls must exercise the API, including a committed response lost across adapters and a zero-revision conflict. Browser, installed-site, model-host and fleet behavior require their separate proof.
 
-## Focused proof status
+## Proof records
 
-The results here are historical and apply to the original worker-pause checkpoint. See the [focused validation record](records/worker-pause.md#focused-proof-status).
-
-Public API tests cover lifecycle and independent state, unchanged jobs/focus/inbox/review policy, paused assignments and progress, replay, races, rollback, guards, authorization, cursor binding and schema-four migration/restart. All jobs normal/race tests passed. Actual bundle tests preserve pause/history, accept older jobs schemas one through four, and reject sixteen rehashed malformed current/history table shapes before restore writes. Focused backup race tests and vet passed.
-
-Typed-client, CLI and official-SDK MCP normal/race tests pass against the actual API, including zero-revision conflict details, a lost committed response with original-key recovery, strict pre-credential validation, bounded paging, cancellation and the aggregate five-second budget. Current reads have an 8 KiB wire budget to accommodate JSON escaping of a valid 1024-byte reason. Discovery exposed fifty-six tools at that checkpoint. Packaged execution is recorded below; later [browser pause views](browser-coordination.md) and [installed pause defaults/history](hosting.md#appearance-and-coordination-qa-upgrade) have separate executed proof. These client checks do not establish model-host behavior.
-
-## Packaged and combined proof
-
-This historical summary does not establish current release or deployment status. See the [packaged validation record](records/worker-pause.md#packaged-and-combined-proof).
-
-At clean source `c9df4624dd41e9b08fb7066d3548b59ebf9b1632`, full `make check build` passed: browser checks and 182 tests, all Go race tests, vet, documentation checks and 19 link-checker tests, generated assets and all three binaries. Their hashes exactly matched the independent private packaged build.
-
-Six actual packaged API/CLI/official-SDK MCP groups passed on the first run in 2.698 seconds. They exercised false/empty defaults and no-op receipts, a 1024-byte escaped reason, correction/resume, revision-zero conflicts, original-key recovery across adapters after a committed response was damaged, ordinary assignments/progress/focus while paused, manual history paging, access and instance refusals, restart and backup/inspection/inactive restore preserving one pause row and six history rows. The run made 42 CLI calls, four operator calls and ten helper calls, plus SDK adapter children and two owned daemons; its gateway recorded 95 HTTP requests. No external provider or Git calls occurred, and owned processes, listeners and disposable state were removed.
-
-These small local timings are not fleet or remote latency guarantees. This historical checkpoint did not deploy pause state or establish browser presentation; later [browser coordination proof](browser-coordination.md#packaged-browser-proof) and [installed QA proof](hosting.md#appearance-and-coordination-qa-upgrade) cover those separate boundaries. Installed checks exercised pause defaults and explicit history reads without domain mutations; nonempty installed pause mutations and model-host wakeup/resume remain unproven by them. The retained old controller remains primary pending implementation completion and human GUI review.
-
-## Historical proof records
-
-See the [historical proof records](records/worker-pause.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.
+Executed proof, QA and validation records for this contract are in [records/worker-pause.md](records/worker-pause.md).
