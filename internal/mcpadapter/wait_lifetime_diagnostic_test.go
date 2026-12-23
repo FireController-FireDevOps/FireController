@@ -86,6 +86,9 @@ func TestWaitLifetimeDiagnosticPreservedThroughCLIAndRegisteredMCP(t *testing.T)
 		}
 		out.Reset()
 		diag.Reset()
+		var value struct {
+			Error mcpadapter.Diagnostic `json:"error"`
+		}
 		if code := cli.RunContext(t.Context(), args, nil, &out, &diag); code != cli.ExitService || out.Len() != 0 || json.Unmarshal(diag.Bytes(), &value) != nil {
 			t.Fatal("operation interruption changed CLI outcome", code, out.String(), diag.String())
 		}

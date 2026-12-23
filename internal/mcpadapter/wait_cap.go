@@ -57,7 +57,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 	// precision instead of decoding retained IDs and revisions through float64.
 	note, err := json.Marshal(map[string]any{
 		"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds,
-		"next_action": fmt.Sprintf("MCP waits run at most %d seconds. If nothing changed, continue waiting with the returned cursor, observation key or original operation identity. The CLI supports waits up to %d seconds.", mcpWaitCeilingSeconds, maxToolWaitSeconds),
+		"next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, continue waiting with the returned cursor, observation key or original operation identity. The CLI supports waits up to %d seconds.", mcpWaitCeilingSeconds, maxToolWaitSeconds),
 	})
 	if err != nil {
 		return response
