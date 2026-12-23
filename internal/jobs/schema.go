@@ -57,6 +57,9 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		}, func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) }); err != nil {
 		return err
 	}
+	if err := ensureJobChangesSchema(ctx, store); err != nil {
+		return err
+	}
 	return EnsureTypedWaitAuditSchema(ctx, store)
 }
 

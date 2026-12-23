@@ -193,8 +193,9 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 	retention := versions[jobs.ProgressRetentionDomain]
 	assignment := versions[jobs.AssignmentProvenanceDomain]
 	audit := versions[jobs.TypedWaitAuditDomain]
+	changes := versions[jobs.JobChangesDomain]
 	if version != 0 && (version != jobs.SchemaVersion || retention != 1 || assignment != 1) ||
-		version == 0 && (retention != 0 || assignment != 0 || audit != 0) {
+		version == 0 && (retention != 0 || assignment != 0 || audit != 0 || changes != 0) {
 		return invalid()
 	}
 	if version == 0 {
@@ -221,6 +222,9 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 	}
 	if err := validateDomainPhysicalSchemaMode(ctx, db, audit > 0, jobs.TypedWaitAuditSchemaSQL(), false,
 		jobsInventoryReadError, jobs.TypedWaitAuditTable); err != nil {
+		return err
+	}
+	if err := validateDomainPhysicalSchemaMode(ctx, db, changes > 0, jobs.JobChangesSchemaSQL(), false, jobsInventoryReadError, "job_change_entries"); err != nil {
 		return err
 	}
 	return validateJobsWorkerStatusIndex(ctx, db, version)
@@ -274,8 +278,67 @@ func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx, versions map[string]
 			return jobsInventoryReadError(ctx, err)
 		}
 	}
+	if versions[jobs.JobChangesDomain] > 0 {
+		if err := validateJobChangeEntries(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := jobs.ValidateTypedWaitAuditSnapshot(ctx, tx, versions[jobs.TypedWaitAuditDomain] > 0); err != nil {
 		return jobsInventoryReadError(ctx, err)
+	}
+	return nil
+}
+
+func validateJobChangeEntries(ctx context.Context, db sqlReader) error {
+	var bad int
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM job_summaries c WHERE
+ (c.title='' AND EXISTS(SELECT 1 FROM job_change_entries e WHERE e.project_id=c.project_id AND e.job_id=c.job_id))
+ OR (c.title<>'' AND NOT EXISTS(SELECT 1 FROM job_change_entries e WHERE e.project_id=c.project_id AND e.job_id=c.job_id AND e.title=c.title AND e.body=c.body AND e.last_revision=c.revision))
+LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries e
+ LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
+ WHERE c.job_id IS NULL OR e.last_revision>c.revision
+ OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.first_revision AND (h.title<>e.title OR h.created_at<>e.original_at))
+ OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.last_revision AND (h.title<>e.title OR h.body<>e.body))
+ OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision>=e.first_revision AND h.revision<=c.revision AND h.title='')
+ LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries GROUP BY project_id,job_id
+ HAVING min(at_is_latest_possible_start)<>max(at_is_latest_possible_start) LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	rows, err := db.QueryContext(ctx, `SELECT
+ CASE WHEN typeof(job_id)='text' AND length(CAST(job_id AS BLOB))<=128 THEN job_id END,
+ CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=240 THEN title END,
+ CASE WHEN typeof(body)='text' AND length(CAST(body AS BLOB))<=2000 THEN body END,
+ CASE WHEN typeof(original_at)='text' AND length(CAST(original_at AS BLOB))<=64 THEN original_at END,
+ CASE WHEN typeof(first_revision)='integer' THEN first_revision END,
+ CASE WHEN typeof(last_revision)='integer' THEN last_revision END,
+ CASE WHEN typeof(at_is_latest_possible_start)='integer' THEN at_is_latest_possible_start END
+ FROM job_change_entries`)
+	if err != nil {
+		return invalid()
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var job, title, body, at string
+		var first, last, uncertain int64
+		if rows.Scan(&job, &title, &body, &at, &first, &last, &uncertain) != nil || !summaryIdentity(job) || title == "" || !validRetainedSummary(title, body) || first < 1 || last < first || (uncertain != 0 && uncertain != 1) {
+			return invalid()
+		}
+		date, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil || date.IsZero() {
+			return invalid()
+		}
+	}
+	if rows.Err() != nil {
+		return invalid()
 	}
 	return nil
 }

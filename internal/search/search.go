@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/apiroutes"
@@ -52,7 +53,7 @@ type hit struct {
 	part, revision           int64
 }
 
-const hitsSQL = `WITH hits AS MATERIALIZED (SELECT rowid AS id,bm25(words,5.0,1.0,8.0) AS score FROM words WHERE words MATCH ?1),
+const hitsSQL = `WITH hits AS MATERIALIZED (SELECT rowid AS id,bm25({{words}},5.0,1.0,8.0) AS score FROM {{words}} WHERE {{words}} MATCH ?1),
 matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,h.score FROM hits h JOIN docs d ON d.id=h.id WHERE d.project=?2),
 grouped AS (SELECT kind,owner,part,source_id,id,min(score) AS score FROM matched GROUP BY kind,owner,part),
 ranked AS (SELECT *,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,count(*) OVER (PARTITION BY kind) AS total FROM grouped),
@@ -146,7 +147,21 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 	if x.reader == nil {
 		return nil, core.Fail("search_unavailable", "Search is starting up. Try again in a minute.", http.StatusServiceUnavailable)
 	}
-	rows, err := x.reader.QueryContext(ctx, hitsSQL, expression, project, kind, offset, offset+limit, maxCandidates+len(Kinds)+1)
+	// The registry and virtual table are read in one snapshot, so a concurrent
+	// project deletion cannot leave a lookup pointing at a dropped table.
+	tx, err := x.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, searchError(ctx, err)
+	}
+	defer tx.Rollback()
+	hasWords, err := projectHasWords(ctx, tx, project)
+	if err != nil {
+		return nil, searchError(ctx, err)
+	}
+	if !hasWords {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(hitsSQL, "{{words}}", projectWords(project)), expression, project, kind, offset, offset+limit, maxCandidates+len(Kinds)+1)
 	if err != nil {
 		return nil, searchError(ctx, err)
 	}

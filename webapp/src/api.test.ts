@@ -78,7 +78,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe('search retained job owners', () => {
   const jobItem = {kind: 'job', id: 'job_one', title: 'Backup', snippet: 'backup work', field: 'brief', status: 'active', at: '2026-10-15T12:00:00Z'};
   const noteItem = {...jobItem, kind: 'note', id: 'note_one', field: 'note'};
-  const findingItem = {...jobItem, kind: 'finding', id: 'review_run_' + 'a'.repeat(32), field: 'finding', finding: 0, pull_number: 1};
+  const findingItem = {...jobItem, kind: 'finding', id: 'review_run_' + 'a'.repeat(32), field: 'finding', finding: 0, source_finding_id: 'original-first', pull_number: 1};
   async function search(item: unknown, kind: 'job' | 'note' | 'finding' = 'job') {
     setupLocation();
     const client = api();

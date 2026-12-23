@@ -29,9 +29,9 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		if operation != "search all" {
 			usage += " [--cursor CURSOR]"
 		}
-		return emit(stdout, stderr, operationHelpResponse{Usage: usage, Required: []string{"Query words or quoted phrase"}, Semantics: []string{"Read only the bound project; no provider access. Use the cursor only with the same query and selected kind."}, Example: "<bound launcher> " + operation + " backups", Documentation: "docs/search.md"})
+		return emit(stdout, stderr, operationHelpResponse{Usage: usage, Required: []string{"Query words or quoted phrase"}, Semantics: []string{"Read only the bound project; no provider access. Use 1–12 terms (unquoted words or closed quoted phrases) and at most 200 UTF-8 bytes. Punctuation and emoji separate independent unquoted words. One-code-point folded words match exactly; longer words also match words starting with them. A quoted phrase matches consecutive exact words in order. Use the cursor only with the same query and selected kind."}, Example: "<bound launcher> " + operation + " backups", Documentation: "docs/search.md"})
 	case "jobs changes":
-		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs changes [--days N]", Optional: []string{"--days N (1-30, default 14)"}, Semantics: []string{"Read explicitly authored What changed notes, newest first."}, Example: "<bound launcher> jobs changes --days 7", Documentation: "docs/job-summaries.md"})
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs changes [--days N]", Optional: []string{"--days N (1-30, default 14)"}, Semantics: []string{"Read explicitly authored What changed notes, newest first. at_is_latest_possible_start=true means written by at, not necessarily on that date."}, Example: "<bound launcher> jobs changes --days 7", Documentation: "docs/job-summaries.md"})
 	case "jobs read":
 		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs read JOB_ID [--include-blockers]", Required: []string{"Exact current job ID"}, Semantics: []string{"Read current progress. Typed waits are an explicit expansion; no additional endpoint or provider call."}, Example: "<bound launcher> jobs read JOB_ID --include-blockers", Documentation: "docs/job-context.md"})
 	case "jobs history":

@@ -124,6 +124,7 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	insert(secondJob, 1, "Note 00001", "other old body", original)
 	insert(secondJob, 2, "", "", corrected)
 	insert(secondJob, 3, "Note 00001", "other new body", newest)
+	upgradeChangeFixture(t, a, project)
 	read := func() []jobs.Change {
 		t.Helper()
 		tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
@@ -162,6 +163,7 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	// is a new note, not a correction at an index of withdrawn history.
 	insert(firstJob, count+4, "", "", newest)
 	insert(firstJob, count+5, "Note 20000", "newly authored", newest)
+	upgradeChangeFixture(t, a, project)
 	items = read()
 	if len(items) != 2 {
 		t.Fatalf("clear and re-add kept %d notes", len(items))
@@ -175,5 +177,20 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	}
 	if got := byJob[secondJob]; got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest {
 		t.Fatalf("clearing first job changed other job: %+v", got)
+	}
+}
+
+func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
+	t.Helper()
+	if _, err := a.store.DB().Exec(`DROP TABLE job_change_entries;
+	DELETE FROM job_summaries WHERE project_id=?;
+	INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
+	SELECT project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at
+	FROM job_summary_history h WHERE h.project_id=? AND h.revision=(SELECT max(x.revision) FROM job_summary_history x WHERE x.project_id=h.project_id AND x.job_id=h.job_id);
+	DELETE FROM metadata WHERE key='schema:job_change_entries'`, project, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
 	}
 }

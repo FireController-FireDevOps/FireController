@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FindingView } from './App';
-import { CompactReviewFinding } from './review-finding-display';
+import { CompactReviewFinding, findingSourceAnchor, resolveFindingLink } from './review-finding-display';
 import { reviewProviderText } from './review-provider-text';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -302,4 +302,13 @@ describe('retained run finding receiver', () => {
       expect(html).not.toContain('Unassigned finding');
     }
   });
+});
+
+it('keeps a finding link attached to its exact source after a reorder and never uses an old position', () => {
+  const a = {source_finding_id: 'a: /#%🔒'} as ReviewFinding;
+  const b = {source_finding_id: 'b'} as ReviewFinding;
+  const id = findingSourceAnchor(a.source_finding_id);
+  expect(resolveFindingLink('#' + id, [b, a])).toEqual({id, missing: false});
+  expect(resolveFindingLink('#' + id, [b])).toEqual({missing: true});
+  expect(resolveFindingLink('#finding-0', [b, a])).toEqual({missing: false});
 });

@@ -230,6 +230,9 @@ func writeAuthoredSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, cur
 	if err != nil {
 		return 0, err
 	}
+	if err = storeChange(ctx, tx, scope.ProjectID, current.JobID, revision, title, body, at); err != nil {
+		return 0, err
+	}
 	if err = core.AppendEvent(ctx, tx, scope, "job.summary_replaced", current.JobID, revision, map[string]any{"job_id": current.JobID, "summary_revision": revision}); err != nil {
 		return 0, err
 	}

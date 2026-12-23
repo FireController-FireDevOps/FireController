@@ -19,10 +19,11 @@ const (
 
 // Change is one note about what a job changed, dated by when it was written.
 type Change struct {
-	JobID string `json:"job_id"`
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	At    string `json:"at"`
+	JobID                   string `json:"job_id"`
+	Title                   string `json:"title"`
+	Body                    string `json:"body"`
+	At                      string `json:"at"`
+	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
 }
 
 // Changes lists the newest first. Truncated is set when older ones were left out.
@@ -33,15 +34,31 @@ type Changes struct {
 	Truncated bool     `json:"truncated,omitempty"`
 }
 
-const changesSQL = `SELECT h.job_id,h.title,h.body,h.created_at FROM job_summary_history h
-WHERE h.project_id=?1 AND h.job_id IN (SELECT r.job_id FROM job_summary_history r WHERE r.project_id=?1 AND r.created_at>=?2)
-ORDER BY h.job_id,h.revision`
+// Store the active projection in the same transaction as the authored summary.
+func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision int64, title, body, at string) error {
+	if title == "" {
+		_, err := tx.ExecContext(ctx, `DELETE FROM job_change_entries WHERE project_id=? AND job_id=?`, project, job)
+		return err
+	}
+	// If the upgrade encountered a missing epoch, even a previously unseen
+	// spelling may correct an older lost entry. Only a real clear resets that
+	// uncertainty. Corrections never move the date or its certainty flag.
+	_, err := tx.ExecContext(ctx, `INSERT INTO job_change_entries
+(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start)
+VALUES(?1,?2,?3,?4,?5,?5,?6,EXISTS(SELECT 1 FROM job_change_entries WHERE project_id=?1 AND job_id=?2 AND at_is_latest_possible_start=1))
+ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision`,
+		project, job, title, body, revision, at)
+	return err
+}
 
-// ReadChanges reads the notes first written since a time. A job's summary holds
-// only its latest note, so they come from its history: a new title is a new
-// note, the same title corrects the text, and clearing withdraws them all.
+const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start FROM job_change_entries
+WHERE project_id=?1 AND (unixepoch(original_at) IS NULL OR unixepoch(original_at)>=unixepoch(?2)-1)
+ORDER BY job_id,first_revision`
+
+// ReadChanges lists active authored changes independently of prunable history.
+// Time bounds are exact in Go, including fractional seconds and time offsets.
 func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Time) ([]Change, error) {
-	rows, err := tx.QueryContext(ctx, changesSQL, project, since.UTC().Format("2006-01-02T15:04:05"))
+	rows, err := tx.QueryContext(ctx, changesSQL, project, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -51,38 +68,25 @@ func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 		at time.Time
 	}
 	var found []dated
-	first := 0 // where the current job's notes start
-	job := ""
-	titles := make(map[string]int) // current job's retained title → absolute slice index
 	for rows.Next() {
 		var item dated
-		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At); err != nil {
+		var uncertain int
+		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain); err != nil {
 			return nil, err
 		}
-		if item.at, err = time.Parse(time.RFC3339Nano, item.At); err != nil {
+		if item.at, err = time.Parse(time.RFC3339Nano, item.At); err != nil || item.at.IsZero() ||
+			!validPrimaryID(item.JobID) || item.Title == "" || !validSummary(item.Title, item.Body) ||
+			(uncertain != 0 && uncertain != 1) {
 			return nil, summaryUnavailable()
 		}
-		if item.JobID != job {
-			job, first = item.JobID, len(found)
-			titles = make(map[string]int)
+		item.AtIsLatestPossibleStart = uncertain == 1
+		if !item.at.Before(since) {
+			found = append(found, item)
 		}
-		if item.Title == "" {
-			clear(found[first:])
-			found = found[:first]
-			titles = make(map[string]int)
-			continue
-		}
-		if i, ok := titles[item.Title]; ok {
-			found[i].Body = item.Body
-			continue
-		}
-		titles[item.Title] = len(found)
-		found = append(found, item)
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	found = slices.DeleteFunc(found, func(d dated) bool { return d.at.Before(since) })
 	slices.SortStableFunc(found, func(a, b dated) int { return b.at.Compare(a.at) })
 	items := make([]Change, len(found))
 	for i := range found {

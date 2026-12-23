@@ -26,21 +26,22 @@ type SearchCounts struct {
 }
 
 // SearchItem is one matching job, note or finding. A finding is identified by
-// its run ID and its position in that run.
+// its run ID and stable source finding ID; Finding is its observed position.
 type SearchItem struct {
-	Kind       string `json:"kind"`
-	ID         string `json:"id"`
-	Finding    *int64 `json:"finding,omitempty"`
-	Title      string `json:"title"`
-	Snippet    string `json:"snippet"`
-	Field      string `json:"field"`
-	Status     string `json:"status"`
-	Severity   string `json:"severity,omitempty"`
-	PullNumber int64  `json:"pull_number,omitempty"`
-	Channel    string `json:"channel,omitempty"`
-	JobID      string `json:"job_id,omitempty"`
-	WorkerID   string `json:"worker_id,omitempty"`
-	At         string `json:"at"`
+	Kind            string `json:"kind"`
+	ID              string `json:"id"`
+	Finding         *int64 `json:"finding,omitempty"`
+	SourceFindingID string `json:"source_finding_id,omitempty"`
+	Title           string `json:"title"`
+	Snippet         string `json:"snippet"`
+	Field           string `json:"field"`
+	Status          string `json:"status"`
+	Severity        string `json:"severity,omitempty"`
+	PullNumber      int64  `json:"pull_number,omitempty"`
+	Channel         string `json:"channel,omitempty"`
+	JobID           string `json:"job_id,omitempty"`
+	WorkerID        string `json:"worker_id,omitempty"`
+	At              string `json:"at"`
 }
 
 type SearchResults struct {
@@ -102,7 +103,7 @@ func (c *Client) Search(ctx context.Context, options SearchOptions) (SearchResul
 	counts := map[string]int64{"job": result.Counts.Job, "note": result.Counts.Note, "finding": result.Counts.Finding}
 	seen := map[string]int64{}
 	for _, item := range result.Items {
-		if !slices.Contains(searchKinds, item.Kind) || !validID(item.ID) || options.Kind != "" && item.Kind != options.Kind || (item.Kind == "finding") != (item.Finding != nil) || (!validTimestamp(item.At) && !(item.Kind == "finding" && item.At == "")) || item.Finding != nil && (*item.Finding < 0 || !validPullNumber(item.PullNumber) || !validReviewRunID(item.ID)) {
+		if !slices.Contains(searchKinds, item.Kind) || !validID(item.ID) || options.Kind != "" && item.Kind != options.Kind || (item.Kind == "finding") != (item.Finding != nil) || (item.Kind == "finding") != (item.SourceFindingID != "") || len(item.SourceFindingID) > 256 || (!validTimestamp(item.At) && !(item.Kind == "finding" && item.At == "")) || item.Finding != nil && (*item.Finding < 0 || !validPullNumber(item.PullNumber) || !validReviewRunID(item.ID)) {
 			return SearchResults{}, invalidResponse()
 		}
 		seen[item.Kind]++

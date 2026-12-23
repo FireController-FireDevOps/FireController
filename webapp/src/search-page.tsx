@@ -6,7 +6,7 @@ import { terminalBrowserSession } from './browser-session';
 import { retryOverloaded, retryDelay } from './read-retry';
 import { DetailJoin } from './detail-separator';
 import { RelativeTime } from './relative-time';
-import { findingAnchor, severityLabels } from './review-finding-display';
+import { findingSourceAnchor, severityLabels } from './review-finding-display';
 import { highlightParts, searchTerms } from './search-words';
 import type { SearchItem, SearchResults } from './types';
 import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
@@ -41,7 +41,7 @@ function itemPath(home: string, item: SearchItem): string {
   const id = encodeURIComponent(item.id);
   if (item.kind === 'job') return `${home}/jobs/${id}`;
   if (item.kind === 'note') return `${home}/notes/${id}`;
-  return `${home}/reviews/runs/${id}#${findingAnchor(item.finding!)}`;
+  return `${home}/reviews/runs/${id}#${findingSourceAnchor(item.source_finding_id ?? '')}`;
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -107,7 +107,7 @@ function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string
       <ul className="job-list">
         {items.map((item) => (
           <SearchRow
-            key={`${item.id}:${item.finding ?? ''}:${item.field}:${item.at}`}
+            key={`${item.id}:${item.source_finding_id ?? ''}:${item.field}:${item.at}`}
             item={item}
             query={results.query}
           />

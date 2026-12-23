@@ -8,6 +8,7 @@ export interface JobChange {
   title: string;
   body: string;
   at: string;
+  at_is_latest_possible_start?: boolean;
 }
 
 export interface JobChanges {
@@ -27,6 +28,7 @@ export interface SearchItem {
   kind: 'job'|'note'|'finding';
   id: string;
   finding?: number;
+  source_finding_id?: string;
   title: string;
   snippet: string;
   field: string;
@@ -1178,7 +1180,7 @@ export const apiShapes = {
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
   Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blocked_by: '[]s' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
-  JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
+  JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
@@ -1263,7 +1265,7 @@ export const apiShapes = {
   ReviewSourceReviewState: { state: 's', reason: 's', observed_at: 's', pull_state: 's', draft: 'b', mergeable: 's', merge_state_status: 's', review_decision: '~s', total_threads: 'i', unresolved_current: 'i', unresolved_outdated: 'i' },
   ReviewSubmissionEvidence: { attempt_id: 's', head_sha: 's', trigger_id: 's', submitted_at: 's' },
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
-  SearchItem: { kind: 's', id: 's', finding: '?i', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
+  SearchItem: { kind: 's', id: 's', finding: '?i', source_finding_id: '?s', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
   SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
   Worker: { retired: '?b', id: 's', project_id: 's', name: 's' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },

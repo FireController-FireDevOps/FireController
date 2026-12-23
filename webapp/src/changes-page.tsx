@@ -7,6 +7,7 @@ import type { JobChange } from './types';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 import './changes-page.css';
 
+const possibleStartDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
 /** Splits newest-first changes into the reader's own calendar days. */
@@ -34,7 +35,7 @@ function ChangeRow({ item }: { item: JobChange }) {
         <p className="change-detail">
           <DetailJoin
             parts={[
-              <RelativeTime value={item.at} />,
+              item.at_is_latest_possible_start ? <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span> : <RelativeTime value={item.at} />,
               <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>,
             ]}
           />

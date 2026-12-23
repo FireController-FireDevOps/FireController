@@ -31,6 +31,7 @@ const finding: SearchItem = {
   kind: 'finding',
   id: runID,
   finding: 2,
+  source_finding_id: 'original-first',
   title: 'Backup lock is never released',
   snippet: 'Deferred as unlikely',
   field: 'decision',
@@ -67,7 +68,7 @@ describe('search page', () => {
   it('groups the best matches by kind, links each record and offers the rest', () => {
     const html = page('/projects/project_one/search?q=backup');
     expect(html).toContain('href="/projects/project_one/jobs/job_one"');
-    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-2"`);
+    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-source-6f726967696e616c2d6669727374"`);
     expect(html).toContain('Show all 31');
     expect(html).toContain('<mark>backups</mark>');
     expect(html).toContain('&lt;');
@@ -131,6 +132,29 @@ describe('search words', () => {
       { words: ['backup'], phrase: false },
       { words: ['lo'], phrase: false },
     ]);
+  });
+
+  it('treats punctuation and Unicode separators as independent unquoted words', () => {
+    const expected = [
+      { words: ['alpha'], phrase: false },
+      { words: ['beta'], phrase: false },
+    ];
+    for (const query of [
+      'alpha-beta',
+      'alpha—beta',
+      'alpha🚀beta',
+      'alpha\u0085beta',
+      'alpha\ufeffbeta',
+      '"alpha-beta',
+    ]) {
+      expect(searchTerms(query)).toEqual(expected);
+      expect(marked('Betamax then Alphabet', query)).toEqual(['Betamax', 'Alphabet']);
+    }
+    expect(searchTerms('"alpha-beta"')).toEqual([{ words: ['alpha', 'beta'], phrase: true }]);
+    expect(marked('Betamax then Alphabet alpha beta', '"alpha-beta"')).toEqual(['alpha beta']);
+    expect(marked('ΟΣΑ then café', 'CAFÉ—ος')).toEqual(['ΟΣΑ', 'café']);
+    expect(marked('70 7 雪山 雪 étude e\u0301', '7-雪-e\u0301')).toEqual(['7', '雪', 'e\u0301']);
+    expect(searchTerms(Array(13).fill('a').join('-'))).toHaveLength(13);
   });
 
   it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
@@ -244,7 +268,7 @@ describe('search words', () => {
     expect(marked('Backups lock the backup lock', 'backup')).toEqual(['Backups', 'backup']);
     expect(marked('Backups lock the backup lock', '"backup lock"')).toEqual(['backup lock']);
     expect(marked('a plan about A', 'a')).toEqual(['a', 'A']);
-    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job_0dac5f']);
+    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job', '0dac5f']);
     expect(
       highlightParts('one two', 'two')
         .map((part) => part.text)
@@ -287,7 +311,7 @@ describe('search request', () => {
     const {result} = await searched(results({items: [{...finding, finding: 0}]}));
     expect(result.items[0].finding).toBe(0);
     Object.assign(fixture.query, {data: results({items: [{...finding, finding: 0}]}), error: null});
-    expect(page('/projects/project_one/search?q=backup')).toContain('#finding-0');
+    expect(page('/projects/project_one/search?q=backup')).toContain('#finding-source-6f726967696e616c2d6669727374');
   });
   it('retains an unknown original finding time without inventing a timestamp', async () => {
     expect((await searched(results({items:[{...finding,at:''}]}))).result.items[0].at).toBe('');
@@ -297,6 +321,8 @@ describe('search request', () => {
     results({ query: 'different' }),
     results({ counts: {job: -1, note: 0, finding: 1} }),
     results({ items: [{ ...finding, finding: undefined }] }),
+    results({ items: [{ ...finding, source_finding_id: undefined }] }),
+    results({ items: [{ ...finding, source_finding_id: '' }] }),
     results({ items: [{ ...finding, pull_number: undefined }] }),
     results({ counts: {job: 0, note: 0, finding: 1} }),
     results({ has_more: true }),

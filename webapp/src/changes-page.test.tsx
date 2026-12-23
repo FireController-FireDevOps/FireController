@@ -51,6 +51,7 @@ it('shows each change with its job', () => {
   const html = page([change('job_one', new Date())]);
   expect(html).toContain('Title &lt;job_one&gt;');
   expect(html).toContain('href="/projects/one/jobs/job_one"');
+  expect(page([{...change('uncertain', new Date()), at_is_latest_possible_start: true}])).toContain('by ');
   expect(page([])).toContain('Nothing in the last 14 days.');
 });
 
@@ -62,12 +63,16 @@ it('rejects changes with inconsistent truncation, content or newest-first orderi
   vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(json({instance_id:'instance_one'})).mockResolvedValueOnce(json({id:'project_one',name:'One',github_repository_id:1,repository:'owner/repo'})));
   await api.connect();
   const newer=change('new',new Date('2026-12-21T00:00:00Z')),older=change('old',new Date('2026-12-20T00:00:00Z'));
-  const value={project_id:'project_one',days:14,items:[newer,older]};
-  for(const invalid of [{...value,truncated:true},{...value,items:[older,newer]},{...value,items:[{...newer,title:' '}]}]){
+  const value={project_id:'project_one',days:14,items:[{...newer,at_is_latest_possible_start:true},older]};
+  for(const invalid of [{...value,truncated:true},{...value,items:[older,newer]},{...value,items:[{...newer,title:' '}]},{...value,items:[{...newer,title:'\u0085'}]}]){
     vi.stubGlobal('fetch',vi.fn(async()=>json(invalid)));
     await expect(api.changes()).rejects.toMatchObject({code:'invalid_response'});
   }
   vi.stubGlobal('fetch',vi.fn(async()=>json(value)));
   await expect(api.changes()).resolves.toEqual(value);
+  const retained = {...value,items:[{...newer,title:'\uFEFF'}]};
+  vi.stubGlobal('fetch',vi.fn(async()=>json(retained)));
+  await expect(api.changes()).resolves.toEqual(retained);
+
   api.close();
 });

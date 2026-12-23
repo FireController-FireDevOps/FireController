@@ -15,7 +15,7 @@ import (
 // count whoever they are addressed to, as every project reader can list them.
 // Inbox messages, credentials, settings and raw review captures are left out.
 
-const findingRow = `SELECT f.position,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
+const findingRow = `SELECT f.position,f.source_finding_id,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
 FROM review_current_runs c
 JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
 JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision
@@ -24,6 +24,7 @@ JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id A
 WHERE c.project_id=? AND c.id=?`
 
 type finding struct {
+	sourceFindingID                                                         string
 	position                                                                int64
 	title, detail, severity, disposition, reason, proof, fix, channel, head string
 	pull                                                                    int64
@@ -32,7 +33,7 @@ type finding struct {
 }
 
 func (f *finding) fields() []any {
-	return []any{&f.position, &f.title, &f.detail, &f.severity, &f.disposition, &f.reason, &f.proof, &f.fix, &f.pull, &f.channel, &f.head, &f.at, &f.revision}
+	return []any{&f.position, &f.sourceFindingID, &f.title, &f.detail, &f.severity, &f.disposition, &f.reason, &f.proof, &f.fix, &f.pull, &f.channel, &f.head, &f.at, &f.revision}
 }
 
 // Revalidate only changed indexed documents and progress whose indexed job title
@@ -161,7 +162,7 @@ func noteTitle(body string) (title, rest string, shortened bool) {
 	title, rest, _ = strings.Cut(strings.TrimSpace(body), "\n")
 	title = strings.TrimSpace(strings.TrimLeft(title, "# "))
 	if short := cutText(title, 160); short != title {
-		return short, body, true
+		return title, body, true
 	}
 	return title, strings.TrimSpace(rest), false
 }
@@ -180,19 +181,20 @@ func cutText(text string, runes int) string {
 // Item is one job, note or finding that matches. Field says which part of the
 // record the snippet comes from; an earlier_progress match has its own time.
 type Item struct {
-	Kind       string `json:"kind"`
-	ID         string `json:"id"`
-	Finding    *int64 `json:"finding,omitempty"`
-	Title      string `json:"title"`
-	Snippet    string `json:"snippet"`
-	Field      string `json:"field"`
-	Status     string `json:"status"`
-	Severity   string `json:"severity,omitempty"`
-	PullNumber int64  `json:"pull_number,omitempty"`
-	Channel    string `json:"channel,omitempty"`
-	JobID      string `json:"job_id,omitempty"`
-	WorkerID   string `json:"worker_id,omitempty"`
-	At         string `json:"at"`
+	Kind            string `json:"kind"`
+	ID              string `json:"id"`
+	Finding         *int64 `json:"finding,omitempty"`
+	SourceFindingID string `json:"source_finding_id,omitempty"`
+	Title           string `json:"title"`
+	Snippet         string `json:"snippet"`
+	Field           string `json:"field"`
+	Status          string `json:"status"`
+	Severity        string `json:"severity,omitempty"`
+	PullNumber      int64  `json:"pull_number,omitempty"`
+	Channel         string `json:"channel,omitempty"`
+	JobID           string `json:"job_id,omitempty"`
+	WorkerID        string `json:"worker_id,omitempty"`
+	At              string `json:"at"`
 }
 
 type part struct{ name, text, at string }
@@ -234,7 +236,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		err = tx.QueryRowContext(ctx, `SELECT body,status,coalesce(job_id,''),coalesce(worker_id,''),phase,revision,updated_at FROM notes WHERE project_id=? AND id=?`, project, h.owner).
 			Scan(&body, &item.Status, &item.JobID, &item.WorkerID, &phase, &revision, &item.At)
 		currentDoc, shortenedTitle = noteDocument(h.owner, body, item.JobID, item.WorkerID, phase)
-		item.Title = currentDoc.title
+		item.Title = cutText(currentDoc.title, 160)
 		parts = append(parts, part{"note", currentDoc.body, ""})
 	case "finding":
 		var f finding
@@ -242,6 +244,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		revision = f.revision
 		currentDoc = f.document(h.owner)
 		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, f.severity
+		item.SourceFindingID = f.sourceFindingID
 		item.PullNumber, item.Channel, item.At = f.pull, f.channel, f.at
 		parts = append(parts, part{"finding", f.detail, ""}, part{"decision", f.reason, ""}, part{"fix", f.proof, ""})
 	}

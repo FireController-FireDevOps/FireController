@@ -20,7 +20,7 @@ func jobChangesArguments(data json.RawMessage) (arguments, error) {
 }
 
 func jobChangesDefinition() definition {
-	return definition{"job_changes_list", "Read the What changed page: entries from explicitly authored job summaries, newest first. Optional days, 1-30 (default 14). Read-only.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+	return definition{"job_changes_list", "Read the What changed page: entries from explicitly authored job summaries, newest first. at_is_latest_possible_start=true means written by at, not necessarily on that date. Optional days, 1-30 (default 14). Read-only.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30},
 	}}}
 }

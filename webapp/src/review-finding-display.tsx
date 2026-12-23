@@ -34,7 +34,15 @@ export const severityLabels = {
     info: 'Trivial',
     unknown: 'Severity unknown',
   } as const;
-export const findingAnchor = (index: number) => `finding-${index}`;
+export const findingSourceAnchor = (sourceID: string) =>
+  `finding-source-${Array.from(new TextEncoder().encode(sourceID), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { id?: string; missing: boolean } {
+  if (hash.startsWith('#finding-source-')) {
+    const target = findings.find(finding => `#${findingSourceAnchor(finding.source_finding_id)}` === hash);
+    return target ? { id: findingSourceAnchor(target.source_finding_id), missing: false } : { missing: true };
+  }
+  return { missing: false };
+}
 
 export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
