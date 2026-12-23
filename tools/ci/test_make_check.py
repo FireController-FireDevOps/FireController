@@ -90,6 +90,7 @@ SELECTION_FIXTURES = (
     ("release", "test_other_release.py", "release-other-selection"),
     ("heartbeat", "test_marker.py", "heartbeat-selection"),
     ("restore-proof", "test_marker.py", "restore-proof-selection"),
+    ("recovery", "test_marker.py", "recovery-selection"),
 )
 SELECTION_STEPS = (
     *(marker for _, _, marker in SELECTION_FIXTURES),
