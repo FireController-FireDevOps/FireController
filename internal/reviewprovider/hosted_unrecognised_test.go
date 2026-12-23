@@ -153,17 +153,17 @@ func TestHostedUnrecognisedNeverReleasesAMissingFinding(t *testing.T) {
 		"older list, one mark out of shape":    {strings.Replace(unlocated, second, "a7110d88", 1), inline, false, nil},
 		"older list, one mark in a code block": {strings.Replace(unlocated, "<!-- cr-comment:v1:"+second+" -->", "```\n<!-- cr-comment:v1:"+second+" -->\n```", 1), inline, false, nil},
 		"older list, unlisted extra mark":      {unlocated + "\n<!-- cr-comment:v1:bbbbbbbbbbbbbbbbbbbbbbbb -->\n", inline, false, nil},
-		"text quotes a lower severity":         {current(item("<strong>Quoted badge.</strong> The page prints <strong>Trivial</strong> · by mistake."), 1), "", false, []string{"Quoted badge. critical"}},
-		"facts line states a lower severity":   {current(item("<strong>Quoted badge.</strong></div>\n<div>In a file · <strong>Trivial</strong> · <strong>Low value</strong>"), 1), "", false, []string{"Quoted badge. critical"}},
-		"one title inside another":             {current("<ol>\n<li><div><strong>Fix it.</strong></div></li>\n<li><div><strong>Fix it. And more.</strong></div></li>\n</ol>", 2), "", false, []string{"Fix it. critical", "Fix it. And more. critical"}},
+		"text quotes a lower severity":         {current(item("<strong>Quoted badge.</strong> The page prints <strong>Trivial</strong> · by mistake."), 1), "", false, []string{"Quoted badge. high"}},
+		"facts line states a lower severity":   {current(item("<strong>Quoted badge.</strong></div>\n<div>In a file · <strong>Trivial</strong> · <strong>Low value</strong>"), 1), "", false, []string{"Quoted badge. high"}},
+		"one title inside another":             {current("<ol>\n<li><div><strong>Fix it.</strong></div></li>\n<li><div><strong>Fix it. And more.</strong></div></li>\n</ol>", 2), "", false, []string{"Fix it. high", "Fix it. And more. high"}},
 		"fewer items than listed":              {current(item("<strong>One.</strong>"), 2), "", false, nil},
 		"an unlisted finding inline":           {current(item("<strong>One.</strong>"), 1), inline, false, nil},
 		"an unlisted finding, item unreadable": {current(unreadable, 1), inline, false, nil},
 		"a remark inline, item unreadable":     {current(unreadable, 1), "Just a remark, no finding.", false, nil},
 		"a remark inline, item readable":       {current(item("<strong>One.</strong>"), 1), "Just a remark, no finding.", false, nil},
 		"only an item's prompt is a block":     {current("<p><strong>One.</strong></p>\n<p>It breaks.</p>\n<details>\n<summary>Prompt to fix issue</summary>\nFix it.\n</details>", 1), "", false, nil},
-		"an item tag of another shape":         {current(odd, 1), "", false, []string{"One. critical"}},
-		"an unmarked item before a marked one": {current("<ol>\n<li><div><strong>One.</strong></div>\n<ul>\n<li>Nested.</li>\n</ul></li>\n<li><div><strong>Two.</strong></div>\n<!-- cr-comment:v1:"+first+" --></li>\n</ol>", 2), "", false, []string{"One. critical", "Two. critical"}},
+		"an item tag of another shape":         {current(odd, 1), "", false, []string{"One. high"}},
+		"an unmarked item before a marked one": {current("<ol>\n<li><div><strong>One.</strong></div>\n<ul>\n<li>Nested.</li>\n</ul></li>\n<li><div><strong>Two.</strong></div>\n<!-- cr-comment:v1:"+first+" --></li>\n</ol>", 2), "", false, []string{"One. high", "Two. high"}},
 		"a list with no known count":           {strings.Replace(current(item("<strong>One.</strong>"), 1), "#### New section", "#### Odd\n\n<details>\n<summary>"+badge("Major", "v9")+" (1)</summary>\n\n"+item("<strong>Two.</strong>")+"\n\n</details>\n\n#### New section", 1), "", false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -273,7 +273,7 @@ func TestHostedUnrecognisedHoldsWhateverElseIsUnread(t *testing.T) {
 		found := false
 		for _, f := range got.Findings {
 			if strings.HasSuffix(f.Title, "Tokens logged.") {
-				found = f.Severity == "critical" || f.Severity == "unknown" && !strings.Contains(heading, "\"Critical") && !strings.Contains(heading, "🔴")
+				found = f.Severity == "high" || f.Severity == "unknown" && !strings.Contains(heading, "\"Critical") && !strings.Contains(heading, "🔴")
 			}
 		}
 		if !found && !strings.Contains(heading, "\n") || !hostedReviewHeld(got) {
@@ -362,12 +362,12 @@ func TestHostedUnrecognisedKeepsTheHigherSeverity(t *testing.T) {
 	open := "### Minor issues (1)\n\n" + item("First.", "a")
 	group := "&nbsp;&nbsp;" + badge("Minor") + " · 1"
 	for name, tc := range map[string]struct{ section, second, third string }{
-		"plain summary":      {open + block("🔴 Critical", item("Second.", "b")+item("Third.", "c")), "critical", "critical"},
-		"badge summary":      {open + block(badge("Critical")+" (2)", item("Second.", "b")+item("Third.", "c")), "critical", "critical"},
-		"quoted section":     {open + "> **Critical**\n>\n> **Second.**\n>\n> <!-- cr-comment:v1:" + strings.Repeat("b", 24) + " -->\n\n" + item("Third.", "c"), "critical", "critical"},
-		"badge line":         {open + badge("Critical") + " · 2\n\n" + item("Second.", "b") + item("Third.", "c"), "critical", "critical"},
-		"unclosed group":     {strings.Replace(block(group, item("First.", "a")), "</details>\n", "", 1) + block(badge("Critical")+" (2)", item("Second.", "b")+item("Third.", "c")), "critical", "critical"},
-		"item's own badge":   {open + block(badge("Critical")+" <strong>Second.</strong>", "<div>Text.</div>\n<!-- cr-comment:v1:"+strings.Repeat("b", 24)+" -->\n") + item("Third.", "c"), "critical", "low"},
+		"plain summary":      {open + block("🔴 Critical", item("Second.", "b")+item("Third.", "c")), "high", "high"},
+		"badge summary":      {open + block(badge("Critical")+" (2)", item("Second.", "b")+item("Third.", "c")), "high", "high"},
+		"quoted section":     {open + "> **Critical**\n>\n> **Second.**\n>\n> <!-- cr-comment:v1:" + strings.Repeat("b", 24) + " -->\n\n" + item("Third.", "c"), "high", "high"},
+		"badge line":         {open + badge("Critical") + " · 2\n\n" + item("Second.", "b") + item("Third.", "c"), "high", "high"},
+		"unclosed group":     {strings.Replace(block(group, item("First.", "a")), "</details>\n", "", 1) + block(badge("Critical")+" (2)", item("Second.", "b")+item("Third.", "c")), "high", "high"},
+		"item's own badge":   {open + block(badge("Critical")+" <strong>Second.</strong>", "<div>Text.</div>\n<!-- cr-comment:v1:"+strings.Repeat("b", 24)+" -->\n") + item("Third.", "c"), "high", "low"},
 		"a lower one, later": {strings.Replace(open, "Minor", "Major", 1) + block(badge("Trivial")+" (2)", item("Second.", "b")+item("Third.", "c")), "high", "high"},
 	} {
 		t.Run(name, func(t *testing.T) {
