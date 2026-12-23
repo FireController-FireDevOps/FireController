@@ -1,6 +1,6 @@
-# Provider observation boundary: proof records
+# Provider observation boundary: diagnostic design record
 
-Executed proof, QA and validation records moved out of the [Provider observation boundary](../provider-observations.md) contract. They describe what was checked at the time and are not part of the contract.
+This record keeps the diagnostic design that moved out of the [Provider observation boundary](../provider-observations.md) contract. It states the qualification constraints for that diagnostic, not executed checks or results, and is not part of the contract.
 
 ## Validation boundary
 

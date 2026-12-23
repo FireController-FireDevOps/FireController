@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/774cb950fb3c84388c0e92e8b96f75ca9c664a4a/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -29,6 +29,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
 - [Operator variables](operator-variables.md): opaque administrator-set key/value strings, instance-wide with optional project overrides, read by agents and shown by `doctor`.
 - [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
+- [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
 - [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.

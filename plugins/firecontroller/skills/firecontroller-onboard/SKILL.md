@@ -31,7 +31,7 @@ On an existing installation, a project manager does the whole setup with their o
 
 4. Create the worker's private profile in a separate owner-private profile file from the manager's, then `profile launcher --executable` pointing at the stable client path (for example `~/.local/lib/firecontroller/current/bin/fc`) so client updates keep working. Only the long-running chat designated to receive wakes for this exact worker binding may claim them, and it must not replace a claim the launcher already established. That chat may use `workers wake-claim --key KEY` in its own shell, which reads the chat ID itself (or MCP `worker_wake_location_claim` with the printed ID, since MCP calls don't expand variables). Short-lived or diagnostic chats sharing the worker must not claim: the newest claim replaces the previous one.
 
-5. To turn reviews on, configure the new project's review execution with a `manager_selectable` capability (see the project lifecycle contract). If none is marked, ask the instance administrator to bind one.
+5. Ask the user [how they want to work](#ask-how-the-user-wants-to-work). Their answer turns PR reviews on, or leaves them off.
 
 If your credential manages no project, ask the user for a manager login or for the instance administrator to register the project.
 
@@ -69,7 +69,7 @@ Setup receipts are compact results, not complete resource documents. Read detail
 
 Call `worker_spawn` with any project writer's MCP connection or use `fctl workers spawn --help` from its bound CLI. One request creates the worker, sets its role brief, assigns an active job and queues the chat's first turn. Keep the task in the job brief and use the role brief for how the worker operates. Supply either the existing job ID and current revision or the title and complete brief for a new job. Include the host, `codex` or `claude`, the model, the effort, and a permission mode for Claude Code. Model and effort are required and have no default: use the ones you were asked for, and ask if no model was named. Send effort `not_applicable` only for a model without effort levels. After launch, `started_model` and `started_effort` show what Codex actually opened.
 
-The [host launch configuration](https://github.com/FireController-FireDevOps/FireController/blob/2faa2635526d071211f94adad993b4849e1843fc/tools/wake/README.md#start-a-chat-for-a-new-worker) must map the canonical project handle to its absolute main checkout path in `project_checkouts`. Run `fc-wake -check` to verify the mapping. Confirm the selected runtime's connector may act as new project workers (`credentials list` shows `worker_ids: ["*"]` for a wildcard grant). For a runtime that needs a dedicated binding, use the private-profile setup below and the helper's manual launch command with `-project HANDLE`.
+The [host launch configuration](https://github.com/FireController-FireDevOps/FireController/blob/774cb950fb3c84388c0e92e8b96f75ca9c664a4a/tools/wake/README.md#start-a-chat-for-a-new-worker) must map the canonical project handle to its absolute main checkout path in `project_checkouts`. Run `fc-wake -check` to verify the mapping. Confirm the selected runtime's connector may act as new project workers (`credentials list` shows `worker_ids: ["*"]` for a wildcard grant). For a runtime that needs a dedicated binding, use the private-profile setup below and the helper's manual launch command with `-project HANDLE`.
 
 Keep the original request and key. A pending response includes the worker, job and launch IDs. Replay the same request and key when you need the latest state or chat ID. FireController sends the new chat its own identity, role/job reads, wake claim, progress and reporting instructions. The first message directs the worker to create its own worktree from inside the main checkout before editing. See the [launch contract](references/docs/worker-wake.md#spawn-a-worker). When the job and the worker's messages are settled, preview retirement with `workers retirement` and use `workers retire`.
 
@@ -95,6 +95,32 @@ fc-builder inbox list
 The generated launcher fixes the profile file/name and executable; it rejects conflicting profile flags. Add its private directory to this agent's host configuration only when that integration is requested. Alternatively configure `FC_PROFILE` in the individual process/connection and use `--profiles-file` for a nondefault file, or keep both explicit flags. Separate shell calls need not preserve exports. Native Windows launcher generation is unsupported; use explicit profiles there. Never edit a shared active-profile file to switch another agent's identity.
 
 For stdio MCP, the packaged `fcmcp --profiles-file ABSOLUTE_PATH --profile NAME` uses the same binding. Configure it only when the user requests that host integration. Use `fc inbox wait` or the `wait_for_messages` MCP tool for one bounded quiet wait when supported by the installed release. An empty wait returns a compact timeout; it neither acknowledges messages nor reconnects automatically. Inbox snapshot/events reads remain the explicit resynchronization path. To wake idle chats when a message or ready job arrives on Linux or WSL, offer the local wake helper: `tools/wake/install.sh` from the checkout installs it, and `tools/wake/README.md` covers where profiles must live and per-host settings. Install it only when the user wants wakes; a host's ability to background a command is separate from message delivery.
+
+## Ask how the user wants to work
+
+Ask this once for a new project, and when the user wants to change it. It is their choice, so don't save one they haven't picked. The [contract](references/docs/work-styles.md) has the details.
+
+1. Read the choices with `projects work-style --project PROJECT_ID` (MCP `work_style_read` with `target_project`). It changes nothing.
+2. Ask, using the returned names and texts, and the suggestion if there is one:
+
+   > How do you want to work?
+   >
+   > 1. Jobs and messages only: Your agents share jobs and messages. FireController leaves your PRs alone.
+   > 2. Simple PRs: Each change is one PR into main, and each PR is reviewed on its own.
+   > 3. Stacked PRs: Big work is split into PRs that build on each other. They are reviewed and merged in order.
+   > 4. Develop first: Agents push finished work to develop. It moves into main in a stack of smaller PRs.
+   >
+   > I suggest Develop first. This repository has a develop branch with work that isn't in main yet.
+   >
+   > You can change any setting later.
+
+3. Unless they pick the first, ask: "How much review do you want: Light, Standard or Thorough? Standard suits most projects. Reviews start by themselves and use your CodeRabbit allowance."
+4. On a project that already has settings, tell them which of `current.values` would change, and get their OK.
+5. Save with `projects work-style-set --project PROJECT_ID --worker WORKER_ID --style STYLE --amount AMOUNT --basis BASIS --key KEY` (MCP `work_style_set`). It needs a project manager. `WORKER_ID` is the project's worker that automatic reviews start as. For Develop first with another branch, read and save with `--branch BRANCH`. `work_style_changed` means a setting changed since the read: read again and check with the user.
+6. Offer the returned `rules` for the repository's `AGENTS.md`, and add them once the user OKs the wording.
+7. Say it is done, and that everything it filled in is under Settings, How you work.
+
+If `reviews` is `unavailable`, only the first choice can be saved: the instance administrator has to mark one review capability `manager_selectable` first. Say so, and carry on with the rest of the setup.
 
 ## Check the project's own rules
 

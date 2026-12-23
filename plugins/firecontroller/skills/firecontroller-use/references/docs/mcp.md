@@ -6,7 +6,7 @@ The daemon also supports opt-in [Streamable HTTP with dedicated worker-bound cre
 
 `fcmcp` exposes the tools listed below over local stdio using the official [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk), pinned to v1.8.0. Tools call the shared typed HTTP client. The service owns authentication, project scope, permission checks, cursors and storage; the adapter never shells out to `fc`; explicit review requests authorize service-owned background provider work. Both CLI and MCP job/message and review-evidence mutations use the same typed client and API. [Unified job state](job-state.md) supplies one guarded update and one default working-context read; progress history is explicit. The [quiet message wait](message-wait.md) owns a persistent incoming stream for one bounded call. The [remote MCP contract](remote-mcp.md) defines the implemented Streamable HTTP surface, with static connector tokens or OAuth sign-in. Automatic chat wakeups remain unimplemented.
 
-[Worker pause](worker-pause.md) is explicit coordination state and does not stop agents or change jobs, focus, messages or review execution.
+[Worker pause](worker-pause.md) is explicit coordination state. It asks a working chat to finish up, stops nothing by force, and does not change jobs, focus, messages or review execution.
 
 [Default job reads](job-state.md#default-reads) return the selected brief, current progress, remaining checklist and compact pending job notes. Worker inbox, pause and focus use their own tools.
 
@@ -53,6 +53,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `setting_history` | Required `key` and `scope`. Reads one audit page with optional `limit` and `cursor`; settings with a `store` refuse with `setting_history_unavailable`. |
 | `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Optional `target_project`. Requires administrator permission for the selected scope, or project write for settings marked `project_write`. Review mode, channels, pause, queue sort, scheduling, policy, watched branches and health routing are set here. See [operator settings](settings.md). |
 | `setting_reset` | Required `key`, `scope`, `expected_revision` and `idempotency_key`; optional `target_project`. Clears one override with administrator permission for the selected scope. |
+| `work_style_read` | Optional `branch` and `target_project`. Reads the [ways of working](work-styles.md), each with its settings and `AGENTS.md` lines, the closest to the project now and the one its repository suggests. |
+| `work_style_set` | Required `style`, `basis` and `idempotency_key`, and `amount` for every style but `jobs`; optional `branch`, `changes`, `target_project` and `target_worker`. A project manager saves the user's choice: every setting it changes, or none. |
 | `health_issues_list` | Optional `all` and `limit`; open [instance health](instance-health.md) issues, or recent issues of every state. `page` or `cursor` reads one page at a time. Read-only. |
 | `health_stuck_work_list` | No input; this project's [stuck work](instance-health.md#stuck-work), as in the website's banner. Any project reader. Read-only. |
 | `backup_health_read` | No input; the recorded [backup status](backups.md#website-status): local, offsite copies and last restore test. Read-only. |
