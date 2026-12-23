@@ -245,7 +245,7 @@ export function ActsAsChoice({
           signalFor(session, signal),
         );
         items.push(...page.items);
-        cursor = page.has_more ? page.next_cursor : undefined;
+        cursor = page.has_more ? page.cursor : undefined;
       } while (cursor);
       return { items, has_more: false };
     },

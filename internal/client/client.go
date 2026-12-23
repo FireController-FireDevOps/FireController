@@ -808,6 +808,10 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Action = "Read and retain the operation in details.operation_id with review_operation_read (CLI: reviews operation). Cancel only with queued-only review_operation_control when cancellation is intended; issued work must follow its original recovery path. Do not submit another key to bypass it."
 		}
 	}
+	if result.Code == "login_worker_required" {
+		result.Message = "A read and write login must say which worker it acts as; nothing was changed."
+		result.Action = "Name one worker with --connector-worker WORKER_ID (connector_worker_id over MCP or in a credentials update file). Use --any-worker (any_worker) only for a login that must act as every worker. When adding an existing login to a project, that choice is --worker '*' (MCP worker_ids [\"*\"])."
+	}
 	if status == http.StatusConflict {
 		switch result.Code {
 		case "review_busy":
@@ -848,9 +852,6 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "project_archived":
 			result.Message = "This project is archived and read-only."
 			result.Action = "A project manager can restore it with projects restore (MCP project_restore); reads still work."
-		case "login_worker_required":
-			result.Message = "A read and write login must say which worker it acts as; nothing was changed."
-			result.Action = "Name one worker with --connector-worker WORKER_ID (connector_worker_id over MCP or in a credentials update file). Use --any-worker (any_worker) only for a login that must act as every worker. When adding an existing login to a project, that choice is --worker '*' (MCP worker_ids [\"*\"])."
 		case "credential_already_granted":
 			result.Message = "This credential already has access to the project."
 			result.Action = "Change its permissions with credentials update (MCP project_credential_update), or its connector workers with the worker-list replacement."
