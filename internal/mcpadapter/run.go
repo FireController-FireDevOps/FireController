@@ -99,7 +99,9 @@ func Run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 	// Leave room for a job edit and its JSON-RPC envelope. Each tool still
 	// enforces its own independent argument and decoded-field limits.
 	const maxRequestLine = maxJobEditArguments + (4 << 10)
-	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: &progressStdioWriter{writer: stdout}, MaxLineLength: maxRequestLine}); err != nil {
+	writer, releaseWriter := newProgressStdioWriter(stdout)
+	defer releaseWriter()
+	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writer, MaxLineLength: maxRequestLine}); err != nil {
 		if ctx.Err() != nil {
 			return 6
 		}

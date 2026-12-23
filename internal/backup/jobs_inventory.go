@@ -301,6 +301,38 @@ LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return jobsInventoryReadError(ctx, err)
 	}
+
+	// The contiguous terminal history suffix (after any retained clear) proves
+	// every distinct active title in that suffix. Older retained rows across
+	// a gap might have been withdrawn, while durable entries whose history
+	// was pruned may still legitimately be active. Require the proven subset,
+	// never reconstruct or compare the entire projection to pruned history.
+	err = db.QueryRowContext(ctx, `WITH ordered AS (
+ SELECT project_id,job_id,revision,title,lag(revision,1,0) OVER(PARTITION BY project_id,job_id ORDER BY revision) AS previous
+ FROM job_summary_history
+), frontier AS (
+ SELECT project_id,job_id,
+ max(CASE WHEN revision<>previous+1 THEN revision ELSE 1 END) AS start_revision,
+ max(CASE WHEN title='' THEN revision ELSE 0 END) AS clear_revision
+ FROM ordered GROUP BY project_id,job_id
+), active AS (
+ SELECT h.project_id,h.job_id,h.title,min(h.revision) AS first_proven,max(h.revision) AS last_proven
+ FROM job_summary_history h JOIN frontier f USING(project_id,job_id)
+ WHERE h.revision>=f.start_revision AND h.revision>f.clear_revision AND h.title<>''
+ GROUP BY h.project_id,h.job_id,h.title
+)
+SELECT 1 FROM active a JOIN job_summary_history h
+ ON h.project_id=a.project_id AND h.job_id=a.job_id AND h.revision=a.last_proven
+ WHERE NOT EXISTS(SELECT 1 FROM job_change_entries e
+ WHERE e.project_id=a.project_id AND e.job_id=a.job_id AND e.title=a.title
+ AND e.first_revision<=a.first_proven AND e.last_revision=a.last_proven AND e.body=h.body)
+LIMIT 1`).Scan(&bad)
+	if err == nil {
+		return invalid()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return jobsInventoryReadError(ctx, err)
+	}
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries e
  LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
  WHERE c.job_id IS NULL OR e.last_revision>c.revision

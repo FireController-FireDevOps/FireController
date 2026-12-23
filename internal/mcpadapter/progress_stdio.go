@@ -15,9 +15,26 @@ import (
 const stdioProgressWriteBudget = time.Second
 
 type progressStdioWriter struct {
-	writer io.Writer
-	mu     sync.Mutex
-	poison error
+	writer         io.Writer
+	progressWriter io.Writer
+	mu             sync.Mutex
+	poison         error
+}
+
+// Select a genuinely deadline-capable progress stream before the SDK starts.
+// Ordinary responses always retain the supplied stdout. A reopened pipe has
+// its own file description and nonblocking flag, and is used only for progress.
+func newProgressStdioWriter(stdout io.Writer) (*progressStdioWriter, func()) {
+	w := &progressStdioWriter{writer: stdout}
+	if output, ok := stdout.(*os.File); ok {
+		if errors.Is(output.SetWriteDeadline(time.Time{}), os.ErrNoDeadline) {
+			if reopened := reopenProgressPipe(output); reopened != nil {
+				w.progressWriter = reopened
+				return w, func() { _ = reopened.Close() }
+			}
+		}
+	}
+	return w, func() {}
 }
 
 func (w *progressStdioWriter) Close() error { return nil }
@@ -43,7 +60,11 @@ func (w *progressStdioWriter) Write(data []byte) (int, error) {
 	if !isProgressFrame(data) {
 		return w.writer.Write(data)
 	}
-	d, ok := w.writer.(interface{ SetWriteDeadline(time.Time) error })
+	progressWriter := w.progressWriter
+	if progressWriter == nil {
+		progressWriter = w.writer
+	}
+	d, ok := progressWriter.(interface{ SetWriteDeadline(time.Time) error })
 	if !ok {
 		return len(data), nil // No way to bound this optional notification.
 	}
@@ -54,7 +75,7 @@ func (w *progressStdioWriter) Write(data []byte) (int, error) {
 		w.poison = err
 		return 0, err
 	}
-	n, err := w.writer.Write(data)
+	n, err := progressWriter.Write(data)
 	reset := d.SetWriteDeadline(time.Time{})
 	if reset != nil {
 		w.poison = reset
