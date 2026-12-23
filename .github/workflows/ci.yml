@@ -451,8 +451,15 @@ jobs:
           && github.event.pull_request.head.repo.full_name == github.repository
           && github.base_ref != 'main' && github.base_ref != 'develop'
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check whether GitHub left a macOS smoke job without a runner
+        id: native-lost
+        if: ${{ needs.native-smoke.result == 'failure' || needs.native-smoke.result == 'cancelled' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/native-smoke-retry.py --repository "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --macos-lost >> "$GITHUB_OUTPUT"
       - name: Require the selected checks for this exact comparison
         env:
+          NATIVE_MACOS_LOST: ${{ steps.native-lost.outputs.macos_lost }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
