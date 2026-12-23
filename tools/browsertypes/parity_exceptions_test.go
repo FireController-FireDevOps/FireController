@@ -61,6 +61,7 @@ var agentTypes = map[string]string{
 	"ReviewAttemptSummary":          "ReviewAttempt",
 	"ReviewAttemptItem":             "reviewAttemptWire",
 	"ReviewPullDiff":                "ReviewPullDiff",
+	"ReviewRunLines":                "ReviewRunLines",
 	"ReviewRunCounts":               "ReviewChannelRunCounts",
 	"ReviewPullObservationHealth":   "ReviewPullObservationHealth",
 	"ReviewObserverHealth":          "ReviewObserverHealth",

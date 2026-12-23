@@ -173,6 +173,12 @@ type ReviewAcceptedSeverity struct {
 	Complete bool  `json:"complete"`
 }
 
+// ReviewRunLines is how many lines the comparison a round reviewed adds and removes.
+type ReviewRunLines struct {
+	Additions int64 `json:"additions"`
+	Deletions int64 `json:"deletions"`
+}
+
 // ReviewRunSummary counts found, accepted, routed and fixed as captured; the
 // Current fields count the decisions as they stand now.
 type ReviewRunSummary struct {
@@ -185,6 +191,7 @@ type ReviewRunSummary struct {
 	RetainedUndecided       *int64                  `json:"retained_undecided,omitempty"`
 	MissingFindings         bool                    `json:"missing_findings,omitempty"`
 	Files                   *int64                  `json:"files,omitempty"`
+	Lines                   *ReviewRunLines         `json:"lines,omitempty"`
 	AcceptedSeverity        *ReviewAcceptedSeverity `json:"accepted_severity,omitempty"`
 	Source                  string                  `json:"source"`
 	ID                      string                  `json:"id"`
@@ -464,6 +471,9 @@ func validReviewRunSummary(value ReviewRunSummary) bool {
 		if count != nil && *count < 0 {
 			return false
 		}
+	}
+	if value.Lines != nil && (value.Lines.Additions < 0 || value.Lines.Deletions < 0) {
+		return false
 	}
 	for _, limit := range value.CoverageLimits {
 		if !cleanReviewText(limit, 1024, true) {

@@ -557,6 +557,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		}
 		if wait.runDetails {
 			r.Header.Set("X-FC-Review-Start", "v2")
+			r.Header.Set("X-FC-Run-Lines", "1")
 		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")

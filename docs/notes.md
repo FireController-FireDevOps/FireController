@@ -14,6 +14,14 @@ Current state contains `id`, `project_id`, `worker_id`, `job_id`, `phase`, `kind
 
 Bodies are nonblank UTF-8 text of at most 16384 decoded UTF-8 bytes (16 KiB). Character counts and the JSON-encoded size are different measurements; multibyte characters can reach this bound before 16384 characters. Reasons are at most 1024 bytes; phase labels are at most 200 bytes. Bodies and reasons allow newline and tab but no other control characters. Phase labels allow no control characters and must be nonblank when nonempty. Preserve valid submitted text rather than trimming it. Kind and status use only the exact enumerated values. IDs use the existing native identifier rules.
 
+## Mistakes log
+
+When something goes wrong, surprises or confuses an agent, or annoys the agent or the person it works for, the agent leaves a one-line note with phase `friction` and carries on. Say what the agent or tool did wrong, never what a person was like. The note sends no message and makes no job. An open entry never blocks [retiring its worker](worker-retirement.md) and stays out of that worker's own reminders.
+
+FireController asks the project's [coordinator](project-roles.md) to review the open entries (pending notes with that exact phase). The reminder is an inbox message that wakes nobody. It comes once the oldest open entry has waited `settings.inbox.friction_review_days` (default 7, 0 turns it off), and no more often than that. A new reminder replaces the last one, and closing every entry withdraws it. With no coordinator nothing is sent, and the next check after one is set sends it.
+
+The coordinator closes each entry: `consumed` when it is fixed or has become a job, `dismissed` with a reason when it is dropped.
+
 ## Guarded API
 
 Routes are relative to `/api/v1/projects/{project_id}`. Ordinary project permissions govern reads and writes; the authenticated worker header provides attribution, independent of the note's target worker. There is no worker-exclusive permission or cross-project lookup.
@@ -35,7 +43,7 @@ Creation also records its first full revision. Compact `note.created` and `note.
 
 ## Selection and output
 
-Lists default to pending notes and accept `worker_id`, `job_id`, `phase`, `kind` and `status` filters; `status=all` explicitly includes every status. An explicit `job_id` selects all notes attached to that exact job, independent of creator, note worker target or current job assignment. Worker and assignment-expansion selectors do not constrain an exact-job selection. Phase, kind and status still combine with AND. Without a job selector, omitted scope filters select the project's notes, and an explicit `include_assigned_jobs=true` requires a nonempty worker filter and broadens just that worker predicate to notes naming the worker OR notes whose job is currently assigned to it. A supplied empty or malformed filter remains invalid even when it would not constrain an exact-job selection. Valid but nonexistent job selectors yield an empty page; nonexistent workers do the same for worker discovery. This is a scoped SQL selection, not a request for job briefs or archives.
+Lists default to pending notes and accept `worker_id`, `job_id`, `phase`, `kind` and `status` filters; `status=all` explicitly includes every status. An explicit `job_id` selects all notes attached to that exact job, independent of creator, note worker target or current job assignment. Worker and assignment-expansion selectors do not constrain an exact-job selection. Phase, kind and status still combine with AND. Without a job selector, omitted scope filters select the project's notes, and an explicit `include_assigned_jobs=true` requires a nonempty worker filter and broadens just that worker predicate to notes naming the worker OR notes whose job is currently assigned to it. A supplied empty or malformed filter remains invalid even when it would not constrain an exact-job selection. Valid but nonexistent job selectors yield an empty page; nonexistent workers do the same for worker discovery. A worker's pending list leaves out open [mistakes log](#mistakes-log) entries unless `phase` asks for them; project, exact-job and `status=all` lists include them. This is a scoped SQL selection, not a request for job briefs or archives.
 
 Exact-job lists use the same effective selection and signed cursor as the pending-note page in a default job read. Continue that page with CLI `notes list --job JOB_ID --cursor CURSOR` or MCP `note_list` with `job_id` and `cursor`; no worker-scope override is required. Worker selectors do not change an exact-job cursor's scope, while changing the job, phase, kind or effective status does. Project and principal authorization remain required on every page.
 

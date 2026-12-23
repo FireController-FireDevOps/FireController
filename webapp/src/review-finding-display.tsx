@@ -191,7 +191,7 @@ export function CompactReviewFinding({
                 {route?.disposition === 'rejected'
                   ? 'Receiving finding rejected; no fix claimed.'
                   : route?.disposition === 'deferred' || finding.disposition === 'deferred'
-                    ? 'Deferred: valid but not fixed now; no fix claimed.'
+                    ? 'Deferred: real, but for later; no fix claimed.'
                     : 'No fix commit recorded.'}
               </p>
             )}

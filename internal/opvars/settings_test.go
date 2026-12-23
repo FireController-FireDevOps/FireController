@@ -138,7 +138,7 @@ func TestDispatchSettingsCatalogResetAndHistory(t *testing.T) {
 	expect(t, catalog, 200)
 	var listed settingsmodel.Catalog
 	decode(t, catalog, &listed)
-	if len(listed.Settings) != len(settingsmodel.Settings()) || len(listed.Settings) != 45 {
+	if len(listed.Settings) != len(settingsmodel.Settings()) || len(listed.Settings) != 46 {
 		t.Fatal(listed)
 	}
 	for _, key := range []string{settingsmodel.HostedDispatch, settingsmodel.CLIDispatch, settingsmodel.SummaryPosts, settingsmodel.BaseRepair} {
@@ -206,6 +206,8 @@ func TestIntegerSettingsKeepTheirBoundsAndScopes(t *testing.T) {
 	for _, invalid := range []string{"0", "17", "04", "four"} {
 		set(settingsmodel.CLISlots, f.admin, "instance", invalid, 400)
 	}
+	// Backups refuse a capture released before 30 days.
+	set(settingsmodel.CaptureDays, f.admin, "instance", "29", 400)
 	set(settingsmodel.CLISlots, f.manager, "project", "2", 400)
 	set(settingsmodel.CLISlots, f.admin, "instance", "2", 200)
 	set(settingsmodel.PollOpenSeconds, f.manager, "project", "9", 400)

@@ -50,6 +50,15 @@ func (r *hostedArchiveCISource) ObserveRequiredCI(ctx context.Context, target re
 	return r.ci.ObserveRequiredCI(ctx, target)
 }
 
+func (r *hostedArchiveSource) ActionsRunAttempt(ctx context.Context, run reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error) {
+	if reader, ok := r.provider.(interface {
+		ActionsRunAttempt(context.Context, reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error)
+	}); ok {
+		return reader.ActionsRunAttempt(ctx, run)
+	}
+	return reviewprovider.ActionsAttempt{}, &reviewprovider.Error{Code: "provider_unavailable", Message: "Run attempts are unavailable for this source adapter."}
+}
+
 func (r *hostedArchiveSource) SupportsCIGate() bool {
 	_, ok := r.provider.(interface {
 		ObserveCIGate(context.Context, reviewprovider.CITarget, string) (reviewprovider.CIObservation, error)

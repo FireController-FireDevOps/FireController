@@ -14,11 +14,13 @@ import (
 // private activity diagnostics. Pending counts operations bound to this epoch,
 // not coverage or permission to dispatch.
 type RoundProgressChannel struct {
-	SubmissionEvidence          *SubmissionEvidence   `json:"submission_evidence,omitempty"`
-	ActivityEvidence            *ActivityEvidence     `json:"activity_evidence,omitempty"`
-	AbandonedHostedActivity     []ActivityEvidence    `json:"abandoned_hosted_activity,omitempty"`
-	CancelledWait               *CancelledWait        `json:"cancelled_wait,omitempty"`
-	Wait                        *OperationWait        `json:"wait,omitempty"`
+	SubmissionEvidence      *SubmissionEvidence `json:"submission_evidence,omitempty"`
+	ActivityEvidence        *ActivityEvidence   `json:"activity_evidence,omitempty"`
+	AbandonedHostedActivity []ActivityEvidence  `json:"abandoned_hosted_activity,omitempty"`
+	CancelledWait           *CancelledWait      `json:"cancelled_wait,omitempty"`
+	Wait                    *OperationWait      `json:"wait,omitempty"`
+	// WaitChatLimit marks Wait as a wait for CodeRabbit's chat limit.
+	WaitChatLimit               bool                  `json:"wait_chat_limit,omitempty"`
 	Queue                       *QueuedReviewPosition `json:"queue,omitempty"`
 	SourceRetry                 *SourceRetry          `json:"source_retry,omitempty"`
 	ReplyWait                   *HostedReplyWait      `json:"reply_wait,omitempty"`
@@ -66,10 +68,13 @@ type RoundProgress struct {
 	HostedLaneHold *HostedLaneHold `json:"hosted_lane_hold,omitempty"`
 	// HostedCooldownUntil is when the project's known CodeRabbit cooldown ends.
 	// No Hosted review of any PR in the project starts before it.
-	HostedCooldownUntil string              `json:"hosted_cooldown_until,omitempty"`
-	ProjectID           string              `json:"project_id"`
-	EvaluatedAt         string              `json:"evaluated_at"`
-	Items               []RoundProgressItem `json:"items"`
+	HostedCooldownUntil string `json:"hosted_cooldown_until,omitempty"`
+	// HostedCooldownChatLimit marks that cooldown as CodeRabbit's chat limit,
+	// not its review allowance.
+	HostedCooldownChatLimit bool                `json:"hosted_cooldown_chat_limit,omitempty"`
+	ProjectID               string              `json:"project_id"`
+	EvaluatedAt             string              `json:"evaluated_at"`
+	Items                   []RoundProgressItem `json:"items"`
 }
 
 func validRoundProgressNumbers(numbers []int64) bool {
@@ -99,7 +104,7 @@ func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, 
 }
 
 type roundProgressView struct {
-	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, hostedCooldown, activity, sourceRetry, sourceRetryTiming, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes bool
+	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, hostedCooldown, chatLimit, activity, sourceRetry, sourceRetryTiming, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes bool
 }
 
 func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, view roundProgressView) (RoundProgress, error) {
@@ -123,12 +128,13 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 			}
 		}
 		if capability, ok := e.capabilities[queueConfig.CapabilityID]; ok && view.hostedCooldown {
-			until, err := hostedCooldownUntil(ctx, tx, scope.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
+			until, chat, err := hostedCooldownUntil(ctx, tx, scope.ProjectID, capability.Provider, capability.Account, e.sampleExecutionTime())
 			if err != nil {
 				return err
 			}
 			if !until.IsZero() {
 				out.HostedCooldownUntil = until.UTC().Format(time.RFC3339Nano)
+				out.HostedCooldownChatLimit = chat && view.chatLimit
 			}
 		}
 		var incoming map[int64]*int64
@@ -167,6 +173,7 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 						if err != nil {
 							return err
 						}
+						progress.WaitChatLimit = view.chatLimit && progress.Wait != nil && progress.Wait.chatLimit
 					}
 					if progress.Wait == nil && progress.Pending == 0 {
 						progress.CancelledWait, err = readChannelCancelledWait(ctx, tx, scope.ProjectID, number, channel)

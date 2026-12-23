@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -678,4 +679,35 @@ func TestCurrentActionsAttemptReusesSettledCompletedJobs(t *testing.T) {
 	mu.Unlock()
 	observe(2, 4) // revalidated by 304, which refreshes the retained Date
 	observe(2, 6) // reused without a jobs request; current-run reads remain
+}
+
+// Only a job GitHub canceled before any machine took it counts as never run.
+func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change map[string]any
+		want   bool
+	}{
+		{"never got a machine", map[string]any{"conclusion": "cancelled", "runner_id": 0, "steps": []any{}}, true},
+		{"timed out on a machine", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{map[string]any{"name": "Build"}}}, false},
+		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
+		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
+		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := actionsDefaultResponse(r)
+			if r.URL.Path == actionsJobsPath {
+				job := actionsJobFixture(70)
+				maps.Copy(job, tc.change)
+				body = actionsEnvelope("jobs", []map[string]any{job}, 1)
+			}
+			_ = json.NewEncoder(w).Encode(body)
+		}))
+		run := ActionsHeadRun{ID: 50, CheckSuiteID: 40, WorkflowID: 30, RunNumber: 7, RunAttempt: 2, RepositoryID: 20, Repository: "owner/repo", HeadSHA: actionsHead}
+		got, err := testGitHub(server, "synthetic-secret").ActionsRunAttempt(t.Context(), run)
+		server.Close()
+		if err != nil || got.State != "complete" || len(got.Jobs) != 1 || got.Jobs[0].NoRunner != tc.want {
+			t.Errorf("%s: %+v, %v", tc.name, got, err)
+		}
+	}
 }

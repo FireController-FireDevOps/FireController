@@ -15,15 +15,15 @@ const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messa
 const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged')),
- branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB)) BETWEEN 1 AND 200),
+ kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged','friction_review')),
+ branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB))<=200 AND (branch='')=(kind='friction_review')),
  pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),
  checks TEXT NOT NULL CHECK(length(CAST(checks AS BLOB))<=420),
  quiet INTEGER NOT NULL CHECK(quiet IN (0,1)),
  inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1)),
  PRIMARY KEY(project_id,message_id),
  FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
- CHECK((kind='branch_red' AND pull_number=0) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
+ CHECK((kind='branch_red' AND pull_number=0) OR (kind='friction_review' AND pull_number=0 AND checks='' AND quiet=1) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
 // A page question links an inbox question to the PR or job page it was asked
@@ -60,7 +60,7 @@ const (
 	InboxSenderUnacknowledgedIndexSQL = `CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE ` + InboxSenderUnacknowledgedWhere
 )
 
-const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
 
@@ -1334,9 +1334,9 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             12,
+	"inbox":                             13,
 	"inbox_attention":                   4,
-	"instance_health":                   9,
+	"instance_health":                   10,
 	"job_progress_retention":            1,
 	"jobs":                              19,
 	"managed_backup_publications":       2,
@@ -1496,6 +1496,16 @@ var InboxBranchNoticesStep = []string{
 	InboxBranchNoticeRedIndexSQL,
 }
 
+// InboxFrictionReviewStep upgrades inbox v12 to v13: branch notices also hold
+// the mistakes log reminder. Remove it after it is live.
+var InboxFrictionReviewStep = []string{
+	`ALTER TABLE inbox_branch_notices RENAME TO inbox_branch_notices_old`,
+	InboxBranchNoticeTableSQL,
+	`INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_branch_notices_old`,
+	`DROP TABLE inbox_branch_notices_old`,
+	InboxBranchNoticeRedIndexSQL,
+}
+
 // CoordinatorRoleStep upgrades project_roles v1 to v2: the contact role becomes
 // the coordinator, with its history, its feed setting and any red-branch notice
 // still waiting to be sent. Remove it after it is live.
@@ -1574,6 +1584,17 @@ var InstanceHealthCPUStep = []string{
 	instanceHealthIssuesTable,
 	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v8`,
 	`DROP TABLE instance_health_issues_v8`,
+	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
+	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+}
+
+// InstanceHealthChatLimitStep upgrades instance_health v9 to v10 by adding the
+// CodeRabbit chat limit kind. Remove it after it is live.
+var InstanceHealthChatLimitStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v9`,
+	instanceHealthIssuesTable,
+	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v9`,
+	`DROP TABLE instance_health_issues_v9`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
 }

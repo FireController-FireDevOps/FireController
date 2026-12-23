@@ -6,7 +6,7 @@ An idle worker is not an abandoned one. Ask the person who runs the project befo
 
 ## Clear unfinished work
 
-Assigned jobs in active, blocked or parked state and pending notes attached to the worker or its assigned jobs block retirement. Complete or reassign the jobs, and resolve or reassign the notes. The preview returns exact counts and up to twenty IDs in each blocker group, plus the same information in `messages_to_forward` for pending messages. Retirement checks the current work again in its write transaction. The last active [operator](instance-health.md) cannot retire (`409 last_operator`), because instance health alerts would then reach nobody; set another operator first. New assignments, reopened jobs, pending-note targets and message delivery require an active worker.
+Assigned jobs in active, blocked or parked state and pending notes attached to the worker or its assigned jobs block retirement. Complete or reassign the jobs, and resolve or reassign the notes. Open [mistakes log](notes.md#mistakes-log) entries don't block it. The preview returns exact counts and up to twenty IDs in each blocker group, plus the same information in `messages_to_forward` for pending messages. Retirement checks the current work again in its write transaction. The last active [operator](instance-health.md) cannot retire (`409 last_operator`), because instance health alerts would then reach nobody; set another operator first. New assignments, reopened jobs, pending-note targets and message delivery require an active worker.
 
 ## Forward pending messages
 

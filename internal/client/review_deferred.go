@@ -14,8 +14,8 @@ type ReviewDeferredOptions struct {
 	Cursor     string `json:"cursor,omitempty"`
 }
 
-// ReviewDeferredFinding is one current finding decided as valid but not worth
-// fixing now. RouteID is set when the receiving PR deferred a routed finding.
+// ReviewDeferredFinding is one current finding that is real but left for
+// later. RouteID is set when the receiving PR deferred a routed finding.
 type ReviewDeferredFinding struct {
 	PullNumber       int64  `json:"pull_number"`
 	RunID            string `json:"run_id"`
