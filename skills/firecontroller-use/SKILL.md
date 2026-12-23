@@ -12,7 +12,7 @@ Find work with `job_primary_read` or `jobs_assigned`, then `job_read`. Record pr
 
 After each push to your PR, run `wait_for_ci` in the background with exact head and base SHAs and handle every `_action` line; findings routed to your PR are yours too. MCP waits stop at 180 s (`wait_capped`): repeat with the same pins (`observed_base_sha` if you gave no base) and pass any `observation_key` as `after_observation_key`. With a shell, use `reviews ci-wait`. A wait authorizes no review, rerun or merge.
 
-Something went wrong, surprised you or annoyed your user? `note_create` one line, phase `friction`; carry on.
+Something failed, surprised or confused you, or annoyed your user? `note_create` one line, phase `friction`; carry on.
 
 For a FireController fault or missing access, use `health_issue_report` (`kind: "controller_fault"`, `state: "open"`, `idempotency_key`, FC ID in `reference`); don't message a worker.
 <!-- END MCP SERVER INSTRUCTIONS -->
