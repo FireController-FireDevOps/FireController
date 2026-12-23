@@ -100,7 +100,7 @@ Independent CLI runs are local to the machine that runs them. They are not disco
 
 Focused proof covers multiple provider groups, stable identities and forged actors, zero and positive inventories, replies, partial collections, repeated observations, restart, old heads, native/external deduplication and immutable frontiers. Transaction tests must establish rollback, retained history and counts, concurrent native publication and no reactivation. Controlled provider tests must count zero review POSTs, allowance queries and CLI launches, including paused operation and restored-provider holds.
 
-Installed qualification is separate: migrate a verified retained backup, inspect and restore it, install matching clients, verify history and browser updates without agent metadata edits, and record observed update latency. Real existing GitHub results may be read for qualification; no new review is required or authorized by this feature.
+Installed qualification is separate: migrate a verified retained backup, inspect and restore it, install matching clients, verify history and browser updates without agent metadata edits, and record observed update latency. Real existing GitHub results may be read for qualification; no new review is required or authorized by this feature. Earlier installed results are kept in the [proof records](records/github-observation.md#installed-qualification); they describe the builds checked then and do not qualify a current deployment.
 
 ## GitHub quota diagnostics
 
