@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -91,8 +92,12 @@ func TestQueuedIntentRebindCrossProcessDispatchClaimFence(t *testing.T) {
 	exerciseIntentProcessRace(t, "claim")
 }
 func exerciseIntentProcessRace(t *testing.T, secondAction string) {
-	f := supervisorFixture(t)
-	r := f.enqueue(t, attemptProject, "cross-process-intent", "cli", 2, 1)
+	f := schedulingFixture(t)
+	schedulingCLIEnable(t, f, 0, true)
+	schedulingCLIGenerate(t, f, true)
+	selectionNext(t, f, &refreshTestReader{})
+	run := schedulingLatest(t, f)
+	r := Receipt{ID: run.OperationID}
 	var seq int
 	var name, dbpath string
 	if err := f.store.DB().QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &dbpath); err != nil {
@@ -181,8 +186,20 @@ func exerciseIntentProcessRace(t *testing.T, secondAction string) {
 		t.Fatal(err)
 	}
 	current := cliWaitRead(t, f, next)
-	if current.State != "queued" || current.Intent == nil || current.Intent.RootOperationID != r.ID {
+	if current.State != "queued" || current.Intent == nil || current.Intent.RootOperationID != r.ID || current.HeadSHA == old.HeadSHA {
 		t.Fatal(current)
+	}
+	if err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		selection, err := automaticOperationSelection(ctx, tx, current)
+		if err != nil {
+			return err
+		}
+		if selection != run.ID {
+			t.Fatal("lost original selection after restart", selection, run.ID)
+		}
+		return f.e.requireAutomaticOperation(ctx, tx, current)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 2 || roundRead(t, f, 2, "cli").Used != 0 {
 		t.Fatal("restart duplicated or charged intent")

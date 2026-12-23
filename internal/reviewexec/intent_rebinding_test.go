@@ -13,11 +13,19 @@ func freshIntentSource(o Operation) SourceObservation {
 	a := attemptAnchor(o.ProjectID, o.PullNumber)
 	return SourceObservation{RepositoryID: a.RepositoryID, RepositoryName: a.Repository, PullNumber: o.PullNumber, HeadSHA: strings.Repeat("c", 40), BaseSHA: a.BaseSHA, BaseRef: a.BaseRef, ParentPullNumber: a.ParentPullNumber, ParentSHA: a.BaseSHA, ObservedAt: stamp()}
 }
+func freshIntentBaseSource(o Operation) SourceObservation {
+	source := freshIntentSource(o)
+	source.HeadSHA = o.HeadSHA
+	source.BaseSHA = strings.Repeat("c", 40)
+	source.ParentSHA = source.BaseSHA
+	return source
+}
+
 func TestQueuedIntentRebindKeepsHistoryAndOnlyOneSuccessor(t *testing.T) {
 	f := supervisorFixture(t)
 	receipt := f.enqueue(t, attemptProject, "late-intent", "cli", 2, 1)
 	o := cliWaitRead(t, f, receipt.ID)
-	source := freshIntentSource(o)
+	source := freshIntentBaseSource(o)
 	var wg sync.WaitGroup
 	success := make(chan Operation, 2)
 	errs := make(chan error, 2)
@@ -45,7 +53,7 @@ func TestQueuedIntentRebindKeepsHistoryAndOnlyOneSuccessor(t *testing.T) {
 		t.Fatal(old, next)
 	}
 	lineage, err := readIntentLineage(t.Context(), f.store.DB(), attemptProject, next.ID)
-	if err != nil || lineage.RootOperationID != o.ID || lineage.IntentCreatedAt != o.CreatedAt || lineage.Depth != 1 {
+	if err != nil || lineage.RootOperationID != o.ID || lineage.IntentCreatedAt != o.CreatedAt || lineage.Depth != 1 || lineage.Source.BaseSHA != source.BaseSHA || lineage.Source.ParentSHA != source.ParentSHA {
 		t.Fatal(lineage, err)
 	}
 	if err = ValidateIntentRebindingSnapshot(t.Context(), f.store.DB()); err != nil {
@@ -58,7 +66,7 @@ func TestQueuedIntentRebindPreservesQuotaFloorAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := cliWaitRead(t, f, a.OperationID)
-	source := freshIntentSource(old)
+	source := freshIntentBaseSource(old)
 	source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
 	next, err := f.e.rebindQueuedIntent(t.Context(), old, source)
 	if err != nil {
@@ -75,7 +83,8 @@ func TestQueuedIntentRebindPreservesQuotaFloorAndBudget(t *testing.T) {
 	if ready, err := intentWaitElapsed(t.Context(), f.store.DB(), next, *now); err != nil || !ready {
 		t.Fatal(ready, err)
 	}
-	source.HeadSHA = strings.Repeat("d", 40)
+	source.BaseSHA = strings.Repeat("d", 40)
+	source.ParentSHA = source.BaseSHA
 	source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
 	newer, err := f.e.rebindQueuedIntent(t.Context(), next, source)
 	if err != nil {
@@ -106,7 +115,7 @@ func TestQueuedIntentRebindMissingLineageCannotBecomeExplicit(t *testing.T) {
 	f := supervisorFixture(t)
 	r := f.enqueue(t, attemptProject, "late-lost-lineage", "cli", 2, 1)
 	old := cliWaitRead(t, f, r.ID)
-	next, err := f.e.rebindQueuedIntent(t.Context(), old, freshIntentSource(old))
+	next, err := f.e.rebindQueuedIntent(t.Context(), old, freshIntentBaseSource(old))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +143,7 @@ func TestQueuedIntentRebindRejectsLoweredNegativeBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			old := cliWaitRead(t, f, a.OperationID)
-			source := freshIntentSource(old)
+			source := freshIntentBaseSource(old)
 			source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
 			next, err := f.e.rebindQueuedIntent(t.Context(), old, source)
 			if err != nil {
@@ -155,7 +164,7 @@ func TestPreparingIntentReplacementIsAtomicAndDoesNotCharge(t *testing.T) {
 	r := f.enqueue(t, attemptProject, "late-preparing", "cli", 2, 1)
 	old := cliWaitRead(t, f, r.ID)
 	a := f.start(t, attemptProject, r)
-	source := freshIntentSource(old)
+	source := freshIntentBaseSource(old)
 	next, err := f.e.replacePreparingIntent(t.Context(), old, a, source)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +211,7 @@ func TestPreparingHostedRetryRebindPreservesCooldownAndSnapshot(t *testing.T) {
 	f.e.attemptNow = func() time.Time { return *now }
 	retry := f.start(t, attemptProject, Receipt{ID: old.ID})
 	preparing := cliWaitRead(t, f, old.ID)
-	source := freshIntentSource(preparing)
+	source := freshIntentBaseSource(preparing)
 	source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
 	next, err := f.e.replacePreparingIntent(t.Context(), preparing, retry, source)
 	if err != nil {
@@ -312,8 +321,9 @@ func TestQueuedIntentRepeatedMovesCannotResetSourceRetryBudget(t *testing.T) {
 	for i := 0; i < sourceRetryLimit; i++ {
 		scheduleSourceFixture(t, f, r, *now)
 		old := cliWaitRead(t, f, r.ID)
-		source := freshIntentSource(old)
-		source.HeadSHA = strings.Repeat(string(rune('c'+i)), 40)
+		source := freshIntentBaseSource(old)
+		source.BaseSHA = strings.Repeat(string(rune('c'+i)), 40)
+		source.ParentSHA = source.BaseSHA
 		source.ObservedAt = now.UTC().Format(time.RFC3339Nano)
 		next, err := f.e.rebindQueuedIntent(t.Context(), old, source)
 		if err != nil {
@@ -342,13 +352,15 @@ func TestSupervisorRebindsThenDispatchesCurrentComparisonExactlyOnce(t *testing.
 	f := supervisorFixture(t)
 	r := f.enqueue(t, attemptProject, "late-dispatch-flow", "cli", 2, 1)
 	old := cliWaitRead(t, f, r.ID)
-	source := freshIntentSource(old)
+	source := freshIntentBaseSource(old)
 	driver := &controlledDriver{prepare: func(ctx context.Context, o Operation, c Configuration, a Attempt) (Preparation, error) {
-		if o.HeadSHA == old.HeadSHA {
+		if o.ID == old.ID {
 			return Preparation{}, &IntentSourceChanged{Source: source}
 		}
 		anchor := attemptAnchor(o.ProjectID, o.PullNumber)
 		anchor.CandidateSHA = o.HeadSHA
+		anchor.BaseSHA = source.BaseSHA
+		anchor.ParentSHA = source.ParentSHA
 		return Preparation{Anchor: anchor}, nil
 	}}
 	drivers := map[string]Driver{"test-capability": driver}
@@ -364,9 +376,9 @@ func TestSupervisorRebindsThenDispatchesCurrentComparisonExactlyOnce(t *testing.
 	if driver.calls.Load() != 1 || driver.prepares.Load() != 2 {
 		t.Fatal("successor did not dispatch exactly once", driver.calls.Load(), driver.prepares.Load())
 	}
-	var candidate string
-	if err := f.store.DB().QueryRow(`SELECT json_extract(anchor_json,'$.candidate_sha') FROM review_execution_attempts WHERE state='completed'`).Scan(&candidate); err != nil || candidate != source.HeadSHA {
-		t.Fatal("run did not pin current comparison", candidate, err)
+	var candidate, base, parent string
+	if err := f.store.DB().QueryRow(`SELECT json_extract(anchor_json,'$.candidate_sha'),json_extract(anchor_json,'$.base_sha'),json_extract(anchor_json,'$.parent_sha') FROM review_execution_attempts WHERE state='completed'`).Scan(&candidate, &base, &parent); err != nil || candidate != source.HeadSHA || base != source.BaseSHA || parent != source.ParentSHA {
+		t.Fatal("run did not pin current comparison", candidate, base, parent, err)
 	}
 }
 
@@ -375,7 +387,7 @@ func TestPreparingIntentFailedTransactionLeavesOriginalClaimRecoverable(t *testi
 	r := f.enqueue(t, attemptProject, "late-rollback", "cli", 2, 1)
 	old := cliWaitRead(t, f, r.ID)
 	a := f.start(t, attemptProject, r)
-	source := freshIntentSource(old)
+	source := freshIntentBaseSource(old)
 	if _, err := f.store.DB().Exec(`CREATE TRIGGER fail_intent_insert BEFORE INSERT ON review_intent_rebindings BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +419,7 @@ func TestIntentRebindingSnapshotRefusesOrphanSupersession(t *testing.T) {
 	if err := ValidateIntentRebindingSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatalf("ordinary intent without lineage rejected: %v", err)
 	}
-	next, err := f.e.rebindQueuedIntent(ctx, old, freshIntentSource(old))
+	next, err := f.e.rebindQueuedIntent(ctx, old, freshIntentBaseSource(old))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,5 +434,39 @@ func TestIntentRebindingSnapshotRefusesOrphanSupersession(t *testing.T) {
 	}
 	if err := ValidateIntentRebindingSnapshot(ctx, f.store.DB()); !isWaitUnavailable(err) {
 		t.Fatalf("orphan predecessor not refused: %v", err)
+	}
+}
+
+func TestExplicitIntentKeepsRequestedHead(t *testing.T) {
+	for _, channel := range []string{"cli", "hosted"} {
+		t.Run(channel, func(t *testing.T) {
+			f := supervisorFixture(t)
+			r := f.enqueue(t, attemptProject, "explicit-head-pin", channel, 2, 1)
+			old := cliWaitRead(t, f, r.ID)
+			source := freshIntentSource(old)
+			if old.HeadSHA == source.HeadSHA {
+				t.Fatal("fixture did not move head")
+			}
+			if _, err := f.e.rebindQueuedIntent(t.Context(), old, source); err == nil || preparationReason(err) != "target_changed" {
+				t.Fatal("queued explicit intent moved", err)
+			}
+			current := cliWaitRead(t, f, r.ID)
+			if current.State != "queued" || current.HeadSHA != old.HeadSHA || current.Revision != old.Revision {
+				t.Fatal("refused queued intent mutated", current)
+			}
+			driver := &controlledDriver{prepare: func(context.Context, Operation, Configuration, Attempt) (Preparation, error) {
+				return Preparation{}, &IntentSourceChanged{Source: source}
+			}}
+			if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver}); err != nil {
+				t.Fatal(err)
+			}
+			current = cliWaitRead(t, f, r.ID)
+			if current.State != "held" || current.Reason != "target_changed" || current.HeadSHA != old.HeadSHA {
+				t.Fatal("explicit intent not held on original target", current)
+			}
+			if driver.calls.Load() != 0 || driver.prepares.Load() != 1 || roundRead(t, f, 2, channel).Used != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_intent_rebindings`) != 0 {
+				t.Fatal("explicit target hold created successor, effect, or round")
+			}
+		})
 	}
 }
