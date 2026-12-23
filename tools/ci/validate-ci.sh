@@ -59,7 +59,9 @@ if [[ "$HEAVY_REUSE" == true ]]; then
 fi
 
 test "$QUALIFICATION_RESULT" = success
-test "$NATIVE_RESULT" = success
+# A macOS smoke job GitHub never gave a runner holds nothing up (Ben, 23 Dec);
+# Windows and any Mac that ran must still pass.
+test "$NATIVE_RESULT" = success || test "${NATIVE_MACOS_LOST:-false}" = true
 if [[ "$DEVELOPMENT" == true ]]; then
     test "$CONTAINER_RESULT" = success
 fi
