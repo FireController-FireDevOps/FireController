@@ -1,6 +1,6 @@
 # Project Map: proof records
 
-Executed proof, QA and validation records moved out of the [Project Map](../project-map.md) contract. They describe what was checked at the time and are not part of the contract.
+This historical record is copied from broader develop documentation; some proof text also remains in the [Project Map](../project-map.md) contract. It records proof requirements and past QA and validation observations, not proof that every described capability is present in this slice or that the current installation is qualified.
 
 ## Editorial redesign proof
 

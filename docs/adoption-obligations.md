@@ -4,6 +4,8 @@
 
 This slice implements source-bound finding, route and unsettled-result holds, revision-guarded resolution and retargeting, minimum-only round adoption, bound CLI/MCP controls and canonical backup retention. Source acquisition and offline control preparation remain in a later tooling slice. This native boundary accepts explicit prepared input and does not establish live source completeness or prove an installed cutover. Automatic review selection, external Hosted settlement and browser adoption controls are outside this slice.
 
+The [historical proof record](records/adoption-obligations.md) is copied from broader develop documentation. It includes earlier checkpoints and work outside this slice, not proof of current installed behavior or complete feature coverage.
+
 ## Preserve the working rules
 
 A project can move to this service while useful review work remains unfinished. It must not finish reviews in the predecessor merely to satisfy the importer, lose an outstanding correction or route, or receive fabricated native review credit. Keep the predecessor fenced and its exact retained records available privately.

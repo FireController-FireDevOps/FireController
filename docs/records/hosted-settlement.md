@@ -1,6 +1,6 @@
 # Review Attempt Settlement: proof records
 
-Executed proof, QA and validation records moved out of the [Review Attempt Settlement](../hosted-settlement.md) contract. They describe what was checked at the time and are not part of the contract.
+This historical record is copied from broader develop documentation; some proof text also remains in the [Hosted Capacity Settlement](../hosted-settlement.md) contract. It records proof requirements and past QA and validation observations, not proof that every described capability is present in this slice or that the current installation is qualified.
 
 ## Executed proof
 

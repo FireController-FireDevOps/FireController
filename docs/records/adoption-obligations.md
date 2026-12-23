@@ -1,6 +1,6 @@
 # Unfinished review obligations during adoption: proof records
 
-Executed proof, QA and validation records moved out of the [Unfinished review obligations during adoption](../adoption-obligations.md) contract. They describe what was checked at the time and are not part of the contract.
+This historical record is copied from broader develop documentation; some proof text also remains in the [Unfinished review obligations during adoption](../adoption-obligations.md) contract. It records proof requirements and past QA and validation observations, not proof that every described capability is present in this slice or that the current installation is qualified.
 
 ## Executed local proof and limits
 

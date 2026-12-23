@@ -4,6 +4,8 @@
 
 This contract adds an explicit administrator action for a hosted attempt whose bounded observation journal is full. The administrator HTTP action is implemented. Focused public-route normal/race tests, full combined validation and actual packaged proof pass at the source checkpoint below. Automatic recovery keeps uncertain work reserved; reaching a limit is not evidence that the external action stopped.
 
+The [historical proof record](records/hosted-settlement.md) is copied from broader develop documentation. It includes earlier checkpoints and work outside this slice, not proof of current installed behavior or complete feature coverage.
+
 ## Original-check observation
 
 The optional Hosted observer can report a timestamped GitHub check observation

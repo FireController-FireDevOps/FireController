@@ -1,6 +1,6 @@
 # Public Project Website: proof records
 
-Executed proof, QA and validation records moved out of the [Public Project Website](../public-site.md) contract. They describe what was checked at the time and are not part of the contract.
+This historical record is copied from broader develop documentation; some proof text also remains in the [Public Project Website](../public-site.md) contract. It records proof requirements and past QA and validation observations, not proof that every described capability is present in this slice or that the current installation is qualified.
 
 ## Functional proof
 
