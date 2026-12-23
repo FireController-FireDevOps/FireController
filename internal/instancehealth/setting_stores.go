@@ -89,6 +89,15 @@ func readHealthSetting(ctx context.Context, tx *sql.Tx, _, key string) (string, 
 	return strings.Join(workers, ","), len(workers) > 0, revision, nil
 }
 
+func operatorIDs(operators []Operator) []string {
+	ids := make([]string, 0, len(operators))
+	for _, o := range operators {
+		ids = append(ids, o.WorkerID)
+	}
+	return ids
+}
+
+// writeHealthSetting records who changed the routing, and from what, as an event.
 func writeHealthSetting(ctx context.Context, tx *sql.Tx, scope core.Scope, key string, value *string, expected int64) (int64, error) {
 	s, err := loadSettings(ctx, tx, nil)
 	if err != nil {
@@ -103,6 +112,20 @@ func writeHealthSetting(ctx context.Context, tx *sql.Tx, scope core.Scope, key s
 		return 0, err
 	}
 	next := expected + 1
+	after, err := loadSettings(ctx, tx, nil)
+	if err != nil {
+		return 0, err
+	}
+	type routing struct {
+		Home      string   `json:"operations_home_project_id"`
+		Operators []string `json:"operators"`
+	}
+	if err = core.AppendEvent(ctx, tx, scope, "instance.health.routing_changed", key, next, struct {
+		Before routing `json:"before"`
+		After  routing `json:"after"`
+	}{routing{home, operatorIDs(s.Operators)}, routing{after.OperationsHomeProjectID, operatorIDs(after.Operators)}}); err != nil {
+		return 0, err
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, healthRevisionKey, strconv.FormatInt(next, 10)); err != nil {
 		return 0, err
 	}

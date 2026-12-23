@@ -19,7 +19,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.dispatch_seconds` | 60–14400 seconds | 1200 | instance, project | Dispatch phase budget of one review. |
 | `settings.review.git_fetch_seconds` | 10–1800 seconds | 60 | instance, project | Budget of one review workspace Git fetch. |
 | `settings.review.cli_slots` | 1–16 | 4 | instance | CLI reviews the instance runs at once across all logins. Per-login limits and allowance still apply. |
-| `settings.retention.capture_days` | 1–3650 days | 30 | instance | Age at which finished review captures are released. |
+| `settings.retention.capture_days` | 30–3650 days | 30 | instance | Age at which finished review captures are released. Backups refuse captures released sooner. |
 | `settings.retention.decision_days` | 1–3650 days | 7 | instance | Maximum last-seen age of selection decisions on reads and during write pruning. Writes also cap each project and channel at 256 records; old rows are not kept to meet that cap. |
 | `settings.health.disk_warn_percent` | 1–50 percent | 25 | instance | Free data-volume share below which health warns. |
 | `settings.health.disk_critical_percent` | 1–50 percent | 15 | instance | Free data-volume share below which health is critical. |

@@ -164,7 +164,8 @@ var registry = []spec{
 	{key: DispatchBudget, description: "Seconds the dispatch phase of one review may run.", boundary: "before_review_dispatch", def: "1200", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
 	{key: GitFetchBudget, description: "Seconds one review workspace Git fetch may take.", boundary: "before_workspace_fetch", def: "60", scopes: bothScopes, min: 10, max: 1800, unit: "seconds"},
 	{key: CLISlots, description: "Most CLI reviews the instance runs at once, across all logins.", boundary: "before_cli_admission", def: "4", scopes: instanceScope, min: 1, max: 16, unit: "count"},
-	{key: CaptureDays, description: "Days a finished review capture is kept before it is released.", boundary: "next_capture_prune", def: "30", scopes: instanceScope, min: 1, max: 3650, unit: "days"},
+	// Backups refuse a capture released before 30 days, so the setting can only keep them longer.
+	{key: CaptureDays, description: "Days a finished review capture is kept before it is released.", boundary: "next_capture_prune", def: "30", scopes: instanceScope, min: 30, max: 3650, unit: "days"},
 	{key: DecisionDays, description: "Days review selection decisions are kept. The newest 256 per project and channel are always kept.", boundary: "next_decision_prune", def: "7", scopes: instanceScope, min: 1, max: 3650, unit: "days"},
 	{key: DiskWarnPercent, description: "Free data-volume percent below which health warns.", boundary: "next_health_check", def: "25", scopes: instanceScope, min: 1, max: 50, unit: "percent"},
 	{key: DiskCritPercent, description: "Free data-volume percent below which health is critical.", boundary: "next_health_check", def: "15", scopes: instanceScope, min: 1, max: 50, unit: "percent"},
