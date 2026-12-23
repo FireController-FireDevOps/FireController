@@ -15,6 +15,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). The user wants full rounds.
 - A delay or quiet period before `develop` CI starts after a push (Dec 2026).
 - Before v1, support for old versions beyond what our own setup needs (12 Dec 2026). Reject review findings that ask for it.
+- One switch that holds every wake and phone alert for a while (built 22 Dec, removed 23 Dec 2026). [Pausing a worker](worker-pause.md) stays.
 
 ## Entries
 
@@ -340,6 +341,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 22 Dec 2026, as a four-week trial that ends if nothing useful comes in.
 - **Pinned by.** `TestFrictionReviewReminder`.
 
+### B43 Pausing asks a working chat to finish up
+
+- **Rule:** when a worker is paused, a chat that is working gets one message saying FireController is asking it to pause: finish up and stop. The message is the same for every provider and nothing is stopped by force. A sleeping chat is not woken for it. Later messages wait, and wake the worker after it is resumed ([details](worker-pause.md#what-the-paused-worker-is-told)).
+- **Why:** pausing only stopped new wake-ups, so a chat in the middle of a task carried on and used credits without knowing.
+- **Origin:** the user, 23 Dec 2026.
+- **Pinned by:** `tools/wake/pause_message_test.go`: `TestAskToPauseTellsAWorkingChatOnce`, `TestDeliverIfWorkingNeverStartsAChat`; `internal/jobs/host_wake_test.go`: `TestPauseAndResumeReachTheWakeFeed`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
@@ -459,12 +467,6 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
 - **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
-
-### One press holds every wake and phone alert, and loses none
-
-- **Rule.** [Quiet time](alerts.md#quiet-time) stops all agent wake-ups and phone alerts on the instance, critical ones included. It ends by itself. What was sent meanwhile is kept, and what still matters is delivered afterwards. Agents already working carry on.
-- **Origin.** The user, 22 Dec 2026 (approved the quiet switch). The length, who can press it and holding critical alerts were our choices.
-- **Pinned by.** `internal/opvars/quiet_test.go`; `tools/wake/quiet_test.go`; `internal/instancehealth/quiet_test.go`; `internal/jobs/question_push_test.go`: `TestQuietTimeHoldsQuestionNotifications`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`; `webapp/src/quiet-time.test.tsx`.
 
 ### Coordinators hear about an outage from the PC, once down and once back
 

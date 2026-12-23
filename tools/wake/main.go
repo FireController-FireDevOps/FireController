@@ -101,7 +101,6 @@ func main() {
 	go updates.run(ctx)
 	for _, w := range config.Workers {
 		n := newNotifier(config, w, cursors)
-		n.setting = w.setting
 		wg.Add(2)
 		go func() { defer wg.Done(); listen(ctx, w, n) }()
 		go func() { defer wg.Done(); n.run(ctx) }()
@@ -349,8 +348,12 @@ func follow(ctx context.Context, w *Worker, c *client.Client, n *notifier, curso
 				continue
 			}
 			switch item.Type {
-			case "message.sent":
+			case "message.sent", "worker.resumed":
+				// After a pause the inbox may hold messages that woke nobody.
+				// The wake is dropped when nothing is pending.
 				messages++
+			case "worker.pause_requested":
+				go askToPause(ctx, n.config, w, c, func(ctx context.Context) (client.WakeLocation, error) { return c.WakeLocation(ctx) })
 			case "job.ready":
 				// Only a job that is ready to start wakes the worker;
 				// assigning parked or blocked work does not.

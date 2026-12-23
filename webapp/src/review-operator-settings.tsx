@@ -37,7 +37,6 @@ const labels: Record<string, string> = {
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.coordinator.feed': 'Coordinator feed',
-  'settings.alerts.quiet_until': 'Quiet time',
   'settings.pages.pictures': 'Page pictures for agents',
   'settings.review.paused': 'Pause reviews',
   'settings.review.mode': 'Review mode',
@@ -189,7 +188,6 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
 // editRefusal says why this sign-in cannot change the project value, using the
 // write authority the descriptor names; undefined means it can.
 export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
-  if (descriptor.key === 'settings.alerts.quiet_until') return 'Switch quiet time on and off from the project menu.';
   if (!descriptor.scopes.includes('project'))
     return `Instance-wide: an instance administrator changes it with fc settings set ${descriptor.key}.`;
   if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";

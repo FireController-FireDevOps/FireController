@@ -297,7 +297,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/publication` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. Quiet time also accepts a browser sign-in that manages the operations home project. |
+| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
@@ -508,8 +508,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `setting_history` | read | |
 | `setting_list` | read | |
 | `setting_read` | read | |
-| `setting_reset` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. Quiet time also accepts a browser sign-in that manages the operations home project. |
-| `setting_set` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. Quiet time also accepts a browser sign-in that manages the operations home project. |
+| `setting_reset` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `setting_set` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
 | `tracking_batch` | write | |
 | `tracking_history` | read | |
 | `tracking_revision_read` | read | |

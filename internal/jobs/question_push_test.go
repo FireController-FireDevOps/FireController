@@ -19,8 +19,6 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
-	"github.com/FireController-FireDevOps/FireController/internal/opvars"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // phone plays both the browser that subscribes and Apple's push service.
@@ -196,58 +194,6 @@ func TestNewQuestionNotifiesTheUsersPhoneOnce(t *testing.T) {
 	if list(); len(devices.Devices) != 0 {
 		t.Fatalf("after removing the phone: %+v", devices)
 	}
-}
-
-func TestQuietTimeHoldsQuestionNotifications(t *testing.T) {
-	f := newQuestionFixture(t)
-	if err := opvars.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	user := f.login(f.admin, f.project)
-	base := "/api/v1/projects/" + f.project
-	key, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	apple := &phone{t: t, key: key, auth: []byte("sixteen-byte-key"), status: 201}
-	f.want(f.browse(user, "POST", base+"/question-user", map[string]any{"name": "Sam"}), 200, "")
-	f.want(f.browse(user, "POST", base+"/question-devices", apple.subscription(false)), 200, "")
-	setting, _ := settingsmodel.Lookup(settingsmodel.QuietUntil)
-	revision := 0
-	quiet := func(end time.Time) {
-		t.Helper()
-		revision++
-		if _, err := f.store.DB().Exec(`INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES('',?,?,?,'person','2026-12-22T00:00:00Z')`,
-			setting.StorageKey(), revision, end.UTC().Format(time.RFC3339)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	send := func(messages int) time.Time {
-		t.Helper()
-		// A new pusher each time, as after a restart.
-		next, err := jobs.NewQuestionPusher(f.store, &http.Client{Transport: apple}, func(err error) { t.Error(err) }).SendDue(t.Context())
-		if err != nil || len(apple.messages) != messages {
-			t.Fatalf("sent %d messages, want %d; error %v", len(apple.messages), messages, err)
-		}
-		return next
-	}
-	quiet(time.Now().Add(8 * time.Hour))
-	job := f.job(f.builder, "active")
-	settled := f.ask(job, map[string]any{"question": "Which look?", "held_step": "Paint"})
-	f.ask(job, map[string]any{"question": "What name?", "held_step": "Rename"})
-	if next := send(0); next.IsZero() || next.After(time.Now().Add(2*time.Minute)) {
-		t.Fatalf("would not notice an early end: next look %v", next)
-	}
-	// Hours later one is still open. Its hour to be sent starts when quiet ends.
-	if _, err := f.store.DB().Exec(`UPDATE question_pushes SET created_at=created_at-28800`); err != nil {
-		t.Fatal(err)
-	}
-	f.want(f.answer(user, settled, 1, "reply", "The plain one"), 200, "")
-	quiet(time.Now().Add(-time.Minute))
-	if next := send(1); !next.IsZero() || apple.messages[0]["notification"].(map[string]any)["body"] != "What name?" {
-		t.Fatalf("after quiet time: next %v, sent %v", next, apple.messages)
-	}
-	send(1)
 }
 
 // checkPushSignature verifies the request the way a push service does.
