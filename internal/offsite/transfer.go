@@ -34,7 +34,7 @@ type session struct {
 }
 
 func openSession(c Config, t transport) (*session, error) {
-	return openSessionWithAdmission(c, t, nil)
+	return openSessionWithAdmission(context.Background(), c, t, nil)
 }
 
 func lockSession(c Config) (*session, error) {
@@ -153,7 +153,7 @@ func (s *session) reclaimUncommittedPreparation() error {
 	return nil
 }
 
-func openSessionWithAdmission(c Config, t transport, admit func() error) (*session, error) {
+func openSessionWithAdmission(ctx context.Context, c Config, t transport, admit func() error) (*session, error) {
 	s, err := lockSession(c)
 	if err != nil {
 		return nil, err
@@ -169,6 +169,13 @@ func openSessionWithAdmission(c Config, t transport, admit func() error) (*sessi
 	}
 	if admit != nil {
 		if err = s.reclaimUncommittedPreparation(); err != nil {
+			s.close()
+			return nil, err
+		}
+		// A completed spool still counts against this state directory's
+		// space. Clear it before headroom admission, or a destination on its
+		// own small volume could be refused forever by its own leftover.
+		if err = s.reclaimCompletedSpool(ctx); err != nil {
 			s.close()
 			return nil, err
 		}
@@ -615,7 +622,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		}
 		return shared.admit(c.StateDir, 0)
 	}
-	s, err := openSessionWithAdmission(c, t, admit)
+	s, err := openSessionWithAdmission(ctx, c, t, admit)
 	if err != nil {
 		return result, err
 	}
