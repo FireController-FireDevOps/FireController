@@ -24,7 +24,11 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		return err
 	}
 	for _, domain := range executionDomains {
-		if err := store.EnsureSchema(ctx, domain); err != nil {
+		var steps [][]string
+		if domain == "review_execution" {
+			steps = [][]string{core.AttemptStartedAheadStep}
+		}
+		if err := store.EnsureSchema(ctx, domain, steps...); err != nil {
 			return err
 		}
 	}

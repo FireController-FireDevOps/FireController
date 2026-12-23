@@ -18,8 +18,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
-	"github.com/FireController-FireDevOps/FireController/internal/opvars"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type receivedEvent struct {
@@ -140,31 +138,9 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	case <-time.After(250 * time.Millisecond):
 	}
 
-	// Quiet time holds the event; the same burst is delivered once it ends.
-	if err := opvars.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	quiet, _ := settingsmodel.Lookup(settingsmodel.QuietUntil)
-	quietUntil := func(revision int, end time.Time) {
-		t.Helper()
-		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES('',?,?,?,'person','2026-12-22T00:00:00Z')`,
-				quiet.StorageKey(), revision, end.UTC().Format(time.RFC3339))
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	quietUntil(1, time.Now().Add(time.Hour))
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one","kind":"question"}`, 201)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-self", f.recipient, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body to self"}`, 201)
-	select {
-	case held := <-events:
-		t.Fatalf("delivered during quiet time: %s", held.body)
-	case <-time.After(500 * time.Millisecond):
-	}
-	quietUntil(2, time.Now().Add(-time.Second))
 	var got receivedEvent
 	select {
 	case got = <-events:

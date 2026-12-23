@@ -233,6 +233,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 		ciReason = "ci_reader_unavailable"
 		target.due.ciGateRef, target.due.ciGateState = "", ""
 		target.due.ciRequiredChecks, target.due.ciFailedChecks = 0, 0
+		target.due.ciReviewCheck = ""
 		target.due.ciTiming = ciTimingWindow{}
 		target.due.ciRequiredNames = ""
 		ciCtx, ciCancel := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout)
@@ -259,6 +260,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			summary := summarizeSourceCI(observation)
 			ciReason = summary.Reason
 			target.due.ciRequiredChecks, target.due.ciFailedChecks = summary.Required, summary.Failed
+			target.due.ciReviewCheck = ciReviewCheck(observation, pull.BaseRef)
 			if observation.Authority.State == "complete" && observation.Authority.Checks != nil {
 				names := "\x00"
 				for _, check := range observation.Authority.Checks {

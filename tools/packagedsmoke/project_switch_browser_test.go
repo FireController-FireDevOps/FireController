@@ -377,7 +377,7 @@ try {
       const text=await page.locator('body').innerText();need(![other.title,other.brief,other.worker_name,...other.workers,other.job,c.name,c.title,c.brief,c.id,c.worker].some(value=>text.includes(value)));
       const authority=await page.evaluate(async({prefix,key})=>{const s=JSON.parse(sessionStorage.getItem(key));const r=await fetch(prefix+'/browser-session',{credentials:'same-origin',headers:{'X-FC-Instance':s.instanceID,'X-FC-Browser-Session':s.sessionID}});return {status:r.status,value:await r.json()};},{prefix:p.prefix,key});
       need(authority.status===200&&authority.value.project_id===p.id&&authority.value.instance_id===config.instance&&authority.value.session_id===saved.sessionID&&authority.value.allow_writes===(p.id===a.id)&&authority.value.can_edit_presentation===(p.id===a.id));
-      if(p.id===a.id)await expect(nav('Settings')).toBeVisible();else await expect(nav('Settings')).toHaveCount(0);
+      await expect(nav('Settings')).toBeVisible();
       // The connection status lives in the header menu, so it is present but folded away.
       await expect(page.locator('.mast .connection-live[aria-label="Project updates: connected"]')).toHaveCount(1);
       const qa=await page.evaluate(()=>window.__switchQA);need(!qa.leaks&&!qa.forms);

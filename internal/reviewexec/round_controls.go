@@ -259,6 +259,7 @@ func (e *Engine) ConfigureRoundControl(ctx context.Context, scope core.Scope, ke
 		return receipt, err
 	})
 	if err == nil {
+		e.wakeMergeGate()
 		e.notifyClosedRoundQueue(cancelled)
 	}
 	return result, err

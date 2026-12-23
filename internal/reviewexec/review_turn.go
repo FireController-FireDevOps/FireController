@@ -611,6 +611,16 @@ func (e *Engine) reviewTurnReleased(o Operation) error {
 	return core.Fail(ReviewOrderChangedReason, "A pull request ahead in the queue goes first; this request stays queued and nothing was posted.", 409)
 }
 
+// startedAheadLimit bounds how many skipped PRs a review itself names.
+const startedAheadLimit = 20
+
+func startedAheadJSON(skipped []int64) string {
+	if len(skipped) == 0 {
+		return "[]"
+	}
+	return encoded(skipped[:min(len(skipped), startedAheadLimit)])
+}
+
 // recordSkippedPulls names, in the project's scheduling decisions, the PRs a
 // started review was let past unchecked.
 func (e *Engine) recordSkippedPulls(o Operation, skipped []int64) {

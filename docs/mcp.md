@@ -6,7 +6,7 @@ The daemon also supports opt-in [Streamable HTTP with dedicated worker-bound cre
 
 `fcmcp` exposes the tools listed below over local stdio using the official [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk), pinned to v1.8.0. Tools call the shared typed HTTP client. The service owns authentication, project scope, permission checks, cursors and storage; the adapter never shells out to `fc`; explicit review requests authorize service-owned background provider work. Both CLI and MCP job/message and review-evidence mutations use the same typed client and API. [Unified job state](job-state.md) supplies one guarded update and one default working-context read; progress history is explicit. The [quiet message wait](message-wait.md) owns a persistent incoming stream for one bounded call. The [remote MCP contract](remote-mcp.md) defines the implemented Streamable HTTP surface, with static connector tokens or OAuth sign-in. Automatic chat wakeups remain unimplemented.
 
-[Worker pause](worker-pause.md) is explicit coordination state and does not stop agents or change jobs, focus, messages or review execution.
+[Worker pause](worker-pause.md) is explicit coordination state. It asks a working chat to finish up, stops nothing by force, and does not change jobs, focus, messages or review execution.
 
 [Default job reads](job-state.md#default-reads) return the selected brief, current progress, remaining checklist and compact pending job notes. Worker inbox, pause and focus use their own tools.
 
@@ -51,11 +51,14 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `setting_list` | Discovers every registered operator setting and its descriptor, including `store` for settings kept in their own record. |
 | `setting_read` | Required `key`; optional `target_project`. Reads a typed setting, its effective value and both scope revisions. |
 | `setting_history` | Required `key` and `scope`. Reads one audit page with optional `limit` and `cursor`; settings with a `store` refuse with `setting_history_unavailable`. |
-| `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Optional `target_project`. Requires administrator permission for the selected scope, or project write for settings marked `project_write`. Review mode, channels, pause, queue sort, scheduling, policy, watched branches and health routing are set here. See [operator settings](settings.md). |
-| `setting_reset` | Required `key`, `scope`, `expected_revision` and `idempotency_key`; optional `target_project`. Clears one override with administrator permission for the selected scope. |
+| `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Optional `target_project`. Requires the [write authority](settings.md#access-and-tools) of the selected scope. Review mode, channels, pause, queue sort, scheduling, policy, watched branches and health routing are set here. See [operator settings](settings.md). |
+| `setting_reset` | Required `key`, `scope`, `expected_revision` and `idempotency_key`; optional `target_project`. Clears one override, with the same authority as setting it. |
+| `work_style_read` | Optional `branch` and `target_project`. Reads the [ways of working](work-styles.md), each with its settings and `AGENTS.md` lines, the closest to the project now and the one its repository suggests. |
+| `work_style_set` | Required `style`, `basis` and `idempotency_key`, and `amount` for every style but `jobs`; optional `branch`, `changes`, `target_project` and `target_worker`. A project manager saves the user's choice: every setting it changes, or none. |
 | `health_issues_list` | Optional `all` and `limit`; open [instance health](instance-health.md) issues, or recent issues of every state. `page` or `cursor` reads one page at a time. Read-only. |
 | `health_stuck_work_list` | No input; this project's [stuck work](instance-health.md#stuck-work), as in the website's banner. Any project reader. Read-only. |
 | `backup_health_read` | No input; the recorded [backup status](backups.md#website-status): local, offsite copies and last restore test. Read-only. |
+| `health_computers_list` | No input; the [computers](computer-health.md) this project's agents run on: state, latest reading, and what FireController recently saw and did. Any project reader. Read-only. |
 | `job_changes_list` | Optional `days` (1–30, default 14); the [What changed](job-summaries.md#what-changed) entries, newest first. Read-only. |
 | `health_issue_read` | `issue_id`; one instance health issue. Read-only. |
 | `health_issue_resolve` | `issue_id`, `note`, `idempotency_key`; closes an open issue by hand and supersedes its pending notices. |
@@ -117,7 +120,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `note_list` | Optional worker_id/all_workers/direct_only/job_id/phase/kind/status/limit/cursor; compact notes for the bound worker and its currently assigned jobs by default. |
 | `note_history` | Required note_id and optional limit/cursor; one compact revision page. |
 | `note_revision_read` | Required note_id/revision; one full immutable note revision. |
-| `page_picture` | Required page (a fixed kind such as `reviews` or `job`), id for a page that shows one item, optional size `desktop` or `phone`. Returns a picture of the bound project's live page and its visible text, only for what the caller can already read. While [page pictures](page-pictures.md) are off it answers `page_pictures_off`, and hosted connections don't list it. |
+| `page_picture` | Required page (its address after `/projects/PROJECT/`, such as `jobs/JOB_ID` or `settings?section=reviews`; `delivery` is the first page), optional size `desktop` or `phone`, optional scroll_to (pixels, or words from the section to show). Returns a picture of the bound project's live page and its visible text, only for what the caller can already read. While [page pictures](page-pictures.md) are off it answers `page_pictures_off`, and hosted connections don't list it. |
 | `outbox_list` | Bound sender’s outgoing handoffs with recipient seen/acknowledged state. Same pagination/status/order selectors as inbox_list; explicit unacknowledged:false includes handled history. |
 | `inbox_delivery_read` | Required message_id; compact current recipient receipt, including question state and any obsolete reason. Leaves receipt state unchanged. |
 | `inbox_list` | Optional limit/cursor/unread/unacknowledged/newest; [Pending inbox summary](agent-client.md#agent-inbox-summary) and pending previews by default, including open questions already seen. Explicit unacknowledged:false includes handled history; newest:true reverses insertion order. Controller notices carry `attention` (kind, pull_number, lane, operation_id, evidence_id) so callers use exact IDs instead of a possibly cut preview. Preserve selection on continuation. No receipt change. |

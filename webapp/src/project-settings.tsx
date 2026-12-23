@@ -9,6 +9,7 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
 import { SettingGroup, settingGroup, settingGroups, useSettingsCatalog } from './review-operator-settings';
+import { WorkStylePanel } from './work-style';
 import { validPresentationConfig } from './presentation';
 import type { Presentation, ReviewGroup } from './types';
 
@@ -81,22 +82,14 @@ type PresentationAction = { worker: string; config: BrowserPresentationConfig; r
 
 type Section = { slug: string; title: string; body: ReactNode };
 
+/** Everyone who can read the project can look; each section says what this sign-in may change. */
 export function ProjectSettings() {
   const { session } = useWorkspace();
-  if (!session.api.browserCapabilities.allow_writes)
-    return (
-      <section className="panel panel-padded">
-        <h2>Settings unavailable</h2>
-        <p>This connection does not permit project settings changes.</p>
-      </section>
-    );
-  return <SettingsSections manager={session.api.browserCapabilities.can_edit_presentation} />;
-}
-
-function SettingsSections({ manager }: { manager: boolean }) {
+  const manager = session.api.browserCapabilities.can_edit_presentation;
   const [params, setParams] = useSearchParams();
   const catalog = useSettingsCatalog();
   const sections: Section[] = [
+    { slug: 'how-you-work', title: 'How you work', body: <WorkStylePanel /> },
     ...settingGroups
       .filter(({ slug }) => !catalog.data || catalog.data.some(({ key }) => settingGroup(key) === slug))
       .map(({ slug, title }) => ({ slug, title, body: <SettingGroup slug={slug} title={title} /> })),

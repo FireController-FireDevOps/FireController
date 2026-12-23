@@ -100,8 +100,8 @@ func (s *Store) streamEvents(ctx context.Context, scope Scope, cursor, feed stri
 	}
 }
 
-// hostWakeAttentionTopic is the hint topic for every message.sent and job.ready
-// in a project. The host wake stream reads its own filtered projection on
+// hostWakeAttentionTopic is the hint topic for every message.sent, job.ready,
+// pause request and resume in a project. The host wake stream reads its own filtered projection on
 // each hint, through the same subscription and heartbeat path as the
 // selected-worker feed.
 const hostWakeAttentionTopic = "events:host-wake-attention"
@@ -116,7 +116,7 @@ type StreamFeedPage struct {
 
 // StreamHostWakeAttention streams a project-wide attention projection whose
 // cursor is signed for feed. read returns the page after a position; it runs
-// on every project message.sent or job.ready commit hint, and the shared
+// on every commit hint of that topic, and the shared
 // stream loop owns subscription, delivery advancement and heartbeats.
 func (s *Store) StreamHostWakeAttention(ctx context.Context, scope Scope, cursor, feed string, read func(after int64) (StreamFeedPage, error), heartbeat func() error) error {
 	if scope.ProjectID == "" || cursor == "" || feed == "" || read == nil || heartbeat == nil {

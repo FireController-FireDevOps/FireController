@@ -193,6 +193,10 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 		if err != nil {
 			return err
 		}
+		// Explicit requests authorize the originally selected head, even while waiting.
+		if selection == "" && source.HeadSHA != o.HeadSHA {
+			return sourceHold("target_changed")
+		}
 		if selection != "" {
 			continuation, err := continuationForSelection(ctx, tx, o.ProjectID, selection)
 			if err != nil {

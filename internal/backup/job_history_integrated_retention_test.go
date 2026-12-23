@@ -72,6 +72,7 @@ func TestJobHistoryIntegratedRetentionInspectAndInactiveRestore(t *testing.T) {
 		"UPDATE job_history SET created_at=?",
 		"UPDATE job_summary_history SET created_at=?",
 		"UPDATE job_summaries SET created_at=?",
+		"UPDATE job_change_entries SET original_at=?",
 		"UPDATE note_revisions SET created_at=?,updated_at=?,recorded_at=?",
 		"UPDATE notes SET created_at=?,updated_at=?",
 	} {

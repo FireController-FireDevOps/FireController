@@ -102,7 +102,7 @@ func TestOffsiteStallKeepsPeerAndReusesPendingRead(t *testing.T) {
 	var starts atomic.Int32
 	var releaseOnce, peerOnce sync.Once
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	m.readOffsiteMirror = func(path string) (backuphealth.Mirror, error) {
+	m.mirrorReads = backuphealth.NewReads(func(path string) (backuphealth.Mirror, error) {
 		label := "Healthy peer"
 		if path == paths[0] {
 			if starts.Add(1) == 1 {
@@ -117,7 +117,7 @@ func TestOffsiteStallKeepsPeerAndReusesPendingRead(t *testing.T) {
 			Version: 1, InstanceID: instance, Label: label, MaxAgeSeconds: 3600,
 			ObservedAt: timestamp, LastSnapshotAt: timestamp, LastAttemptAt: timestamp, AttemptState: "complete",
 		}, nil
-	}
+	})
 	done := make(chan finding, 1)
 	pollCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -129,14 +129,12 @@ func TestOffsiteStallKeepsPeerAndReusesPendingRead(t *testing.T) {
 			t.Fatal("offsite reads did not start independently")
 		}
 	}
-	slow := m.startOffsiteRead(paths[0])
-	m.offsiteMu.Lock()
-	peer := m.offsiteReads[paths[1]]
-	m.offsiteMu.Unlock()
-	select {
-	case <-peer.done:
-	case <-time.After(time.Second):
-		t.Fatal("peer did not finish independently")
+	slow := m.mirrorReads.Start(paths[0])
+	// Joins the monitor's peer read, or starts another once that one is done.
+	waitCtx, cancelWait := context.WithTimeout(ctx, time.Second)
+	defer cancelWait()
+	if _, err := m.mirrorReads.Start(paths[1]).Wait(waitCtx); err != nil {
+		t.Fatal("peer did not finish independently", err)
 	}
 	cancel()
 	select {
@@ -147,16 +145,73 @@ func TestOffsiteStallKeepsPeerAndReusesPendingRead(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancellation did not release the monitor from the stalled read")
 	}
-	if again := m.startOffsiteRead(paths[0]); again != slow || starts.Load() != 1 {
+	if again := m.mirrorReads.Start(paths[0]); again != slow || starts.Load() != 1 {
 		t.Fatal("retry spawned a second read for the stalled source")
 	}
 	releaseOnce.Do(func() { close(release) })
-	select {
-	case <-slow.done:
-	case <-time.After(time.Second):
-		t.Fatal("released source did not finish")
+	if _, err := slow.Wait(waitCtx); err != nil {
+		t.Fatal("released source did not finish", err)
 	}
 	if f := m.offsite(ctx, now); f.resolveOnly != nil || starts.Load() != 2 {
 		t.Fatalf("resumed source did not join complete inventory: %+v", f)
+	}
+}
+
+func TestStalledReportsNeitherHoldTheCheckNorSettleIssues(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := core.Open(ctx, filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := EnsureSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	m := New(db, Config{RestoreProofFile: filepath.Join(dir, "proof"), DeployWaitFile: filepath.Join(dir, "wait"), OutsideCheckFile: filepath.Join(dir, "outside")})
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	limits := thresholds{restoreProofMaxAge: restoreProofMaxAge}
+	poll := func(ctx context.Context) []finding {
+		return []finding{m.restoreProof(ctx, now, limits), m.deployWait(ctx, now), m.offsite(ctx, now)}
+	}
+	open := func() (n int) {
+		t.Helper()
+		if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM instance_health_issues WHERE state='open'").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	settle := func(findings []finding) {
+		t.Helper()
+		if err := db.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error { return reconcile(ctx, tx, now, findings) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle([]finding{
+		{kind: "restore_proof", ok: true, problems: []observation{{kind: "restore_proof", severity: "critical", detail: "failed"}}},
+		{kind: "deploy_wait", ok: true, problems: []observation{{kind: "deploy_wait", severity: "warning", detail: "waiting"}}},
+		{kind: "backup_offsite", ok: true, problems: []observation{{kind: "backup_offsite", subject: outsideCheckSubject, severity: "warning", detail: "failing"}}},
+	})
+
+	release := make(chan struct{})
+	m.proofReads = backuphealth.NewReads(func(string) (backuphealth.RestoreProof, error) { <-release; return backuphealth.RestoreProof{}, nil })
+	m.waitReads = backuphealth.NewReads(func(string) (backuphealth.DeployWait, error) { <-release; return backuphealth.DeployWait{}, nil })
+	m.outsideReads = backuphealth.NewReads(func(string) (backuphealth.OutsideCheck, error) { <-release; return backuphealth.OutsideCheck{}, nil })
+	started := time.Now()
+	stalled := poll(ctx)
+	close(release)
+	if waited := time.Since(started); waited > 10*backuphealth.ReadBudget {
+		t.Fatal("stalled reports held the check for", waited)
+	}
+	settle(stalled)
+	if n := open(); n != 3 {
+		t.Fatalf("a stalled read settled an issue: %d of 3 still open", n)
+	}
+	// Once the files can be read, an ended wait and check clear as usual.
+	for deadline := time.Now().Add(5 * time.Second); open() != 1 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		settle(poll(ctx))
+	}
+	if n := open(); n != 1 {
+		t.Fatalf("readable reports left %d issues, want only the restore proof", n)
 	}
 }

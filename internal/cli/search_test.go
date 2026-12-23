@@ -48,6 +48,15 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("jobs", "changes", "--days", "1")), &changes) != nil || len(changes.Items) != 1 || changes.Items[0].Title != "--profile" || changes.Items[0].Body != "Literal summary" {
 		t.Fatal(changes)
 	}
+	// Verify the CLI keeps the uncertainty flag instead of presenting an
+	// old migrated date as exact. Create the controlled historical flag
+	// directly here; real migration is covered by the jobs integration test.
+	if _, err := f.store.DB().Exec("UPDATE job_change_entries SET at_is_latest_possible_start=1 WHERE job_id=?", job); err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal([]byte(invoke("jobs", "changes", "--days", "1")), &changes) != nil || len(changes.Items) != 1 || !changes.Items[0].AtIsLatestPossibleStart {
+		t.Fatalf("CLI dropped date certainty: %+v", changes)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		code, out, _ := mutationInvoke(t, profiles, "builder", "search", "jobs", "echidna", "--limit", "1")

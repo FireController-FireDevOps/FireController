@@ -31,6 +31,71 @@ type Store struct {
 
 type stores map[string]Store
 
+func byName(settingStores []Store) stores {
+	kept := make(stores, len(settingStores))
+	for _, s := range settingStores {
+		kept[s.Name] = s
+	}
+	return kept
+}
+
+// ProjectSettings reads and changes a project's own settings inside a
+// caller's transaction, for features that save several at once.
+type ProjectSettings struct {
+	store *core.Store
+	kept  stores
+}
+
+func NewProjectSettings(store *core.Store, settingStores ...Store) ProjectSettings {
+	return ProjectSettings{store, byName(settingStores)}
+}
+
+// Value is the project's value of a setting. Where an instance-wide stop wins
+// for now, it is still the project's own choice.
+func (p ProjectSettings) Value(ctx context.Context, tx *sql.Tx, project, key string) (string, error) {
+	detail, err := p.read(ctx, tx, project, key)
+	if detail.Vetoed {
+		return detail.Project.Value, err
+	}
+	return detail.Value, err
+}
+
+func (p ProjectSettings) read(ctx context.Context, tx *sql.Tx, project, key string) (settingsmodel.Detail, error) {
+	if desc, ok := settingsmodel.Lookup(key); ok && desc.Store != "" {
+		return p.kept.read(ctx, tx, project, desc)
+	}
+	return ReadSetting(ctx, tx, project, key)
+}
+
+// Set changes one project setting at its current revision. The default clears
+// the project's value, unless an instance value would then show through.
+func (p ProjectSettings) Set(ctx context.Context, tx *sql.Tx, scope core.Scope, key, value string) error {
+	detail, err := p.read(ctx, tx, scope.ProjectID, key)
+	if err != nil {
+		return err
+	}
+	req := writeRequest{Key: key, Scope: opvarsmodel.ScopeProject, Value: &value, ExpectedRevision: &detail.Project.Revision}
+	if value == detail.Descriptor.Default && detail.Instance.Value == "" {
+		req.Value = nil
+	} else if !detail.Descriptor.ValidValue(value) {
+		return core.Fail("validation_failed", "Use a supported value for "+key+".", 400)
+	}
+	_, err = p.kept.apply(ctx, tx, p.store, scope, detail.Descriptor, req)
+	return err
+}
+
+// Saved runs the follow-up of every store the committed keys belong to.
+func (p ProjectSettings) Saved(keys []string) {
+	done := map[string]bool{}
+	for _, key := range keys {
+		desc, _ := settingsmodel.Lookup(key)
+		if after := p.kept[desc.Store].After; after != nil && !done[desc.Store] {
+			done[desc.Store] = true
+			after()
+		}
+	}
+}
+
 func (s stores) lookup(desc settingsmodel.Descriptor) (Store, error) {
 	store, ok := s[desc.Store]
 	if !ok {

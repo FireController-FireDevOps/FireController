@@ -20,40 +20,42 @@ type term struct {
 	phrase bool
 }
 
-// prefix says whether longer words match too. A single letter matches only
-// itself, as nearly every record has a word that starts with it.
+// prefix says whether longer words match too. A one-code-point folded word
+// matches only itself; phrases are exact regardless of length.
 func (t term) prefix() bool {
-	return !t.phrase && utf8.RuneCountInString(t.words[len(t.words)-1]) > 1
+	return !t.phrase && len(t.words) == 1 && utf8.RuneCountInString(t.words[0]) > 1
 }
 
 func parseQuery(query string) (terms []term, ok bool) {
 	if len(query) > maxQueryBytes || !utf8.ValidString(query) {
 		return nil, false
 	}
-	add := func(text string, phrase bool) {
-		var words []string
-		for _, w := range splitWords(text) {
-			words = append(words, w.text)
-		}
-		if len(words) > 0 {
-			terms = append(terms, term{words, phrase})
-		}
-	}
-	for i, section := range strings.Split(query, `"`) {
-		// An odd section is inside quotes, unless its closing quote is missing.
-		if i%2 == 1 && strings.Count(query, `"`) > i {
-			add(section, true)
+	sections := strings.Split(query, `"`)
+	for i, section := range sections {
+		words := splitWords(section)
+		if len(words) == 0 {
 			continue
 		}
-		for _, word := range strings.Fields(section) {
-			add(word, false)
+		// Only a closed quoted section is an ordered phrase. Every unquoted
+		// token is independent, including words separated by punctuation,
+		// emoji or non-ASCII whitespace within a whitespace-delimited field.
+		if i%2 == 1 && i < len(sections)-1 {
+			phrase := make([]string, 0, len(words))
+			for _, w := range words {
+				phrase = append(phrase, w.text)
+			}
+			terms = append(terms, term{phrase, true})
+			continue
+		}
+		for _, w := range words {
+			terms = append(terms, term{[]string{w.text}, false})
 		}
 	}
 	return terms, len(terms) > 0 && len(terms) <= maxTerms
 }
 
-// match is the FTS5 expression for the terms. Every word holds only letters
-// and digits and is quoted, so nothing typed is read as query syntax.
+// match is the FTS5 expression for the terms. Every token holds only letters,
+// numbers or private-use characters and is quoted, so no input is query syntax.
 func match(terms []term) string {
 	parts := make([]string, len(terms))
 	for i, t := range terms {

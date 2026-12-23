@@ -229,10 +229,11 @@ func appendEventAt(ctx context.Context, tx *sql.Tx, scope Scope, eventType, reso
 		if eventType == WorkerLaunchQueuedEvent {
 			changes.topics[messageTopic{project: scope.ProjectID, feed: WorkerLaunchQueuedEvent}] = struct{}{}
 		}
-		if eventType == "message.sent" || eventType == "job.ready" {
+		pause := eventType == WorkerPauseRequestedEvent || eventType == WorkerResumedEvent
+		if eventType == "message.sent" || eventType == "job.ready" || pause {
 			changes.topics[messageTopic{project: scope.ProjectID, feed: hostWakeAttentionTopic}] = struct{}{}
 		}
-		assignment := eventType == "job.assigned" || eventType == "job.unassigned" || eventType == "job.ready"
+		assignment := eventType == "job.assigned" || eventType == "job.unassigned" || eventType == "job.ready" || pause
 		if assignment || eventType == inboxResyncEvent || eventType == "message.sent" || eventType == "message.seen" || eventType == "message.acknowledged" {
 			var recipient struct {
 				Worker string `json:"recipient_worker_id"`

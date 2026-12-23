@@ -28,8 +28,12 @@ type PullObservationHealth struct {
 	CIRequiredChecks int64     `json:"ci_required_checks,omitempty"`
 	CIFailedChecks   int64     `json:"ci_failed_checks,omitempty"`
 	CITiming         *CITiming `json:"ci_timing,omitempty"`
-	HostedCheckedAt  string    `json:"hosted_checked_at,omitempty"`
-	HostedError      string    `json:"hosted_error,omitempty"`
+	// CIReviewCheck is "required" when GitHub requires the merge gate on this
+	// PR's base branch, and "holding" when every other required check passed.
+	// Only the website asks for it, with CITiming.
+	CIReviewCheck   string `json:"ci_review_check,omitempty"`
+	HostedCheckedAt string `json:"hosted_checked_at,omitempty"`
+	HostedError     string `json:"hosted_error,omitempty"`
 }
 
 // CITiming reports one current queue clock, with an optional running-duration baseline.
@@ -78,7 +82,7 @@ func omitCICounts(items []PullSummary) {
 func omitCITiming(items []PullSummary) {
 	for i := range items {
 		if items[i].Observation != nil {
-			items[i].Observation.CITiming = nil
+			items[i].Observation.CITiming, items[i].Observation.CIReviewCheck = nil, ""
 		}
 	}
 }

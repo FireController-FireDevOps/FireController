@@ -10,7 +10,7 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 
 const hostedDispatch = 'settings.review.hosted_dispatch';
 const cliDispatch = 'settings.review.cli_dispatch';
-const labels: Record<string, string> = {
+export const settingLabels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
   'settings.review.integration_branch': 'Integration branch',
   'settings.review.integration_report_workflow': 'Integration report workflow',
@@ -37,8 +37,8 @@ const labels: Record<string, string> = {
   'settings.inbox.friction_review_days': 'Mistakes log review',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
+  'settings.workers.computer_steps': 'When a computer is tight',
   'settings.coordinator.feed': 'Coordinator feed',
-  'settings.alerts.quiet_until': 'Quiet time',
   'settings.pages.pictures': 'Page pictures for agents',
   'settings.review.paused': 'Pause reviews',
   'settings.review.mode': 'Review mode',
@@ -88,7 +88,7 @@ function collision(error: unknown) {
 }
 
 export function DispatchHoldNotice() {
-  const { home, session } = useWorkspace();
+  const { home } = useWorkspace();
   const hosted = useReviewSetting(hostedDispatch);
   const cli = useReviewSetting(cliDispatch);
   const held = [
@@ -105,7 +105,7 @@ export function DispatchHoldNotice() {
             : `${label} dispatch on hold (${query.data?.scope}).`,
         )
         .join(' ')}{' '}
-      {session.api.browserCapabilities.allow_writes && <Link to={`${home}/settings`}>Review settings</Link>}
+      <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
     </p>
   );
 }
@@ -146,7 +146,7 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   const { session } = useWorkspace();
   const query = useReviewSetting(descriptor.key);
   const [open, setOpen] = useState(false);
-  const title = labels[descriptor.key] ?? descriptor.key;
+  const title = settingLabels[descriptor.key] ?? descriptor.key;
   const detail = query.data;
   const action = open ? 'Close' : editRefusal(descriptor, session.api.browserCapabilities) ? 'View' : 'Change';
   const conflict = collision(query.error);
@@ -187,13 +187,18 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   );
 }
 
+export const readOnlyRefusal = "You can't change this: your sign-in can only read this project.";
+
 // editRefusal says why this sign-in cannot change the project value, using the
 // write authority the descriptor names; undefined means it can.
 export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
-  if (descriptor.key === 'settings.alerts.quiet_until') return 'Switch quiet time on and off from the project menu.';
   if (!descriptor.scopes.includes('project'))
-    return `Instance-wide: an instance administrator changes it with fc settings set ${descriptor.key}.`;
-  if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";
+    return `Instance-wide: ${
+      descriptor.write_authority?.instance === 'operations_manager'
+        ? 'a manager of the operations home project'
+        : 'an instance administrator'
+    } changes it with fc settings set ${descriptor.key}.`;
+  if (!capabilities.allow_writes) return readOnlyRefusal;
   if (
     (descriptor.write_authority?.project ?? 'project_admin') !== 'project_write' &&
     !capabilities.can_edit_presentation

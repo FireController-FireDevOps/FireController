@@ -16,7 +16,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type outageRig struct {
@@ -25,7 +24,6 @@ type outageRig struct {
 	up        bool
 	online    bool
 	chats     []outageChat
-	quiet     time.Time
 	lookupErr error
 	fail      map[string]error
 	sent      []string
@@ -45,8 +43,8 @@ func newOutageRig(t *testing.T) (*outageRig, func()) {
 		o.now = func() time.Time { return r.now }
 		o.ready = func(context.Context) bool { return r.up }
 		o.online = func(context.Context) bool { return r.online }
-		o.lookup = func(context.Context) ([]outageChat, time.Time, error) {
-			return slices.Clone(r.chats), r.quiet, r.lookupErr
+		o.lookup = func(context.Context) ([]outageChat, error) {
+			return slices.Clone(r.chats), r.lookupErr
 		}
 		o.send = func(_ context.Context, _ *Config, location client.WakeLocation, text string) error {
 			if err := r.fail[location.Target]; err != nil {
@@ -127,28 +125,27 @@ func TestOutageNoticeIgnoresThisMachineBeingOffline(t *testing.T) {
 	r.want(t, "service up again", 5, "")
 }
 
-func TestOutageNoticeHeldWhileQuiet(t *testing.T) {
+func TestOutageNoticeHeldDuringQuietHours(t *testing.T) {
 	r, _ := newOutageRig(t)
-	r.quiet = r.now.Add(time.Hour)
+	quiet := func(end time.Duration) {
+		r.watch.config.QuietHours = &QuietHours{Start: "00:00", End: r.now.Add(end).Format("15:04")}
+	}
+	quiet(time.Hour)
 	r.want(t, "service up", 1, "")
 	r.up = false
-	r.want(t, "quiet time", 58, "")
-	r.want(t, "quiet time over, still down", 3, bothDown)
-	// Quiet time starts during the outage; the end is told after it.
-	r.quiet, r.up = r.now.Add(time.Hour), true
-	r.want(t, "back during quiet time", 59, "")
-	r.want(t, "quiet time over", 5, bothBack)
+	r.want(t, "quiet hours", 58, "")
+	r.want(t, "quiet hours over, still down", 3, bothDown)
+	// Quiet hours start during the outage; the end is told after them.
+	quiet(time.Hour)
+	r.up = true
+	r.want(t, "back during quiet hours", 59, "")
+	r.want(t, "quiet hours over", 5, bothBack)
 
-	r.quiet = r.now.Add(time.Hour)
-	r.want(t, "quiet again", 6, "")
+	quiet(time.Hour)
 	r.up = false
-	r.want(t, "an outage within quiet time", 20, "")
-	r.up, r.quiet = true, time.Time{}
+	r.want(t, "an outage within quiet hours", 20, "")
+	r.up = true
 	r.want(t, "nobody heard of it", 90, "")
-
-	r.watch.config.QuietHours = &QuietHours{Start: "00:00", End: "23:59"}
-	r.up = false
-	r.want(t, "local quiet hours", 10, "")
 }
 
 func TestOutageNoticeRetriesAndDropsChats(t *testing.T) {
@@ -176,7 +173,6 @@ func TestOutageNoticeRetriesAndDropsChats(t *testing.T) {
 
 func TestCoordinatorChats(t *testing.T) {
 	worker := func(c string) string { return "worker_" + strings.Repeat(c, 32) }
-	quiet := time.Date(2026, 12, 23, 6, 0, 0, 0, time.UTC)
 	broken := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -223,10 +219,6 @@ func TestCoordinatorChats(t *testing.T) {
 			result = client.WakeLocation{WorkerID: strings.Split(r.URL.Path, "/")[6], Revision: 1, Kind: "routine", Target: "trig_shared"}
 		case "projects/p5/workers/" + worker("e") + "/wake-location":
 			result = client.WakeLocation{WorkerID: worker("e"), Revision: 1, Kind: "codex", Host: "pc", Target: "01a1f77b-0000-7000-8000-000000000000"}
-		case "projects/p1/settings/" + settingsmodel.QuietUntil:
-			desc, _ := settingsmodel.Lookup(settingsmodel.QuietUntil)
-			value := quiet.Format(time.RFC3339)
-			result = settingsmodel.Detail{Descriptor: desc, Value: value, Scope: "instance", Instance: settingsmodel.ScopeValue{Value: value, Revision: 1}}
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -243,15 +235,15 @@ func TestCoordinatorChats(t *testing.T) {
 		return profile.Binding{CredentialFile: file, Context: profile.Context{Profile: "test", ServerURL: server.URL, InstanceID: "instance", ProjectID: "p1", WorkerID: worker("a")}}
 	}
 	want := []outageChat{{Kind: "codex", Host: "pc", Target: "01a1f77b-0000-7000-8000-000000000000"}, {Kind: "routine", Target: "trig_shared"}}
-	chats, until, err := coordinatorChats(t.Context(), []profile.Binding{binding("refused"), binding("good"), binding("good")})
-	if err != nil || !slices.Equal(chats, want) || !until.Equal(quiet) {
-		t.Fatalf("got %+v until %v: %v", chats, until, err)
+	chats, err := coordinatorChats(t.Context(), []profile.Binding{binding("refused"), binding("good"), binding("good")})
+	if err != nil || !slices.Equal(chats, want) {
+		t.Fatalf("got %+v: %v", chats, err)
 	}
-	if _, _, err := coordinatorChats(t.Context(), []profile.Binding{binding("refused")}); err == nil {
+	if _, err := coordinatorChats(t.Context(), []profile.Binding{binding("refused")}); err == nil {
 		t.Fatal("a refused login looked like a service without coordinators")
 	}
 	broken = true
-	if _, _, err := coordinatorChats(t.Context(), []profile.Binding{binding("good")}); err == nil {
+	if _, err := coordinatorChats(t.Context(), []profile.Binding{binding("good")}); err == nil {
 		t.Fatal("a half-read list was returned")
 	}
 }

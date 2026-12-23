@@ -66,8 +66,8 @@ func TestPagePictureToolFollowsTheSettingAndReturnsAnImage(t *testing.T) {
 			t.Fatalf("picture result: %+v", result)
 		}
 	}
-	// The arguments cannot name a project or an address.
-	for _, args := range []map[string]any{{"page": "reviews", "project_id": other}, {"page": "/projects/" + other}, {"page": "reviews", "url": "https://example.invalid"}, {"page": "job"}} {
+	// The arguments cannot leave the bound project.
+	for _, args := range []map[string]any{{"page": "reviews", "project_id": other}, {"page": "/projects/" + other}, {"page": "reviews", "url": "https://example.invalid"}, {"page": "../" + other}, {"page": "https://example.invalid"}, {}} {
 		errorResult(t, call(t, remote, "page_picture", args), "invalid_arguments", bearer)
 	}
 	// A batch would drop the images, so it refuses the tool before any call runs.

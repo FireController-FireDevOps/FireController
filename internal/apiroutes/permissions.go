@@ -35,6 +35,15 @@ func PinInstanceAdmin(r *http.Request, scope core.Scope, condition permissions.C
 	return scope.RequireInstanceAdministration(), nil
 }
 
+// PinSiteSettings requires a manager of the operations home project or an
+// instance administrator inside the mutation and on exact receipt replay.
+func PinSiteSettings(r *http.Request, scope core.Scope, condition permissions.Condition) (core.Scope, error) {
+	if Permission(r).Required(condition) != permissions.InstanceAdmin {
+		return core.Scope{}, missingPermission()
+	}
+	return scope.RequireSiteSettings(), nil
+}
+
 // InstanceCondition uses the existing principal-level instance authority
 // check at the operation's transaction boundary.
 func InstanceCondition(ctx context.Context, tx *sql.Tx, scope core.Scope, condition permissions.Condition) (bool, error) {

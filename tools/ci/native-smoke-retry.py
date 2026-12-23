@@ -55,6 +55,17 @@ def decide(run: dict, jobs: list[dict], current) -> tuple[bool, str]:
     return True, 'no runner for ' + ', '.join(sorted(j['name'] for j in lost))
 
 
+def only_macos_lost(jobs: list[dict]) -> bool:
+    """Every native smoke job passed except macOS ones GitHub never gave a runner.
+
+    Ben, 23 Dec 2026: a Mac that never got a machine holds nothing up, and a
+    real Mac failure still counts. Validate uses this for its own run.
+    """
+    native = [j for j in jobs if j.get('name', '').startswith(NATIVE_SMOKE)]
+    lost = [j for j in native if never_started(j) and 'macos' in j['name']]
+    return bool(lost) and all(j in lost or j.get('conclusion') == 'success' for j in native)
+
+
 def is_current(repository: str, run: dict) -> bool:
     head = run['head_sha']
     if run['event'] == 'push':
@@ -71,7 +82,16 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--repository', required=True)
     parser.add_argument('--run', type=int, required=True)
+    parser.add_argument('--attempt', type=int, help='with --macos-lost: the attempt to read')
+    parser.add_argument('--macos-lost', action='store_true',
+                        help='print macos_lost=true|false for this attempt and change nothing')
     args = parser.parse_args(argv)
+    if args.macos_lost:
+        if not args.attempt or args.attempt < 1:
+            parser.error('--macos-lost needs --attempt')
+        jobs = gh(f'repos/{args.repository}/actions/runs/{args.run}/attempts/{args.attempt}/jobs?per_page=100')['jobs']
+        print(f'macos_lost={str(only_macos_lost(jobs)).lower()}')
+        return 0
     run = gh(f'repos/{args.repository}/actions/runs/{args.run}')
     attempt = run.get('run_attempt') or 1
     jobs = gh(f'repos/{args.repository}/actions/runs/{args.run}/attempts/{attempt}/jobs?per_page=100')['jobs']

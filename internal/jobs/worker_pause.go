@@ -160,6 +160,11 @@ func replaceWorkerPause(store *core.Store) http.HandlerFunc {
 			if err = core.AppendEvent(ctx, tx, scope, "worker.pause_changed", worker, revision, map[string]any{"worker_id": worker, "paused": req.Paused}); err != nil {
 				return nil, err
 			}
+			if current.Paused != req.Paused {
+				if err = appendPauseAttention(ctx, tx, scope, worker, revision, req.Paused); err != nil {
+					return nil, err
+				}
+			}
 			value.Revision = revision
 			value.Outcome = "updated"
 			return value, nil
@@ -171,6 +176,39 @@ func replaceWorkerPause(store *core.Store) http.HandlerFunc {
 		core.WriteJSON(w, 200, json.RawMessage(result))
 	}
 }
+
+// appendPauseAttention tells the wake helpers about a pause or a resume. A
+// worker that pauses itself already knows. Resuming makes one active job ready
+// again, because a ready job that arrived during the pause woke nobody and the
+// worker was asked to stop the one it had.
+func appendPauseAttention(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string, revision int64, paused bool) error {
+	self := scope.WorkerID == worker
+	if paused && self {
+		return nil
+	}
+	kind := core.WorkerResumedEvent
+	if paused {
+		kind = core.WorkerPauseRequestedEvent
+	}
+	payload := struct {
+		RecipientWorkerID string `json:"recipient_worker_id"`
+		SenderWorkerID    string `json:"sender_worker_id,omitempty"`
+	}{worker, scope.WorkerID}
+	if err := core.AppendEvent(ctx, tx, scope, kind, worker, revision, payload); err != nil || paused || self {
+		return err
+	}
+	var job string
+	var jobRevision int64
+	err := tx.QueryRowContext(ctx, `SELECT id,revision FROM jobs WHERE project_id=? AND worker_id=? AND status='active' ORDER BY updated_at DESC,id LIMIT 1`, scope.ProjectID, worker).Scan(&job, &jobRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return core.AppendEvent(ctx, tx, scope, "job.ready", job, jobRevision, payload)
+}
+
 func workerPauseHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)

@@ -12,7 +12,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const hostWakeIdle = 48 * time.Hour
@@ -24,10 +23,6 @@ type hostWakeService interface {
 	RevalidateHostWake(context.Context, string, string, int64) (client.HostWakeClaim, error)
 	HostWakeBacklog(context.Context, string, string) (client.HostWakeBacklogPage, error)
 	WakeInboxDigest(context.Context, ...string) (client.WakeInboxDigest, error)
-}
-
-type settingReader interface {
-	Setting(context.Context, string) (settingsmodel.Detail, error)
 }
 
 type hostWakePending struct {
@@ -175,9 +170,21 @@ func superviseHostWake(ctx context.Context, config *Config, source profileRef) e
 					defer close(done)
 					followWorkerLaunches(projectCtx, config.Host, project.Handle, config.ProjectCheckouts[project.Handle], pc)
 				}()
+				commandsDone := make(chan struct{})
+				go func() {
+					defer close(commandsDone)
+					watchCommands(projectCtx, config, pc)
+				}()
+				health := make(chan struct{})
+				go func() {
+					defer close(health)
+					followComputer(ctx, projectCtx, config, project.Handle, pc, sampleComputer(config.Host))
+				}()
 				defer func() {
 					stop()
 					<-done
+					<-commandsDone
+					<-health
 				}()
 				err := followHostWake(projectCtx, config, identity, pc)
 				ended <- hostWakeEnded{project: project.ID, err: err}
@@ -268,9 +275,6 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			worker := &Worker{Name: claim.WorkerID, key: key, id: claim.WorkerID}
 			worker.manager, _ = service.(wakeReporter)
 			n := newNotifier(config, worker, cursors)
-			if reader, ok := service.(settingReader); ok {
-				n.setting = reader.Setting
-			}
 			n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
 				return hostWakeLocation(ctx, service, config.Host, claim)
 			}
@@ -371,6 +375,16 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			if !warnedLegacy && item.EventType == "job.ready" && item.JobID == "" {
 				log.Printf("host wake feed: missing exact job identity; job-only wake not verified (upgrade the server)")
 				warnedLegacy = true
+			}
+		}
+		if reader, ok := service.(pauseReader); ok {
+			for _, item := range page.Items {
+				if item.EventType != "worker.pause_requested" || direct[prefix+item.WorkerID] {
+					continue
+				}
+				worker := &Worker{Name: item.WorkerID, key: prefix + item.WorkerID, id: item.WorkerID}
+				location := client.WakeLocation{Kind: item.Kind, Host: config.Host, Target: item.Target}
+				go askToPause(ctx, config, worker, reader, func(context.Context) (client.WakeLocation, error) { return location, nil })
 			}
 		}
 		if len(page.Items) != 0 && page.NextCursor == "" {

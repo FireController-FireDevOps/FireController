@@ -254,6 +254,7 @@ export function reviewAttemptCause(attempt: ReviewAttemptSummary): string {
     allowance_unavailable: 'CLI quota could not be checked',
     process_not_started: 'The review process could not start',
     execution_interrupted: 'The review process was interrupted',
+    cli_time_limit: 'The review was still running when its time limit ran out',
     cli_partial_settled: 'The CLI review ended without full coverage',
     source_rate_limit_wait: 'GitHub rate limit delayed preparation',
     cli_partial_comparison_already_reviewed: 'Automatic CLI is waiting for the comparison to change',

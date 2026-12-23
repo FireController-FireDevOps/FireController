@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
@@ -113,6 +114,14 @@ func TestAgentReadsMatchTheWebsite(t *testing.T) {
 		map[string]string{"X-FC-Operation-Wait": "5", "X-FC-Review-Queue-Details": "v3", "X-FC-Review-Fix-Status": "v2"}))
 	backup, err := c.BackupHealth(ctx)
 	same("backup health", backup, err, website("backup-health", nil))
+	stall := 12.5
+	order, err := c.ReportComputer(ctx, computers.Report{Host: "desk", Answers: []computers.Answer{}, Reading: computers.Reading{Name: "WSL on desk", MemoryTotalMB: 8000, MemoryFreeMB: 3000, StallPercent: &stall,
+		DiskTotalMB: 100, DiskFreeMB: 50, Users: []computers.User{{Program: "go", MemoryMB: 900}}, Groups: []computers.Group{{Name: "chats.service", MemoryMB: 10, LimitMB: 20}}}})
+	if err != nil || order.State != computers.Tight {
+		t.Fatalf("computer reading: %+v %v", order, err)
+	}
+	computerList, err := c.Computers(ctx)
+	same("computers", computerList, err, website("health/computers", nil))
 	changes, err := c.JobChanges(ctx, 0)
 	same("what changed", changes, err, website("changes", nil))
 

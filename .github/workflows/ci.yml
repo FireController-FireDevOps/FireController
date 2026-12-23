@@ -67,15 +67,9 @@ jobs:
             exit 1
           fi
           if [ "$EVENT_NAME" = pull_request ]; then
-            # Raw commit headers retain the parents even for a shallow checkout.
-            # Do not qualify results against a different PR head or base.
-            commit="$(git cat-file commit "$GITHUB_SHA")"
-            parents="$(awk '/^$/ {exit} /^parent / {print $2}' <<<"$commit")"
-            if ! [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
-               [ "$parents" != "$(printf '%s\n%s' "$PR_BASE_SHA" "$PR_HEAD_SHA")" ]; then
-              echo 'The event merge commit does not match the recorded PR base and head; use a fresh PR event.' >&2
-              exit 1
-            fi
+            # Do not qualify results against a different PR head or base. An
+            # older test merge passes only as the provably same comparison.
+            bash tools/ci/check-event-merge.sh
           fi
           base=''
           website=--no-website
@@ -457,8 +451,15 @@ jobs:
           && github.event.pull_request.head.repo.full_name == github.repository
           && github.base_ref != 'main' && github.base_ref != 'develop'
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check whether GitHub left a macOS smoke job without a runner
+        id: native-lost
+        if: ${{ needs.native-smoke.result == 'failure' || needs.native-smoke.result == 'cancelled' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/native-smoke-retry.py --repository "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --macos-lost >> "$GITHUB_OUTPUT"
       - name: Require the selected checks for this exact comparison
         env:
+          NATIVE_MACOS_LOST: ${{ steps.native-lost.outputs.macos_lost }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}

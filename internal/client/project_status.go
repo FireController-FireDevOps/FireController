@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
 
 // StuckWork is one of this project's own waits that needs someone: a blocked
@@ -79,12 +81,31 @@ func (c *Client) BackupHealth(ctx context.Context) (BackupHealth, error) {
 	return out, nil
 }
 
+// Computers lists the computers this project's agents run on, with each one's
+// latest reading and what FireController recently saw and did about it.
+func (c *Client) Computers(ctx context.Context) (computers.List, error) {
+	var out computers.List
+	if err := c.get(ctx, c.projectPath("health", "computers"), nil, true, &out); err != nil {
+		return computers.List{}, err
+	}
+	if out.ProjectID != c.identity.ProjectID || out.Items == nil {
+		return computers.List{}, invalidResponse()
+	}
+	for _, item := range out.Items {
+		if item.Host == "" || item.State == "" || !validTimestamp(item.SeenAt) || !validTimestamp(item.Since) || !item.Reading.Valid() || item.Events == nil {
+			return computers.List{}, invalidResponse()
+		}
+	}
+	return out, nil
+}
+
 // JobChange is one What changed entry, written with a job's shareable summary.
 type JobChange struct {
-	JobID string `json:"job_id"`
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	At    string `json:"at"`
+	JobID                   string `json:"job_id"`
+	Title                   string `json:"title"`
+	Body                    string `json:"body"`
+	At                      string `json:"at"`
+	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
 }
 
 type JobChanges struct {

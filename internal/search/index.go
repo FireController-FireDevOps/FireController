@@ -26,7 +26,7 @@ import (
 const (
 	// indexVersion covers the tables below and what load puts in them. A file
 	// of another version is thrown away and rebuilt.
-	indexVersion = "3"
+	indexVersion = "5"
 	pollInterval = 3 * time.Second
 	// A full comparison finds rows that changed without an event, such as
 	// progress removed by retention.
@@ -44,8 +44,32 @@ var indexSchema = []string{
 	`CREATE TABLE sources(id INTEGER PRIMARY KEY,project TEXT NOT NULL,source TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,title_hash TEXT NOT NULL,UNIQUE(project,source,key))`,
 	`CREATE TABLE docs(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL,project TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,part INTEGER NOT NULL)`,
 	`CREATE INDEX docs_source ON docs(source_id)`,
+	`CREATE TABLE project_indexes(project TEXT PRIMARY KEY,has_words INTEGER NOT NULL CHECK(has_words IN (0,1)))`,
+}
+
+// A project ID is never interpolated into SQL. Only a fixed prefix and its
+// full SHA-256 hex digest form the identifier shared by the reader and writer.
+func projectWords(project string) string {
+	sum := sha256.Sum256([]byte(project))
+	return "words_" + hex.EncodeToString(sum[:])
+}
+
+func projectHasWords(ctx context.Context, q querier, project string) (bool, error) {
+	var has bool
+	err := q.QueryRowContext(ctx, `SELECT has_words FROM project_indexes WHERE project=?`, project).Scan(&has)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return has, err
+}
+
+func ensureProjectWords(ctx context.Context, tx *sql.Tx, project string) error {
 	// Contentless: only word positions are stored, never the text.
-	`CREATE VIRTUAL TABLE words USING fts5(title,body,ids,content='',contentless_delete=1,` + ftsTokenizer + `,prefix='2 3')`,
+	if _, err := tx.ExecContext(ctx, `CREATE VIRTUAL TABLE `+projectWords(project)+` USING fts5(title,body,ids,content='',contentless_delete=1,`+ftsTokenizer+`,prefix='2 3')`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO project_indexes VALUES(?,1) ON CONFLICT(project) DO UPDATE SET has_words=1`, project)
+	return err
 }
 
 // Index owns the side file. It never writes to the main database.
@@ -321,6 +345,10 @@ func progressVersion(title string) sourceVersion {
 // project-prefixed primary key scopes the lookup, without reading item_json.
 const importedJobRefsSQL = `SELECT project_id,job_id,0 FROM coordination_import_records WHERE project_id=? AND import_revision=?`
 
+// A snapshot can start, replace or end a run's current membership.
+const observedRunRefsSQL = `SELECT project_id,id,0 FROM review_run_memberships INDEXED BY review_run_memberships_snapshot_start WHERE project_id=? AND start_revision=?
+UNION ALL SELECT project_id,id,0 FROM review_run_memberships INDEXED BY review_run_memberships_snapshot_end WHERE project_id=? AND end_revision=?`
+
 const (
 	sourceJob      = "job"
 	sourceProgress = "progress"
@@ -386,11 +414,74 @@ func (x *Index) compare(ctx context.Context) error {
 	if err = x.update(ctx, changed); err != nil {
 		return err
 	}
+	if err = x.pruneProjects(ctx); err != nil {
+		return err
+	}
 	if err = x.setState(ctx, map[string]string{"cursor": strconv.FormatInt(cursor, 10), "built": "1"}); err != nil {
 		return err
 	}
 	x.built.Store(true)
 	return nil
+}
+
+// Actual deletion removes project events as well. Archive retains the project.
+// Check the authoritative project inventory, independent of event cursors.
+func (x *Index) pruneProjects(ctx context.Context) error {
+	current := map[string]bool{}
+	if err := x.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM projects`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var project string
+			if err := rows.Scan(&project); err != nil {
+				return err
+			}
+			current[project] = true
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
+	return x.write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT project,has_words FROM project_indexes`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		gone := map[string]bool{}
+		for rows.Next() {
+			var project string
+			var has bool
+			if err := rows.Scan(&project, &has); err != nil {
+				return err
+			}
+			if !current[project] {
+				gone[project] = has
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for project, has := range gone {
+			if has {
+				if _, err := tx.ExecContext(ctx, `DROP TABLE `+projectWords(project)); err != nil {
+					return err
+				}
+			}
+			for _, statement := range []string{`DELETE FROM docs WHERE source_id IN (SELECT id FROM sources WHERE project=?)`, `DELETE FROM sources WHERE project=?`, `DELETE FROM project_indexes WHERE project=?`} {
+				if _, err := tx.ExecContext(ctx, statement, project); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // follow applies the records named by events since the last pass.
@@ -438,8 +529,8 @@ func (x *Index) follow(ctx context.Context) error {
 				case strings.HasPrefix(e.kind, "note."):
 					changed[ref{e.project, sourceNote, e.resource}] = sourceVersion{}
 				case e.kind == "review.observed":
-					// The event's revision is the snapshot its runs start at.
-					err = readRefs(ctx, tx, sourceRun, changed, `SELECT project_id,id,0 FROM review_run_memberships WHERE project_id=? AND start_revision=?`, e.project, e.revision)
+					// Refresh both opened and ended memberships, including removals.
+					err = readRefs(ctx, tx, sourceRun, changed, observedRunRefsSQL, e.project, e.revision, e.project, e.revision)
 				case e.kind == "coordination.imported":
 					// Prepared imports write native jobs and progress without
 					// individual job events. The event revision identifies the
@@ -465,7 +556,7 @@ func (x *Index) follow(ctx context.Context) error {
 			return err
 		}
 		if cursor == started {
-			return nil
+			return x.pruneProjects(ctx)
 		}
 		refs := make([]ref, 0, len(changed))
 		for r, version := range changed {
@@ -488,7 +579,7 @@ func (x *Index) follow(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return x.pruneProjects(ctx)
 }
 
 // readJobRefs gathers a job and its retained progress once per event page.
@@ -594,13 +685,23 @@ func (x *Index) update(ctx context.Context, refs []ref) error {
 }
 
 func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceVersion, docs []doc) error {
+	hasWords, err := projectHasWords(ctx, tx, r.project)
+	if err != nil {
+		return err
+	}
+	words := projectWords(r.project)
 	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE project=? AND source=? AND key=?`, r.project, r.source, r.key).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE project=? AND source=? AND key=?`, r.project, r.source, r.key).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {
-		for _, statement := range []string{`DELETE FROM words WHERE rowid IN (SELECT id FROM docs WHERE source_id=?)`, `DELETE FROM docs WHERE source_id=?`, `DELETE FROM sources WHERE id=?`} {
+		if hasWords {
+			if _, err = tx.ExecContext(ctx, `DELETE FROM `+words+` WHERE rowid IN (SELECT id FROM docs WHERE source_id=?)`, id); err != nil {
+				return err
+			}
+		}
+		for _, statement := range []string{`DELETE FROM docs WHERE source_id=?`, `DELETE FROM sources WHERE id=?`} {
 			if _, err = tx.ExecContext(ctx, statement, id); err != nil {
 				return err
 			}
@@ -608,6 +709,15 @@ func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceV
 	}
 	if !found {
 		return nil
+	}
+	if !hasWords {
+		if len(docs) > 0 {
+			if err := ensureProjectWords(ctx, tx, r.project); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO project_indexes VALUES(?,0)`, r.project); err != nil {
+			return err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sources(project,source,key,revision,title_hash) VALUES(?,?,?,?,?)`, r.project, r.source, r.key, version.revision, version.titleHash)
 	if err != nil {
@@ -625,7 +735,7 @@ func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceV
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO words(rowid,title,body,ids) VALUES(?,?,?,?)`, row, indexText(d.title), indexText(d.body), indexText(d.ids)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+words+`(rowid,title,body,ids) VALUES(?,?,?,?)`, row, indexText(d.title), indexText(d.body), indexText(d.ids)); err != nil {
 			return err
 		}
 	}

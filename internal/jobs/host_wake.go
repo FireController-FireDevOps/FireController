@@ -14,7 +14,12 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-const hostWakeEligible = ` FROM worker_host_wake_claims h
+const hostWakePaused = `EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=h.project_id AND p.worker_id=h.worker_id AND p.paused<>0)`
+
+const hostWakeEligible = hostWakeEnrolled + ` AND NOT ` + hostWakePaused
+
+// hostWakeEnrolled includes paused workers.
+const hostWakeEnrolled = ` FROM worker_host_wake_claims h
  JOIN worker_wake_locations l ON l.project_id=h.project_id AND l.worker_id=h.worker_id
  WHERE h.project_id=? AND l.kind IN ('codex','claude') AND lower(l.host)=? AND (l.actor_worker_id=h.worker_id OR EXISTS(SELECT 1 FROM worker_launches start
   WHERE start.project_id=l.project_id AND start.worker_id=l.worker_id AND start.kind=l.kind AND start.host=lower(l.host)
@@ -25,8 +30,7 @@ const hostWakeEligible = ` FROM worker_host_wake_claims h
   AND CASE WHEN json_valid(start.launch_json) THEN EXISTS(SELECT 1 FROM jobs j
     WHERE j.project_id=start.project_id AND j.id=start.job_id AND j.worker_id=start.worker_id AND j.status='active'
     AND j.revision=json_extract(start.launch_json,'$.verified_job_revision')) ELSE 0 END))
- AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=h.project_id AND r.worker_id=h.worker_id)
- AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=h.project_id AND p.worker_id=h.worker_id AND p.paused<>0)`
+ AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=h.project_id AND r.worker_id=h.worker_id)`
 
 type hostWakeClaim struct {
 	WorkerID        string `json:"worker_id"`
@@ -82,7 +86,7 @@ func getHostWakeAttention(store *core.Store) http.HandlerFunc {
 				return
 			}
 		}
-		page, err := readHostWakeAttention(r.Context(), store, scope, host, after, value != "", limit, core.HostWakeJobIDs(r.Header))
+		page, err := readHostWakeAttention(core.WithWakePause(r.Context(), r.Header), store, scope, host, after, value != "", limit, core.HostWakeJobIDs(r.Header))
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -142,6 +146,11 @@ const hostWakeActiveJobAttention = ` AND (e.event_type<>'job.ready' OR EXISTS (
  SELECT 1 FROM jobs j WHERE j.project_id=e.project_id AND j.id=e.resource_id
  AND j.worker_id=c.worker_id AND j.status='active'))`
 
+// A paused worker gets only the request to finish up; everything else waits
+// until it is resumed.
+const hostWakePauseAttention = ` AND (c.paused=0 AND e.event_type IN ('message.sent','job.ready')
+ OR ? AND (c.paused=0 AND e.event_type='` + core.WorkerResumedEvent + `' OR c.paused=1 AND e.event_type='` + core.WorkerPauseRequestedEvent + `'))`
+
 func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Scope, host string, after int64, resume bool, limit int, includeJobIDs bool) (hostWakeAttentionPage, error) {
 	filter := HostWakeFeed(host)
 	page := hostWakeAttentionPage{Items: make([]hostWakeAttentionItem, 0)}
@@ -154,12 +163,12 @@ func readHostWakeAttention(ctx context.Context, store *core.Store, scope core.Sc
 		// its cursor backwards. A new registration starts at today's head.
 		head = max(head, after)
 		if resume {
-			rows, err := tx.QueryContext(ctx, `WITH eligible AS (SELECT h.worker_id,h.generation,l.kind,l.target`+hostWakeEligible+`)
+			rows, err := tx.QueryContext(ctx, `WITH eligible AS (SELECT h.worker_id,h.generation,l.kind,l.target,`+hostWakePaused+` AS paused`+hostWakeEnrolled+`)
  SELECT e.sequence,e.event_type,c.worker_id,c.generation,c.kind,c.target, CASE WHEN ? AND e.event_type='job.ready' THEN e.resource_id ELSE '' END FROM events e
  JOIN eligible c ON c.worker_id=json_extract(e.payload_json,'$.recipient_worker_id')
  WHERE e.project_id=? AND e.sequence>? AND e.sequence<=? AND e.sequence>c.generation
- AND e.created_at>=? AND e.event_type IN ('message.sent','job.ready')`+core.WakeEventSQL("e")+hostWakeCurrentAttention+hostWakeActiveJobAttention+`
- ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, includeJobIDs, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), limit+1)
+ AND e.created_at>=?`+hostWakePauseAttention+core.WakeEventSQL("e")+hostWakeCurrentAttention+hostWakeActiveJobAttention+`
+ ORDER BY e.sequence LIMIT ?`, scope.ProjectID, host, includeJobIDs, scope.ProjectID, after, head, time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339Nano), core.IncludesWakePause(ctx), limit+1)
 			if err != nil {
 				return err
 			}

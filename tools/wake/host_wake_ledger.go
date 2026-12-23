@@ -81,7 +81,7 @@ func (l *hostWakeLedger) accept(cursor string, items []client.HostWakeAttentionI
 	delta := map[string]hostWakeWork{}
 	for _, item := range items {
 		if direct[prefix+item.WorkerID] || item.Sequence <= 0 ||
-			(item.EventType != "message.sent" && (item.EventType != "job.ready" || item.JobID == "")) {
+			(item.EventType != "message.sent" && item.EventType != "worker.resumed" && (item.EventType != "job.ready" || item.JobID == "")) {
 			continue
 		}
 		claim := client.HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}
@@ -100,7 +100,8 @@ func (l *hostWakeLedger) accept(cursor string, items []client.HostWakeAttentionI
 		if item.Sequence <= work.Sequence {
 			continue
 		}
-		if item.EventType == "message.sent" {
+		if item.EventType != "job.ready" {
+			// A resume counts as a message: the wake is dropped when nothing is pending.
 			work.Messages++
 			additional.Messages++
 		} else {

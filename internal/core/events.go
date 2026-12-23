@@ -87,6 +87,9 @@ func (s *Store) readMessageEvents(ctx context.Context, scope Scope, after int64,
 		}
 		if includeReady {
 			kinds += ",'job.ready'"
+			if IncludesWakePause(ctx) {
+				kinds += ",'" + WorkerPauseRequestedEvent + "','" + WorkerResumedEvent + "'"
+			}
 		}
 		query := `SELECT sequence,project_id,event_type,resource_id,revision,actor_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN (` + kinds + `) AND json_extract(payload_json,'$.recipient_worker_id')=?`
 		if includeReady {
@@ -154,7 +157,8 @@ func messageFeedPayload(kind, payload string, controller ...bool) (json.RawMessa
 	if kind == "message.sent" || kind == "message.seen" || kind == "message.acknowledged" {
 		fields = append(fields, "conversation_id")
 	}
-	if kind == "message.sent" || kind == "job.assigned" || kind == "job.unassigned" || kind == "job.ready" {
+	if kind == "message.sent" || kind == "job.assigned" || kind == "job.unassigned" || kind == "job.ready" ||
+		kind == WorkerPauseRequestedEvent || kind == WorkerResumedEvent {
 		fields = append(fields, "sender_worker_id")
 	}
 	public := make(map[string]json.RawMessage, len(fields))

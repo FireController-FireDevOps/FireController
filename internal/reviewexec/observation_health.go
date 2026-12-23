@@ -112,6 +112,7 @@ func (e *Engine) ObservationHealth(ctx context.Context, project string, pulls []
 			if sameComparison {
 				h.CIGateRef, h.CIGateState = due.ciGateRef, due.ciGateState
 				h.CIRequiredChecks, h.CIFailedChecks = due.ciRequiredChecks, due.ciFailedChecks
+				h.CIReviewCheck = due.ciReviewCheck
 				h.CITiming = timing
 				h.CICheckedAt, h.CIError = observationTime(due.ciCheckedAt), due.ciError
 			}

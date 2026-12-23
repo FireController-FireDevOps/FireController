@@ -823,7 +823,7 @@
 }
 
 /* Lanes side by side share their heading, status and body rows, so run tiles line up across the row. */
-@media (min-width: 761px) {
+@media (min-width: 801px) {
   /* Subgrid needs no layout containment, so these lanes drop the unused inline-size container. */
   .review-lanes > .review-lane:has(> .review-lane-body) {
     container-type: normal;
@@ -859,9 +859,9 @@
 .review-round-pills > .review-round-pill {
   padding-inline: 3px;
 }
-/* Six slots beside each other leave no room for the usual caption size here. */
-@media (min-width: 651px) and (max-width: 800px) {
-  .review-round-slots > .review-round-pill .review-pill-status {
-    font-size: 0.55rem;
+/* Six slots per lane need the full card width here to keep the usual caption size. */
+@media (max-width: 800px) {
+  .review-lanes {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

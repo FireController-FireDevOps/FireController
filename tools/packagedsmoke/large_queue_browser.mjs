@@ -80,7 +80,7 @@ try {
     await details.getByRole('button', { name: 'Show findings for CodeRabbit CLI #1', exact: true }).click();
     await expect(details.getByText('Retained result for PR ' + number, { exact: true })).toBeVisible({ timeout });
   };
-  await row(config.entries).getByRole('link', { name: `Review history for PR #${config.entries}`, exact: true }).click();
+  await row(config.entries).getByRole('link', { name: new RegExp(`^#${config.entries} `, 'u') }).click();
   await checkResult(config.entries);
   await page.goto(config.origin + currentPath);
   await expect(row(config.retired)).toBeVisible();

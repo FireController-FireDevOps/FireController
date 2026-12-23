@@ -19,6 +19,7 @@ import (
 type pullMergeProvider interface {
 	ReadPullMergeTarget(context.Context, string, int64, int64) (reviewprovider.PullMergeTarget, error)
 	ChangePullMerge(context.Context, reviewprovider.PullMergeTarget, string, string) (reviewprovider.Pull, error)
+	RequiredCheckAuthority(ctx context.Context, repository, branch string) (reviewprovider.RequiredCheckAuthority, error)
 }
 
 // SetPullMergeProvider binds the same credential used by the native source and
@@ -130,9 +131,57 @@ func (e *Engine) requirePullMergeClosure(ctx context.Context, scope core.Scope, 
 		return core.Fail("github_merge_reviews_open", "FireController can’t read this PR’s incoming findings right now. Try again shortly.", http.StatusConflict)
 	}
 	if len(progress.Items) != 1 || !pullMergeReviewClosed(progress.Items[0], channels) {
-		return core.Fail("github_merge_reviews_open", "Close reviews and settle pending review work before using this control.", http.StatusConflict)
+		return errPullMergeReviewsOpen
 	}
 	return nil
+}
+
+var errPullMergeReviewsOpen = core.Fail("github_merge_reviews_open", "Close reviews and settle pending review work before using this control.", http.StatusConflict)
+
+// requirePullMergeEnable allows auto-merge once reviews close, or earlier while
+// the merge gate's own review records hold this PR. The caller must also know
+// that GitHub requires the gate on the base branch.
+func (e *Engine) requirePullMergeEnable(ctx context.Context, scope core.Scope, number int64, head string, channels []string) (early bool, err error) {
+	err = e.requirePullMergeClosure(ctx, scope, number, channels)
+	if !errors.Is(err, errPullMergeReviewsOpen) {
+		return false, err
+	}
+	held := false
+	if err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+		current, policy, err := readMergeGateProject(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return err
+		}
+		reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number, head)
+		// The commit check clears by itself, so it doesn't wait for reviews.
+		held = slices.ContainsFunc(reasons, func(reason string) bool { return reason != "author_commits_unchecked" })
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if !held {
+		return false, errPullMergeReviewsOpen
+	}
+	return true, nil
+}
+
+// requireMergeGateRule refuses early auto-merge where GitHub would not wait
+// for the merge gate, because it could then merge before reviews finish.
+func requireMergeGateRule(ctx context.Context, provider pullMergeProvider, repository, branch string) error {
+	authority, err := provider.RequiredCheckAuthority(ctx, repository, branch)
+	if err != nil {
+		return pullMergeProviderError(err, false)
+	}
+	if !requiresMergeGate(authority) {
+		return core.Fail("github_merge_reviews_open", "GitHub isn’t set to require FireController’s review check on this PR’s base branch, so auto-merge could merge it before reviews finish. Close reviews first.", http.StatusConflict)
+	}
+	return nil
+}
+
+func requiresMergeGate(authority reviewprovider.RequiredCheckAuthority) bool {
+	return authority.State == "complete" && slices.ContainsFunc(authority.Checks, func(check reviewprovider.RequiredCheck) bool {
+		return check.Context == reviewprovider.MergeGateContext
+	})
 }
 
 // Match the queue's Review closed badge, including completed/tapered lanes and
@@ -161,14 +210,24 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		return "", err
 	}
 	// Turning auto-merge off is always allowed: it only makes a merge less likely.
-	if input.Action != "disable" {
-		if err := e.requirePullMergeClosure(ctx, scope, number, binding.channels); err != nil {
-			return "", err
-		}
+	early := false
+	switch input.Action {
+	case "merge":
+		err = e.requirePullMergeClosure(ctx, scope, number, binding.channels)
+	case "enable":
+		early, err = e.requirePullMergeEnable(ctx, scope, number, input.HeadSHA, binding.channels)
+	}
+	if err != nil {
+		return "", err
 	}
 	provider := e.pullMergeProviders[binding.capability]
 	if provider == nil {
 		return "", core.Fail("github_merge_unavailable", "This project has no configured GitHub write adapter.", http.StatusConflict)
+	}
+	if early {
+		if err := requireMergeGateRule(ctx, provider, binding.repository, input.BaseRef); err != nil {
+			return "", err
+		}
 	}
 	lock := [2]int64{binding.repositoryID, number}
 	if _, busy := e.pullMergeActive.LoadOrStore(lock, struct{}{}); busy {
@@ -240,10 +299,18 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		if binding.repositoryID != check.repositoryID || binding.repository != check.repository || binding.capability != check.capability {
 			return reviewprovider.Pull{}, pullMergeChanged()
 		}
-		if action != "disable" {
-			if err := e.requirePullMergeClosure(ctx, scope, number, check.channels); err != nil {
-				return reviewprovider.Pull{}, err
+		switch action {
+		case "merge":
+			// Also the fallback below: it never merges while reviews are open.
+			err = e.requirePullMergeClosure(ctx, scope, number, check.channels)
+		case "enable":
+			var open bool
+			if open, err = e.requirePullMergeEnable(ctx, scope, number, input.HeadSHA, check.channels); err == nil && open && !early {
+				err = errPullMergeReviewsOpen // Reviews reopened since the branch rule was read.
 			}
+		}
+		if err != nil {
+			return reviewprovider.Pull{}, err
 		}
 		return provider.ChangePullMerge(ctx, target, action, key)
 	}

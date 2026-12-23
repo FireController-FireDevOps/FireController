@@ -50,3 +50,17 @@ func TestSearchPreservesLiteralEllipsisAndGeneratedShortenedNoteTitle(t *testing
 		t.Fatalf("generated shortened title must still remove its duplicate prefix: %+v", result)
 	}
 }
+
+func TestNoteTitleTruncationDoesNotCreateExactWord(t *testing.T) {
+	f := newFixture(t)
+	prefix := strings.Repeat("a", 160)
+	note := f.note("one", prefix+"a\nBody remains.")
+	f.must(f.index.follow(t.Context()))
+	if result := f.search("one", `"`+prefix+`"`, "&kind=note"); len(result.Items) != 0 {
+		t.Fatalf("display truncation created an indexed exact word: %+v", result)
+	}
+	result := f.search("one", prefix, "&kind=note")
+	if len(result.Items) != 1 || result.Items[0].ID != note || result.Items[0].Title != prefix+"…" {
+		t.Fatalf("prefix search/display title changed: %+v", result)
+	}
+}

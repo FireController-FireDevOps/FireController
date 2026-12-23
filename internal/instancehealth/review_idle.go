@@ -1,10 +1,15 @@
 package instancehealth
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 const (
@@ -91,4 +96,25 @@ func reviewIdleObservation(now time.Time, f reviewIdleFacts) (problem *observati
 		severity: "warning", project: f.project, recipient: f.owner,
 		detail: fmt.Sprintf("%s PR #%d at %s still needs attention: %s.%s", short(name, 120), f.pull, f.head[:12], strings.Join(reasons, "; "), waiting),
 	}, true
+}
+
+// copyStuckReviewToCoordinator sends the project's coordinator one copy of a
+// review owner's first reminder, an hour after the opening notice. The owner
+// may be waiting on the coordinator, who otherwise never hears (23 Dec 2026:
+// #230's notices reached only its review worker). Never the opening notice,
+// never a later reminder, and nothing when the owner is the coordinator. The
+// caller sends this only while the condition is still open; its key makes a
+// replay send nothing new, and a new stuck spell is a new issue.
+func copyStuckReviewToCoordinator(ctx context.Context, tx *sql.Tx, issue Issue, now time.Time) error {
+	if issue.Kind != reviewIdleKind || !strings.HasPrefix(issue.Subject, reviewIdlePrefix) || issue.ProjectID == "" {
+		return nil
+	}
+	coordinator, err := inbox.RoleHolder(ctx, tx, issue.ProjectID, inbox.RoleCoordinator)
+	if err != nil || coordinator == "" || coordinator == issue.Recipient {
+		return err
+	}
+	body := short(fmt.Sprintf("FireController: a PR's review work is still waiting. Its review owner (%s) was told %s ago and has just been reminded. %s You are this project's coordinator: you get this once for this wait, in case the owner is waiting on you; the owner keeps the reminders. Condition %s.",
+		issue.Recipient, duration(now.Sub(parse(issue.FirstSeenAt))), issue.Detail, issue.ID), 2000)
+	_, err = inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: issue.ProjectID, PrincipalID: servicePrincipal}, "health:"+issue.ID+":reminder:1:coordinator", coordinator, body, issue.ID, true)
+	return err
 }

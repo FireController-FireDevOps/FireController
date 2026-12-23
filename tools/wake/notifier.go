@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"log"
 	"slices"
 	"strconv"
@@ -48,8 +47,6 @@ type notifier struct {
 	inboxLookup func(context.Context) (client.WakeInboxDigest, error)
 	hostReady   func(context.Context, []string) (bool, error)
 	hostDone    func(wakeBatch)
-	// setting reads an operator setting; nil skips the quiet time check.
-	setting func(context.Context, string) (settingsmodel.Detail, error)
 
 	config *Config
 	worker *Worker
@@ -71,7 +68,6 @@ type notifier struct {
 	// Only the notifier goroutine reads and writes routine timing.
 	lastRoutineAttempt time.Time
 	loggedHoldUntil    time.Time
-	quietHeld          bool // a wake waited for quiet time to end
 	lastHostProbe      string
 	missingReported    string // claimed chat already reported as missing
 }
@@ -231,44 +227,7 @@ func (n *notifier) run(ctx context.Context) {
 	}
 }
 
-// quietSpread spaces the held wakes out when quiet time ends, so a machine
-// doesn't start every one of its agents at the same moment.
-const quietSpread = 2 * time.Minute
-
-// quietWait holds the wake, events and cursor untouched, while the instance's
-// quiet time runs. It looks again each minute in case someone ends it early.
-func (n *notifier) quietWait(ctx context.Context) time.Duration {
-	if n.setting == nil {
-		return 0
-	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	detail, err := n.setting(readCtx, settingsmodel.QuietUntil)
-	if err != nil {
-		log.Printf("worker %s: quiet time unreadable, wake held: %v", n.worker.name(), describe(err))
-		return routineWakeRecheck
-	}
-	end, _ := time.Parse(time.RFC3339, detail.Value) // the typed client validates the value
-	now := n.now()
-	if now.Before(end) && !n.quietHeld {
-		n.quietHeld = true
-		log.Printf("worker %s: wake held, quiet until %s", n.worker.name(), detail.Value)
-	}
-	if n.quietHeld {
-		hash := fnv.New32a()
-		_, _ = hash.Write([]byte(n.worker.key))
-		if wait := end.Add(time.Duration(hash.Sum32()%uint32(quietSpread/time.Second)) * time.Second).Sub(now); wait > 0 {
-			return min(wait, time.Minute)
-		}
-		n.quietHeld = false
-	}
-	return 0
-}
-
 func (n *notifier) fire(ctx context.Context) time.Duration {
-	if wait := n.quietWait(ctx); wait > 0 {
-		return wait
-	}
 	var location client.WakeLocation
 	if n.hostLookup == nil {
 		w := n.worker

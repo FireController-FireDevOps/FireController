@@ -42,6 +42,7 @@ type lifecycleSnapshotEntry struct {
 	CIHead, CIBaseSHA, CIBaseRef, CICommit               string
 	CIGateRef, CIGateState                               string
 	CIRequiredChecks, CIFailedChecks                     int64
+	CIReviewCheck                                        string
 	EnrichmentHead, EnrichmentBaseSHA, EnrichmentBaseRef string
 	EnrichmentError                                      string
 	Merged                                               bool
@@ -106,6 +107,7 @@ func (s *lifecycleSchedule) restore(path string) int {
 			ciHead: e.CIHead, ciBaseSHA: e.CIBaseSHA, ciBaseRef: e.CIBaseRef, ciCommit: e.CICommit,
 			ciGateRef: e.CIGateRef, ciGateState: e.CIGateState,
 			ciRequiredChecks: e.CIRequiredChecks, ciFailedChecks: e.CIFailedChecks,
+			ciReviewCheck:  e.CIReviewCheck,
 			enrichmentHead: e.EnrichmentHead, enrichmentBaseSHA: e.EnrichmentBaseSHA, enrichmentBaseRef: e.EnrichmentBaseRef,
 			enrichmentError: e.EnrichmentError,
 			merged:          e.Merged,
@@ -171,6 +173,7 @@ func (s *lifecycleSchedule) save(path string) error {
 			CIHead: d.ciHead, CIBaseSHA: d.ciBaseSHA, CIBaseRef: d.ciBaseRef, CICommit: d.ciCommit,
 			CIGateRef: d.ciGateRef, CIGateState: d.ciGateState,
 			CIRequiredChecks: d.ciRequiredChecks, CIFailedChecks: d.ciFailedChecks,
+			CIReviewCheck:  d.ciReviewCheck,
 			EnrichmentHead: d.enrichmentHead, EnrichmentBaseSHA: d.enrichmentBaseSHA, EnrichmentBaseRef: d.enrichmentBaseRef,
 			EnrichmentError: d.enrichmentError,
 			Merged:          d.merged, Next: d.next,

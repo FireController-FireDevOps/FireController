@@ -83,6 +83,7 @@ import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
+import type { Computers } from './generated/api-types';
 import type { ReviewScheduling, PullScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import type {
   ReviewRoutedFindingsOptions,
@@ -102,6 +103,7 @@ import type {
   SearchItem,
   SearchResults,
 } from './types';
+import type { WorkStyleReceipt, WorkStyleView } from './types';
 import type { QuestionPage } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
@@ -115,6 +117,8 @@ const maxItems = 100;
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const jobStatuses = new Set(['active', 'parked', 'blocked', 'completed']);
 const serverErrorCodes = new Set([
+  'work_style_changed',
+  'work_style_reviews_unavailable',
   'bootstrap_failed',
   'configuration_invalid',
   'credential_already_configured',
@@ -161,6 +165,12 @@ const serverErrorCodes = new Set([
   'last_operator',
   'worker_retired',
   'no_role_holder',
+  'job_unassigned',
+  'role_limit',
+  'role_revision_conflict',
+  'role_brief_revision_conflict',
+  'setting_key_collision',
+  'worker_name_changed',
   'review_conflict',
   'pull_scheduling_paused',
   'no_project_user',
@@ -194,6 +204,14 @@ export type ProjectCredential = {
   yours?: boolean;
   other_projects?: string[];
 };
+
+export interface WorkStyleSave {
+  style: WorkStyleView['current']['style'];
+  amount?: WorkStyleView['current']['amount'];
+  branch?: string;
+  changes?: Record<string, string>;
+  basis: string;
+}
 
 export class ApiError extends Error {
   readonly code: string;
@@ -1139,6 +1157,7 @@ function validObservationHealth(value: unknown): boolean {
     ) &&
     (value.ci_gate_state === undefined ||
       ['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_gate_state)) &&
+    (value.ci_review_check === undefined || ['required', 'holding'].includes(value.ci_review_check)) &&
     (value.ci_failed_checks === undefined ||
       (value.ci_required_checks !== undefined && value.ci_failed_checks <= value.ci_required_checks)) &&
     (value.ci_timing === undefined ||
@@ -1208,6 +1227,9 @@ function validMessage(value: unknown, conversation: string): value is Message {
   return conforms(value, 'Message') && value.conversation_id === conversation && validMessageKind(value);
 }
 function validMessageKind(value: InboxItem | Message): boolean {
+  // Present only as true, and never on a Controller notice.
+  if (value.historical_import !== undefined && (value.historical_import !== true || value.origin_kind === 'controller'))
+    return false;
   if (value.kind === 'report') return value.question_state === undefined && value.close_reason === undefined;
   if (value.kind !== 'question' || value.origin_kind === 'controller') return false;
   if (value.question_state === 'closed')
@@ -1951,26 +1973,26 @@ export class Api {
     );
   }
 
-  /** Starts quiet time for a length such as 8h, or ends it with null. */
-  async replaceQuietTime(
-    value: string | null,
-    revision: number,
+  /** Saves a way of working: every setting it changes, or none. */
+  async saveWorkStyle(
+    worker: string,
+    input: WorkStyleSave,
     mutation: string,
     signal?: AbortSignal,
-  ): Promise<SettingReceipt> {
-    const key = 'settings.alerts.quiet_until';
+  ): Promise<WorkStyleReceipt> {
+    if ((worker !== '' && !id(worker)) || !mutationKey(mutation))
+      throw new ApiError('invalid_request', 'Use the selected worker and the values shown.');
     return this.browserMutation(
-      this.projectRoute(`settings/${encodeURIComponent(key)}`),
+      this.projectRoute('work-style'),
       'PUT',
-      '',
+      worker,
       mutation,
-      { scope: 'instance', value, expected_revision: revision },
+      input,
       200,
-      (v): v is SettingReceipt =>
-        record(v) && v.key === key && v.scope === 'instance' && (v.outcome === 'updated' || v.outcome === 'unchanged'),
+      (value): value is WorkStyleReceipt => conforms(value, 'WorkStyleReceipt') && value.style === input.style,
       signal,
-      false,
-      { showRefusalMessage: true },
+      true,
+      { budgetMs: 15_000 },
     );
   }
 
@@ -2467,6 +2489,13 @@ export class Api {
   async backupHealth(signal?: AbortSignal): Promise<BackupHealth> {
     const value = await this.finiteGet(this.projectRoute('backup-health'), signal, undefined, 16384, assessmentJSON);
     if (!validBackupHealth(value)) throw new ApiError('invalid_response', 'Backup status is unavailable.');
+    return value;
+  }
+
+  async computers(signal?: AbortSignal): Promise<Computers> {
+    const value = await this.finiteGet(this.projectRoute('health/computers'), signal);
+    if (!conforms(value, 'Computers') || value.project_id !== this.projectId)
+      throw new ApiError('invalid_response', 'Computer readings are unavailable.');
     return value;
   }
 
@@ -3427,6 +3456,7 @@ export class Api {
         (item, index) =>
           idPattern.test(item.job_id) &&
           contentText(item.title, 240) &&
+          /\P{White_Space}/u.test(item.title) &&
           contentText(item.body, 2000, true) &&
           validRetainedDecisionTimestamp(item.at) &&
           (index === 0 || compareRetainedInstants(item.at, value.items[index - 1].at) <= 0),
@@ -3462,8 +3492,11 @@ export class Api {
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
           idPattern.test(item.id) &&
           (item.kind === 'finding'
-            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number)
-            : item.finding === undefined) &&
+            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) &&
+              nonnegative(item.finding) &&
+              pullNumber(item.pull_number) &&
+              !!item.source_finding_id
+            : item.finding === undefined && item.source_finding_id === undefined) &&
           (validRetainedDecisionTimestamp(item.at) || (item.kind === 'finding' && item.at === '')) &&
           (item.pull_number === undefined || pullNumber(item.pull_number)),
       )
@@ -3732,6 +3765,7 @@ export class Api {
             value.observed_at !== first.observed_at ||
             value.recorded_at !== first.recorded_at ||
             value.pull_number !== first.pull_number ||
+            String(value.started_ahead_of) !== String(first.started_ahead_of) ||
             !sameRetainedRun(value.run, first.run) ||
             value.run.found !== first.run.found ||
             value.run.complete !== first.run.complete ||
@@ -3857,6 +3891,13 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned an invalid inbox snapshot.');
     return value as unknown as InboxSnapshot;
+  }
+
+  async workStyle(branch: string, signal?: AbortSignal): Promise<WorkStyleView> {
+    const query = new URLSearchParams(branch ? { branch } : {});
+    const value = await this.finiteGet(withQuery(this.projectRoute('work-style'), query), signal);
+    if (!conforms(value, 'WorkStyleView')) throw new ApiError('invalid_response', 'Invalid ways of working.');
+    return value as unknown as WorkStyleView;
   }
 
   async settings(signal?: AbortSignal): Promise<SettingDescriptor[]> {

@@ -29,6 +29,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
 - [Operator variables](operator-variables.md): opaque administrator-set key/value strings, instance-wide with optional project overrides, read by agents and shown by `doctor`.
 - [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
+- [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
 - [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
@@ -44,6 +45,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Rebuilding after a lost server](rebuild-lost-server.md): what to keep away from the server, the steps from backup to running service, and how long they took in practice.
 - [Restoring an old backup](restore-old-backup.md): find and build the release that wrote it, restore, then move it forward.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
+- [Computer health](computer-health.md): memory and disk readings from the computers that run agents, and what FireController does when one gets short.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
 - [Build publication and deployment](releases.md): tested GHCR images, native client bundles and explicit rollout limits.
 - [Client updates](client-updates.md): how each machine's `fc`, `fcmcp` and `fc-wake` follow the release the service carries.

@@ -334,6 +334,35 @@ func summarizeSourceCI(o reviewprovider.CIObservation) SourceCISummary {
 	return s
 }
 
+// ciReviewCheck says what the merge gate means for a PR into baseRef: "required"
+// when GitHub requires it there, "holding" when every other required check has
+// also passed, and "" when it isn't known to be required. CI is judged by the
+// default branch's rules, which don't apply to a PR into another branch.
+func ciReviewCheck(o reviewprovider.CIObservation, baseRef string) string {
+	if o.Authority.Branch != baseRef || !requiresMergeGate(o.Authority) {
+		return ""
+	}
+	others := 0
+	for _, check := range o.Assessment.Checks {
+		if check.Context == reviewprovider.MergeGateContext {
+			continue
+		}
+		if check.State != "satisfied" {
+			return "required"
+		}
+		others++
+	}
+	for _, check := range o.Authority.Checks {
+		if check.Context != reviewprovider.MergeGateContext {
+			others--
+		}
+	}
+	if others != 0 {
+		return "required" // Not every required check was judged.
+	}
+	return "holding"
+}
+
 // CIWaitingForRequiredWorkflow recognizes a missing required check while a
 // workflow for the selected commit is still active.
 func CIWaitingForRequiredWorkflow(o reviewprovider.CIObservation) bool {

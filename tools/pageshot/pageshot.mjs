@@ -9,18 +9,19 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { capture, launch, SIZES, Stop, stop, MAX_FULL_HEIGHT } from './capture.mjs';
 
-const PAGES = ['project', 'jobs', 'changes', 'search', 'health', 'workers', 'notes', 'inbox', 'reviews'];
 const KEEP = 100;
 const SHOT = /^\d{8}T\d{6}-[a-z0-9-]+-[0-9a-f]{6}\.(?:png|txt)$/u;
 const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
 const stateHome = process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state');
 const USAGE = `Usage: node tools/pageshot/pageshot.mjs PAGE [options]
 
-PAGE is a page name (delivery, ${PAGES.join(', ')}), a page
-below one (jobs/JOB_ID, reviews/pulls/12) or a path (/projects/HANDLE/reviews).
+PAGE is a page's address after /projects/HANDLE/, such as reviews, jobs/JOB_ID or
+"settings?section=reviews". delivery is the first page. A full path works too
+(/projects/HANDLE/reviews).
 
   --size desktop|phone   screen size (default desktop)
   --full                 the whole page, up to ${MAX_FULL_HEIGHT}px tall, not one screen
+  --scroll-to PLACE      start further down: a position in pixels, or words from the section to show
   --project HANDLE       another project that the view-only key can read
   --base-url URL         a local copy on this computer, opened without any key (needs --project
                          unless PAGE is a full path)
@@ -93,7 +94,7 @@ function pagePath(page, project) {
   if (!project) stop('Name the project with --project, or give the full /projects/... path.');
   const home = `/projects/${encodeURIComponent(project)}`;
   if (page === 'delivery') return home;
-  if (!PAGES.includes(page.split(/[/?#]/u)[0])) stop(`Unknown page "${page}".\n\n${USAGE}`);
+  if (!/^[A-Za-z0-9_-]+(?:[/?#]|$)/u.test(page)) stop(`Unknown page "${page}".\n\n${USAGE}`);
   return `${home}/${page}`;
 }
 
@@ -155,6 +156,7 @@ async function main() {
       options: {
         size: { type: 'string', default: 'desktop' },
         full: { type: 'boolean', default: false },
+        'scroll-to': { type: 'string', default: '' },
         project: { type: 'string' },
         'base-url': { type: 'string' },
         out: { type: 'string', default: path.join(stateHome, 'firecontroller', 'page-shots') },
@@ -175,6 +177,7 @@ async function main() {
     return;
   }
   if (positionals.length !== 1 || !Object.hasOwn(SIZES, values.size)) stop(USAGE);
+  if (values.full && values['scroll-to']) stop('Use --full or --scroll-to, not both.');
   const profile =
     values['base-url'] === undefined
       ? await loadProfile(path.resolve(values['profiles-file']), values.profile)
@@ -190,6 +193,7 @@ async function main() {
       target,
       size: values.size,
       full: values.full,
+      scrollTo: values['scroll-to'].trim(),
       cookie,
     });
     const stamp = new Date().toISOString().replace(/[-:]|\.\d+Z/gu, '');

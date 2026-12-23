@@ -7,18 +7,18 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 - **TESTED** An instance `off` or `hold` beats a project `on` for the same key. [TestAutoRestackSettingScopesValidationAndReplay](../../../internal/opvars/settings_test.go), [TestDispatchSettingsCatalogResetAndHistory](../../../internal/opvars/settings_test.go)
 - **TESTED** A dispatch hold stops new review work at selection, reservation and admission, while running work settles. [TestDispatchHoldBlocksSelectionReservationAndAdmission](../../../internal/reviewexec/attempts_test.go)
 - **TESTED** Typed settings never use up the 32 opaque variables of a scope. [TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity](../../../internal/opvars/snapshot_test.go)
-- **TESTED** Every project or instance setting lives in one store, the [settings registry](../../../internal/settingsmodel/model.go), and has one write path: the settings routes, `fc settings`, MCP `setting_*` and the Settings page. The old per-feature write routes and tools are gone. [TestPolicyHTTPSettingsWriteAndRead](../../../internal/reviewexec/policy_http_test.go), [TestQueueSortingSettingPreservesConfigurationAndRetries](../../../internal/reviewexec/queue_sort_http_test.go), [TestSchedulingHTTPDefaultsStrictCASAndPermissions](../../../internal/reviewexec/scheduling_test.go), [TestDaemonRouteIndex](../../../cmd/fcd/route_index_test.go), [TestMCPDocumentInventoryMatchesSDKDiscovery](../../../internal/mcpadapter/doc_inventory_test.go)
+- **TESTED** Every project or instance setting lives in one store, the [settings registry](../../../internal/settingsmodel/model.go), and has one write path: the settings routes, `fc settings`, MCP `setting_*` and the Settings page. [Ways of working](../../work-styles.md) saves several through it at once. [TestEveryWayOfWorkingFillsInItsSettingsAndReadsBack](../../../internal/workstyle/workstyle_test.go). The old per-feature write routes and tools are gone. [TestPolicyHTTPSettingsWriteAndRead](../../../internal/reviewexec/policy_http_test.go), [TestQueueSortingSettingPreservesConfigurationAndRetries](../../../internal/reviewexec/queue_sort_http_test.go), [TestSchedulingHTTPDefaultsStrictCASAndPermissions](../../../internal/reviewexec/scheduling_test.go), [TestDaemonRouteIndex](../../../cmd/fcd/route_index_test.go), [TestMCPDocumentInventoryMatchesSDKDiscovery](../../../internal/mcpadapter/doc_inventory_test.go)
 - **TESTED** A registry setting that running review work pins by revision keeps its value in that feature's record through a [setting store](../../../internal/opvars/settings_store.go), so a write is still one whole revision of that record, and automatic scheduling still records the writer's worker as its authorizer. [TestBrowserSchedulingCookieAuthorityAndExplicitAuthorizer](../../../internal/server/browser_scheduling_test.go)
 
 ## How many there are
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
-| [Settings registry](#settings-registry) | 43 | Settings page, `fc settings`, MCP `setting_*`. Live. |
+| [Settings registry](#settings-registry) | 44 | Settings page, `fc settings`, MCP `setting_*`. Live. |
 | [Per-PR, worker and role records](#per-pr-worker-and-role-records) | 8 | Each has its own page, CLI command and MCP tool. Live. Not settings of a project or instance; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
 | [Fixed in code](#fixed-in-code) | 24 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27. F33 is shown only as a removal record and is not counted. |
-| **Total** | **93** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 12 rows marked NEW. |
+| **Total** | **94** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 13 rows marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 
@@ -40,7 +40,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R12 | `settings.review.plan_rescan_seconds` (was F1, instance) | 15 | Built 18 Dec | Planning passes dominate idle CPU; a quiet instance can plan less often. |
 | R13 | `settings.review.cli_prepare_seconds` (was F6) | 120 | Built 18 Dec | Large repos on slow links need longer CLI preparation. |
 | R14 | `settings.review.hosted_prepare_seconds` (was F6) | 300 | Built 18 Dec | Same for Hosted preparation. |
-| R15 | `settings.review.dispatch_seconds` (was F6) | 1200 | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
+| R15 | `settings.review.dispatch_seconds` (was F6) | 2400 (1200 until 24 Dec) | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
 | R16 | `settings.review.git_fetch_seconds` (was F6) | 60 | Built 18 Dec | A large repo's first fetch can take longer than a minute. |
 | R17 | `settings.review.cli_slots` (was F7, instance) | 4 | Built 18 Dec | A small host may need 2; four fit the 1536 MiB container. Gates starts live. |
 | R18 | `settings.retention.capture_days` (was F5, instance) | 30 | Built 18 Dec | A slow audit can need longer custody of review captures. |
@@ -69,6 +69,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R41 | `settings.health.operators` (was L9, instance) | none | Moved 18 Dec | Workers there who receive them. Store `health`. |
 | R42 | `settings.review.auto_enroll_authors` **NEW** | none | Live 22 Dec | Queues open PRs by their author's GitHub account id with given rounds, usually closed, and opens the rounds once anyone else commits ([review execution](../../review-execution.md#queueing-prs-by-author)). Records the writer and worker as authorizer. Store `review_auto_enroll`. |
 | R43 | `settings.inbox.friction_review_days` **NEW** | 7 | Keep live | Projects differ in how often their coordinator should review the [mistakes log](../../notes.md#mistakes-log). 0 turns the reminder off. |
+| R44 | `settings.workers.computer_steps` **NEW** | `report` | Live 24 Dec | The steps for a computer short of memory start as report only; the user turns them on per project. |
 
 Rows R28 to R41 keep their value in the feature's own revisioned record, named by the store. All keys of one store share its revision, which running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`), so a write is never half seen. They have project scope only (R40 and R41 instance only), and their history is the feature's own events rather than `setting_history`. R28 to R39 need project write; other project settings need a project manager.
 
@@ -99,7 +100,7 @@ These are live, but each belongs to one PR, worker or role, is a list of PRs, or
 | S6 | GitHub token, webhook secret, observation batching | `--github-*`, `--lifecycle-*` | Keep startup (24) | Use signed webhooks where ingress allows, polling elsewhere. |
 | S7 | Interfaces: listen address, remote MCP origins, history collection | `--listen`, `--remote-mcp-*`, `--history-collection`, `deploy.py --remote-mcp-mode` | Keep startup (25) | Private sites can leave network MCP off. |
 | S8 | Queue-sort write gate | `--queue-sorting-writes` | Keep startup (22) | Guards writes until rollback readers are qualified. |
-| S9 | Health push destination and health file | `--health-*`, `deploy.py --instance-health-mode` | Add a live quiet switch (7) | Quiet an alert storm while durable issues and inbox notices continue. |
+| S9 | Health push destination and health file | `--health-*`, `deploy.py --instance-health-mode` | Keep startup | A live quiet switch was built and taken out again; the user [turned it down](../../behaviour-register.md#ideas-the-user-turned-down). |
 | S10 | Schema migration timeout | `--schema-migration-timeout` | Keep startup | Large databases need longer migrations. |
 | S11 | Offsite transfer: schedule, keep, timeout, mirrors | Host unit and private config | Keep startup (16) | Slow or metered links need their own window. |
 | S12 | Weekly restore proof calendar | systemd timer, default Sunday 04:30 Pacific/Auckland | Keep startup, drop the Auckland default (17) | The calendar is a site choice. |

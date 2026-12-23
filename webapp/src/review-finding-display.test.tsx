@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { ReviewFindingView } from './review-workspace';
-import { CompactReviewFinding } from './review-finding-display';
+import { CompactReviewFinding, findingSourceAnchor, resolveFindingLink } from './review-finding-display';
 import { reviewProviderText } from './review-provider-text';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -44,18 +45,20 @@ function visibleWithDisclosure(html: string, expanded?: string): string {
 function renderFinding(value: ReviewFinding, repository = 'example/project', originalSource?: object): string {
   const session = { project: { repository } } as Session;
   return renderToStaticMarkup(
-    <WorkspaceContext.Provider
-      value={{
-        session,
-        key: ['synthetic'],
-        home: '/projects/synthetic',
-        ready: true,
-        fail: () => {},
-        selectWorker: () => {},
-      }}
-    >
-      <CompactReviewFinding finding={value} originalSource={originalSource} />
-    </WorkspaceContext.Provider>,
+    <MemoryRouter>
+      <WorkspaceContext.Provider
+        value={{
+          session,
+          key: ['synthetic'],
+          home: '/projects/synthetic',
+          ready: true,
+          fail: () => {},
+          selectWorker: () => {},
+        }}
+      >
+        <CompactReviewFinding finding={value} originalSource={originalSource} />
+      </WorkspaceContext.Provider>
+    </MemoryRouter>,
   );
 }
 
@@ -167,7 +170,7 @@ describe('compact review finding', () => {
     expect(initial(html)).toContain('Routed');
     expect(initial(html)).not.toContain('Receiving');
     expect(html).toContain('Receiving PR #23');
-    expect(html).toContain('href="https://github.com/example/project/pull/23"');
+    expect(html).toMatch(/href="[^"]*\/reviews\/pulls\/23"[^>]*>Receiving PR #23</u);
     expect(html).toContain('Receiving change owns this fix.');
     expect(html).toContain('b'.repeat(40));
     expect(html).toContain('Receiving proof.');
@@ -289,20 +292,36 @@ describe('retained run finding receiver', () => {
       },
     };
     const html = renderToStaticMarkup(
-      <WorkspaceContext.Provider
-        value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}
-      >
-        <ReviewFindingView finding={value} />
-      </WorkspaceContext.Provider>,
+      <MemoryRouter>
+        <WorkspaceContext.Provider
+          value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}
+        >
+          <ReviewFindingView finding={value} />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>,
     );
     expect(html).toContain('Keep this obligation');
     expect(html).toContain('Unadjudicated');
     expect(html).toContain('Active');
-    expect(html).not.toContain('/pull/0');
+    expect(html).not.toMatch(/\/pulls?\/0/u);
     if (target === 0) expect(html).toContain('Unassigned finding');
     else {
-      expect(html).toMatch(/<a href="https:\/\/github\.com\/example\/project\/pull\/37"[^>]*>Receiving PR #37<\/a>/u);
+      expect(html).toMatch(/<a href="[^"]*\/reviews\/pulls\/37"[^>]*>Receiving PR #37<\/a>/u);
       expect(html).not.toContain('Unassigned finding');
     }
+  });
+});
+
+describe('stable retained finding anchors', () => {
+  it('resolves by source identity after manual reorder and never falls back when the finding is gone', () => {
+    const a = { ...finding, source_finding_id: 'manual: /#%🔒' };
+    const b = { ...finding, source_finding_id: 'other' };
+    const id = findingSourceAnchor(a.source_finding_id);
+    const hash = `#${id}`;
+    expect(id).toBe('finding-source-6d616e75616c3a202f2325f09f9492');
+    expect(resolveFindingLink(hash, [a, b])).toEqual({ id, missing: false });
+    expect(resolveFindingLink(hash, [b, a])).toEqual({ id, missing: false });
+    expect(resolveFindingLink(hash, [b])).toEqual({ missing: true });
+    expect(resolveFindingLink('#finding-source-invalid', [b])).toEqual({ missing: true });
   });
 });

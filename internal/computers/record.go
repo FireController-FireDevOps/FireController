@@ -1,0 +1,376 @@
+package computers
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+// The levels. Stall is what freezes a computer, so it counts for the whole
+// computer and for each memory group on its own: on 24 Dec 2026 the group
+// holding every agent chat froze at its limit while gigabytes were still free.
+// In 110 normal builds and tests that night the minute's stall stayed under 5%.
+const (
+	tightStall, worseStall, calmStall = 10, 40, 5 // percent of the last minute
+	tightFree, worseFree, calmFree    = 10, 4, 15 // percent of memory
+	tightDisk, calmDisk               = 5, 7      // percent of disk
+
+	// calmFor is how long it must stay calm before it counts as recovered.
+	calmFor = 3 * time.Minute
+	// stillAfter is when the coordinator hears that a step has not helped.
+	stillAfter = 15 * time.Minute
+	// QuietAfter is how long without a reading makes a computer quiet.
+	QuietAfter = 5 * time.Minute
+)
+
+// Chat is a worker's claimed chat on the computer.
+type Chat struct {
+	WorkerID, Name, Kind, Target string
+}
+
+// Notice is an inbox message. An empty WorkerID means the coordinator.
+type Notice struct {
+	WorkerID, Body string
+}
+
+// episode runs from the first tight reading until it has recovered.
+type episode struct {
+	Started time.Time `json:"started"`
+	Stepped time.Time `json:"stepped"`
+	Calm    time.Time `json:"calm,omitzero"`
+	Still   bool      `json:"still,omitempty"`
+	// Acted is false for an episode in which nobody was asked anything.
+	Acted  bool   `json:"acted,omitempty"`
+	Asked  []Chat `json:"asked,omitempty"`
+	Finish *Chat  `json:"finish,omitempty"`
+	Told   int    `json:"told,omitempty"`
+}
+
+// Record is the stored state of one computer in one project.
+type Record struct {
+	State   string    `json:"state"`
+	Since   time.Time `json:"since"`
+	Seen    time.Time `json:"seen"`
+	StepsOn bool      `json:"steps_on"`
+	Reading Reading   `json:"reading"`
+	Episode *episode  `json:"episode,omitempty"`
+	Pending []Ask     `json:"pending,omitempty"`
+	NextAsk int64     `json:"next_ask,omitempty"`
+	Events  []Event   `json:"events,omitempty"`
+}
+
+func share(part, whole int64) float64 {
+	if whole == 0 {
+		return 100
+	}
+	return float64(part) * 100 / float64(whole)
+}
+
+// stall is the worst of the computer's and its groups' stall.
+func (r Reading) stall() float64 {
+	worst := 0.0
+	if r.StallPercent != nil {
+		worst = *r.StallPercent
+	}
+	for _, group := range r.Groups {
+		worst = max(worst, group.StallPercent)
+	}
+	return worst
+}
+
+// Level judges one reading: ok, tight or worse. A low disk is only ever tight,
+// because asking someone to stop a program does not free it.
+func (r Reading) Level() string {
+	stall, free, disk := r.stall(), share(r.MemoryFreeMB, r.MemoryTotalMB), share(r.DiskFreeMB, r.DiskTotalMB)
+	switch {
+	case stall >= worseStall || free < worseFree:
+		return Worse
+	case stall >= tightStall || free < tightFree || disk < tightDisk:
+		return Tight
+	}
+	return OK
+}
+
+func (r Reading) calm() bool {
+	return r.stall() < calmStall && share(r.MemoryFreeMB, r.MemoryTotalMB) >= calmFree && share(r.DiskFreeMB, r.DiskTotalMB) >= calmDisk
+}
+
+func size(mb int64) string {
+	if mb < 1024 {
+		return fmt.Sprintf("%d MB", mb)
+	}
+	return fmt.Sprintf("%.1f GB", float64(mb)/1024)
+}
+
+// Saw describes a reading in one or two sentences.
+func (r Reading) Saw(chats []Chat) string {
+	var parts []string
+	if r.StallPercent != nil {
+		parts = append(parts, fmt.Sprintf("stalled on memory %.0f%% of the last minute", math.Round(*r.StallPercent)))
+	}
+	parts = append(parts, fmt.Sprintf("%s of %s memory free", size(r.MemoryFreeMB), size(r.MemoryTotalMB)))
+	if share(r.DiskFreeMB, r.DiskTotalMB) < calmDisk {
+		parts = append(parts, fmt.Sprintf("%s of %s disk free", size(r.DiskFreeMB), size(r.DiskTotalMB)))
+	}
+	text := strings.ToUpper(parts[0][:1]) + strings.Join(parts, ", ")[1:] + "."
+	for _, group := range r.Groups {
+		if group.StallPercent >= calmStall {
+			text += fmt.Sprintf(" The group %s is stalled %.0f%%, using %s of its %s limit", group.Name, math.Round(group.StallPercent), size(group.MemoryMB), size(group.LimitMB))
+			if group.LimitHits > 0 {
+				text += fmt.Sprintf(", which held it back %d times since the last reading", group.LimitHits)
+			}
+			text += "."
+		}
+	}
+	if len(r.Users) > 0 {
+		user := r.Users[0]
+		text += fmt.Sprintf(" Biggest user: %s, %s", user.Program, size(user.MemoryMB))
+		if chat := chatOf(user, chats); chat != nil {
+			text += ", worker " + chat.Name
+		} else if user.ChatID != "" {
+			text += fmt.Sprintf(", in %s chat %s", map[string]string{"codex": "Codex", "claude": "Claude"}[user.ChatKind], user.ChatID)
+		}
+		text += "."
+	}
+	return text
+}
+
+func chatOf(user User, chats []Chat) *Chat {
+	for _, chat := range chats {
+		if user.ChatID != "" && chat.Kind == user.ChatKind && chat.Target == user.ChatID {
+			return &chat
+		}
+	}
+	return nil
+}
+
+func (r *Record) move(state string, now time.Time) {
+	if r.State != state {
+		r.State, r.Since = state, now
+	}
+}
+
+func (r *Record) log(now time.Time, saw, did string) {
+	r.Events = append([]Event{{At: now.UTC().Format(time.RFC3339), State: r.State, Saw: saw, Did: did}}, r.Events...)
+	r.Events = r.Events[:min(len(r.Events), maxEvents)]
+}
+
+func (r *Record) ask(chat Chat, text string) {
+	if len(r.Pending) >= maxAnswers {
+		return
+	}
+	r.NextAsk++
+	r.Pending = append(r.Pending, Ask{ID: fmt.Sprintf("%d-%d", r.Episode.Started.Unix(), r.NextAsk), ChatKind: chat.Kind, ChatID: chat.Target, Text: "[FireController] " + text})
+}
+
+func people(count int) string {
+	if count == 1 {
+		return "1 worker"
+	}
+	return fmt.Sprintf("%d workers", count)
+}
+
+func lasted(d time.Duration) string {
+	minutes := max(1, int(d.Round(time.Minute)/time.Minute))
+	if minutes == 1 {
+		return "1 minute"
+	}
+	if minutes < 120 {
+		return fmt.Sprintf("%d minutes", minutes)
+	}
+	return fmt.Sprintf("%d hours", minutes/60)
+}
+
+const reportOnly = "Nothing was done, because FireController only reports for now. "
+
+// Held reports whether new workers wait for this computer to recover.
+func (r *Record) Held() bool { return r.StepsOn && r.Episode != nil }
+
+// Apply takes one report and returns the messages it calls for. With steps off
+// it says what it would have done and asks nobody anything.
+func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) []Notice {
+	var notices []Notice
+	name := report.Reading.Name
+	tell := func(saw, did string) {
+		r.log(now, saw, did)
+		notices = append(notices, Notice{Body: saw + " " + did})
+	}
+	gone := r.Seen
+	r.Seen, r.Reading, r.StepsOn = now, report.Reading, steps
+	r.answered(report.Answers)
+	if report.Stopping {
+		r.move(Off, now)
+		r.Episode, r.Pending = nil, nil
+		return nil
+	}
+	if r.State == Quiet {
+		r.move(OK, now)
+		if r.Episode != nil {
+			// Those asked before it went quiet still wait to hear that it recovered.
+			r.Episode.Calm = time.Time{}
+			r.move(Tight, now)
+		}
+		tell(fmt.Sprintf("%s is back after %s without a reading.", name, lasted(now.Sub(gone))), "New readings are arriving.")
+	}
+	if r.State == "" || r.State == Off {
+		r.move(OK, now)
+	}
+	if r.Episode != nil && !steps {
+		// Asks from before the steps were turned off must not go out.
+		r.Pending = nil
+	}
+	if r.Episode != nil && steps && !r.Episode.Acted {
+		// The steps were just turned on, so take them from the first.
+		r.Episode = nil
+		r.move(OK, now)
+	}
+	level := report.Reading.Level()
+	if r.Episode == nil {
+		if level == OK {
+			return notices
+		}
+		r.Episode = &episode{Started: now, Stepped: now, Acted: steps}
+		r.move(Tight, now)
+		did := r.hold(steps, chats, name)
+		saw := name + " is getting tight. "
+		if level == Worse {
+			r.move(Worse, now)
+			did += " " + r.finish(steps, chats, name)
+			saw = name + " is very short of memory. "
+		}
+		tell(saw+report.Reading.Saw(chats), did)
+		return notices
+	}
+	e := r.Episode
+	switch {
+	case report.Reading.calm():
+		if e.Calm.IsZero() {
+			e.Calm = now
+		}
+		if now.Sub(e.Calm) < calmFor {
+			return notices
+		}
+		r.move(OK, now)
+		saw := fmt.Sprintf("%s has recovered, %s after it got tight. ", name, lasted(e.Calm.Sub(e.Started))) + report.Reading.Saw(chats)
+		notice := r.carryOn(name)
+		did := "Nobody had been asked to do anything, so it recovered without FireController."
+		if e.Acted {
+			did = fmt.Sprintf("New workers can start there again. %s had been reached. Those asked are now told to carry on.", people(e.Told))
+		}
+		if notice != nil {
+			notices = append(notices, *notice)
+		}
+		r.Episode = nil
+		tell(saw, did)
+	case level == Worse && r.State != Worse:
+		e.Calm, e.Stepped, e.Still = time.Time{}, now, false
+		r.move(Worse, now)
+		tell(name+" is getting worse. "+report.Reading.Saw(chats), r.finish(steps, chats, name))
+	default:
+		e.Calm = time.Time{}
+		if !e.Still && level != OK && now.Sub(e.Stepped) >= stillAfter {
+			e.Still = true
+			did := "FireController has no further step. Please look at what is using it."
+			if e.Acted {
+				did = fmt.Sprintf("The last step has not helped; %s had been reached. ", people(e.Told)) + did
+			}
+			tell(fmt.Sprintf("%s has now been short for %s. ", name, lasted(now.Sub(e.Started)))+report.Reading.Saw(chats), did)
+		}
+	}
+	return notices
+}
+
+func (r *Record) answered(answers []Answer) {
+	for _, answer := range answers {
+		for i, ask := range r.Pending {
+			if ask.ID != answer.ID {
+				continue
+			}
+			r.Pending = append(r.Pending[:i:i], r.Pending[i+1:]...)
+			if answer.Told && r.Episode != nil {
+				r.Episode.Told++
+			}
+			break
+		}
+	}
+}
+
+// hold is the first step.
+func (r *Record) hold(steps bool, chats []Chat, name string) string {
+	if !steps {
+		return reportOnly + fmt.Sprintf("It would have held back new workers there and asked %s, if working, not to start anything heavy.", people(len(chats)))
+	}
+	r.Episode.Asked = chats
+	for _, chat := range chats {
+		r.ask(chat, name+" is short of memory. Please don't start anything heavy there, such as a build, a test run, a local review or another helper chat, until you hear that it has recovered. Carry on with light work.")
+	}
+	return fmt.Sprintf("New workers for it now wait, and %s, if working, will be asked not to start anything heavy.", people(len(chats)))
+}
+
+// finish is the second step.
+func (r *Record) finish(steps bool, chats []Chat, name string) string {
+	var chat *Chat
+	if len(r.Reading.Users) > 0 {
+		chat = chatOf(r.Reading.Users[0], chats)
+	}
+	if chat == nil {
+		text := "The biggest user is not a worker's own chat, so FireController cannot ask it to stop. Please check it yourself."
+		if !steps {
+			return reportOnly + text
+		}
+		return text
+	}
+	if !steps {
+		return reportOnly + "It would have asked worker " + chat.Name + " to finish up or stop what is using the most."
+	}
+	r.Episode.Finish = chat
+	program := r.Reading.Users[0].Program
+	r.ask(*chat, fmt.Sprintf("%s is very short of memory, and %s in your chat is using the most (%s). Please finish it soon or stop it safely yourself, and note on your job where you got to. You'll get a message when you can carry on.", name, program, size(r.Reading.Users[0].MemoryMB)))
+	return "Worker " + chat.Name + ", if working, will be asked to finish up or stop what is using the most."
+}
+
+// carryOn tells those asked earlier. The worker asked to stop may be idle by
+// now, so it gets an inbox message, which wakes it.
+func (r *Record) carryOn(name string) *Notice {
+	r.Pending = nil // an ask nobody received yet is no longer true
+	if !r.Episode.Acted {
+		return nil
+	}
+	finish := r.Episode.Finish
+	for _, chat := range r.Episode.Asked {
+		if finish == nil || chat.WorkerID != finish.WorkerID {
+			r.ask(chat, name+" has recovered. You can carry on as normal.")
+		}
+	}
+	if finish == nil {
+		return nil
+	}
+	return &Notice{WorkerID: finish.WorkerID, Body: name + " has recovered, so you can carry on with what FireController asked you to finish or stop."}
+}
+
+// GoQuiet records that the readings stopped.
+func (r *Record) GoQuiet(now time.Time) Notice {
+	before := map[string]string{Tight: "It was already tight.", Worse: "It was already very short of memory."}[r.State]
+	if before == "" {
+		before = "It looked fine before that."
+	}
+	r.move(Quiet, now)
+	r.Pending = nil
+	saw := fmt.Sprintf("%s has gone quiet: no reading for %s. %s", r.Reading.Name, lasted(now.Sub(r.Seen)), before)
+	did := "The user is alerted too. It may be frozen, switched off or offline, and chats there may not answer."
+	r.log(now, saw, did)
+	return Notice{Body: saw + " " + did}
+}
+
+// View is the record as people and agents see it.
+func (r Record) View(host string) Computer {
+	view := Computer{
+		Host: host, Name: r.Reading.Name, State: r.State, StepsOn: r.StepsOn, Reading: r.Reading, Events: r.Events,
+		Since: r.Since.UTC().Format(time.RFC3339), SeenAt: r.Seen.UTC().Format(time.RFC3339),
+	}
+	if view.Events == nil {
+		view.Events = []Event{}
+	}
+	return view
+}

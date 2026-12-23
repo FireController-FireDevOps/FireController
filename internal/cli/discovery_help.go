@@ -9,7 +9,7 @@ var discoveryGroups = map[string]string{
 	"profile":                   "create launcher",
 	"workers":                   "create rename spawn startup-receipt retirement retire restore wake-location wake-claim wake-clear wake-report list pause-state pause resume pause-history role role-set",
 	"credentials":               "list grant add label update revoke",
-	"projects":                  "list create watched-branches repository-set archive restore delete",
+	"projects":                  "list create watched-branches repository-set work-style work-style-set archive restore delete",
 	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
@@ -21,7 +21,7 @@ var discoveryGroups = map[string]string{
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
-	"health":                    "list read stuck backups resolve settings test-push report",
+	"health":                    "list read stuck backups computers resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
@@ -125,7 +125,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/client-updates.md"
 	case "search all", "search jobs", "search notes", "search findings":
 		args = "WORDS [--limit N]"
-		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every word must match; a word also matches longer words that start with it, and a \"quoted phrase\" matches exactly. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
+		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every unquoted word must match independently; punctuation and emoji separate words. A word longer than one Unicode code point after folding also matches longer words starting with it; one-code-point words match exactly. A \"quoted phrase\" matches consecutive exact words in order. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
 		if operation == "search all" {
 			semantics += " Returns the best 5 of each kind and the counts; page one kind with search jobs, notes or findings."
 		} else {
@@ -228,7 +228,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		}
 	case "settings list", "settings get", "settings set", "settings reset", "settings history":
 		out.Documentation = "docs/settings.md"
-		semantics = "Discover live operator settings and read effective values, scope revisions and history. Writes require administrator permission (project write for settings marked project_write), the current scope revision and an explicit idempotency key."
+		semantics = "Discover live operator settings and read effective values, scope revisions and history. A project setting needs a project manager (project write for settings marked project_write). A site-wide setting needs a manager of the operations home project, acting in it, or an instance administrator. Writes also need the current scope revision and an explicit idempotency key."
 		switch strings.TrimPrefix(operation, "settings ") {
 		case "get":
 			args = "SETTING_KEY"
@@ -264,7 +264,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		}
 	case "health list", "health read", "health resolve", "health settings", "health test-push", "health report":
 		out.Documentation = "docs/instance-health.md"
-		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home and settings.health.operators (instance administrator). Writes generate a key when omitted."
+		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home (instance administrator) and settings.health.operators (also the home project's managers). Writes generate a key when omitted."
 		switch strings.TrimPrefix(operation, "health ") {
 		case "list":
 			args = "[--all] [--limit N]"

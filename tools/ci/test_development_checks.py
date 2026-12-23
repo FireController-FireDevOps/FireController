@@ -173,6 +173,8 @@ class DevelopmentChecksTests(unittest.TestCase):
 
             (root / "tools/ci").mkdir(parents=True)
             (root / "tools/ci/development-checks.py").write_bytes(SCRIPT.read_bytes())
+            guard = SCRIPT.with_name("check-event-merge.sh")
+            (root / "tools/ci/check-event-merge.sh").write_bytes(guard.read_bytes())
             env = dict(os.environ, GH_REPO="o/r", EVENT_NAME=event, SOURCE_REF=ref,
                        PR_BASE_SHA=shas.get(pr_base, pr_base), PR_HEAD_SHA=shas.get(pr_head, pr_head),
                        SAME_REPOSITORY=same_repository, GITHUB_SHA=event_sha,

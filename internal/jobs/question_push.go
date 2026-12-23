@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 )
 
 const (
@@ -110,13 +109,9 @@ func (p *QuestionPusher) SendDue(ctx context.Context) (time.Time, error) {
 	for {
 		var waiting []waitingPush
 		var next sql.NullInt64
-		var quiet time.Time
 		if err := p.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			if waiting, err = readDuePushes(ctx, tx, p.now().Unix()); err != nil {
-				return err
-			}
-			if quiet, err = opvars.QuietEnd(ctx, tx); err != nil {
 				return err
 			}
 			return tx.QueryRowContext(ctx, `SELECT min(due_at) FROM question_pushes`).Scan(&next)
@@ -129,15 +124,9 @@ func (p *QuestionPusher) SendDue(ctx context.Context) (time.Time, error) {
 			}
 			return time.Unix(next.Int64, 0), nil
 		}
-		// Quiet time holds what is due. Looking again each minute notices when
-		// the user ends it early.
-		if now := p.now(); now.Before(quiet) {
-			return minTime(quiet, now.Add(pushRetry)), nil
-		}
 		for _, push := range waiting {
 			var sendErr error
-			// Time spent held doesn't count towards giving up.
-			late := p.now().Unix()-max(push.created, quiet.Unix()) > int64(pushGiveUp.Seconds())
+			late := p.now().Unix()-push.created > int64(pushGiveUp.Seconds())
 			if push.wanted && !late {
 				body, err := pushMessage(push)
 				if err != nil {
@@ -157,13 +146,6 @@ func (p *QuestionPusher) SendDue(ctx context.Context) (time.Time, error) {
 			}
 		}
 	}
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 func (p *QuestionPusher) settle(ctx context.Context, push waitingPush, sendErr error, late bool) error {

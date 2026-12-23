@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,7 +19,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // Config holds only local settings and secrets. Which chat each worker lives
@@ -56,7 +55,12 @@ type Config struct {
 	// ProjectCheckouts maps canonical project handles to their main checkout on this host.
 	ProjectCheckouts map[string]string `json:"project_checkouts,omitempty"`
 	LaunchModels     LaunchModels      `json:"launch_models,omitempty"`
-	hostWakeSources  []profileRef
+	// CommandStatus looks up a long command on this machine by the ID its runner
+	// gave it, with "{id}" standing for that ID. Its exit status is the command's
+	// own, or CommandUnfinished while the command has not ended.
+	CommandStatus     []string `json:"command_status,omitempty"`
+	CommandUnfinished int      `json:"command_unfinished_exit,omitempty"`
+	hostWakeSources   []profileRef
 
 	Workers []*Worker `json:"-"`
 }
@@ -93,15 +97,6 @@ func (w *Worker) name() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.Name
-}
-
-// setting reads an operator setting with the worker's own login.
-func (w *Worker) setting(ctx context.Context, key string) (settingsmodel.Detail, error) {
-	c := w.client.Load()
-	if c == nil {
-		return settingsmodel.Detail{}, errors.New("not connected")
-	}
-	return c.Setting(ctx, key)
 }
 
 // problemKey identifies the worker for open problems, whichever profile is active.
@@ -231,6 +226,9 @@ func (c *Config) validate() error {
 		if id != "*" && !strings.HasPrefix(id, "trig_") {
 			return fmt.Errorf("routine_runs: %q is not a trig_ id or *", id)
 		}
+	}
+	if len(c.CommandStatus) != 0 && (!filepath.IsAbs(c.CommandStatus[0]) || !slices.Contains(c.CommandStatus[1:], "{id}") || c.CommandUnfinished < 1 || c.CommandUnfinished > 255) {
+		return errors.New("command_status needs an absolute program path and an \"{id}\" argument, with command_unfinished_exit from 1 to 255")
 	}
 	if c.Host == "" {
 		host, err := os.Hostname()

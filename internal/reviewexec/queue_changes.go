@@ -299,6 +299,7 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 	})
 	if err == nil {
 		e.notifyClosedRoundQueue(cancelled)
+		e.wakeMergeGate()
 	}
 	return result, err
 }

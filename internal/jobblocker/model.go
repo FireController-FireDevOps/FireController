@@ -2,7 +2,9 @@
 package jobblocker
 
 import (
+	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -13,6 +15,8 @@ const (
 	CI       = "ci"
 	Person   = "person"
 	Text     = "text"
+	// Command waits for a long command on the machine of the job's worker.
+	Command = "command"
 
 	MaxEntries = 20
 	// MaxReadableEntries accommodates the old independent prerequisite limit
@@ -21,6 +25,10 @@ const (
 	MaxReadableEntries = 2*MaxEntries + 1
 	MaxTextBytes       = 4096
 	MaxQuietSeconds    = 30 * 24 * 60 * 60
+	// A command wait always ends: its worker is woken at the time limit even
+	// when nobody reports how the command ended.
+	MinWaitSeconds = 60
+	MaxWaitSeconds = 24 * 60 * 60
 )
 
 type Input struct {
@@ -29,6 +37,9 @@ type Input struct {
 	PullNumber int64  `json:"pull_number,omitempty"`
 	WorkerID   string `json:"worker_id,omitempty"`
 	Text       string `json:"text,omitempty"`
+	// CommandID is the ID the machine's own command runner gave the command.
+	CommandID   string `json:"command_id,omitempty"`
+	WaitSeconds int    `json:"wait_seconds,omitempty"`
 }
 
 type Entry struct {
@@ -38,13 +49,17 @@ type Entry struct {
 	PullNumber int64  `json:"pull_number,omitempty"`
 	WorkerID   string `json:"worker_id,omitempty"`
 	Text       string `json:"text,omitempty"`
+	CommandID  string `json:"command_id,omitempty"`
+	// Host is where the command runs and Until when the wait ends regardless.
+	Host  string `json:"host,omitempty"`
+	Until string `json:"until,omitempty"`
 	// QuestionID is the job question that owns this wait. It is not on the
 	// wire: job reads show the question itself, with its blocker_id.
 	QuestionID string `json:"-"`
 }
 
 func (e Entry) Target() Input {
-	return Input{Kind: e.Kind, JobID: e.JobID, PullNumber: e.PullNumber, WorkerID: e.WorkerID, Text: e.Text}
+	return Input{Kind: e.Kind, JobID: e.JobID, PullNumber: e.PullNumber, WorkerID: e.WorkerID, Text: e.Text, CommandID: e.CommandID}
 }
 
 type Clear struct {
@@ -68,8 +83,23 @@ func validText(value string) bool {
 		!strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 && r != '\n' && r != '\r' && r != '\t' || r == 0x7f })
 }
 
+// ValidCommandID accepts plain IDs only. A machine passes one as an argument to
+// its own lookup command, so it can never be an option or a path.
+func ValidCommandID(id string) bool {
+	return len(id) <= 128 && commandID.MatchString(id)
+}
+
+var commandID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
 func (in Input) Valid() bool {
 	if !validText(in.Text) {
+		return false
+	}
+	if in.Kind == Command {
+		return ValidCommandID(in.CommandID) && in.WaitSeconds >= MinWaitSeconds && in.WaitSeconds <= MaxWaitSeconds &&
+			in.JobID == "" && in.WorkerID == "" && in.PullNumber == 0 && strings.TrimSpace(in.Text) != ""
+	}
+	if in.CommandID != "" || in.WaitSeconds != 0 {
 		return false
 	}
 	switch in.Kind {
@@ -90,5 +120,14 @@ func (c Clear) Valid() bool {
 }
 
 func (e Entry) Valid() bool {
-	return validID(e.ID) && e.Target().Valid()
+	target := e.Target()
+	if e.Kind == Command {
+		target.WaitSeconds = MinWaitSeconds
+		if _, err := time.Parse(time.RFC3339, e.Until); err != nil || e.Host == "" {
+			return false
+		}
+	} else if e.Host != "" || e.Until != "" {
+		return false
+	}
+	return validID(e.ID) && target.Valid()
 }

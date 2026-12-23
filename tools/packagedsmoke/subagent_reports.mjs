@@ -24,13 +24,14 @@ try {
   await page.goto(config.origin);
   await page.getByLabel('Credential',{exact:true}).fill(token);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
-  const queue=page.locator('#review-queue');await queue.waitFor();
+  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Review queue',exact:true}).click();
   phase='queue';
+  const queue=page.locator('#review-queue');await queue.waitFor();
   const row=queue.locator('#review-pr-42');await row.waitFor();
   const lane=row.getByRole('region',{name:'Subagent Reviews',exact:true});
   await expect(lane.locator('.review-lane-heading')).toContainText('1 run');
   await expect(lane.locator('.review-round-pill')).toHaveCount(1);
-  await row.getByRole('link',{name:'Review history for PR #42',exact:true}).click();
+  await row.getByRole('link',{name:/^#42 /u}).click();
   phase='timeline';
   const rounds=page.getByRole('region',{name:'PR #42 review rounds',exact:true});
   await expect(rounds.locator('.review-history-row')).toHaveCount(3);

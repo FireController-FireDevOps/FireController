@@ -1,0 +1,98 @@
+package reviewprovider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// WorkingShape is what a repository shows about how its work reaches the
+// main branch.
+type WorkingShape struct {
+	MainBranch string
+	// DevelopBranch is a develop branch with work main doesn't have yet.
+	DevelopBranch string
+	// StackedPulls says an open PR is based on another open PR's branch.
+	StackedPulls bool
+	// AllPulls says every open PR was looked at.
+	AllPulls bool
+}
+
+var developBranches = []string{"develop", "dev", "development"}
+
+// ReadWorkingShape reads a repository's branches and one page of open PRs.
+func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (WorkingShape, error) {
+	if repositoryID <= 0 {
+		return WorkingShape{}, invalidSelector()
+	}
+	var repository struct {
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := g.getJSON(ctx, "/repositories/"+strconv.FormatInt(repositoryID, 10), nil, &repository); err != nil {
+		return WorkingShape{}, err
+	}
+	if !validRepositorySelector(repository.FullName) || !validRequiredBranch(repository.DefaultBranch) {
+		return WorkingShape{}, invalidResponse(false, http.StatusOK)
+	}
+	shape := WorkingShape{MainBranch: repository.DefaultBranch}
+	for _, branch := range developBranches {
+		if branch == shape.MainBranch {
+			continue
+		}
+		var compared struct {
+			AheadBy int64 `json:"ahead_by"`
+		}
+		// Only the first page of a comparison lists its files.
+		query := url.Values{"per_page": {"1"}, "page": {"2"}}
+		err := g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+url.PathEscape(shape.MainBranch)+"..."+branch, query, &compared)
+		var failure *Error
+		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
+			continue
+		}
+		if err != nil {
+			return WorkingShape{}, err
+		}
+		if compared.AheadBy > 0 {
+			shape.DevelopBranch = branch
+			break
+		}
+	}
+	body, headers, status, err := g.requestBytes(ctx, http.MethodGet, "/repos/"+repository.FullName+"/pulls", url.Values{"state": {"open"}, "per_page": {"100"}, "page": {"1"}}, nil)
+	if err != nil {
+		return WorkingShape{}, err
+	}
+	if status != http.StatusOK {
+		return WorkingShape{}, statusError(&http.Response{StatusCode: status, Header: headers}, false)
+	}
+	var pulls []struct {
+		Head struct {
+			Ref  string `json:"ref"`
+			Repo *struct {
+				ID int64 `json:"id"`
+			} `json:"repo"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if json.Unmarshal(body, &pulls) != nil {
+		return WorkingShape{}, invalidResponse(false, status)
+	}
+	heads := map[string]bool{}
+	for _, pull := range pulls {
+		// The main and develop branches can be a PR's head without a stack.
+		if pull.Head.Repo != nil && pull.Head.Repo.ID == repositoryID && pull.Head.Ref != shape.MainBranch && pull.Head.Ref != shape.DevelopBranch {
+			heads[pull.Head.Ref] = true
+		}
+	}
+	for _, pull := range pulls {
+		shape.StackedPulls = shape.StackedPulls || heads[pull.Base.Ref]
+	}
+	shape.AllPulls = !strings.Contains(headers.Get("Link"), `rel="next"`)
+	return shape, nil
+}

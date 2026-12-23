@@ -31,6 +31,7 @@ const finding: SearchItem = {
   kind: 'finding',
   id: runID,
   finding: 2,
+  source_finding_id: 'lock',
   title: 'Backup lock is never released',
   snippet: 'Deferred as unlikely',
   field: 'decision',
@@ -74,7 +75,7 @@ describe('search page', () => {
   it('groups the best matches by kind, links each record and offers the rest', () => {
     const html = page('/projects/project_one/search?q=backup');
     expect(html).toContain('href="/projects/project_one/jobs/job_one"');
-    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-2"`);
+    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-source-6c6f636b"`);
     expect(html).toContain('Show all 31');
     expect(html).toContain('<mark>backups</mark>');
     expect(html).toContain('&lt;');
@@ -82,6 +83,15 @@ describe('search page', () => {
     expect(html).toContain('Earlier progress');
     expect(html).not.toContain('aria-label="Notes"');
     expect(html).not.toContain('class="pager"');
+  });
+
+  it('makes new finding links stable with safe source identity encoding', () => {
+    const source_finding_id = 'manual: /#%🔒';
+    fixture.query.data = results({ items: [job, { ...finding, source_finding_id }] });
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain(
+      `href="/projects/project_one/reviews/runs/${runID}#finding-source-6d616e75616c3a202f2325f09f9492"`,
+    );
   });
 
   it('pages one kind', () => {
@@ -145,6 +155,37 @@ describe('search words', () => {
       { words: ['backup'], phrase: false },
       { words: ['lo'], phrase: false },
     ]);
+  });
+
+  it('splits unquoted NEL and BOM with the same word tokenizer as Go', () => {
+    expect(marked('backup release plan', 'backup\u0085plan')).toEqual(['backup', 'plan']);
+    expect(searchTerms('backup\uFEFFplan')).toEqual([
+      { words: ['backup'], phrase: false },
+      { words: ['plan'], phrase: false },
+    ]);
+  });
+
+  it('treats punctuation and Unicode separators as independent unquoted words', () => {
+    const expected = [
+      { words: ['alpha'], phrase: false },
+      { words: ['beta'], phrase: false },
+    ];
+    for (const query of [
+      'alpha-beta',
+      'alpha—beta',
+      'alpha🚀beta',
+      'alpha\u0085beta',
+      'alpha\ufeffbeta',
+      '"alpha-beta',
+    ]) {
+      expect(searchTerms(query)).toEqual(expected);
+      expect(marked('Betamax then Alphabet', query)).toEqual(['Betamax', 'Alphabet']);
+    }
+    expect(searchTerms('"alpha-beta"')).toEqual([{ words: ['alpha', 'beta'], phrase: true }]);
+    expect(marked('Betamax then Alphabet alpha beta', '"alpha-beta"')).toEqual(['alpha beta']);
+    expect(marked('ΟΣΑ then café', 'CAFÉ—ος')).toEqual(['ΟΣΑ', 'café']);
+    expect(marked('70 7 雪山 雪 étude e\u0301', '7-雪-e\u0301')).toEqual(['7', '雪', 'e\u0301']);
+    expect(searchTerms(Array(13).fill('a').join('-'))).toHaveLength(13);
   });
 
   it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
@@ -270,7 +311,7 @@ describe('search words', () => {
     expect(marked('Backups lock the backup lock', 'backup')).toEqual(['Backups', 'backup']);
     expect(marked('Backups lock the backup lock', '"backup lock"')).toEqual(['backup lock']);
     expect(marked('a plan about A', 'a')).toEqual(['a', 'A']);
-    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job_0dac5f']);
+    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job', '0dac5f']);
     expect(
       highlightParts('one two', 'two')
         .map((part) => part.text)
@@ -307,6 +348,13 @@ describe('search request', () => {
     );
     expect(url).toContain('/projects/project_one/search?q=two+words&kind=job');
     expect(result.items).toHaveLength(1);
+  });
+
+  // From #230: finding zero is a real finding, and a finding whose original
+  // time was never observed keeps an empty time rather than an invented one.
+  it('keeps finding zero and an unknown finding time', async () => {
+    const { result } = await searched(results({ query: 'two words', items: [{ ...finding, finding: 0, at: '' }] }));
+    expect(result.items[0]).toMatchObject({ finding: 0, at: '' });
   });
 
   it.each([

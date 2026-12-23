@@ -47,6 +47,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 	"github.com/FireController-FireDevOps/FireController/internal/webui"
+	"github.com/FireController-FireDevOps/FireController/internal/workstyle"
 )
 
 func main() {
@@ -599,6 +600,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	commandsDone := jobs.NewCommandDeadlines(store, refreshJobPublication, func(err error) { diagnosticError(stderr, err) }).Run(reviewCtx)
+	defer func() {
+		defer shutdown.phase("command_deadlines")()
+		cancelReviews()
+		select {
+		case <-commandsDone:
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "The command time limits did not settle within the shutdown budget.")
+			exitCode = 3
+		}
+	}()
 	indexDone := index.Run(reviewCtx)
 	defer func() {
 		defer shutdown.phase("search_index")()
@@ -726,7 +738,9 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	projectmap.Register(mux, store)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)
-	opvars.Register(mux, store, append(execution.SettingStores(), instancehealth.SettingStores()...)...)
+	settingStores := append(execution.SettingStores(), instancehealth.SettingStores()...)
+	opvars.Register(mux, store, settingStores...)
+	workstyle.Register(mux, store, execution, opvars.NewProjectSettings(store, settingStores...))
 	inbox.Register(mux, store)
 	pagepicture.Register(mux, store, pagePictures, ctx)
 	coordimport.Register(mux, store)

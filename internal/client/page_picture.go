@@ -22,8 +22,8 @@ func (c *Client) PagePicture(ctx context.Context, r pagepicturemodel.Request) (p
 		return pagepicturemodel.Picture{}, err
 	}
 	query := url.Values{"page": {r.Page}, "size": {r.Size}}
-	if r.ID != "" {
-		query.Set("id", r.ID)
+	if r.ScrollTo != "" {
+		query.Set("scroll_to", r.ScrollTo)
 	}
 	var out pagepicturemodel.Picture
 	err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("page-picture"), query, true, "", nil, http.StatusOK, false, &out, pagepicturemodel.MaxResponseBytes, decodeResponse, nil, pagepicturemodel.RequestBudget)
@@ -45,6 +45,8 @@ func pagePictureFailure(err error) error {
 		failure.Message, failure.Action = "Page pictures are turned on, but the page picture service is not set up.", "Don't retry. Tell the operator."
 	case pagepicturemodel.CodeBusy:
 		failure.Message, failure.Action = "Too many page pictures are waiting.", "Try again in about 30 seconds."
+	case pagepicturemodel.CodeNoPage:
+		failure.Message, failure.Action = "There is no page at that address.", "Use the part of the page's address after /projects/PROJECT/, or delivery for its first page."
 	case pagepicturemodel.CodeFailed:
 		failure.Message, failure.Action = "The page picture could not be taken.", "Try once more. If it fails again, report it with request_id."
 	}

@@ -16,6 +16,7 @@ const healthLabels: Record<string, string> = {
   memory_high: 'High memory use',
   overload: 'Server overloaded',
   coderabbit_chat_limit: 'CodeRabbit chat limit',
+  computer_quiet: 'Computer gone quiet',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',
@@ -287,8 +288,12 @@ function StuckWorkLine({
             </li>
           ) : (
             <li key={`${work.project_id}/${work.kind ?? 'pr'}/${work.job_id ?? work.pull_number}`}>
-              {session && work.job_id ? (
-                <a href={`${projectHome(session.project)}/jobs/${encodeURIComponent(work.job_id)}`}>{work.detail}</a>
+              {session && (work.job_id || work.pull_number) ? (
+                <a
+                  href={`${projectHome(session.project)}/${work.job_id ? `jobs/${encodeURIComponent(work.job_id)}` : `reviews/pulls/${work.pull_number}`}`}
+                >
+                  {work.detail}
+                </a>
               ) : (
                 work.detail
               )}{' '}

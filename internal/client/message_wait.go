@@ -47,8 +47,8 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 	return c.waitForMessages(ctx, cursor, limit, waitSeconds, false)
 }
 
-// WaitForWakeEvents is WaitForMessages that also returns job.ready: a job
-// assigned to this worker became ready to start (active). Wake helpers use it
+// WaitForWakeEvents is WaitForMessages that also returns requests to pause,
+// resumes and job.ready: a job assigned to this worker became ready to start (active). Wake helpers use it
 // so that assigning parked, blocked or completed work wakes nobody. It needs a
 // server that accepts include_ready.
 func (c *Client) WaitForWakeEvents(ctx context.Context, cursor string, limit, waitSeconds int) (MessageEventPage, error) {
@@ -82,7 +82,7 @@ func (c *Client) waitForMessages(ctx context.Context, cursor string, limit, wait
 				return "", false, invalidResponse()
 			}
 			previous = item.Sequence
-			if item.Type == "message.sent" || item.Type == "job.assigned" || item.Type == "job.unassigned" || includeReady && item.Type == "job.ready" {
+			if item.Type == "message.sent" || item.Type == "job.assigned" || item.Type == "job.unassigned" || includeReady && (item.Type == "job.ready" || item.Type == "worker.pause_requested" || item.Type == "worker.resumed") {
 				sent = append(sent, item)
 			}
 		}
@@ -220,6 +220,9 @@ func (c *Client) waitOnStream(ctx context.Context, cursor string, limit, waitSec
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
 		if query.Has("host") {
 			r.Header.Set("X-FC-Host-Wake-Job-IDs", "1")
+		}
+		if query.Has("host") || query.Has("include_ready") {
+			r.Header.Set("X-FC-Wake-Pause", "1")
 		}
 		r.Header.Set("Authorization", "Bearer "+c.token)
 		r.Header.Set("X-FC-Instance", c.identity.InstanceID)

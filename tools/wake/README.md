@@ -6,13 +6,15 @@
 
 The helper is not a worker and has no credential of its own. It finds every worker profile already on this machine (`~/.config/firecontroller/*/profiles.json` and `~/.config/firecontroller/*/*/profiles.json`, once per worker) and holds each worker's own incoming-message stream with that profile, so it sees only what that worker can see. When several profiles bind the same worker (such as a manager login beside the worker's own), it logs a WARNING at start, watches with the first whose stream works, and moves to the next profile when one fails before streaming; that failover also opens a `wake_failed` health issue naming the broken profile. Skip or remove the broken one.
 
-On a `message.sent` or `job.ready` event it waits for the burst to settle (`settle_seconds`, default 20, up to three times that) and holds wakes through `quiet_hours`. It reads the worker's pause state and wake location from FireController. A paused worker is not woken. Codex and Claude Code wakes use `min_interval_seconds` (default 120). Claude.ai routines use the [live worker interval](../../docs/worker-wake.md#routine-wake-interval), which defaults to 15 minutes. The journal records when the interval holds a routine wake and how many events are covered when it fires.
+On a `message.sent` or `job.ready` event it waits for the burst to settle (`settle_seconds`, default 20, up to three times that) and holds wakes through `quiet_hours`. It reads the worker's pause state and wake location from FireController. A paused worker is not woken; if its chat is working, it is [asked to finish up](../../docs/worker-pause.md#what-the-paused-worker-is-told). Codex and Claude Code wakes use `min_interval_seconds` (default 120). Claude.ai routines use the [live worker interval](../../docs/worker-wake.md#routine-wake-interval), which defaults to 15 minutes. The journal records when the interval holds a routine wake and how many events are covered when it fires.
 
 | Location kind | Woken when | Delivery |
 | --- | --- | --- |
 | `codex` | its host is this machine | A busy chat open on the shared Codex app-server (`~/.codex/app-server-control/app-server-control.sock`) is steered with `turn/steer` into its running turn. Otherwise `codex queue --thread`: the process holding the chat (CLI, desktop app or IDE panel) runs it as a new turn after any running turn. A chat the shared app-server has unloaded is resumed there after queueing, so it runs the wake at once instead of when next opened. |
 | `claude` | its host is this machine and the session is running | The session's messaging socket from `~/.claude/sessions/<pid>.json`, with its key file. Set `"crossSessionInbound": "accept"` in `~/.claude/settings.json` so sessions do not ask Deliver/Deny. |
 | `routine` | this machine holds the routine's token, or lists it in `routine_runs` | `POST /v1/claude_code/routines/{id}/fire`. Make the token at claude.ai/code/routines (routine, Edit, Trigger +, API, Generate token). When the session is replaced, re-pin the same routine; the id and token stay valid. |
+
+With a [manager login](../../docs/worker-wake.md#host-enrollment-without-a-worker-profile) it also sends [computer health](../../docs/computer-health.md) readings of the environment it runs in, on Linux only. It sends program names, sizes and chat IDs, never command lines or anything else from a process's environment. It never stops a program.
 
 ## Configuration
 
@@ -25,13 +27,17 @@ On a `message.sent` or `job.ready` event it waits for the burst to settle (`sett
   "routine_runs": ["trig_..."],
   "skip": ["my-paused-profile"],
   "outage_minutes": 10,
-  "host_wake_profiles": ["my-existing-project-manager"]
+  "host_wake_profiles": ["my-existing-project-manager"],
+  "command_status": ["/home/me/bin/my-runner", "result", "{id}"],
+  "command_unfinished_exit": 76
 }
 ```
 
 `host` overrides the machine name (default `hostname`), and `skip` lists profile names not to watch. Quiet hours use the machine's local time zone.
 
 `outage_minutes` tells project coordinators when FireController has not answered for that long, and when it is back. It is off when left out. `-check` lists the chats it would tell. [When FireController is down](../../docs/worker-wake.md#when-firecontroller-is-down) has the details.
+
+`command_status` lets [workers sleep while a command runs](../../docs/worker-wake.md#commands-that-workers-wait-for). It is the command that looks one up: an absolute program path and its arguments, one of them exactly `{id}`. It runs without a shell. It must exit with `command_unfinished_exit` while the command still runs, and with the command's own exit status once it has ended.
 
 `host_wake_profiles` is optional. List one existing local manager profile; it covers every project that login manages, so plugin-only Codex workers need no local profile. Each worker's own Codex claim is served automatically. A second profile is only needed for projects the first login does not manage; a project is never followed twice. `-check` lists each project as ready or skipped without waking a chat; `-test-wake` remains a manual test for named local worker profiles only.
 
