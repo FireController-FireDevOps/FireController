@@ -59,7 +59,7 @@ GitHub keeps a repository's ID across a transfer to another owner or a rename, a
 - Ordinary writes to the project return `409 project_archived` regardless of credential. An authorized project manager can still call `/restore`. Reads keep working.
 - Project lists hide it unless `include_archived=true`; project reads show `archived_at`.
 - A credential that manages only archived projects cannot register new projects.
-- It keeps its repository, data, grants and workers, so restore is exact.
+- Archiving itself preserves the repository, data, grants and workers; restoring removes only the archive marker. Independent changes made while archived, such as an OAuth app disconnect or refresh-token revocation, are not undone. Revoked connector access must be re-established through the authorized connection setup.
 
 Archiving does not stop provider work that is already running. Pause review execution first if that matters.
 

@@ -643,6 +643,30 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(marker.read_text(), "keep this")
 
+    def test_failed_plugin_output_is_removed_and_can_be_retried(self):
+        files = {"one.txt": b"one", "nested/two.txt": b"two",
+                 "source.json": b'{"version":"0.1.1"}'}
+        original_write = Path.write_bytes
+
+        def fail_after_write(path, body):
+            result = original_write(path, body)
+            if path.name == "two.txt":
+                raise OSError("simulated full disk")
+            return result
+
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            output = Path(temporary) / "marketplace"
+            with patch.object(clients, "plugin_files", return_value=files):
+                with patch.object(Path, "write_bytes", fail_after_write):
+                    with self.assertRaisesRegex(OSError, "simulated full disk"):
+                        clients.build_plugin("a" * 40, output)
+                self.assertFalse(output.exists())
+                clients.build_plugin("a" * 40, output)
+                self.assertEqual((output / "nested/two.txt").read_bytes(), b"two")
+                with self.assertRaises(FileExistsError):
+                    clients.build_plugin("a" * 40, output)
+                self.assertEqual((output / "one.txt").read_bytes(), b"one")
+
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
@@ -666,6 +690,8 @@ class OfflinePluginOutputTests(unittest.TestCase):
             subprocess.run(git + ["add", "-f", "--", "NOTICE"], check=True, env=env)
             subprocess.run(git + ["commit", "-qm", "candidate fixture"], check=True, env=env)
             revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            # A checkout set to rewrite line endings still packs the committed bytes.
+            subprocess.run(git + ["config", "--local", "core.autocrlf", "true"], check=True, env=env)
             files = clients.plugin_files(revision, root=fixture, published_source=label)
         self.assertNotEqual(revision, label)
         self.assertEqual(files["plugins/firecontroller/NOTICE"], candidate_notice)
@@ -1335,7 +1361,8 @@ class GitEnvironmentTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "fixture boundary"):
                 clients.plugin_files(revision, root=Path("."))
-        self.assertEqual([call.args[0][1] for call in git.call_args_list], ["rev-parse", "archive", "rev-list"])
+        commands = [call.args[0] for call in git.call_args_list]
+        self.assertEqual([commands[0][1], commands[1][5], commands[2][1]], ["rev-parse", "archive", "rev-list"])
         self.assertTrue(all(call.kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1" for call in git.call_args_list))
 
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):

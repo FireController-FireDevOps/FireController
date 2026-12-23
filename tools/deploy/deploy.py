@@ -148,6 +148,7 @@ def main(argv=None):
     a.settings_values = settings
     a.remote_root = settings.get("deploy_root", REMOTE_ROOT)
     a.data_root = settings.get("data_root", DATA_ROOT)
+    a.data_root = a.data_root.rstrip("/") or a.data_root
     a.host_settings = {k: v for k, v in settings.items() if k in HOST_ONLY_SETTINGS}
     args = sys.argv[1:] if argv is None else argv
     if not pinned:

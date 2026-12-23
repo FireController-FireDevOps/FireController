@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -226,7 +227,7 @@ def package(binary_dir, platform, destination, revision, names=RELEASE_BINARIES,
     expected_target = tuple(platform.split("-"))
     suffix = ".exe" if expected_target[0] == "windows" else ""
     binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target, names)
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills", *extra], cwd=root, env=git_repository_env())
+    public = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision, "LICENSE", "NOTICE", "docs", "skills", *extra], cwd=root, env=git_repository_env())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / ("firecontroller-" + platform + ".tar.gz")
@@ -582,7 +583,7 @@ def plugin_files(revision, *, root=None, published_source=None, _comparison_cont
     if shallow != "false":
         raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
-    public = subprocess.check_output(["git", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
+    public = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
     count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
@@ -680,10 +681,20 @@ def build_plugin(revision, output, *, published_source=None, root=None):
     files = plugin_files(revision, published_source=published_source, root=root)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    for name, body in files.items():
-        path = output / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
+    created = output.lstat()
+    try:
+        for name, body in files.items():
+            path = output / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+    except BaseException:
+        # Only discard this invocation's incomplete output, not a replaced path.
+        try:
+            if os.path.samestat(created, output.lstat()):
+                shutil.rmtree(output)
+        except OSError:
+            pass  # Preserve the original failure.
+        raise
     print(f"plugin {json.loads(files['source.json'])['version']} for {revision} in {output}")
 
 

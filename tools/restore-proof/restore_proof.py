@@ -71,13 +71,17 @@ class HelperStillRunning(Failure):
         super().__init__("helper_still_running")
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
 class ProofInterrupted(Exception):
     pass
 
 
 def interrupted(signum, frame):
     # Do not let a repeated stop interrupt exception unwinding or final cleanup.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for stop in STOP_SIGNALS:
+        signal.signal(stop, signal.SIG_IGN)
     raise ProofInterrupted
 
 
@@ -200,14 +204,14 @@ def fcd(fds, *args, timeout):
         raise
     finally:
         # A stop request that arrives now waits until the processes are gone.
-        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
         try:
             end_children(before)
             process.wait()
         finally:
             process.stdout.close()
             process.stderr.close()
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
     if process.returncode != 0:
         try:
             code = json.loads(stderr.strip().splitlines()[-1])["error"]["code"]
@@ -450,7 +454,8 @@ def main(argv=None):
     scratch = None
     held = False
     try:
-        signal.signal(signal.SIGTERM, interrupted)
+        for stop in STOP_SIGNALS:
+            signal.signal(stop, interrupted)
         write_mirror(a.mirror, a.mirror_uid, mirror)
         os.makedirs(a.work, mode=0o700, exist_ok=True)
         sweep_abandoned_scratch(a.work, a.lease_fd)
@@ -514,7 +519,8 @@ def main(argv=None):
         report["reason"] = "unexpected_error"
     finally:
         # Custody is released only after synchronous cleanup and final publication.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for stop in STOP_SIGNALS:
+            signal.signal(stop, signal.SIG_IGN)
         if scratch is not None and not held:
             try:
                 clear_scratch(scratch)

@@ -321,37 +321,39 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                     self.assertEqual(mirror.get("bundle_bytes"), 5 if not fetches else None)
 
 
-    def test_repeat_sigterm_does_not_interrupt_cleanup_or_final_mirror(self):
+    def test_repeated_stop_does_not_interrupt_cleanup_or_final_mirror(self):
         stamp = "2026-12-07T00:00:00Z"
-        for first_signal, reason in ((True, "proof_interrupted"), (False, "unexpected_error")):
+        for first_signal, reason in ((signal.SIGTERM, "proof_interrupted"), (signal.SIGINT, "proof_interrupted"),
+                                     (None, "unexpected_error")):
             with self.subTest(first_signal=first_signal):
-                handler, mirrors, cleanups = None, [], []
+                handlers, mirrors, cleanups = {}, [], []
                 output = io.StringIO()
                 previous = {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": 5}
 
                 def install(sig, new_handler):
-                    nonlocal handler
-                    self.assertEqual(sig, signal.SIGTERM)
-                    handler = new_handler
+                    handlers[sig] = new_handler
 
-                def send_sigterm():
-                    if callable(handler):
-                        handler(signal.SIGTERM, None)
+                def send(sig):
+                    if callable(handlers[sig]):
+                        handlers[sig](sig, None)
+
+                def send_ignored():
+                    for sig in (signal.SIGTERM, signal.SIGINT):
+                        self.assertEqual(handlers[sig], signal.SIG_IGN)
+                        send(sig)
 
                 def fetch(*_args, **_kwargs):
                     if first_signal:
                         try:
-                            send_sigterm()
+                            send(first_signal)
                         except restore_proof.ProofInterrupted:
-                            self.assertEqual(handler, signal.SIG_IGN)
-                            send_sigterm()
+                            send_ignored()
                             raise
                         self.fail("the first signal did not interrupt proof work")
                     raise RuntimeError("synthetic proof failure")
 
                 def cleanup(path):
-                    self.assertEqual(handler, signal.SIG_IGN)
-                    send_sigterm()
+                    send_ignored()
                     cleanups.append(path)
 
                 with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),

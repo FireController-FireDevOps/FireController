@@ -14,7 +14,7 @@ import sys
 import tarfile
 
 MODULES = frozenset((
-    'browser_asset_binding', 'deploy', 'deploy_host', 'helper_generation', 'kubernetes',
+    'browser_asset_binding', 'deploy', 'deploy_host', 'helper_generation', 'kubernetes', 'trial_start',
 ))
 LIMIT = 4 << 20
 
@@ -37,15 +37,18 @@ def inspect_sources(sources):
         local = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                names = [item.name.split('.')[0] for item in node.names]
+                names = [item.name for item in node.names]
             elif isinstance(node, ast.ImportFrom):
                 if node.level or not node.module:
                     raise Invalid('relative imports need explicit qualification')
-                names = [node.module.split('.')[0]]
+                names = [node.module]
             else:
                 continue
-            for imported in names:
+            for qualified in names:
+                imported, separator, _ = qualified.partition('.')
                 if imported in MODULES:
+                    if separator:
+                        raise Invalid('flat deployment modules cannot have submodule imports')
                     local.add(imported)
                 elif imported not in sys.stdlib_module_names:
                     raise Invalid('unqualified external Python dependency')
