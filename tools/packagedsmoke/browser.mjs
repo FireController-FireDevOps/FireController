@@ -921,7 +921,7 @@ try {
   checkpoint = 'job-history-loaded';
   await page.getByRole('link', {name:'Read revision 1', exact:true}).waitFor();
   checkpoint = 'job-scope-return';
-  await page.locator('.panel.brief').getByRole('link', {name:job.id, exact:true}).click();
+  await page.locator('.panel.brief').locator('a[href="' + home + '/jobs/' + job.id + '"]').click();
   await pendingPanel.getByText('Context job pending', {exact:true}).waitFor();
   checkpoint = 'job-consume';
   await write('PATCH', '/notes/' + jobNote.id, {expected_revision:1, status:'consumed'});
