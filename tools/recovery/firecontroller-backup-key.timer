@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the backup key beside the offsite backups every six hours
+
+[Timer]
+OnCalendar=*-*-* 02/6:40:00
+RandomizedDelaySec=5m
+Persistent=true
+Unit=firecontroller-backup-key.service
+
+[Install]
+WantedBy=timers.target

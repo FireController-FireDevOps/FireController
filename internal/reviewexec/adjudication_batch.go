@@ -89,6 +89,9 @@ func (e *Engine) DecideReviewFindings(ctx context.Context, scope core.Scope, key
 		}
 		return e.persistFindingDecision(ctx, tx, scope, evidence, state, wasAwaitingDecision, "adjudicated_batch", -1, request, at, &queued)
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
 	if err == nil && queued {
 		e.wakeCheckpoints()
 	}

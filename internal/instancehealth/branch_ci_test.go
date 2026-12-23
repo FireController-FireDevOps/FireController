@@ -41,6 +41,10 @@ func (f *fakeBranches) ScheduleSettled(_ context.Context, _ string, _ int64, _, 
 	return settled, nil
 }
 
+func (f *fakeBranches) ActionsRunAttempt(context.Context, reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error) {
+	return reviewprovider.ActionsAttempt{}, errors.New("unavailable fixture")
+}
+
 func (f *fakeBranches) FirstParent(_ context.Context, _, sha string) (string, error) {
 	if parent, ok := f.parents[sha]; ok {
 		return parent, nil

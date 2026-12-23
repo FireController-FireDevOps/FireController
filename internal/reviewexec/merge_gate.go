@@ -58,6 +58,18 @@ func readMergeGateProject(ctx context.Context, tx *sql.Tx, projectID string) (Me
 	return project, policy.Policy, nil
 }
 
+// MergeGateWake signals that a finding was routed or settled, so the merge gate
+// can look again now. Signals coalesce; the gate's regular pass is the fallback.
+func (e *Engine) MergeGateWake() <-chan struct{} { return e.mergeGateWake }
+
+// wakeMergeGate is called after the change commits.
+func (e *Engine) wakeMergeGate() {
+	select {
+	case e.mergeGateWake <- struct{}{}:
+	default:
+	}
+}
+
 // MergeGateReviewReasons evaluates one queued PR's review lane state in a
 // local snapshot. The caller selects the front PR and verifies its native CI.
 func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, number int64, head string) ([]string, error) {

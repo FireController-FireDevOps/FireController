@@ -1,0 +1,26 @@
+[Unit]
+Description=Phone alert when the copy of the backup key and set-up files failed
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=1h
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+MemoryMax=64M
+TasksMax=8
+TimeoutStartSec=2m
+Restart=on-failure
+RestartSec=2m
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=/var/lib/firecontroller/data /var/lib/firecontroller/managed-backups
+ExecStart=/usr/bin/python3 -I /var/lib/firecontroller/operator-offsite-v1/backup_key.py --alert /var/lib/firecontroller/operator-hosted-v1/health-push.url

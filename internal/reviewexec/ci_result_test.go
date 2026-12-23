@@ -134,6 +134,10 @@ func TestJobsWithoutMachine(t *testing.T) {
 	broken := reviewprovider.ActionsJob{Name: "Lint", Conclusion: "failure"}
 	stopped := reviewprovider.ActionsJob{Name: "Build", Conclusion: "cancelled"}
 	ended := time.Date(2026, 12, 23, 5, 9, 44, 0, time.UTC)
+	summary := func(minutes int) reviewprovider.ActionsJob {
+		return reviewprovider.ActionsJob{Name: "validate", Conclusion: "failure", StartedAt: ended.Add(time.Duration(minutes) * time.Minute)}
+	}
+	passed.CompletedAt, mac.CompletedAt = ended.Add(-2*time.Minute), ended.Add(-5*time.Minute)
 	run := headCIRun(1, 1, "completed", "failure", 0)
 	run.UpdatedAt = ended
 	other := headCIRun(2, 2, "completed", "failure", 0)
@@ -154,6 +158,9 @@ func TestJobsWithoutMachine(t *testing.T) {
 		{"left unfinished", []reviewprovider.ActionsHeadRun{run, skipped}, runAttemptReader{1: ranJobs(1, passed, mac)}, late, 1, false},
 		{"a job failed as well", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, mac, broken)}, soon, 0, false},
 		{"a job was stopped on its machine as well", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, mac, stopped)}, soon, 0, false},
+		{"a summary job failed because of it", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, passed, mac, summary(-1))}, late, 1, false},
+		{"a job failed while others still ran", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, passed, mac, summary(-3))}, soon, 0, false},
+		{"two late jobs failed", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, passed, mac, summary(-1), summary(-1))}, soon, 0, false},
 		{"another workflow failed as well", []reviewprovider.ActionsHeadRun{run, other}, runAttemptReader{1: ranJobs(1, mac), 2: ranJobs(1, broken)}, soon, 0, false},
 		{"rerun started since", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(2, passed)}, late, 0, true},
 		{"whole run canceled", []reviewprovider.ActionsHeadRun{cancelled}, runAttemptReader{1: ranJobs(1, mac)}, soon, 0, false},
