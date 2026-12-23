@@ -8,7 +8,7 @@ import type { Worker } from './types';
 
 type RenameInput = { actor: string; expectedName: string; name: string };
 
-export function WorkerNameEditor({ worker }: { worker: Worker }) {
+export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; editable?: boolean }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const [draft, setDraft] = useState<{ expectedName: string; name: string }>();
@@ -27,14 +27,21 @@ export function WorkerNameEditor({ worker }: { worker: Worker }) {
     },
   );
   const input = action.retained?.input ?? draft;
+  const allowed =
+    editable &&
+    session.api.browserCapabilities.allow_writes &&
+    session.api.browserCapabilities.can_edit_presentation &&
+    !worker.retired &&
+    !session.worker?.retired;
   const refusal = action.error instanceof ApiError && !action.error.outcomeUnknown ? action.error.code : '';
   const stale = refusal === 'worker_name_changed' || Boolean(draft && draft.expectedName !== worker.name);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input) return;
-    void action.run({ ...input, name: input.name.trim(), actor: session.worker?.id ?? '' });
+    if (!input || !allowed) return;
+    void action.run(action.retained?.input ?? { ...input, name: input.name.trim(), actor: session.worker?.id ?? '' });
   }
   async function useCurrentName() {
+    if (!allowed) return;
     await client.invalidateQueries({ queryKey: detailKey });
     const current = client.getQueryData<Worker>(detailKey);
     if (!current) return;
@@ -44,7 +51,7 @@ export function WorkerNameEditor({ worker }: { worker: Worker }) {
 
   return (
     <>
-      {!input && (
+      {!input && allowed && (
         <button
           type="button"
           onClick={() => {
@@ -105,7 +112,7 @@ export function WorkerNameEditor({ worker }: { worker: Worker }) {
           )}
           <div className="action-buttons">
             {stale && !action.locked ? (
-              <button type="button" onClick={() => void useCurrentName()}>
+              <button type="button" disabled={!allowed} onClick={() => void useCurrentName()}>
                 Reload current name
               </button>
             ) : (
@@ -113,7 +120,9 @@ export function WorkerNameEditor({ worker }: { worker: Worker }) {
                 className="primary"
                 type="submit"
                 disabled={
-                  action.busy || (!action.locked && (!input.name.trim() || input.name.trim() === input.expectedName))
+                  !allowed ||
+                  action.busy ||
+                  (!action.locked && (!input.name.trim() || input.name.trim() === input.expectedName))
                 }
               >
                 {action.busy ? 'Saving…' : action.locked ? 'Retry rename' : 'Save name'}

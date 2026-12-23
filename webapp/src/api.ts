@@ -489,6 +489,16 @@ function boundedContentText(value: unknown, max: number, empty = false): value i
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
+export interface ProjectRoleHistoryRow {
+  revision: number;
+  worker_id: string;
+  actor_id: string;
+  actor_worker_id: string;
+  created_at: string;
+}
+function historyWorkerID(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(value) && !/[^A-Za-z0-9_-]/u.test(value);
+}
 function id(value: unknown): value is string {
   return typeof value === 'string' && idPattern.test(value);
 }
@@ -2945,6 +2955,54 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned invalid project roles.');
     return value.items as unknown as ProjectRole[];
+  }
+  async projectRoleHistory(
+    role: string,
+    options: PageOptions = {},
+    signal?: AbortSignal,
+  ): Promise<Page<ProjectRoleHistoryRow>> {
+    const before = options.cursor === undefined ? Infinity : Number(options.cursor);
+    if (
+      !/^[a-z][a-z0-9-]{0,62}$/u.test(role) ||
+      /[^a-z0-9-]/u.test(role) ||
+      (options.cursor !== undefined &&
+        (!Number.isSafeInteger(before) || before < 2 || String(before) !== options.cursor))
+    )
+      throw new ApiError('invalid_request', 'Select a valid role and history cursor.');
+    const limit = options.limit ?? 20;
+    const value = await this.finiteGet(
+      withQuery(this.projectRoute(`roles/${role}/history`), coordinationQuery({ ...options, limit })),
+      signal,
+      undefined,
+      64 << 10,
+    );
+    if (
+      !validPage(value) ||
+      value.role !== role ||
+      value.items.length > limit ||
+      typeof value.cursor !== 'string' ||
+      (value.has_more ? value.items.length !== limit : value.cursor !== '')
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid role history.');
+    let previous = before;
+    for (const item of value.items) {
+      if (
+        !record(item) ||
+        typeof item.revision !== 'number' ||
+        !Number.isSafeInteger(item.revision) ||
+        item.revision < 1 ||
+        item.revision >= previous ||
+        (item.worker_id !== '' && !historyWorkerID(item.worker_id)) ||
+        !id(item.actor_id) ||
+        (item.actor_worker_id !== '' && !historyWorkerID(item.actor_worker_id)) ||
+        !validRetainedDecisionTimestamp(item.created_at)
+      )
+        throw new ApiError('invalid_response', 'The service returned invalid role history.');
+      previous = item.revision;
+    }
+    if (value.has_more && (previous < 2 || value.cursor !== String(previous)))
+      throw new ApiError('invalid_response', 'The service returned invalid role history.');
+    return value as unknown as Page<ProjectRoleHistoryRow>;
   }
   async setProjectRole(
     role: string,

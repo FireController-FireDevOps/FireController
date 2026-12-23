@@ -23,6 +23,9 @@ import { RelativeTime } from './relative-time';
 import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
+import { projectMatches } from './project-address';
 
 const pageSize = 20;
 const workerPath = (home: string, id: string) => `${home}/workers/${encodeURIComponent(id)}`;
@@ -67,10 +70,11 @@ export function PrimaryContent({ value, home }: { value: WorkerPrimary; home: st
   );
 }
 export function WorkerCoordinationView() {
-  const { workerId = '' } = useParams();
-  return <WorkerDetails key={workerId} workerId={workerId} />;
+  const { projectId = '', workerId = '' } = useParams();
+  const { key } = useWorkspace();
+  return <WorkerDetails key={JSON.stringify([key, projectId, workerId])} projectId={projectId} workerId={workerId} />;
 }
-function WorkerDetails({ workerId }: { workerId: string }) {
+function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: string }) {
   const { session, key, home } = useWorkspace();
   const [pauseHistory, setPauseHistory] = useState(false);
   const [primaryHistory, setPrimaryHistory] = useState(false);
@@ -89,6 +93,25 @@ function WorkerDetails({ workerId }: { workerId: string }) {
     queryFn: ({ signal }) => session.api.workerPrimary(workerId, signalFor(session, signal)),
     staleTime: Infinity,
   });
+  // A same-scope retained record can keep unsaved editors mounted while
+  // its current read is invalidated, but is never authority for a write.
+  const unavailable =
+    worker.error instanceof ApiError &&
+    (terminalBrowserSession(worker.error) || worker.error.status === 404 || worker.error.status === 410);
+  const retained =
+    projectMatches(session.project, projectId) &&
+    !session.controller.signal.aborted &&
+    !session.projectController.signal.aborted &&
+    !unavailable &&
+    !worker.isPlaceholderData &&
+    worker.data?.id === workerId &&
+    worker.data.project_id === session.project.id
+      ? worker.data
+      : undefined;
+  const current = Boolean(retained && worker.isSuccess && !worker.isStale && !worker.isFetching);
+  const editable = Boolean(
+    current && !retained?.retired && session.api.browserCapabilities.allow_writes && !session.worker?.retired,
+  );
   return (
     <div className="coordination">
       <section className="panel">
@@ -99,30 +122,29 @@ function WorkerDetails({ workerId }: { workerId: string }) {
               <h2>{worker.data.name}</h2>
               {worker.data.retired && <p className="badge">Retired</p>}
               <p className="item-meta">{worker.data.id}</p>
-              {!worker.data.retired && session.api.browserCapabilities.can_edit_presentation && (
-                <WorkerNameEditor worker={worker.data} />
-              )}
             </>
           )}
         </ReadState>
+        {retained && !retained.retired && (
+          <WorkerNameEditor
+            worker={retained}
+            editable={editable && session.api.browserCapabilities.can_edit_presentation}
+          />
+        )}
+        {retained && !current && (
+          <p className="notice">
+            Worker details are being refreshed. Saving is unavailable until the current details are verified.
+          </p>
+        )}
       </section>
-      {worker.data && (
-        <WorkerRoleBriefPanel
-          workerId={workerId}
-          editable={!worker.data.retired && session.api.browserCapabilities.allow_writes}
-        />
+      {retained && (
+        <WorkerRoleBriefPanel key={retained.retired ? 'retired' : 'active'} workerId={workerId} editable={editable} />
       )}
-      {worker.data && (
-        <ProjectRolesPanel
-          workerId={workerId}
-          editable={!worker.data.retired && session.api.browserCapabilities.allow_writes}
-        />
+      {retained && (
+        <ProjectRolesPanel key={retained.retired ? 'retired' : 'active'} workerId={workerId} editable={editable} />
       )}
-      {worker.data && <WorkerRetirementPanel worker={worker.data} />}
-      {worker.isSuccess &&
-        !worker.isPlaceholderData &&
-        worker.data.id === workerId &&
-        worker.data.project_id === session.project.id && <ContextualNotes workerId={workerId} />}
+      {retained && <WorkerRetirementPanel worker={retained} current={current} />}
+      {retained && worker.isSuccess && <ContextualNotes workerId={workerId} />}
       <section className="panel">
         <ReadState error={pause.error} loading={pause.isPending} empty={false}>
           {pause.data && <PauseContent value={pause.data} />}

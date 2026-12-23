@@ -16,7 +16,13 @@ vi.mock('./workspace', () => ({
 
 function workspace(actions = new BrowserActionMemory(() => 'rename-original')) {
   context.value = {
-    session: { api: {}, actions, controller: new AbortController(), worker: { id: 'worker_one', name: 'Worker' } },
+    session: {
+      api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true } },
+      actions,
+      controller: new AbortController(),
+      projectController: new AbortController(),
+      worker: { id: 'worker_one', name: 'Worker' },
+    },
     key: ['test', 'worker_one'],
     fail: vi.fn(),
   };
@@ -64,7 +70,7 @@ it.each([
   ['role_brief_revision_conflict', 'The record changed'],
   ['no_role_holder', 'no active holder'],
   ['job_unassigned', 'no assigned worker'],
-  ['role_limit', 'most roles'],
+  ['role_limit', 'most role names'],
   ['worker_already_configured', 'already uses this name'],
 ])('passes the %s refusal through to the page', async (code, message) => {
   vi.stubGlobal('location', { origin: 'https://service.example' });

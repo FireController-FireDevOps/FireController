@@ -69,3 +69,24 @@ func TestCIWatchMCPExactMainJob(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitCapExplainsCeilingWhenCallerFitsShorterWait(t *testing.T) {
+	target := `{"pull_number":2,"head_sha":"` + strings.Repeat("a", 40) + `"}`
+	raw, requested := capToolWait(json.RawMessage(`{"targets":[` + target + `],"wait_seconds":900}`))
+	args, err := parseArguments("wait_for_ci", raw)
+	if err != nil || requested != 900 || args.reviewSourceWait != 180 {
+		t.Fatal("unexpected policy cap", args, requested, err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if fitted := fitReviewWait(ctx, "wait_for_ci", args); fitted.reviewSourceWait != 0 {
+		t.Fatal("caller deadline did not shorten forwarded wait", fitted.reviewSourceWait)
+	}
+	got := noteWaitCap(result(map[string]any{"timed_out": true}, false), requested)
+	data, err := json.Marshal(got.StructuredContent)
+	if err != nil || !strings.Contains(string(data), `"applied_seconds":180`) ||
+		!strings.Contains(string(data), "policy ceiling") ||
+		!strings.Contains(string(data), "remaining caller deadline can shorten the forwarded wait further") {
+		t.Fatal("notice misstates forwarded duration", string(data), err)
+	}
+}

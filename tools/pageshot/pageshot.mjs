@@ -65,8 +65,9 @@ async function loadProfile(file, name) {
   const local = LOOPBACK.includes(server.hostname);
   if (server.protocol !== 'https:' && !(server.protocol === 'http:' && local))
     stop('The profile server_url must use https.');
-  const token = await privateFile(path.resolve(path.dirname(file), entry.credential_file), 4096, 'credential file');
-  return { origin: server.origin, instance: entry.instance_id, project: entry.project_id, token: token.trim() };
+  const token = (await privateFile(path.resolve(path.dirname(file), entry.credential_file), 4096, 'credential file')).trim();
+  if (!token) stop('The credential file is empty. A profile requires a nonempty view-only key.');
+  return { origin: server.origin, instance: entry.instance_id, project: entry.project_id, token };
 }
 
 // A local copy never involves the key: no profile is read and no sign-in is
