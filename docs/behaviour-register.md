@@ -52,8 +52,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** ordinary timestamps in the website show relative ages ("5m ago", "Requested 3m"), never clock times; the precise time is on hover or in source details. Raw kinds, IDs and timestamps stay out of the banner.
 - **Why:** a relative age answers "how long has this been waiting" at a glance, in any time zone.
 - **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026). Contract: [browser experience](browser-experience.md).
-- **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps"; `webapp/src/controller-inbox.test.tsx`: "shows how long ago a message was sent, with the exact time on hover".
-- **Gap:** no test checks that other pages (queue cards, lanes, jobs) use relative ages rather than clock times.
+- **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps"; `webapp/src/controller-inbox.test.tsx`: "shows how long ago a message was sent, with the exact time on hover"; `webapp/demo/demo.test.tsx`: "shows how long ago things happened, never a clock time" (queue, Delivery, jobs and job pages of every demo project); `webapp/src/relative-time.test.tsx`: "keeps every other page from writing its own clock times".
 
 ### B06 "More" review rounds count beyond pending work
 
@@ -191,7 +190,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** the desktop [review fact strip](browser-experience.md#default-delivery-homepage) gives optional content full-width lines below the slots and keeps Diff, CI and Merge aligned across rows.
 - **Why:** an observation on one row should leave its PR facts aligned with the rest of the queue.
 - **Origin:** 3d76ddd50 (13 Dec 2026).
-- **Gap:** local Chromium measured the layout with and without the observation badge. The committed row snapshot checks visible text and has no geometry assertions.
+- **Pinned by:** `webapp/scripts/fact-strip-align.mjs`, run by `make browser-smoke`: measures the built layout in Chromium with and without optional facts.
 
 ### B26 Worker chats start in the project's main checkout
 

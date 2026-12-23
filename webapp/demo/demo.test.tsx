@@ -1,12 +1,15 @@
 // Two promises: the website accepts every made-up answer, and every state the
 // website knows has an example. A new status fails here until the demo shows it.
 import { readFileSync } from 'node:fs';
+import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Api } from '../src/api';
 import { BrowserActionMemory } from '../src/browser-actions';
+import { Delivery } from '../src/delivery';
+import { JobDetail, Jobs } from '../src/App';
 import { apiShapes } from '../src/generated/api-types';
 import { healthIssueLabel } from '../src/health-banner';
 import { reviewChannelPosition, reviewQueueBadge, type NextReviews } from '../src/next-reviews';
@@ -74,6 +77,38 @@ function labelLanes(pulls: ReviewPullSummary[], next: NextReviews, progress?: Re
       for (const item of [position, status]) if (item) labels.add(item.text);
     }
   }
+}
+// The text a visitor reads on each page that shows work, once its reads are in.
+const visible = new Map<string, string>();
+async function readPage(name: string, session: Session, path: string, route: string, page: ReactNode): Promise<void> {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const value = { session, key: ['visible', name], home: '', selectWorker: () => {}, fail: () => {}, ready: true };
+  const draw = () =>
+    renderToStaticMarkup(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider value={value}>
+            <Routes>
+              <Route path={route} element={page} />
+            </Routes>
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+  // Each drawing asks for what it still needs; answer that and draw again.
+  for (let round = 0; ; round++) {
+    const html = draw();
+    const asked = client
+      .getQueryCache()
+      .getAll()
+      .filter(({ state, options }) => state.status === 'pending' && options.queryFn);
+    if (!asked.length || round === 5) {
+      visible.set(name, html.replaceAll('&#x27;', "'").replace(/<[^>]*>/gu, '\n'));
+      break;
+    }
+    await Promise.all(asked.map((query) => query.fetch().catch(() => undefined)));
+  }
+  client.clear();
 }
 async function readEverything(at: DemoProject): Promise<void> {
   const api = await open(at);
@@ -215,6 +250,13 @@ async function readEverything(at: DemoProject): Promise<void> {
     </MemoryRouter>,
   );
   client.clear();
+  if (!at.failing) {
+    const { handle } = at.project;
+    await readPage(`${handle} Delivery`, session, '/', '/', <Delivery />);
+    await readPage(`${handle} jobs`, session, '/jobs?status=all', '/jobs', <Jobs />);
+    for (const { id, title } of at.jobs)
+      await readPage(`${handle} job ${title}`, session, `/jobs/${id}`, '/jobs/:jobId', <JobDetail />);
+  }
   lines.set(at, markup.replaceAll('&#x27;', "'").replace(/<[^>]*>/gu, '\n'));
   api.close();
 }
@@ -263,6 +305,25 @@ describe('the demo', () => {
     const shown = [...labels, ...[...lines.values()].flatMap((text) => text.split('\n').map((line) => line.trim()))];
     const starts = (label: string) => shown.some((line) => line === label || line.startsWith(`${label} `));
     expect(knownLabels().filter((label) => !starts(label))).toEqual([]);
+  });
+
+  // Behaviour B05. The exact time belongs in hover text, which `visible` and `lines` leave out.
+  it('shows how long ago things happened, never a clock time', () => {
+    const texts = [...visible, ...[...lines].map(([at, text]) => [`${at.project.handle} queue`, text] as const)];
+    const clock = /\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d{4}-\d{2}-\d{2}(?:T|\b)|\b\d{1,2}\/\d{1,2}\/\d{4}\b/u;
+    for (const [name, text] of texts)
+      expect
+        .soft(
+          text.split('\n').filter((line) => clock.test(line)),
+          name,
+        )
+        .toEqual([]);
+    // A page that failed to load has no clock times either, so check that each kind shows ages.
+    for (const kind of [' queue', ' Delivery', ' jobs', ' job '])
+      expect(
+        texts.some(([name, text]) => name.includes(kind) && /\b\d+[mhd] ago\b/u.test(text)),
+        kind,
+      ).toBe(true);
   });
 
   it('shows every kind of health alert', () => {

@@ -214,6 +214,7 @@ browser-smoke:
 browser-smoke-steps:
 	@test "$$($(GO) env GOOS)" = linux || { printf '%s\n' 'browser-smoke requires Linux' >&2; exit 1; }
 	node webapp/scripts/pill-label-fit.mjs
+	node webapp/scripts/fact-strip-align.mjs
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedBrowserSmoke$$' -count=1 -timeout=70s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPublicBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedSessionFailureBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke

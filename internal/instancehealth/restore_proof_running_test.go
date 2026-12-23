@@ -40,7 +40,7 @@ func TestRunningRestoreProofKeepsAnEarlierFailureOpen(t *testing.T) {
 		if err := os.WriteFile(file, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-		f := m.restoreProof(now, thresholds{restoreProofMaxAge: 8 * 24 * time.Hour})
+		f := m.restoreProof(t.Context(), now, thresholds{restoreProofMaxAge: 8 * 24 * time.Hour})
 		if len(f.problems) != 0 || f.keep[""] != keep {
 			t.Fatalf("%s: %+v", state, f)
 		}
