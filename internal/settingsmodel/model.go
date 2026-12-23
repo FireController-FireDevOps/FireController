@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -73,11 +72,6 @@ const (
 	OperationsHome   = Prefix + "health.operations_home"
 	Operators        = Prefix + "health.operators"
 	PagePictures     = Prefix + "pages.pictures"
-	// QuietUntil holds every agent wake and phone alert until a time.
-	QuietUntil = Prefix + "alerts.quiet_until"
-	// QuietMax ends quiet time well inside the seven days for which held
-	// wake events can still be replayed.
-	QuietMax = 72 * time.Hour
 
 	// Stores that keep a setting outside the variable history.
 	StoreExecution  = "review_execution"
@@ -195,7 +189,6 @@ var registry = []spec{
 	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: Operators, description: "Workers in the operations home project who receive instance health issues, comma separated (at most 16).", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
 	{key: CoordinatorFeed, description: "Send watched branch CI failures and verified queued PR merges to the project coordinator. Quiet delivers merges to the inbox without a wake; a red branch still wakes.", boundary: "before_coordinator_notice_publication", def: Off, values: []string{Off, On, Quiet}, scopes: projectScope},
-	{key: QuietUntil, description: "Hold every agent wake and phone alert until this time, then send what still matters. Set a duration such as 8h, or a UTC time, at most 72 hours ahead; reset it to end quiet time now. Agents already working carry on.", boundary: "before_wake_or_phone_alert", def: "", text: true, scopes: instanceScope},
 	{key: PagePictures, description: "Let agents take pictures of FireController's own pages they can already read. Mainly for working on those pages; needs the page picture service.", boundary: "before_page_picture", def: Off, values: []string{Off, On}, scopes: instanceScope},
 }
 
@@ -278,11 +271,6 @@ func (d Descriptor) ValidValue(value string) bool {
 	}
 	if d.Key == IntegrationReport && value != "" && !workflowFile.MatchString(value) {
 		return false
-	}
-	if d.Key == QuietUntil && value != "" {
-		_, err := time.Parse(time.RFC3339, value)
-		length, lengthErr := time.ParseDuration(value)
-		return err == nil || lengthErr == nil && length > 0 && length <= QuietMax
 	}
 	if d.Key == AutoEnroll && value != "" {
 		if _, err := ParseAutoEnrollRules(value); err != nil {

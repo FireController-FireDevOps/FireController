@@ -1954,29 +1954,6 @@ export class Api {
     );
   }
 
-  /** Starts quiet time for a length such as 8h, or ends it with null. */
-  async replaceQuietTime(
-    value: string | null,
-    revision: number,
-    mutation: string,
-    signal?: AbortSignal,
-  ): Promise<SettingReceipt> {
-    const key = 'settings.alerts.quiet_until';
-    return this.browserMutation(
-      this.projectRoute(`settings/${encodeURIComponent(key)}`),
-      'PUT',
-      '',
-      mutation,
-      { scope: 'instance', value, expected_revision: revision },
-      200,
-      (v): v is SettingReceipt =>
-        record(v) && v.key === key && v.scope === 'instance' && (v.outcome === 'updated' || v.outcome === 'unchanged'),
-      signal,
-      false,
-      { showRefusalMessage: true },
-    );
-  }
-
   async replacePresentation(
     worker: string,
     config: BrowserPresentationConfig,

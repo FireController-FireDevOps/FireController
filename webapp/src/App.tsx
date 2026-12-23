@@ -94,7 +94,6 @@ import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
 import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
-import { QuietBanner, QuietSwitch } from './quiet-time';
 import { DispatchHoldNotice } from './review-operator-settings';
 import type {
   ChecklistItem,
@@ -1018,13 +1017,11 @@ function PrivateApp() {
                 refresh={() => void refreshVisibleData()}
                 disconnect={disconnect}
                 notices={!switchBusy && <HealthBanner key={session.nonce} session={session} placement="menu" />}
-                quiet={!switchBusy && <QuietSwitch key={session.nonce} session={session} />}
               />
             )}
           </div>
         </div>
       </header>
-      {connected && !switchBusy && <QuietBanner key={`${session.nonce} quiet`} session={session} />}
       {connected && !switchBusy && <HealthBanner key={session.nonce} session={session} placement="bars" />}
       {connected && switchNotice && (
         <p className="project-switch-notice notice" role="alert">
@@ -1426,7 +1423,6 @@ export function ProjectHeaderUtilities({
   refresh,
   disconnect,
   notices,
-  quiet,
 }: {
   status: LiveStatus;
   refreshing: boolean;
@@ -1434,7 +1430,6 @@ export function ProjectHeaderUtilities({
   refresh(): void;
   disconnect(): void;
   notices?: ReactNode;
-  quiet?: ReactNode;
 }) {
   const menu = useHeaderPopover();
   return (
@@ -1462,7 +1457,6 @@ export function ProjectHeaderUtilities({
           <a className="header-utility-link" href="/oauth/apps" target="_blank" rel="noopener">
             Connected apps
           </a>
-          {quiet}
           <button type="button" onClick={disconnect}>
             Sign out
           </button>

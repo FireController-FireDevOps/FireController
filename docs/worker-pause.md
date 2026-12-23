@@ -6,9 +6,22 @@ The worker-pause API, storage, typed client, CLI and MCP adapters are implemente
 
 ## Explicit state
 
-A worker has an explicit paused flag within its project, an optional short reason and an independent revision. The initial state is `{worker_id, revision:0, paused:false, reason:""}`. Pausing records a coordination choice; it does not stop an agent, deny mutations, change job status or assignment, clear primary focus, acknowledge messages, or pause review execution. New assignments, progress writes, reconnects and ordinary restarts preserve the pause. Resuming explicitly clears the flag and reason without changing jobs.
+A worker has an explicit paused flag within its project, an optional short reason and an independent revision. The initial state is `{worker_id, revision:0, paused:false, reason:""}`. Pausing records a coordination choice; it [asks a working chat to finish up](#what-the-paused-worker-is-told) but does not stop an agent by force, deny mutations, change job status or assignment, clear primary focus, acknowledge messages, or pause review execution. New assignments, progress writes, reconnects and ordinary restarts preserve the pause. Resuming explicitly clears the flag and reason without changing jobs.
 
 A reason is valid UTF-8, at most 1024 bytes and contains no control characters except newline and tab. A paused worker may have an empty reason. An unpaused replacement requires an empty reason. Reasons remain private project data and are not included in compact events. Pause does not infer presence or resume an agent automatically. A caller can separately update [current job progress](job-state.md) through the ordinary guarded job update; that does not change the worker pause.
+
+## What the paused worker is told
+
+When someone else pauses a worker whose chat is working, the chat gets one message: "FireController is asking you to pause. Please finish up what you're doing, note on your job where you got to, and stop." The pause reason follows when there is one. The words are the same for every provider, and nothing is stopped by force.
+
+- **Working chat:** the [wake helper](worker-wake.md#waking) adds the message to the running turn, where the chat sees it at its next step. It does not wait for the settle time, quiet hours or the least time between wakes.
+- **Sleeping chat:** it is not woken and not told. The message is never queued, so it can't start a turn later.
+- **Not told:** a Codex chat outside the shared Codex app-server, or in a turn Codex won't add to; a claude.ai routine; a ChatGPT dot. FireController can't see whether these are working, or can't reach the running turn. They finish their current turn and are then not woken. A Claude Code session that is idle while a background task runs counts as sleeping.
+- **Pausing yourself:** a worker that pauses itself gets no message.
+- **While paused:** later messages and ready jobs wait. `doctor` shows the pause, so a chat can check the request.
+- **Resuming:** messages still pending wake the worker again, including any that arrived during the pause. When someone else resumes it, its most recently updated active job is announced as ready again, so the worker goes back to it.
+
+The pause change appends `worker.pause_requested` or `worker.resumed` for the wake feeds. Only readers that send `X-FC-Wake-Pause: 1` receive them, because older helpers refuse unknown event types. An older helper keeps working without the message.
 
 ## What senders are told
 

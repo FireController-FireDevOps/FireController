@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +158,42 @@ func TestReadyEventsOnlyReachReadersThatSelectThem(t *testing.T) {
 	readyOnly, err := s.MessageEvents(t.Context(), scope, cursor, 10, 0, false, true)
 	if err != nil || len(readyOnly.Items) != 0 {
 		t.Fatal("ready without assignments selected job.ready", readyOnly, err)
+	}
+}
+
+// Pause and resume events reach only wake helpers that ask for them.
+func TestPauseEventsOnlyReachReadersThatSelectThem(t *testing.T) {
+	s, scope, cursor := streamFixture(t)
+	waiter, release, err := s.addEventWaiter(scope, messageNotificationTopic(scope, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, err = s.Mutate(t.Context(), scope, Mutation{Operation: "test.pause", Target: "pause", Key: "pause", Request: "pause"}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		for i, kind := range []string{WorkerPauseRequestedEvent, WorkerResumedEvent} {
+			if err := AppendEvent(ctx, tx, scope, kind, scope.WorkerID, int64(i+1), map[string]string{"recipient_worker_id": scope.WorkerID, "sender_worker_id": "dispatcher"}); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]string{"id": "pause"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-waiter.ready:
+	default:
+		t.Fatal("a pause did not wake the stream")
+	}
+	if page, err := s.MessageEvents(t.Context(), scope, cursor, 10, 0, true, true); err != nil || len(page.Items) != 0 {
+		t.Fatal("an older helper received pause events", page, err)
+	}
+	header := http.Header{}
+	header.Set(WakePauseHeader, "1")
+	ctx := WithWakePause(t.Context(), header)
+	page, err := s.MessageEvents(ctx, scope, cursor, 10, 0, true, true)
+	if err != nil || len(page.Items) != 2 || page.Items[0].Type != WorkerPauseRequestedEvent || page.Items[1].Type != WorkerResumedEvent ||
+		!strings.Contains(string(page.Items[0].Payload), `"sender_worker_id":"dispatcher"`) {
+		t.Fatal("pause events missing", page, err)
 	}
 }

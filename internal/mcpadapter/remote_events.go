@@ -9,7 +9,6 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -28,7 +27,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
-	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 )
 
 // Remote MCP events follow ChatGPT's MCP Events contract (draft
@@ -42,6 +40,7 @@ const (
 	eventMaxTTL               = 30 * 24 * time.Hour
 	eventMinTTL               = time.Hour
 	eventSubscriptionsPerKey  = 8
+	eventPausedRecheck        = time.Minute
 	eventVerificationTTL      = 24 * time.Hour
 	eventVerificationLimit    = 1024
 	eventRotationOverlap      = 24 * time.Hour
@@ -53,11 +52,10 @@ const (
 
 // Burst timing matches the local wake helper; tests shorten it.
 var (
-	eventIdleRecheck   = time.Minute
-	eventPausedRecheck = time.Minute
-	eventSettle        = 20 * time.Second
-	eventSettleCap     = 60 * time.Second
-	eventMinInterval   = 2 * time.Minute
+	eventIdleRecheck = time.Minute
+	eventSettle      = 20 * time.Second
+	eventSettleCap   = 60 * time.Second
+	eventMinInterval = 2 * time.Minute
 )
 
 var eventRetryDelays = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
@@ -344,14 +342,6 @@ func (d *eventDispatcher) ensure(id string) {
 	}()
 }
 
-func (d *eventDispatcher) quietEnd(ctx context.Context) (end time.Time, err error) {
-	err = d.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		end, err = opvars.QuietEnd(ctx, tx)
-		return err
-	})
-	return end, err
-}
-
 func (d *eventDispatcher) stop(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -444,16 +434,6 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		}
 		page := representedAttentionPage(items, sub.WorkerID)
 		now := d.now()
-		// Quiet time holds events as a pause does: the position stays put, so
-		// they are delivered afterwards.
-		quiet, err := d.quietEnd(ctx)
-		if err != nil {
-			if !sleepCtx(ctx, 30*time.Second) {
-				return
-			}
-			continue
-		}
-		paused = paused || now.Before(quiet)
 		var digest inbox.WakeSummary
 		if !paused {
 			digest, err = inbox.ReadConnectorWakeSummary(ctx, d.store.DB(), sub.ProjectID, sub.WorkerID, now)
