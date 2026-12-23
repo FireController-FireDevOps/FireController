@@ -146,6 +146,8 @@ var httpRoutes = map[string]Route{
 	"GET /api/v1/projects/{project_id}/wake/report":                                         {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/wake/attention":                                      {Class: "client", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
 	"GET /api/v1/projects/{project_id}/wake/backlog":                                        {Class: "client", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
+	"GET /api/v1/projects/{project_id}/wake/commands":                                       {Class: "client", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
+	"POST /api/v1/projects/{project_id}/wake/commands/{blocker_id}/ended":                   {Class: "client", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
 	"GET /api/v1/projects/{project_id}/wake/claims/{worker_id}":                             {Class: "client", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
 	"GET /api/v1/projects/{project_id}/wake/launches/next":                                  {Class: "private", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
 	"GET /api/v1/projects/{project_id}/watched-branches":                                    {Class: "client", Rule: Rule{Level: Read}},

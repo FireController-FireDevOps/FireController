@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
@@ -19,7 +20,7 @@ func invalidBlocker(message string) error {
 }
 
 func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobblocker.Entry, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT b.id,b.kind,b.target_job,b.target_pull,b.target_worker,b.detail,
+	rows, err := tx.QueryContext(ctx, `SELECT b.id,b.kind,b.target_job,b.target_pull,b.target_worker,b.detail,b.target_command,b.target_host,b.deadline_unix,
 		COALESCE((SELECT q.id FROM job_questions q WHERE q.project_id=b.project_id AND q.job_id=b.job_id AND q.blocker_id=b.id),'')
 		FROM job_typed_blockers b WHERE b.project_id=? AND b.job_id=? ORDER BY b.id LIMIT ?`, project, job, jobblocker.MaxReadableEntries+1)
 	if err != nil {
@@ -29,8 +30,12 @@ func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobbl
 	out := []jobblocker.Entry{}
 	for rows.Next() {
 		var b jobblocker.Entry
-		if err := rows.Scan(&b.ID, &b.Kind, &b.JobID, &b.PullNumber, &b.WorkerID, &b.Text, &b.QuestionID); err != nil {
+		var deadline int64
+		if err := rows.Scan(&b.ID, &b.Kind, &b.JobID, &b.PullNumber, &b.WorkerID, &b.Text, &b.CommandID, &b.Host, &deadline, &b.QuestionID); err != nil {
 			return nil, err
+		}
+		if deadline > 0 {
+			b.Until = time.Unix(deadline, 0).UTC().Format(time.RFC3339)
 		}
 		// Retained independent limits and the migrated wait may exceed the
 		// write ceiling. Read bounded compatibility rows to allow recovery.
@@ -83,7 +88,9 @@ func addJobBlocker(ctx context.Context, tx *sql.Tx, j job, before []jobblocker.E
 	if j.Status == "completed" {
 		return invalidBlocker("Reopen the job before adding a blocker.")
 	}
-	if slices.ContainsFunc(before, func(b jobblocker.Entry) bool { return b.Target() == in }) {
+	if slices.ContainsFunc(before, func(b jobblocker.Entry) bool {
+		return b.Target() == in || in.Kind == jobblocker.Command && b.CommandID == in.CommandID
+	}) {
 		return invalidBlocker("This blocker is already live.")
 	}
 	if len(before) >= jobblocker.MaxEntries {
@@ -93,9 +100,16 @@ func addJobBlocker(ctx context.Context, tx *sql.Tx, j job, before []jobblocker.E
 	if err != nil {
 		return err
 	}
+	host, deadline := "", int64(0)
+	if in.Kind == jobblocker.Command {
+		if host, err = commandHost(ctx, tx, j); err != nil {
+			return err
+		}
+		deadline = time.Now().Unix() + int64(in.WaitSeconds)
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO job_typed_blockers
-		(project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail) VALUES(?,?,?,?,?,?,?,?,?)`,
-		j.ProjectID, j.ID, id, in.Kind, in.JobID, in.PullNumber, in.WorkerID, repository, in.Text)
+		(project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail,target_command,target_host,deadline_unix) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		j.ProjectID, j.ID, id, in.Kind, in.JobID, in.PullNumber, in.WorkerID, repository, in.Text, in.CommandID, host, deadline)
 	return err
 }
 
@@ -106,6 +120,9 @@ func recordUnblockMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, j j
 	body := fmt.Sprintf("Job %s is ready. Its last blocker cleared. Read the job to resume.", j.ID)
 	if resolution.Outcome == "pr_closed" || resolution.Outcome == "pr_merged_ci_unproven" {
 		body = fmt.Sprintf("Job %s is ready for follow-up. Its PR closed before passing required CI was recorded. Read the job to decide what remains.", j.ID)
+	}
+	if resolution.Blocker.Kind == jobblocker.Command && resolution.Outcome != "cancelled" {
+		body = commandEndedText(resolution) + fmt.Sprintf(" Job %s is ready. Read it to resume.", j.ID)
 	}
 	_, err := inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("job-unblocked:%s:%d", j.ID, j.Revision), j.WorkerID, body)
 	return err
@@ -185,6 +202,7 @@ func blockerPreviewSQL(project, job string) string {
 	WHEN 'job' THEN 'Waiting for job '||b.target_job
 	WHEN 'pr_merged' THEN 'Waiting for PR #'||b.target_pull||' to merge'
 	WHEN 'ci' THEN 'Waiting for required CI on PR #'||b.target_pull
+	WHEN 'command' THEN 'Asleep until a command ends: '||b.detail
 	ELSE b.detail END FROM job_typed_blockers b WHERE b.project_id=` + project + ` AND b.job_id=` + job + `
 	ORDER BY CASE WHEN b.kind IN ('person','text') THEN 0 ELSE 1 END,b.id LIMIT 1),'')`
 }

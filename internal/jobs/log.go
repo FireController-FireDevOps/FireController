@@ -175,6 +175,8 @@ func waitText(wait jobblocker.Entry) string {
 		return "PR #" + strconv.FormatInt(wait.PullNumber, 10) + " to merge"
 	case jobblocker.CI:
 		return "Required CI on PR #" + strconv.FormatInt(wait.PullNumber, 10)
+	case jobblocker.Command:
+		return "Command " + wait.CommandID + " on " + wait.Host + ": " + wait.Text
 	}
 	return wait.Text
 }

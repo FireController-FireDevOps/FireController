@@ -156,6 +156,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/attention` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
+| `GET /api/v1/projects/{project_id}/wake/commands` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
@@ -275,6 +276,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/transfer/preview` | client | write | |
 | `POST /api/v1/projects/{project_id}/tracking/batch` | client | write | |
 | `POST /api/v1/projects/{project_id}/tracking/items/{key}/links` | client | write | |
+| `POST /api/v1/projects/{project_id}/wake/commands/{blocker_id}/ended` | client | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-existing` | private | manager | Native bearer only; exact existing active assignment. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-verified` | private | manager | Native bearer only. |

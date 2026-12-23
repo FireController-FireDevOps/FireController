@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,7 +55,12 @@ type Config struct {
 	// ProjectCheckouts maps canonical project handles to their main checkout on this host.
 	ProjectCheckouts map[string]string `json:"project_checkouts,omitempty"`
 	LaunchModels     LaunchModels      `json:"launch_models,omitempty"`
-	hostWakeSources  []profileRef
+	// CommandStatus looks up a long command on this machine by the ID its runner
+	// gave it, with "{id}" standing for that ID. Its exit status is the command's
+	// own, or CommandUnfinished while the command has not ended.
+	CommandStatus     []string `json:"command_status,omitempty"`
+	CommandUnfinished int      `json:"command_unfinished_exit,omitempty"`
+	hostWakeSources   []profileRef
 
 	Workers []*Worker `json:"-"`
 }
@@ -220,6 +226,9 @@ func (c *Config) validate() error {
 		if id != "*" && !strings.HasPrefix(id, "trig_") {
 			return fmt.Errorf("routine_runs: %q is not a trig_ id or *", id)
 		}
+	}
+	if len(c.CommandStatus) != 0 && (!filepath.IsAbs(c.CommandStatus[0]) || !slices.Contains(c.CommandStatus[1:], "{id}") || c.CommandUnfinished < 1 || c.CommandUnfinished > 255) {
+		return errors.New("command_status needs an absolute program path and an \"{id}\" argument, with command_unfinished_exit from 1 to 255")
 	}
 	if c.Host == "" {
 		host, err := os.Hostname()

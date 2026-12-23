@@ -223,6 +223,7 @@ var agentOnlyRoutes = map[string]string{
 	"GET inbox/{worker_id}/wake-digest":               "by design: plumbing for agent waits and wakes",
 	"GET wake/attention":                              "by design: plumbing for agent waits and wakes",
 	"GET wake/backlog":                                "by design: plumbing for agent waits and wakes",
+	"GET wake/commands":                               "by design: plumbing for agent waits and wakes",
 	"GET wake/claims/{worker_id}":                     "by design: plumbing for agent waits and wakes",
 	"GET wake/launches/next":                          "by design: plumbing for agent waits and wakes",
 	"GET message-events":                              "by design: plumbing for agent waits and wakes",
