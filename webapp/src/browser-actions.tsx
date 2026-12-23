@@ -217,7 +217,7 @@ export function actionErrorText(error: unknown): string {
       return 'This role has no active holder. Choose a worker directly or assign the role before sending.';
     if (error.code === 'job_unassigned') return 'This job has no assigned worker. Choose a worker or role instead.';
     if (error.code === 'role_limit')
-      return 'This project already has the most roles it can hold. Reuse an existing role.';
+      return 'This project already has the most role names it can hold. Reuse an existing role name; vacating a role does not free its name.';
     if (error.code === 'worker_already_configured')
       return 'An active worker already uses this name. Choose a different name.';
     if (error.status === 409)

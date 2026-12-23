@@ -6,6 +6,8 @@ import { ActionNotice, useBrowserAction } from './browser-actions';
 import type { ProjectRole } from './types';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
+const roleNamePattern = /^[a-z][a-z0-9-]{0,62}$/u;
+
 type MoveInput = { actor: string; role: string; expectedRevision: number; workerId: string };
 
 const stateLabel: Record<ProjectRole['state'], string> = {
@@ -44,7 +46,7 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
   function submit(event: FormEvent) {
     event.preventDefault();
     const roleName = name.trim();
-    if (!roleName) return;
+    if (!roleNamePattern.test(roleName)) return;
     move(
       roles.data?.find((role) => role.role === roleName),
       roleName,
@@ -86,6 +88,7 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
                     value={name}
                     placeholder="coordinator, review-queue-owner…"
                     pattern="[a-z][a-z0-9\-]{0,62}"
+                    aria-invalid={name.trim() !== '' && !roleNamePattern.test(name.trim())}
                     disabled={action.busy}
                     onChange={(event) => {
                       action.clearNotice();
@@ -93,7 +96,12 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
                     }}
                   />
                 </label>
-                <button className="primary" type="submit" disabled={action.busy || !name.trim()}>
+                {name.trim() !== '' && !roleNamePattern.test(name.trim()) && (
+                  <p className="notice" role="alert">
+                    Use a lowercase letter followed by up to 62 lowercase letters, digits or hyphens.
+                  </p>
+                )}
+                <button className="primary" type="submit" disabled={action.busy || !roleNamePattern.test(name.trim())}>
                   {action.busy ? 'Saving…' : 'Assign role'}
                 </button>
               </form>
