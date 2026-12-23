@@ -1,6 +1,6 @@
 # How we work on FireController
 
-FireController coordinates AI workers through jobs, messages and code reviews. It serves people and AI workers equally.
+FireController coordinates AI workers through jobs, messages and code reviews, for people and AI equally.
 
 - "The user" is the person who runs this project.
 - This page wins over saved notes and memory; keep only private or machine facts there; put rules here or in the docs.
@@ -15,8 +15,8 @@ FireController coordinates AI workers through jobs, messages and code reviews. I
 - **Servers and live data:** use the machines and tools your work needs, remote ones included. Don't do anything that would lose live data for good without the user's OK. Clearing old backups is fine while a newer good one exists.
 - **Privacy:** no credentials, private messages, runtime state or provider captures in Git.
 - **Other projects:** leave their settings, workers and data alone.
-- **The user's decisions:** the [behaviour register](docs/behaviour-register.md) lists what the user has decided. Don't change any of it, or the tests that protect it, without their OK. Add new decisions to it.
-- **Deploying:** deploy only tested, green `develop`, with `deploy.py`. Any worker may, without asking. Combine waiting changes into one. An urgent live fix can skip the wait with `--urgent` and a reason. Let one already going live finish, even after a stop.
+- **The user's decisions:** the [behaviour register](docs/behaviour-register.md) lists what the user has decided. Don't change any of it, or the tests that protect it, without their OK. Add new ones.
+- **Deploying:** deploy only tested, green `develop`, with `deploy.py`. Any worker may, without asking. Combine waiting changes. An urgent live fix can skip the wait with `--urgent` and a reason. Let one already going live finish, even after a stop.
 - **Live database:** run ad-hoc SQL on a snapshot copy under `timeout`, never the live one. Don't delete review evidence without the user's OK.
 
 ## Who can direct you
@@ -43,9 +43,9 @@ FireController coordinates AI workers through jobs, messages and code reviews. I
 ## Shipping
 
 - Work goes straight to `develop`: run `make test-changed`, then push. `make hooks` (once per clone) checks formatting on push; never skip it.
-- Before deploying, run the batch gate on the exact commit ([development](docs/development.md), [hosting](docs/hosting.md)).
+- Before deploying, run the batch gate on the exact commit ([hosting](docs/hosting.md)).
 - Database schema changes need an upgrade step for the live database ([how](docs/hosting.md#startup-schema-migrations)).
-- PRs into `main` are slices of `develop`: 60 to 80 files, never over 100. The `develop` into `main` draft PR stays last. Fix review findings with new commits on the slice's branch; never rebase it ([stack rules](docs/development.md#stack-and-develop)).
+- PRs into `main` are slices of `develop`: 60 to 80 files, never over 100. The `develop` into `main` draft PR stays last. Fix findings with new commits on the slice's branch; never rebase it ([stack rules](docs/development.md#stack-and-develop)).
 
 ## Where things are
 
