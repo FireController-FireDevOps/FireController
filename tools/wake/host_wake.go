@@ -373,6 +373,16 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 				warnedLegacy = true
 			}
 		}
+		if reader, ok := service.(pauseReader); ok {
+			for _, item := range page.Items {
+				if item.EventType != "worker.pause_requested" || direct[prefix+item.WorkerID] {
+					continue
+				}
+				worker := &Worker{Name: item.WorkerID, key: prefix + item.WorkerID, id: item.WorkerID}
+				location := client.WakeLocation{Kind: item.Kind, Host: config.Host, Target: item.Target}
+				go askToPause(ctx, config, worker, reader, func(context.Context) (client.WakeLocation, error) { return location, nil })
+			}
+		}
 		if len(page.Items) != 0 && page.NextCursor == "" {
 			return errors.New("host wake page has attention without a next cursor")
 		}
