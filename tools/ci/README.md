@@ -45,10 +45,11 @@ A slice PR whose head must stay in `develop`'s history cannot be pushed to start
 3. Check that the PR's base is `main` again, then delete the temporary branch.
 4. Convert the PR to draft and straight back to ready. The `ready_for_review` event starts the full CI. Going to draft switches off auto-merge, so put back what was there.
 
-Two traps:
+Three traps:
 
 - Never use `develop` as the temporary base. It already contains the head, so GitHub can mark the PR merged or close it.
 - Never delete the temporary branch while it is still the PR's base. Deleting a PR's base branch closes the PR.
+- Turn auto-merge off before the first retarget, and put it back at the end. Otherwise GitHub can merge the PR into the temporary branch as soon as its checks allow.
 
 ## Native smoke runner retry
 
