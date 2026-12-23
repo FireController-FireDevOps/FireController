@@ -7,6 +7,8 @@ type JobFinish struct {
 	NeedsCheck bool       `json:"needs_check"`
 	Result     *JobResult `json:"result,omitempty"`
 	Check      *JobCheck  `json:"check,omitempty"`
+	// CheckOffReason says why the check was switched off, if it was.
+	CheckOffReason string `json:"check_off_reason"`
 	// Versions are the original "Done when" and the newest ones, newest first.
 	Versions []JobDoneWhenVersion `json:"done_when_versions"`
 }
@@ -56,7 +58,7 @@ func validJobFinish(f *JobFinish) bool {
 		return true
 	}
 	worker := func(id string) bool { return id == "" || validID(id) }
-	if !validDoneWhen(f.DoneWhen) || f.Versions == nil ||
+	if !validDoneWhen(f.DoneWhen) || !checkpointText(f.CheckOffReason, 2000, false) || f.Versions == nil ||
 		f.Result != nil && (!(JobResultInput{f.Result.Delivered, f.Result.HowChecked}).valid() || !worker(f.Result.WorkerID) || !validJobProgressTime(f.Result.CreatedAt)) ||
 		f.Check != nil && (f.Result == nil || !(JobCheckInput{Note: f.Check.Note}).valid() || !validID(f.Check.WorkerID) || !validJobProgressTime(f.Check.CreatedAt)) {
 		return false

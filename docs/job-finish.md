@@ -27,7 +27,7 @@ Neither is required for an ordinary job, so a small fix still finishes in one ed
 
 The builder's own chat must not check its work. FireController knows workers, not chats, and several chats can share one worker, so it can't refuse that. It says so instead: when the check comes from the worker that recorded the result, or the one that had the job then, `same_worker` is true and the job and its history show "Checked by …, the same agent name that built it".
 
-Any agent can switch the check off with `needs_check: false` and a `check_off_reason` (`409 check_off_reason_required`), for example when the job is obsolete. The reason stays in the history. The user can't record a check on the website. Once a job has finished with a check, what was checked can't be edited unless the job is reopened (`409 job_checked`).
+Any agent can switch the check off with `needs_check: false` and a `check_off_reason` (`409 check_off_reason_required`), for example when the job is obsolete. The job shows the reason, and it stays in the history. The user can't record a check on the website. Once a job has finished with a check, what was checked can't be edited unless the job is reopened (`409 job_checked`).
 
 ## Approved work
 

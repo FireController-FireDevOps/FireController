@@ -210,10 +210,9 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 	old, err := readOpenIssue(ctx, tx, f.kind, subject)
 	detail := fmt.Sprintf("Job %s has had no progress within its quiet-work threshold.", target.job)
 	assignee := ""
-	standing := ""
+	standing, unchecked := "", false
 	if f.kind == jobQuietKind && (err == nil || errors.Is(err, sql.ErrNoRows)) {
 		var approved string
-		var unchecked bool
 		if err := tx.QueryRowContext(ctx, `SELECT CASE j.status WHEN 'active' THEN '' ELSE j.status END,coalesce(f.approved_work,''),coalesce(f.needs_check=1 AND f.delivered<>'' AND f.check_state='',0)
 			FROM jobs j LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id WHERE j.project_id=? AND j.id=?`, target.project, target.job).Scan(&standing, &approved, &unchecked); err != nil {
 			return err
@@ -264,7 +263,11 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 			}
 		}
 		if assignee != "" && owner == assignee && !paused {
-			detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
+			if unchecked {
+				detail += " It is assigned to you."
+			} else {
+				detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
+			}
 		}
 	}
 	if err == nil && old.Recipient != "" && old.Recipient != owner && old.Recipient != assignee {

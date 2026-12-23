@@ -63,6 +63,8 @@ type jobFinish struct {
 	NeedsCheck bool       `json:"needs_check"`
 	Result     *jobResult `json:"result,omitempty"`
 	Check      *jobCheck  `json:"check,omitempty"`
+	// CheckOffReason says why the check was switched off, if it was.
+	CheckOffReason string `json:"check_off_reason"`
 	// Versions are the original "Done when" and the newest ones, newest first.
 	Versions []doneWhenVersion `json:"done_when_versions"`
 	holderID string
@@ -158,6 +160,12 @@ func readJobFinish(ctx context.Context, tx *sql.Tx, project, id string) (*jobFin
 		return nil, err
 	}
 	f.Versions = []doneWhenVersion{}
+	if !f.NeedsCheck {
+		err := tx.QueryRowContext(ctx, `SELECT body FROM job_log WHERE project_id=? AND job_id=? AND kind=? ORDER BY sequence DESC LIMIT 1`, project, id, joblog.CheckDropped).Scan(&f.CheckOffReason)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT body,worker_id,created_at FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3
 		AND (sequence IN (SELECT sequence FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3 ORDER BY sequence DESC LIMIT ?4)
 		OR sequence=(SELECT min(sequence) FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3)) ORDER BY sequence DESC`, project, id, joblog.DoneWhen, doneWhenVersionsShown)
@@ -250,7 +258,7 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 		approved = *req.ApprovedWork
 	}
 	if next.Status == "completed" && approved != "" {
-		return f, nil, core.Fail("approved_work_left", "The user approved work that is still on this job: \""+approved+"\". Finish that first. If it is done, or the user no longer wants it, empty approved_work in the same edit.", http.StatusConflict)
+		return f, nil, core.Fail("approved_work_left", "The user approved work that is still on this job. Finish it first. If it is done, or the user no longer wants it, empty approved_work in the same edit.", http.StatusConflict)
 	}
 	if approved != f.approvedWork {
 		f.approvedWork, f.approvedBy = approved, scope.WorkerID

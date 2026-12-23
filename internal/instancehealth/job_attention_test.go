@@ -261,7 +261,7 @@ func TestQuietJobWaitingForItsCheckSaysSo(t *testing.T) {
 	if err := m.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if notices := strings.Join(pending(t, f.store, builder), "\n"); !strings.Contains(notices, job.ID) || !strings.Contains(notices, "waits for a check") {
+	if notices := strings.Join(pending(t, f.store, builder), "\n"); !strings.Contains(notices, job.ID) || !strings.Contains(notices, "waits for a check") || strings.Contains(notices, "park it") {
 		t.Fatalf("the notice doesn't say what is missing: %s", notices)
 	}
 }

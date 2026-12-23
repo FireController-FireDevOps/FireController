@@ -1,9 +1,15 @@
 package jobs_test
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
 type finishView struct {
@@ -17,6 +23,7 @@ type finishView struct {
 	Finish *struct {
 		DoneWhen   string `json:"done_when"`
 		NeedsCheck bool   `json:"needs_check"`
+		OffReason  string `json:"check_off_reason"`
 		Result     *struct {
 			Delivered  string
 			HowChecked string `json:"how_checked"`
@@ -185,8 +192,37 @@ func TestSwitchingACheckOffNeedsAReason(t *testing.T) {
 	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"needs_check": false, "check_off_reason": " "})
 	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "needs_check": false, "check_off_reason": "Obsolete"})
 	entries := f.log(job, "").Items
-	if v := f.finish(job); v.Status != "completed" || v.Finish.NeedsCheck || entries[1].Kind != "check_dropped" || entries[1].Body != "Obsolete" {
+	if v := f.finish(job); v.Status != "completed" || v.Finish.NeedsCheck || v.Finish.OffReason != "Obsolete" || entries[1].Kind != "check_dropped" || entries[1].Body != "Obsolete" {
 		t.Fatalf("dropped check: %+v %+v", v.Finish, entries)
+	}
+}
+
+// An agent must see a refused finish as a refusal, however long the text on the
+// job is, and not as a write that may have gone through.
+func TestAgentSeesWhyAJobCannotFinish(t *testing.T) {
+	f := newQuestionFixture(t)
+	job := f.job(f.builder, "active")
+	f.edit(job, f.builder, 200, "", map[string]any{"approved_work": strings.Repeat("x", 1000)})
+	revision := f.finish(job).Revision
+	f.mux.HandleFunc("GET /api/v1/instance", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": f.store.InstanceID()})
+	})
+	server := httptest.NewServer(f.mux)
+	defer server.Close()
+	c, err := client.NewConnector(t.Context(), profile.Context{Profile: "finish", ServerURL: server.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.builder}, server.URL, f.token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	done := "completed"
+	_, err = c.UpdateJob(t.Context(), "finish-with-approved-work", job, client.UpdateJobRequest{ExpectedRevision: revision, Status: &done})
+	var refused *client.Error
+	if !errors.As(err, &refused) || refused.Code != "approved_work_left" || refused.Status != 409 || !strings.Contains(refused.Action, "ask the builder") {
+		t.Fatalf("the refusal reads as %+v", err)
+	}
+	if v := f.finish(job); v.Status != "active" || v.Revision != revision {
+		t.Fatalf("a refused edit changed the job: %+v", v)
 	}
 }
 

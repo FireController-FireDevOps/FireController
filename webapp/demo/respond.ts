@@ -124,6 +124,7 @@ const finishOf = (at: DemoProject, job: DemoJob): NonNullable<Job['finish']> => 
   return {
     done_when: versions[0]?.text ?? '',
     needs_check: needsCheck,
+    check_off_reason: '',
     ...(result && {
       result: {
         delivered: result.delivered,

@@ -30,6 +30,15 @@ function Checked({ finish, completed }: { finish: Finish; completed: boolean }) 
         <EditorialMarkdown>{check.note}</EditorialMarkdown>
       </div>
     );
+  if (!needed && finish.check_off_reason)
+    return (
+      <div className="job-check status-parked">
+        <p>
+          <strong>Check switched off</strong>
+        </p>
+        <EditorialMarkdown>{finish.check_off_reason}</EditorialMarkdown>
+      </div>
+    );
   if (!needed || completed) return null;
   return (
     <p className="job-check status-parked">

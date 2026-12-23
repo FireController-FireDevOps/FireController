@@ -9,7 +9,7 @@ const at = '2026-12-22T01:00:00Z';
 const result = { delivered: 'Built it', how_checked: '', worker_id: '', created_at: at };
 const check = { matches: false, note: 'A part is missing', worker_id: '', same_worker: false, created_at: at };
 function text(status: Job['status'], extra: Partial<Finish> = {}) {
-  const finish: Finish = { done_when: 'People use it', needs_check: false, done_when_versions: [], ...extra };
+  const finish: Finish = { done_when: 'People use it', needs_check: false, check_off_reason: '', done_when_versions: [], ...extra };
   const markup = renderToStaticMarkup(
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient()}>
@@ -32,6 +32,7 @@ it('says what is missing instead of hiding it', () => {
 it('shows where a needed check stands', () => {
   expect(text('active', { needs_check: true })).toContain('before this can finish');
   expect(text('active', { needs_check: true, result })).toContain('Waiting for a check');
+  expect(text('completed', { result, check_off_reason: 'Obsolete' })).toMatch(/Check switched off.*Obsolete/u);
   const differs = text('active', { needs_check: true, result, check });
   expect(differs).toContain('doesn’t match “Done when” yet');
   expect(differs).toContain('A part is missing');
