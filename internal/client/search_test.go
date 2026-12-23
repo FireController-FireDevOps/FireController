@@ -26,7 +26,8 @@ func TestSearchAndJobChangesRealClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	title, body := "What changed", "Exact authored body"
-	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: &title, Body: &body}}
+	zero, one := int64(0), int64(1)
+	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: &title, Body: &body, ExpectedRevision: &zero}}
 	first, err := c.UpdateJob(t.Context(), "publish-note", job.ID, patch)
 	if err != nil || first.Revision != 2 {
 		t.Fatal(first, err)
@@ -54,7 +55,7 @@ func TestSearchAndJobChangesRealClient(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	empty := ""
-	_, err = c.UpdateJob(t.Context(), "clear-note", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, WhatChanged: &client.WhatChanged{Title: &empty, Body: &empty}})
+	_, err = c.UpdateJob(t.Context(), "clear-note", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, WhatChanged: &client.WhatChanged{Title: &empty, Body: &empty, ExpectedRevision: &one}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestSearchAndJobChangesRejectWrongScopeAndBounds(t *testing.T) {
 			t.Fatal("accepted invalid changes shape")
 		}
 	}
-	for _, body := range []string{`{"expected_revision":1,"what_changed":null}`, `{"expected_revision":1,"what_changed":{"title":""}}`, `{"expected_revision":1,"what_changed":{"title":null,"body":""}}`} {
+	for _, body := range []string{`{"expected_revision":1,"what_changed":null}`, `{"expected_revision":1,"what_changed":{"title":""}}`, `{"expected_revision":1,"what_changed":{"title":null,"body":""}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":null}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":-1}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":9223372036854775807}}`} {
 		if _, err := client.DecodeJobPatch([]byte(body)); err == nil {
 			t.Fatal("accepted incomplete what_changed")
 		}

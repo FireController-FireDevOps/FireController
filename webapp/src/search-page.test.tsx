@@ -231,6 +231,34 @@ describe('search words', () => {
     }
   });
 
+  it('keeps Unicode 17 token additions searchable on a Unicode 16 engine', () => {
+    // Simulate the supported Node 22.22/ICU 77 property table even when CI
+    // uses Unicode 17. The fallback must not depend on native \p classes.
+    const added = [
+      '\u{088f}', '\u{0c5c}', '\u{0cdc}', '\u{a7ce}', '\u{a7d2}', '\u{a7d4}', '\u{a7f1}',
+      '\u{10940}', '\u{10ec5}', '\u{11db0}', '\u{11de0}', '\u{16ea0}', '\u{16eb8}', '\u{16ebb}', '\u{16ed3}',
+      '\u{16ff2}', '\u{187f8}', '\u{18d09}', '\u{18d80}', '\u{1e6c0}', '\u{1e6e0}',
+      '\u{1e6e4}', '\u{1e6e7}', '\u{1e6f0}', '\u{1e6fe}', '\u{2b73a}', '\u{2cea2}', '\u{323b0}', '\u{33479}',
+    ];
+    const missing = new Set(added);
+    const nativeTest = RegExp.prototype.test;
+    const unicode16 = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function(this: RegExp, value: string) {
+      if (this.source === '[\\p{L}\\p{N}\\p{Co}]' && missing.has(value)) return false;
+      return nativeTest.call(this, value);
+    });
+    try {
+      for (const letter of added) {
+        expect(searchTerms(letter)).toEqual([{ words: [letter], phrase: false }]);
+        expect(marked(`a ${letter} b`, letter)).toEqual([letter]);
+      }
+      expect(searchTerms('\u{16eb9}\u{16eba}🤔retry')).toEqual([{ words: ['retry'], phrase: false }]);
+      expect(searchTerms('\u{16ea0}\u{16ebb}')).toEqual([{ words: ['\u{16ea0}\u{16ebb}'], phrase: false }]);
+      expect(marked('\u{16ea0}', '\u{16ebb}')).toEqual([]);
+    } finally {
+      unicode16.mockRestore();
+    }
+  });
+
   it('keeps Cherokee case distinct as unicode61 does', () => {
     expect(searchTerms('Ꭰ')).toEqual([{ words: ['Ꭰ'], phrase: false }]);
     expect(searchTerms('ꭰ')).toEqual([{ words: ['ꭰ'], phrase: false }]);
