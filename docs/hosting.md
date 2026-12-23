@@ -108,6 +108,7 @@ Settling stops and keeps the record when it finds something the record does not 
 ### Working on the live host
 
 - **Keep heavy work off it.** Run trials, replays and benchmarks on a private copy elsewhere. If one has to run on the host, limit it with `systemd-run --scope -p CPUWeight=1 -p CPUQuota=50% -p IOWeight=1`. `nice` doesn't protect the controller, which runs in another cgroup.
+- **Put hand-made database copies in `<data_root>/database-copies`,** nowhere else, and delete yours when you finish. Every deploy installs this private folder and a rule for systemd's daily clean-up, which removes any file there that nobody has read or changed for two days.
 - **When a rollout runs long,** look at the new pod first. The next deploy settles an unfinished one, so avoid undoing it by hand.
 - **To see what the service is waiting on,** forward port 6060 from the pod's loopback and read `/debug/pprof/goroutine?debug=2` during the slow spell. Pod logs go with each deploy, so save what you need first.
 

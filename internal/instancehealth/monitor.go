@@ -27,11 +27,10 @@ import (
 )
 
 const (
-	Tick              = 5 * time.Minute
-	unknownGrace      = time.Hour
-	backupEscalate    = 24 * time.Hour
-	offsiteReadBudget = 2 * time.Second
-	stuckAfter        = 2 * time.Hour
+	Tick           = 5 * time.Minute
+	unknownGrace   = time.Hour
+	backupEscalate = 24 * time.Hour
+	stuckAfter     = 2 * time.Hour
 	// A triggered Hosted review normally publishes in minutes. Its observer
 	// keeps checking, so an unpublished one would otherwise wait the full
 	// stuckAfter unnoticed (FireMUD #3544, 11 Dec).
@@ -89,13 +88,14 @@ type Config struct {
 
 // Monitor runs the periodic health detectors on one goroutine.
 type Monitor struct {
-	quietProject      string
-	store             *core.Store
-	config            Config
-	openCgroupFile    func(string) (io.ReadCloser, error)
-	readOffsiteMirror func(string) (backuphealth.Mirror, error)
-	offsiteMu         sync.Mutex
-	offsiteReads      map[string]*offsiteRead
+	quietProject   string
+	store          *core.Store
+	config         Config
+	openCgroupFile func(string) (io.ReadCloser, error)
+	mirrorReads    *backuphealth.Reads[backuphealth.Mirror]
+	outsideReads   *backuphealth.Reads[backuphealth.OutsideCheck]
+	proofReads     *backuphealth.Reads[backuphealth.RestoreProof]
+	waitReads      *backuphealth.Reads[backuphealth.DeployWait]
 
 	mu                   sync.Mutex
 	unknownSince         map[string]time.Time
@@ -133,7 +133,8 @@ func New(store *core.Store, config Config) *Monitor {
 	config.OffsiteFiles = append([]string(nil), config.OffsiteFiles...)
 	return &Monitor{
 		store: store, config: config, unknownSince: map[string]time.Time{},
-		readOffsiteMirror: backuphealth.ReadMirror, offsiteReads: map[string]*offsiteRead{},
+		mirrorReads: backuphealth.NewReads(backuphealth.ReadMirror), outsideReads: backuphealth.NewReads(backuphealth.ReadOutsideCheck),
+		proofReads: backuphealth.NewReads(backuphealth.ReadRestoreProof), waitReads: backuphealth.NewReads(backuphealth.ReadDeployWait),
 	}
 }
 
@@ -165,10 +166,10 @@ func (m *Monitor) Check(ctx context.Context) error {
 	limits := readThresholds(ctx, m.store)
 	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now), githubLimit(now, reviewprovider.GitHubCoreLimit), ciReadFailures(now, reviewprovider.CIReadFaults)}
 	if m.config.RestoreProofFile != "" {
-		findings = append(findings, m.restoreProof(now, limits))
+		findings = append(findings, m.restoreProof(ctx, now, limits))
 	}
 	if m.config.DeployWaitFile != "" {
-		findings = append(findings, m.deployWait(now))
+		findings = append(findings, m.deployWait(ctx, now))
 	}
 	if m.config.BranchCI != nil {
 		findings = append(findings, m.branchCI(ctx))
@@ -319,67 +320,23 @@ func (m *Monitor) local(ctx context.Context, tx *sql.Tx, now time.Time) (finding
 	return f, nil
 }
 
-type offsiteRead struct {
-	done   chan struct{}
-	mirror backuphealth.Mirror
-	err    error
-}
-
-// startOffsiteRead reuses one outstanding read for this path. Local filesystem
-// calls may not be interruptible; successive checks must not pile up readers.
-func (m *Monitor) startOffsiteRead(path string) *offsiteRead {
-	m.offsiteMu.Lock()
-	defer m.offsiteMu.Unlock()
-	if pending := m.offsiteReads[path]; pending != nil {
-		select {
-		case <-pending.done:
-		default:
-			return pending
-		}
-	}
-	read := &offsiteRead{done: make(chan struct{})}
-	m.offsiteReads[path] = read
-	reader := m.readOffsiteMirror
-	go func() {
-		read.mirror, read.err = reader(path)
-		close(read.done)
-	}()
-	return read
-}
-
-func (r *offsiteRead) sample(ctx context.Context) (backuphealth.Mirror, error) {
-	// Another report might have used the tick's budget. Keep already
-	// available peer results rather than treating the whole inventory as lost.
-	select {
-	case <-r.done:
-		return r.mirror, r.err
-	default:
-	}
-	select {
-	case <-r.done:
-		return r.mirror, r.err
-	case <-ctx.Done():
-		return backuphealth.Mirror{}, ctx.Err()
-	}
-}
-
 func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 	f := finding{kind: "backup_offsite", ok: true, keep: map[string]bool{}}
 	if ctx.Err() != nil || backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
 		return finding{kind: "backup_offsite"}
 	}
-	readCtx, cancel := context.WithTimeout(ctx, offsiteReadBudget)
+	readCtx, cancel := context.WithTimeout(ctx, backuphealth.ReadBudget)
 	defer cancel()
-	reads := make([]*offsiteRead, 0, len(m.config.OffsiteFiles))
+	reads := make([]*backuphealth.Read[backuphealth.Mirror], 0, len(m.config.OffsiteFiles))
 	for _, path := range m.config.OffsiteFiles {
-		reads = append(reads, m.startOffsiteRead(path))
+		reads = append(reads, m.mirrorReads.Start(path))
 	}
 	verified := make(map[string]bool, len(reads))
 	complete := true
 	for i, read := range reads {
 		row := backuphealth.Unknown()
 		subject := "report " + strconv.Itoa(i+1)
-		if mirror, err := read.sample(readCtx); err == nil {
+		if mirror, err := read.Wait(readCtx); err == nil {
 			row = backuphealth.Offsite(mirror, m.store.InstanceID(), now)
 		}
 		if row.Reason == "report_unavailable" {
@@ -390,7 +347,7 @@ func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 		}
 		m.backupFinding(&f, "backup_offsite", subject, row, now)
 	}
-	if m.outsideCheck(&f, now) {
+	if m.outsideCheck(readCtx, &f, now) {
 		verified[outsideCheckSubject] = true
 	}
 	if !complete {
@@ -407,11 +364,15 @@ const outsideCheckSubject = "outside check"
 // the copies themselves look fine, so it could not warn about a stale one. A
 // heartbeat that stops running is the external monitor's to report. It returns
 // whether there is a current result.
-func (m *Monitor) outsideCheck(f *finding, now time.Time) bool {
+func (m *Monitor) outsideCheck(ctx context.Context, f *finding, now time.Time) bool {
 	if m.config.OutsideCheckFile == "" {
 		return false
 	}
-	check, err := backuphealth.ReadOutsideCheck(m.config.OutsideCheckFile)
+	check, err := m.outsideReads.Start(m.config.OutsideCheckFile).Wait(ctx)
+	if unfinished(err) {
+		f.keep[outsideCheckSubject] = true
+		return false
+	}
 	observed, since := parse(check.ObservedAt), parse(check.FailingSince)
 	if err != nil || observed.IsZero() || observed.After(now) || now.Sub(observed) > 30*time.Minute {
 		return false
@@ -428,9 +389,21 @@ func (m *Monitor) outsideCheck(f *finding, now time.Time) bool {
 	return true
 }
 
-func (m *Monitor) restoreProof(now time.Time, limits thresholds) finding {
+// unfinished reports a read that outlasted its budget. It says nothing about
+// the file, so it neither opens nor clears an issue. The offsite reports share
+// the disk, and staying unreadable for an hour alerts there.
+func unfinished(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+func (m *Monitor) restoreProof(ctx context.Context, now time.Time, limits thresholds) finding {
+	readCtx, cancel := context.WithTimeout(ctx, backuphealth.ReadBudget)
+	defer cancel()
+	proof, err := m.proofReads.Start(m.config.RestoreProofFile).Wait(readCtx)
+	if unfinished(err) {
+		return finding{kind: "restore_proof"}
+	}
 	f := finding{kind: "restore_proof", ok: true, keep: map[string]bool{}}
-	proof, err := backuphealth.ReadRestoreProof(m.config.RestoreProofFile)
 	if err != nil || proof.InstanceID != m.store.InstanceID() {
 		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: "No restore proof result is available for this instance; run firecontroller-restore-proof.service on the host."})
 		return f
@@ -449,9 +422,14 @@ func (m *Monitor) restoreProof(now time.Time, limits thresholds) finding {
 
 var deployHolderUnit = regexp.MustCompile(`^firecontroller-[a-z0-9-]{1,90}\.service$`)
 
-func (m *Monitor) deployWait(now time.Time) finding {
+func (m *Monitor) deployWait(ctx context.Context, now time.Time) finding {
+	readCtx, cancel := context.WithTimeout(ctx, backuphealth.ReadBudget)
+	defer cancel()
+	wait, err := m.waitReads.Start(m.config.DeployWaitFile).Wait(readCtx)
+	if unfinished(err) {
+		return finding{kind: "deploy_wait"}
+	}
 	f := finding{kind: "deploy_wait", ok: true}
-	wait, err := backuphealth.ReadDeployWait(m.config.DeployWaitFile)
 	observed := parse(wait.ObservedAt)
 	if err != nil || wait.Version != 1 || wait.InstanceID != m.store.InstanceID() || wait.WaitSeconds < 45*60 ||
 		observed.IsZero() || observed.After(now) || now.Sub(observed) > 3*time.Minute {

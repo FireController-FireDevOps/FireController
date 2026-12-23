@@ -852,6 +852,7 @@ RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "fi
 BATCH_QUEUE = "90-restore-proof-queue.conf"
 RESTORE_PROOF_TIMEOUT = "90-restore-proof-timeout.conf"
 NEEDRESTART = "firecontroller-needrestart.conf"
+DATABASE_COPIES = "firecontroller-database-copies.conf"
 HEARTBEAT = ("heartbeat.py", "firecontroller-heartbeat.service", "firecontroller-heartbeat.timer")
 
 
@@ -883,6 +884,13 @@ def settings_url(a):
     return a.settings_values.get("url", HEARTBEAT_URL)
 
 
+def database_copies_policy(data_root):
+    """systemd's daily clean-up removes what nobody has read or changed for two days."""
+    return ("# Installed by tools/deploy/deploy.py into /etc/tmpfiles.d/. Copies of the live\n"
+            "# database made by hand go here; see docs/hosting.md#working-on-the-live-host.\n"
+            "e " + data_root + "/database-copies - - - 2d\n")
+
+
 def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_ROOT, url=HEARTBEAT_URL):
     """Install the weekly restore-proof and the heartbeat host units from the deployed source.
 
@@ -900,12 +908,14 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
             unit = local / filename
             unit.write_text(unit.read_text().replace(DATA_ROOT, data_root).replace(HEARTBEAT_URL, url))
     (local / RESTORE_PROOF_TIMEOUT).write_text(helper_generation.restore_proof_timeout_dropin(), encoding="utf-8")
-    names = [f for _, f in sources] + [RESTORE_PROOF_TIMEOUT]
+    (local / DATABASE_COPIES).write_text(database_copies_policy(data_root), encoding="utf-8")
+    names = [f for _, f in sources] + [RESTORE_PROOF_TIMEOUT, DATABASE_COPIES]
     run(["scp", "-q", "-o", "BatchMode=yes"] + [str(local / f) for f in names] + [host + ":" + remote + "/"])
     staged = {f: shlex.quote(remote + "/" + f) for f in names}
     tools = shlex.quote(data_root + "/operator-health-tools")
     run(ssh + [" && ".join([
-        "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools + " " + shlex.quote(data_root + "/operator-heartbeat"),
+        "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools + " " + shlex.quote(data_root + "/operator-heartbeat")
+        + " " + shlex.quote(data_root + "/database-copies"),
         "install -m 0700 " + staged[RESTORE_PROOF[0]] + " " + shlex.quote(data_root + "/operator-health-tools/restore_proof.py"),
         "install -m 0700 " + staged[HEARTBEAT[0]] + " " + shlex.quote(data_root + "/operator-health-tools/heartbeat.py"),
         "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:] + HEARTBEAT[1:]) + " /etc/systemd/system/",
@@ -913,6 +923,7 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
         "install -D -m 0644 " + staged[RESTORE_PROOF_TIMEOUT] + " /etc/systemd/system/firecontroller-restore-proof.service.d/" + RESTORE_PROOF_TIMEOUT,
         # Library upgrades must not restart a running offsite batch or proof.
         "install -D -m 0644 " + staged[NEEDRESTART] + " /etc/needrestart/conf.d/" + NEEDRESTART,
+        "install -D -m 0644 " + staged[DATABASE_COPIES] + " /etc/tmpfiles.d/" + DATABASE_COPIES,
         "systemctl daemon-reload",
         "systemctl enable --now firecontroller-restore-proof.timer firecontroller-heartbeat.timer",
         # Written last: the postflight completion receipt for this source.
