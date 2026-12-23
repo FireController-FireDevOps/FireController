@@ -82,7 +82,11 @@ it('accepts exact newest-first changes but refuses invalid dates, order, scope o
   await expect(readChanges(response)).resolves.toEqual(response);
   const uncertain = { ...response, items: [{ ...newest, at_is_latest_possible_start: true }, older] };
   await expect(readChanges(uncertain)).resolves.toEqual(uncertain);
+  const unusualTitle = { ...response, items: [{ ...newest, title: '\uFEFF' }] };
+  await expect(readChanges(unusualTitle)).resolves.toEqual(unusualTitle);
   for (const invalid of [
+    { ...response, items: [{ ...newest, title: ' ' }] },
+    { ...response, items: [{ ...newest, title: '\u0085' }] },
     { ...response, project_id: 'other' },
     { ...response, days: 30 },
     { ...response, items: [older, newest] },
