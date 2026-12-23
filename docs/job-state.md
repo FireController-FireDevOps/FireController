@@ -50,7 +50,7 @@ A [question to the user](job-questions.md) that holds the whole job adds its own
 
 ## Who is working on it
 
-Every unfinished job says whether anyone is working on it and when it last moved. FireController works this out from what it recorded; an agent can't set it. A job read and the job list include it as `work` when the request has the header `X-FC-Job-Finish: 1`, and the website shows it on the job page and in the job list.
+Every unfinished job says whether anyone is working on it and when it last moved. FireController works this out from what it recorded; an agent can't set it. A job read and the job list include it as `work` when the request has the header `X-FC-Job-Finish: 1`, and the website shows it on the job page and in the job list. With the header `X-FC-Job-Summary-Revision: 1`, a job read also returns `summary_revision`, the shareable summary's own revision (0 when there is none), for [what_changed.expected_revision](job-summaries.md#what-changed).
 
 | `state` | When |
 | --- | --- |
