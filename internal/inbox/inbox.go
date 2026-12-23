@@ -133,6 +133,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 
 type inboxItem struct {
 	OriginKind        string         `json:"origin_kind,omitempty"`
+	HistoricalImport  bool           `json:"historical_import,omitempty"`
 	ID                string         `json:"id"`
 	ConversationID    string         `json:"conversation_id"`
 	SenderWorkerID    string         `json:"sender_worker_id"`
@@ -342,6 +343,11 @@ var workerCreationEvidenceSQL = `CASE
  )
  ELSE '' END`
 
+// The explicit zero creation receipt identifies a prepared historical import.
+// It retains the supplied sender; it is not an authenticated native send.
+// An absent marker (including predecessor history) is not positive attestation.
+const historicalImportSQL = `m.origin_kind='worker' AND coalesce(wc.sent_sequence=0,0)`
+
 // SQLite verifies the indexed row binding and limits the encoded bytes.
 // Before using a proof, Go must agree that the bounded JSON is unambiguous.
 func validMessageSendEvidence(payload string) bool {
@@ -368,7 +374,7 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 		workerColumn = "m.sender_worker_id"
 	}
 	projected := unread || unacknowledged
-	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,CASE WHEN typeof(m.body)='text' THEN m.body END,` + storedMessageCreatedAtSQL + `,s.seen,s.acknowledged,m.origin_kind,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,` + workerCreationEvidenceSQL + "," + controllerRootValidSQL
+	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,CASE WHEN typeof(m.body)='text' THEN m.body END,` + storedMessageCreatedAtSQL + `,s.seen,s.acknowledged,m.origin_kind,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,` + workerCreationEvidenceSQL + "," + controllerRootValidSQL + "," + historicalImportSQL
 	if projected {
 		query += ",m.outbox_state"
 	}
@@ -430,7 +436,7 @@ func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope,
 		var nativeSend sql.NullString
 		var controllerRootValid bool
 		var revision sql.NullInt64
-		fields := []any{&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &body, &item.CreatedAt, &item.Seen, &item.Acknowledged, &item.OriginKind, &revision, &nativeSend, &controllerRootValid}
+		fields := []any{&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &body, &item.CreatedAt, &item.Seen, &item.Acknowledged, &item.OriginKind, &revision, &nativeSend, &controllerRootValid, &item.HistoricalImport}
 		if projected {
 			fields = append(fields, &projection)
 		}
@@ -477,6 +483,7 @@ func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope,
 
 type message struct {
 	OriginKind        string `json:"origin_kind,omitempty"`
+	HistoricalImport  bool   `json:"historical_import,omitempty"`
 	ID                string `json:"id"`
 	ConversationID    string `json:"conversation_id"`
 	SenderWorkerID    string `json:"sender_worker_id"`
@@ -533,9 +540,10 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 		if rootOrigin == "controller" && !core.IncludesControllerInbox(ctx) {
 			return missing(sql.ErrNoRows)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT sequence,id,conversation_id,COALESCE(sender_worker_id,''),recipient_worker_id,COALESCE(reply_to_message_id,''),
-		 CASE WHEN origin_kind<>'controller' OR (typeof(body)='text' AND octet_length(body)<=?*octet_length('a')) THEN body END,
-		 created_at,origin_kind FROM inbox_messages WHERE project_id=? AND conversation_id=?`+originSQL(ctx, "")+" AND sequence>? ORDER BY sequence ASC LIMIT ?", MaxBodyBytes, scope.ProjectID, id, after, limit+1)
+		rows, err := tx.QueryContext(ctx, `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),
+		 CASE WHEN m.origin_kind<>'controller' OR (typeof(m.body)='text' AND octet_length(m.body)<=?*octet_length('a')) THEN m.body END,
+		 m.created_at,m.origin_kind,`+historicalImportSQL+` FROM inbox_messages m
+		 LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.conversation_id=?`+originSQL(ctx, "m.")+" AND m.sequence>? ORDER BY m.sequence ASC LIMIT ?", MaxBodyBytes, scope.ProjectID, id, after, limit+1)
 		if err != nil {
 			return err
 		}
@@ -543,7 +551,7 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var item message
 			var body sql.NullString
-			if err := rows.Scan(&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &item.ReplyToMessageID, &body, &item.CreatedAt, &item.OriginKind); err != nil {
+			if err := rows.Scan(&item.sequence, &item.ID, &item.ConversationID, &item.SenderWorkerID, &item.RecipientWorkerID, &item.ReplyToMessageID, &body, &item.CreatedAt, &item.OriginKind, &item.HistoricalImport); err != nil {
 				return err
 			}
 			item.OriginKind = wireOrigin(item.OriginKind)
@@ -769,8 +777,8 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 	var controllerRootValid bool
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),CASE WHEN typeof(m.body)='text' AND octet_length(m.body)<=?*octet_length('a') THEN m.body END,`+storedMessageCreatedAtSQL+`,m.origin_kind,
-			`+controllerRootValidSQL+`
-			FROM inbox_messages m WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), MaxBodyBytes, scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.ConversationID, &value.SenderWorkerID, &value.RecipientWorkerID, &value.ReplyToMessageID, &body, &createdAt, &value.OriginKind, &controllerRootValid)
+			`+controllerRootValidSQL+","+historicalImportSQL+`
+			FROM inbox_messages m LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), MaxBodyBytes, scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.ConversationID, &value.SenderWorkerID, &value.RecipientWorkerID, &value.ReplyToMessageID, &body, &createdAt, &value.OriginKind, &controllerRootValid, &value.HistoricalImport)
 		if err != nil {
 			return selectedMessageReadError(err)
 		}
@@ -807,6 +815,7 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 
 type messageDelivery struct {
 	OriginKind        string `json:"origin_kind,omitempty"`
+	HistoricalImport  bool   `json:"historical_import,omitempty"`
 	ID                string `json:"id"`
 	SenderWorkerID    string `json:"sender_worker_id"`
 	RecipientWorkerID string `json:"recipient_worker_id"`
@@ -896,7 +905,7 @@ func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
 	var revision sql.NullInt64
 	var validRevision bool
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,m.origin_kind,m.kind,m.question_state,m.close_reason,`+workerCreationEvidenceSQL+","+controllerRootValidSQL+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.SenderWorkerID, &value.RecipientWorkerID, &seen, &acknowledged, &revision, &value.OriginKind, &lifecycle.Kind, &lifecycle.QuestionState, &lifecycle.CloseReason, &nativeSend, &validRoot)
+		err := tx.QueryRowContext(ctx, `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,CASE WHEN typeof(s.revision)='integer' THEN s.revision END,m.origin_kind,m.kind,m.question_state,m.close_reason,`+workerCreationEvidenceSQL+","+controllerRootValidSQL+","+historicalImportSQL+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id LEFT JOIN inbox_worker_creation wc ON wc.message_sequence=m.sequence WHERE m.project_id=? AND m.id=?`+originSQL(ctx, "m."), scope.ProjectID, r.PathValue("message_id")).Scan(&value.ID, &value.SenderWorkerID, &value.RecipientWorkerID, &seen, &acknowledged, &revision, &value.OriginKind, &lifecycle.Kind, &lifecycle.QuestionState, &lifecycle.CloseReason, &nativeSend, &validRoot, &value.HistoricalImport)
 		if err != nil {
 			return selectedMessageReadError(err)
 		}

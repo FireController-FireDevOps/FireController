@@ -336,7 +336,7 @@ func (s *Store) readMessageEventsAtCutoff(ctx context.Context, scope Scope, posi
 				if assignmentExpired {
 					return assignmentReplayExpired()
 				}
-				return Fail("resync_required", "The inbox replay window expired. On the first scoped inbox snapshot page, set assignment_after to the last processed assignment-aware event cursor. Resume from that page’s event_cursor with include_assignments=true.", 409)
+				return Fail("resync_required", "The inbox replay window expired. On the first scoped inbox snapshot page, set assignment_after to the last processed assignment-aware event cursor. Save that page’s event_cursor, reconcile current worker-filtered jobs, then resume with include_assignments=true.", 409)
 			}
 			return Fail("resync_required", "The event replay window expired; obtain a new scoped snapshot.", 409)
 		}
