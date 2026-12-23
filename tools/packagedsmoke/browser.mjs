@@ -181,6 +181,9 @@ try {
     const receipt = await response.json();
     need(receipt && Object.keys(receipt).length > 0);
     fixtureWrites++;
+    // Live refreshes start at least three seconds apart. Move the browser past
+    // that gap, or every step after the first one waits it out.
+    await page.clock.fastForward(3000);
     return receipt;
   };
   let deliveryFixtureWrites = 0;
