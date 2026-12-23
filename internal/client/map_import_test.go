@@ -215,9 +215,7 @@ func TestMapImportClientStrictPreviewReceiptsAndBoundPaths(t *testing.T) {
 		t.Fatal("full preview accepted a response without its document")
 	}
 	// The service leaves the hash out of a compact plan that has a conflict.
-	conflicted := append([]MapImportPlan{}, preview.Plan...)
-	conflicted[0] = MapImportPlan{SourceKey: preview.Plan[0].SourceKey, Action: "conflict", Reason: "revision_conflict"}
-	compact, _ = json.Marshal(map[string]any{"ready": false, "plan": conflicted, "conflicts": 1})
+	compact, _ = json.Marshal(map[string]any{"ready": false, "plan": []client.MapImportPlan{{SourceKey: "track-one", Action: "conflict", Reason: "unmapped_source_item"}}, "conflicts": 1})
 	response.Store(string(compact))
 	if v, e := c.PreviewMapImportCompact(t.Context(), raw); e != nil || v.Ready || v.Conflicts != 1 || v.PreviewSHA256 != "" {
 		t.Fatal("compact conflict preview", v, e)
