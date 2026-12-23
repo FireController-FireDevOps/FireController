@@ -81,7 +81,7 @@ ci-selection-check:
 	python3 -m unittest discover -s tools/recovery -p 'test_*.py'
 	python3 tools/ci/test-coverage.py
 # Page-picture helper tests: no browser, plain Node.
-	node --test tools/pageshot/retention-and-failures.test.mjs
+	node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs tools/pageshot/retention-and-failures.test.mjs
 
 # One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
 hooks:
