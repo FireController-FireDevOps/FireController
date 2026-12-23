@@ -196,6 +196,24 @@ describe('retained finding titles', () => {
 });
 
 describe('retained Changes timestamps', () => {
+  it('matches the service Unicode whitespace rule for retained titles', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = { job_id: 'job_one', title: '\uFEFF', body: 'What changed.', at: '2026-12-23T09:30:00Z' };
+    const response = { project_id: 'project_one', days: 14, items: [change] };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(response)),
+    );
+    await expect(client.changes()).resolves.toEqual(response);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...response, items: [{ ...change, title: ' \u0085 ' }] })),
+    );
+    await expect(client.changes()).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
   it('orders retained Changes through nanosecond precision and allows equal offset-normalized instants', async () => {
     setupLocation();
     const client = api();
@@ -2468,5 +2486,41 @@ describe('snapshot-bound current finding projections', () => {
       current_pending_fixes: 0,
       started_at: reviewRun.started_at,
     });
+  });
+});
+
+describe('stable finding search identity', () => {
+  const item = {
+    kind: 'finding',
+    id: 'review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    finding: 0,
+    pull_number: 1,
+    title: 'Title',
+    snippet: 'word',
+    field: 'finding',
+    status: 'deferred',
+    at: '',
+  };
+  const results = (finding: object) => ({
+    project_id: 'project_one',
+    query: 'word',
+    kind: 'finding',
+    counts: { job: 0, note: 0, finding: 1 },
+    items: [finding],
+    has_more: false,
+  });
+
+  it('needs a source identity on every finding and keeps unusual ones', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json(results({ ...item, source_finding_id: 'manual: /#%🔒' })))
+      .mockResolvedValueOnce(json(results(item)));
+    vi.stubGlobal('fetch', fetch);
+    const value = await client.search({ query: 'word', kind: 'finding' });
+    expect(value.items[0].source_finding_id).toBe('manual: /#%🔒');
+    await expect(client.search({ query: 'word', kind: 'finding' })).rejects.toMatchObject({ code: 'invalid_response' });
   });
 });

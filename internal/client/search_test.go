@@ -41,3 +41,20 @@ func TestSearchRetainsUnobservedFindingTimes(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchFindingNeedsItsSourceIdentity(t *testing.T) {
+	missing := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
+	stable := strings.Replace(missing, `"finding":0`, `"finding":0,"source_finding_id":"manual: /#%🔒"`, 1)
+	options := client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}
+	c, _ := progressResponseClient(t, stable)
+	got, err := c.Search(t.Context(), options)
+	if err != nil || len(got.Items) != 1 || got.Items[0].SourceFindingID != "manual: /#%🔒" {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []string{missing, strings.Replace(stable, "manual: /#%🔒", strings.Repeat("x", 257), 1)} {
+		c, _ := progressResponseClient(t, bad)
+		if _, err := c.Search(t.Context(), options); err == nil {
+			t.Fatal("accepted a finding without a valid source identity")
+		}
+	}
+}

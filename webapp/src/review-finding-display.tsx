@@ -20,8 +20,19 @@ export const severityLabels = {
   unknown: 'Severity unknown',
 };
 
-/** The id of a finding on its review page, by its recorded place in the run, not the place it is shown in. */
-export const findingAnchor = (position: number) => `finding-${position}`;
+
+/** The id of a finding on its review page, from its source identity. An import can change its position. */
+export const findingSourceAnchor = (sourceID: string) =>
+  `finding-source-${Array.from(new TextEncoder().encode(sourceID), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+
+/** The finding a link points to, or that it is no longer in this run. */
+export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { id?: string; missing: boolean } {
+  if (hash.startsWith('#finding-source-')) {
+    const target = findings.find((finding) => `#${findingSourceAnchor(finding.source_finding_id)}` === hash);
+    return target ? { id: findingSourceAnchor(target.source_finding_id), missing: false } : { missing: true };
+  }
+  return { missing: false };
+}
 
 // Medium and low both show as Minor, so they share a rank.
 const severityRank = { high: 0, medium: 1, low: 1, info: 2, unknown: 3 };

@@ -29,7 +29,12 @@ import {
   useReviewWaitNow,
   type ReviewQueueDetails,
 } from './review-operation-wait';
-import { CompactReviewFinding, findingAnchor, findingsInReadingOrder } from './review-finding-display';
+import {
+  CompactReviewFinding,
+  findingSourceAnchor,
+  findingsInReadingOrder,
+  resolveFindingLink,
+} from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import {
@@ -3913,12 +3918,13 @@ export function ReviewRunView() {
   });
   const value = query.data;
   const { hash } = useLocation();
-  const loaded = !!value;
+  const findingLink = value ? resolveFindingLink(hash, value.findings) : undefined;
+  const targetID = findingLink?.id;
   useEffect(() => {
-    // A search result links to one finding of the run.
-    const target = loaded && /^#finding-\d+$/u.test(hash) && document.getElementById(hash.slice(1));
+    // A stable source identity stays attached to its finding even if a retained import changes order.
+    const target = targetID && document.getElementById(targetID);
     if (target) scrollToReadingTarget(target);
-  }, [loaded, hash]);
+  }, [targetID, runId, value?.snapshot_id]);
   const start = value && reviewStart(value.run);
   const pull = useQuery({
     queryKey: reviewSnapshotKey(key, value?.snapshot_id ?? snapshot, 'pull', value?.pull_number ?? 'unknown'),
@@ -4018,10 +4024,19 @@ export function ReviewRunView() {
               <div className="section-heading">
                 <h3>Findings</h3>
               </div>
+              {findingLink?.missing && (
+                <p className="notice" role="status">
+                  This finding is no longer available in this review run.
+                </p>
+              )}
               {value.findings.length ? (
                 <ul>
-                  {findingsInReadingOrder(value.findings).map(({ finding, position }) => (
-                    <ReviewFindingView key={finding.source_finding_id} finding={finding} id={findingAnchor(position)} />
+                  {findingsInReadingOrder(value.findings).map(({ finding }) => (
+                    <ReviewFindingView
+                      key={finding.source_finding_id}
+                      finding={finding}
+                      id={findingSourceAnchor(finding.source_finding_id)}
+                    />
                   ))}
                 </ul>
               ) : (

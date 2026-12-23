@@ -128,7 +128,7 @@ export function searchTerms(query: string): SearchTerm[] {
   sections.forEach((section, index) => {
     // An odd section is inside quotes, unless its closing quote is missing.
     if (index % 2 === 1 && index < sections.length - 1) add(section, true);
-    else section.split(/\s+/u).forEach((word) => add(word, false));
+    else section.split(/\p{White_Space}+/u).forEach((word) => add(word, false));
   });
   return terms;
 }

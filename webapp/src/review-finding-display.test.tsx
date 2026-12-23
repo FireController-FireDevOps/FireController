@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ReviewFindingView } from './review-workspace';
-import { CompactReviewFinding } from './review-finding-display';
+import { CompactReviewFinding, findingSourceAnchor, resolveFindingLink } from './review-finding-display';
 import { reviewProviderText } from './review-provider-text';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -304,5 +304,19 @@ describe('retained run finding receiver', () => {
       expect(html).toMatch(/<a href="https:\/\/github\.com\/example\/project\/pull\/37"[^>]*>Receiving PR #37<\/a>/u);
       expect(html).not.toContain('Unassigned finding');
     }
+  });
+});
+
+describe('stable retained finding anchors', () => {
+  it('resolves by source identity after manual reorder and never falls back when the finding is gone', () => {
+    const a = { ...finding, source_finding_id: 'manual: /#%🔒' };
+    const b = { ...finding, source_finding_id: 'other' };
+    const id = findingSourceAnchor(a.source_finding_id);
+    const hash = `#${id}`;
+    expect(id).toBe('finding-source-6d616e75616c3a202f2325f09f9492');
+    expect(resolveFindingLink(hash, [a, b])).toEqual({ id, missing: false });
+    expect(resolveFindingLink(hash, [b, a])).toEqual({ id, missing: false });
+    expect(resolveFindingLink(hash, [b])).toEqual({ missing: true });
+    expect(resolveFindingLink('#finding-source-invalid', [b])).toEqual({ missing: true });
   });
 });

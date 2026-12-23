@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
+import { findingSourceAnchor } from './review-finding-display';
 import {
   InlineReviewFindings,
   ReviewHistoryGroups,
@@ -66,7 +67,13 @@ const detail = (value: ReviewRunSummary): ReviewRunDetail => ({
 });
 function markup(
   node: React.ReactNode,
-  seed?: { value: ReviewRunDetail; error?: ApiError; selectedKey?: readonly string[]; runView?: boolean },
+  seed?: {
+    value: ReviewRunDetail;
+    error?: ApiError;
+    selectedKey?: readonly string[];
+    runView?: boolean;
+    hash?: string;
+  },
 ) {
   const read = vi.fn();
   const session = {
@@ -99,7 +106,11 @@ function markup(
   }
   try {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={seed?.runView ? [`/runs/${seed.value.run.id}?snapshot=${snapshot}`] : undefined}>
+      <MemoryRouter
+        initialEntries={
+          seed?.runView ? [`/runs/${seed.value.run.id}?snapshot=${snapshot}${seed.hash ?? ''}`] : undefined
+        }
+      >
         <QueryClientProvider client={client}>
           <WorkspaceContext.Provider
             value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
@@ -509,8 +520,25 @@ describe('per-PR inline retained review history', () => {
     const page = markup(<ReviewRunView />, { ...seed, runView: true });
     expect(titles(page)).toEqual(order);
     for (const position of order)
-      expect(page).toMatch(new RegExp(`id="finding-${position}"><div[^>]*><h4[^>]*>Title ${position}\\.`, 'u'));
+      expect(page).toMatch(
+        new RegExp(
+          `id="${findingSourceAnchor(findings[position].source_finding_id)}"><div[^>]*><h4[^>]*>Title ${position}\\.`,
+          'u',
+        ),
+      );
   });
+  it('reports a missing stable finding without opening another retained finding', () => {
+    const value = detail(run('stable-link'));
+    const present = value.findings[0].source_finding_id;
+    const id = findingSourceAnchor(present);
+    const found = markup(<ReviewRunView />, { value, runView: true, hash: `#${id}` });
+    expect(found).toContain(`id="${id}"`);
+    expect(found).not.toContain('This finding is no longer available');
+    const gone = markup(<ReviewRunView />, { value, runView: true, hash: `#${findingSourceAnchor('gone')}` });
+    expect(gone).toContain('This finding is no longer available in this review run.');
+    expect(gone).toContain(`id="${id}"`);
+  });
+
   it('distinguishes zero findings from an incomplete snapshot with missing finding text', () => {
     const zero = { ...run('zero'), found: 0, accepted: 0, routed: 0 };
     expect(

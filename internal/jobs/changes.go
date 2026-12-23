@@ -34,13 +34,14 @@ type Changes struct {
 	Truncated bool     `json:"truncated,omitempty"`
 }
 
-const changesSQL = `SELECT h.job_id,h.title,h.body,h.created_at FROM job_summary_history h
+const changesSQL = `SELECT h.job_id,h.revision,h.title,h.body,h.created_at FROM job_summary_history h
 WHERE h.project_id=?1 AND h.job_id IN (SELECT r.job_id FROM job_summary_history r WHERE r.project_id=?1 AND r.created_at>=?2)
 ORDER BY h.job_id,h.revision`
 
 // ReadChanges reads the notes first written since a time. A job's summary holds
 // only its latest note, so they come from its history: a new title is a new
 // note, the same title corrects the text, and clearing withdraws them all.
+// A gap in retained revisions can hide a clear, so do not reconstruct across it.
 func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Time) ([]Change, error) {
 	rows, err := tx.QueryContext(ctx, changesSQL, project, since.UTC().Format("2006-01-02T15:04:05"))
 	if err != nil {
@@ -54,19 +55,32 @@ func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 	var found []dated
 	first := 0 // where the current job's notes start
 	job := ""
+	var previousRevision int64
 	titles := make(map[string]int) // current job's retained title → absolute slice index
 	for rows.Next() {
 		var item dated
-		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At); err != nil {
+		var revision int64
+		if err = rows.Scan(&item.JobID, &revision, &item.Title, &item.Body, &item.At); err != nil {
 			return nil, err
 		}
 		if item.at, err = time.Parse(time.RFC3339Nano, item.At); err != nil {
 			return nil, summaryUnavailable()
 		}
+		if revision < 1 {
+			return nil, summaryUnavailable()
+		}
 		if item.JobID != job {
 			job, first = item.JobID, len(found)
 			titles = make(map[string]int)
+		} else if revision != previousRevision+1 {
+			// Retention may preserve the first revision or a publication pin
+			// while pruning an intervening clear. Older entries are no longer
+			// known to be live, and a repeated title may be a new note.
+			clear(found[first:])
+			found = found[:first]
+			titles = make(map[string]int)
 		}
+		previousRevision = revision
 		if item.Title == "" {
 			clear(found[first:])
 			found = found[:first]

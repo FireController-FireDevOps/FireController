@@ -177,3 +177,47 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 		t.Fatalf("clearing first job changed other job: %+v", got)
 	}
 }
+
+func TestChangesRetainedRevisionGapCannotJoinClearedTitle(t *testing.T) {
+	a, project, _, worker, path := progressFixture(t)
+	job := strings.TrimPrefix(path, "/api/v1/projects/"+project+"/jobs/")
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.AddDate(0, 0, -40).Format(time.RFC3339Nano)
+	newlyWritten := now.Add(-time.Hour).Format(time.RFC3339Nano)
+	corrected := now.Format(time.RFC3339Nano)
+	// Retention can keep revision 1 and the latest 20 revisions while deleting
+	// a clear at revision 2. A formerly used title must not become an edit
+	// of the retained pre-gap note and inherit its old, out-of-window date.
+	for _, row := range []struct {
+		rev             int
+		title, body, at string
+	}{
+		{1, "Repeated title", "Before withdrawal", old},
+		{2, "", "", old},
+		{3, "Repeated title", "New note", newlyWritten},
+		{4, "Repeated title", "Corrected new note", corrected},
+	} {
+		if _, err := a.store.DB().Exec(`INSERT INTO job_summary_history
+			(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
+			VALUES(?,?,?,1,?,?,'synthetic-actor',?,?)`,
+			project, job, row.rev, row.title, row.body, worker, row.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.store.DB().Exec("DELETE FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=2", project, job); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	items, err := jobs.ReadChanges(t.Context(), tx, project, now.AddDate(0, 0, -14))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].JobID != job || items[0].Title != "Repeated title" ||
+		items[0].Body != "Corrected new note" || items[0].At != newlyWritten {
+		t.Fatalf("noncontiguous retained title was lost or incorrectly dated: %+v", items)
+	}
+}

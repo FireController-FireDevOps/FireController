@@ -31,6 +31,7 @@ const finding: SearchItem = {
   kind: 'finding',
   id: runID,
   finding: 2,
+  source_finding_id: 'lock',
   title: 'Backup lock is never released',
   snippet: 'Deferred as unlikely',
   field: 'decision',
@@ -74,7 +75,7 @@ describe('search page', () => {
   it('groups the best matches by kind, links each record and offers the rest', () => {
     const html = page('/projects/project_one/search?q=backup');
     expect(html).toContain('href="/projects/project_one/jobs/job_one"');
-    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-2"`);
+    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-source-6c6f636b"`);
     expect(html).toContain('Show all 31');
     expect(html).toContain('<mark>backups</mark>');
     expect(html).toContain('&lt;');
@@ -82,6 +83,15 @@ describe('search page', () => {
     expect(html).toContain('Earlier progress');
     expect(html).not.toContain('aria-label="Notes"');
     expect(html).not.toContain('class="pager"');
+  });
+
+  it('makes new finding links stable with safe source identity encoding', () => {
+    const source_finding_id = 'manual: /#%🔒';
+    fixture.query.data = results({ items: [job, { ...finding, source_finding_id }] });
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain(
+      `href="/projects/project_one/reviews/runs/${runID}#finding-source-6d616e75616c3a202f2325f09f9492"`,
+    );
   });
 
   it('pages one kind', () => {
@@ -145,6 +155,11 @@ describe('search words', () => {
       { words: ['backup'], phrase: false },
       { words: ['lo'], phrase: false },
     ]);
+  });
+
+  it('splits unquoted terms with Go White_Space, not JavaScript whitespace', () => {
+    expect(marked('backup release plan', 'backup\u0085plan')).toEqual(['backup', 'plan']);
+    expect(searchTerms('backup\uFEFFplan')).toEqual([{ words: ['backup', 'plan'], phrase: false }]);
   });
 
   it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
