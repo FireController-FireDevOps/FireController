@@ -240,7 +240,10 @@ describe('merge-head recent review rounds', () => {
     expect(hero).toContain('href="/projects/project/reviews#review-queue-head"');
     expect(hero).toContain('>Review queue ↗</a>');
     expect(hero).not.toContain('Review history ↗');
-    expect(normal).toContain('Review history ↗');
+    expect(normal).not.toContain('Review history ↗');
+    // The hero has no rail, so GitHub is one step further, on the PR's own page.
+    expect(hero).not.toContain('review-github-link');
+    expect(normal).toContain('review-github-link');
   });
   it('waits for authoritative adjudication before highlighting a zero-accepted round', () => {
     const captured = run('adjudicating', 'hosted', { found: 4, accepted: 0, finalized: false });

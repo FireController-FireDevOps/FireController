@@ -67,7 +67,9 @@ function SearchRow({ item, query }: { item: SearchItem; query: string }) {
         <p className="search-detail">
           <DetailJoin
             parts={[
-              item.pull_number ? `PR #${item.pull_number}` : undefined,
+              item.pull_number ? (
+                <Link to={`${home}/reviews/pulls/${item.pull_number}`}>PR #{item.pull_number}</Link>
+              ) : undefined,
               item.field === 'earlier_progress' ? 'Earlier progress' : undefined,
               <RelativeTime value={item.at} />,
             ]}

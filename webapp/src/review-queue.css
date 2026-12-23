@@ -85,6 +85,33 @@
   font-weight: 750;
   font-variant-numeric: tabular-nums;
 }
+.review-github-mark {
+  display: block;
+  width: 19px;
+  height: 19px;
+  margin: 9px auto 0;
+}
+.review-queue-position:has(+ .review-github-link:hover) > .review-github-mark {
+  opacity: 0.75;
+}
+/* The mark stays small; the link over it covers the rail's top, number included. */
+.review-queue-row:has(> .review-github-link) > .review-queue-position,
+.review-github-link {
+  grid-area: 1 / 1;
+}
+.review-github-link + .review-queue-content {
+  grid-area: 1 / 2;
+}
+.review-github-link {
+  position: relative;
+  align-self: start;
+  height: 100px;
+  max-height: 100%;
+}
+.review-github-link:focus-visible {
+  outline: 3px solid var(--fc-hero_text, #fff);
+  outline-offset: -4px;
+}
 .review-queue-content {
   padding: 5px 18px;
   min-width: 0;
@@ -180,6 +207,10 @@
   }
   .review-queue-position {
     font-size: 0.72rem;
+  }
+  /* Reaches past the narrow rail, into the group's edge and the card's padding. */
+  .review-github-link {
+    margin: 0 -4px 0 -8px;
   }
   .review-queue-group {
     padding: 8px;

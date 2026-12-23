@@ -801,15 +801,18 @@ function reviewElapsedCI(pull: ReviewPullSummary, display: ReturnType<typeof rev
 }
 
 function ReviewBaseTarget({ pull }: { pull: ReviewPullSummary }) {
-  const { session } = useWorkspace();
+  const { session, home } = useWorkspace();
   const branch = pull.base_ref.trim();
   const parent = pull.parent_pull_number;
   const label = parent ? `Based on PR #${parent}` : branch ? `Based on ${branch}` : 'Base unknown';
   if (!label) return null;
-  const href =
-    parent || branch
-      ? githubLink(session.project, parent ? `pull/${parent}` : `tree/${encodeURIComponent(branch)}`)
-      : undefined;
+  if (parent)
+    return (
+      <Link className="review-base-target" to={`${home}/reviews/pulls/${parent}`}>
+        {label}
+      </Link>
+    );
+  const href = branch ? githubLink(session.project, `tree/${encodeURIComponent(branch)}`) : undefined;
   return href ? (
     <a className="review-base-target" href={href} target="_blank" rel="noopener noreferrer">
       {label}
@@ -1043,6 +1046,7 @@ export function ReviewQueueRow({
   groupTitle,
   scheduling = true,
   awaitProgress = false,
+  ownPage = false,
 }: {
   pull: ReviewPullSummary;
   snapshot: string;
@@ -1060,6 +1064,8 @@ export function ReviewQueueRow({
   /** Live views: the status badge waits for this PR's round progress, so a
    * closed PR never looks open while closure loads. */
   awaitProgress?: boolean;
+  /** The PR's own page: its title has nowhere further to go. */
+  ownPage?: boolean;
 }) {
   const { session, home } = useWorkspace();
   const highlight = useSemanticHighlight(pullDisplayFingerprint(pull));
@@ -1131,7 +1137,10 @@ export function ReviewQueueRow({
         }
         number={pull.number}
         title={pull.title}
-        url={external}
+        wrapTitle={
+          ownPage ? undefined : (name) => <Link to={reviewLink(home, 'pulls', pull.number, snapshot)}>{name}</Link>
+        }
+        githubURL={external}
         className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
         priority={pull.priority === true}
         facts={
@@ -1149,7 +1158,7 @@ export function ReviewQueueRow({
                 {incoming} incoming routed {incoming === 1 ? 'finding' : 'findings'}
               </Link>
             )}
-            {footer === undefined ? <ReviewHistoryLink number={pull.number} snapshot={snapshot} /> : footer}
+            {footer}
           </div>
         }
       >
@@ -1900,6 +1909,7 @@ export function ReviewPullView() {
                   footer={queueLink}
                   anchor={false}
                   rail
+                  ownPage
                 />
               </ul>
             </div>

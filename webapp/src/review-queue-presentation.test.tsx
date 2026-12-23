@@ -173,7 +173,8 @@ describe('truthful stored review presentation', () => {
       <ReviewPullFacts pull={{ ...pull(2), base_ref: 'feature/parent', parent_pull_number: 1 }} />,
     );
     expect(stacked).toContain('Based on PR #1');
-    expect(stacked).toContain('href="https://github.com/example/project/pull/1"');
+    expect(stacked).toMatch(/href="[^"]*\/reviews\/pulls\/1"[^>]*>Based on PR #1<\/a>/u);
+    expect(stacked).not.toContain('github.com');
     expect(stacked).not.toContain('Based on feature/parent');
     const unknownBase = markup(<ReviewPullFacts pull={{ ...pull(2), base_ref: '' }} />);
     expect(unknownBase).toContain('Base unknown');
@@ -1121,7 +1122,7 @@ describe('truthful stored review presentation', () => {
     expect(html.match(/Foundation &lt;literal&gt;/gu)).toHaveLength(4);
     expect(html).toContain('review-schedule-group-title" aria-hidden="true">Foundation &lt;literal&gt;');
     expect(html).toContain('href="https://github.com/example/project/pull/2"');
-    expect(html).toMatch(/<a\b[^>]*aria-label="Review history for PR #2"[^>]*>Review history ↗<\/a>/u);
+    expect(html).toMatch(/<h3><a href="[^"]*\/reviews\/pulls\/2\?snapshot=[^"]*"[^>]*>#2 Change 2<\/a><\/h3>/u);
     expect(html).not.toContain('review-link-arrow');
     expect(html).toContain('Merged and closed PRs from the last 48 hours and the latest two stay here.');
     expect(html).toContain('Full retained history is in');
@@ -1746,15 +1747,18 @@ describe('retained CI explanation', () => {
 });
 
 describe('compact queue footer navigation', () => {
-  it('puts review history after the review channels, with draft styling separate from row lifecycle', () => {
+  it('opens our page from the title and GitHub only from the rail, with draft styling separate from row lifecycle', () => {
     const value = { ...pull(7), is_draft: true };
     const html = markup(<ReviewQueueRow pull={value} snapshot="retained" order={{ index: 0 }} />);
     expect(html).toContain('review-row-draft');
     expect(html).toContain('review-state-draft');
-    expect(html).toContain('aria-label="Review history for PR #7"');
-    expect(html).toContain('>Review history ↗</a>');
-    expect(html.indexOf('>Review history ↗</a>')).toBeGreaterThan(html.indexOf('class="review-history"'));
-    expect(html).toContain('/reviews/pulls/7?snapshot=retained');
+    expect(html).toMatch(/<h3><a href="[^"]*\/reviews\/pulls\/7\?snapshot=retained"[^>]*>#7 Change 7<\/a><\/h3>/u);
+    expect(html).not.toContain('Review history ↗');
+    expect(html.match(/href="https:\/\/github\.com\/example\/project\/pull\/7"/gu)).toHaveLength(1);
+    expect(html).toMatch(/<a class="review-github-link"[^>]*pull\/7"[^>]*aria-label="Open #7 on GitHub"/u);
+    const own = markup(<ReviewQueueRow pull={value} snapshot="retained" rail ownPage />);
+    expect(own).toContain('<h3>#7 Change 7</h3>');
+    expect(own).toContain('class="review-github-link"');
     expect(html).not.toContain('>Review details');
   });
 });
