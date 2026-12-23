@@ -6,6 +6,7 @@
 npm --prefix webapp ci   # once per checkout
 node tools/pageshot/pageshot.mjs reviews --size phone
 node tools/pageshot/pageshot.mjs jobs/JOB_ID --full
+node tools/pageshot/pageshot.mjs 'settings?section=reviews' --scroll-to 'Git fetch budget'
 node tools/pageshot/pageshot.mjs delivery --project other-project
 ```
 
@@ -20,7 +21,7 @@ Agents connected to a controller that has page pictures turned on can instead ca
 ## What it can and cannot see
 
 - The server enforces view-only. The key has `read` permission alone, so the server refuses every change made with it or with a browser session opened from it. The command also refuses to run with a key that can change anything.
-- A view-only visitor is not shown the controls for making changes, such as the Settings page, review scheduling and round buttons. Check those on a local build.
+- A view-only visitor is not shown the controls for making changes, such as review scheduling and round buttons, or the manager-only parts of Settings. Settings itself is shown without anything to save. Check the rest on a local build.
 - Pictures use the Inter font. People whose device lacks Inter see their own system font, so exact text widths can differ.
 
 ## Keeping it private

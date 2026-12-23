@@ -2,7 +2,7 @@
 // time; it holds no credential, keeps nothing and opens one configured site.
 // The browser starts for the first request and closes once the line is empty.
 import { createServer } from 'node:http';
-import { capture, launch, SIZES } from './capture.mjs';
+import { capture, launch, NoPage, SIZES } from './capture.mjs';
 
 const number = (name, fallback) => {
   const value = Number(process.env[name] ?? fallback);
@@ -22,7 +22,9 @@ if (process.env.FC_PAGE_PICTURE_ORIGIN !== site.origin || !(site.protocol === 'h
 if (connectTo && !/^[A-Za-z0-9.-]+:\d{1,5}$/u.test(connectTo))
   throw new Error('FC_PAGE_PICTURE_CONNECT_TO must be HOST:PORT.');
 
-const PATH = /^\/projects\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*$/u;
+// Any page of one project; FireController puts the caller's own project in front.
+const PATH =
+  /^\/projects\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9_.~%&=+-]+)?(?:#[A-Za-z0-9_-]+)?$/u;
 const COOKIE = /^(?:__Host-fc-browser|fc-local-browser)-[0-9a-f]{32}$/u;
 const MAX_IMAGE = 2 << 20;
 const MAX_TEXT = 64 << 10;
@@ -74,6 +76,7 @@ async function take(request, response) {
       origin: site.origin,
       target: request.path,
       size: request.size,
+      scrollTo: request.scroll_to,
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },
       settleBudget: Math.max(1000, limit - 8000),
@@ -82,19 +85,23 @@ async function take(request, response) {
   const running = work();
   running.catch(() => undefined);
   try {
-    const { image, text, state, page_height, cut_off, failed_requests } = await Promise.race([running, abandoned]);
+    const { image, text, state, page_height, scrolled_to, section_found, cut_off, failed_requests } =
+      await Promise.race([running, abandoned]);
     if (image.length > MAX_IMAGE) throw new Error('size');
     let words = Buffer.from(text).subarray(0, MAX_TEXT).toString('utf8');
     while (Buffer.byteLength(words) > MAX_TEXT) words = words.slice(0, -1);
     answer(response, 200, {
       state: state === 'ready' ? 'ready' : 'still_loading',
       page_height,
+      scrolled_to,
+      section_found,
       cut_off,
       failed_requests,
       text: words,
       image: image.toString('base64'),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof NoPage) return answer(response, 404, { error: 'no_page' });
     over = true;
     // Start the next picture with a fresh browser: this one may be stuck.
     answer(response, 502, { error: 'capture_failed' });
@@ -125,6 +132,9 @@ async function read(request) {
       body.origin === site.origin &&
       PATH.test(body.path) &&
       Object.hasOwn(SIZES, body.size) &&
+      // The container goes live just before the FireController that sends scroll_to.
+      (body.scroll_to === undefined ||
+        (typeof body.scroll_to === 'string' && Buffer.byteLength(body.scroll_to) <= 200)) &&
       COOKIE.test(body.cookie_name) &&
       /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
     return valid ? body : null;

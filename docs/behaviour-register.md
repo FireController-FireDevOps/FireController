@@ -468,6 +468,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (approved the mockup: "it looks fantastic"). Setting reviews up on a new project, asking for a worker when automatic reviews turn on, and the number boxes for rounds were our additions.
 - **Pinned by.** `internal/workstyle/workstyle_test.go`; `webapp/src/work-style.test.tsx`.
 
+### Agents can look at any page, and Settings can be read by everyone
+
+- **Rule.** A [page picture](page-pictures.md) opens any page of the caller's own project, view-only, and can start further down. Everyone who can read a project can open Settings and see its values. A view-only visitor gets nothing to save, and only a manager sees Appearance, Add a worker, Access, and Archive or delete.
+- **Origin.** The user, 24 Dec 2026, about pictures ("why the tool wasn't just generically any page"). Showing Settings to view-only visitors was our addition, so that pictures of it work.
+- **Pinned by.** `internal/pagepicturemodel/model_test.go`; `tools/packagedsmoke/pagepicture_test.go`; `webapp/src/project-settings.test.tsx`.
+
 ### The website's pages stay plain
 
 - **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a menu, with one line per setting. Notes stay out of the navigation.
