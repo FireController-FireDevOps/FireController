@@ -877,3 +877,46 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
 	}
 }
+
+// The database must refuse an over-budget page before exposing any alternate
+// rows to the Go driver. Count-only representatives are outside that budget.
+func TestSearchSQLCandidateBudgetCountsSelectedDocumentsBeforeEnumeration(t *testing.T) {
+	f := newFixture(t)
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	_, err = tx.Exec("INSERT INTO sources(id,project,source,key,revision,title_hash) VALUES (1,'project_one','job','1',0,''),(2,'project_one','progress','2',0,''),(3,'project_one','note','3',0,''),(4,'project_one','note','4',0,'')")
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO docs(id,source_id,project,kind,owner,part) VALUES (1,1,'project_one','job','one',0),(2,2,'project_one','job','one',0),(3,3,'project_one','note','two',0),(4,4,'project_one','note','two',0)")
+	f.must(err)
+	f.must(ensureProjectWords(t.Context(), tx, "project_one"))
+	_, err = tx.Exec("INSERT INTO "+projectWords("project_one")+"(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
+	f.must(err)
+	f.must(tx.Commit())
+
+	terms, _ := parseQuery("platypus")
+	for _, test := range []struct {
+		budget int
+		want   []string
+	}{
+		{1, []string{""}},                   // One refusal, no partially returned metadata.
+		{2, []string{"job", "job", "note"}}, // Two selected candidates + a count-only representative.
+	} {
+		rows, err := f.index.reader.QueryContext(t.Context(),
+			strings.ReplaceAll(hitsSQL, "{{words}}", projectWords("project_one")),
+			match(terms), "project_one", "job", 0, 1, test.budget)
+		f.must(err)
+		var kinds []string
+		for rows.Next() {
+			var h hit
+			var total int64
+			f.must(rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision))
+			kinds = append(kinds, h.kind)
+		}
+		f.must(rows.Err())
+		f.must(rows.Close())
+		if !slices.Equal(kinds, test.want) {
+			t.Errorf("candidate budget %d: got %q, want %q", test.budget, kinds, test.want)
+		}
+	}
+}
