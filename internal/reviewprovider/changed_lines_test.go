@@ -5,16 +5,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func TestChangedLinesCountsOnceAndRefusesACutList(t *testing.T) {
 	from, to, cut, gone, slow := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40)
+	// A request the client gave up on can still be in the handler.
+	var mu sync.Mutex
 	calls := map[string]int{}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target := r.URL.Path[strings.LastIndex(r.URL.Path, ".")+1:]
+		mu.Lock()
 		calls[target]++
+		mu.Unlock()
 		switch target {
 		case to:
 			_, _ = w.Write([]byte(`{"status":"ahead","files":[{"additions":7,"deletions":2},{"additions":1,"deletions":0}]}`))
@@ -48,6 +53,8 @@ func TestChangedLinesCountsOnceAndRefusesACutList(t *testing.T) {
 		}
 		cancel()
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if calls[to] != 1 || calls[cut] != 1 || calls[gone] != 1 || calls[slow] != 1 {
 		t.Fatal("a comparison was asked for again", calls)
 	}
