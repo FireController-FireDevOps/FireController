@@ -357,9 +357,11 @@ type runChoice struct {
 	orderedQueue  []int64
 	state, reason string
 	sourceReason  string
-	sourceElapsed time.Duration
-	prefix        []SourcePlan
-	pausedSuffix  []int64
+	// retryNotBefore is GitHub's proven retry time when it limited the walk.
+	retryNotBefore time.Time
+	sourceElapsed  time.Duration
+	prefix         []SourcePlan
+	pausedSuffix   []int64
 	// startFacts is the stored PR state from just before the walk read GitHub.
 	startFacts   map[int64]turnFacts
 	number       int64
@@ -424,14 +426,17 @@ func selectionActionRefused(err error) bool {
 }
 
 func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configuration, reader TargetReader) (runChoice, error) {
-	var automatic bool
+	var automatic, due bool
 	var basisRevision int64
 	err := retryRunSelectionRead(ctx, func() error {
 		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			if due, err = e.sourceCandidateDue(ctx, tx, Operation{}, c); err != nil {
+				return err
+			}
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic); err != nil || !automatic {
 				return err
 			}
-			var err error
 			basisRevision, err = automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
 			return err
 		})
@@ -439,12 +444,20 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 	if err != nil {
 		return runChoice{}, err
 	}
+	if !due {
+		// Planning waits for GitHub's retry time; a walk that a restart
+		// resumes meanwhile ends here instead of asking GitHub again.
+		return runChoice{state: "held", reason: "source_rate_limited", sourceReason: "source_rate_limited", automaticBasisRevision: basisRevision}, nil
+	}
 	budget := e.selection.manual
 	if automatic {
 		budget = e.selection.automatic
 	}
 	choice, err := e.chooseRunWithBudget(ctx, r, repo, c, reader, budget)
 	choice.automaticBasisRevision = basisRevision
+	if err == nil && !choice.retryNotBefore.IsZero() {
+		err = retryRunSelectionLocal(ctx, func() error { return e.recordSourceLimit(ctx, c.CapabilityID, choice.retryNotBefore) })
+	}
 	return choice, err
 }
 
@@ -505,14 +518,16 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 		return err
 	})
 	if err != nil {
-		return runChoice{state: "held", reason: runReason(err), sourceReason: runReason(err)}, nil
+		reason := runReason(err)
+		return runChoice{state: "held", reason: reason, sourceReason: reason, retryNotBefore: sourceRetryNotBefore(err)}, nil
 	}
 	if repository.ID != repo || !repositoryPattern(repository.FullName) || repository.DefaultBranch == "" {
 		return runChoice{state: "held", reason: "repository_changed", sourceReason: "repository_changed"}, nil
 	}
 	choice := runChoice{state: "empty", reason: "queue_complete"}
-	sourceFailure := func(reason string) runChoice {
-		choice.state, choice.reason, choice.sourceReason = "held", reason, reason
+	sourceFailure := func(err error) runChoice {
+		reason := runReason(err)
+		choice.state, choice.reason, choice.sourceReason, choice.retryNotBefore = "held", reason, reason, sourceRetryNotBefore(err)
 		if len(trace.candidates) > 0 {
 			i := len(trace.candidates) - 1
 			trace.candidates[i].Outcome = "unknown"
@@ -630,11 +645,11 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 						return nil
 					})
 					if err != nil {
-						return sourceFailure(runReason(err)), nil
+						return sourceFailure(err), nil
 					}
 				}
 				if result, fetched := windows[n]; fetched && result.err != nil {
-					return sourceFailure(runReason(result.err)), nil
+					return sourceFailure(result.err), nil
 				}
 				// Local round completion is only a performance hint. It never skips
 				// current source resolution or the ordinary local/final admission checks.
@@ -667,7 +682,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 				reads.parentHint = nil
 
 				if err != nil {
-					return sourceFailure(runReason(err)), nil
+					return sourceFailure(err), nil
 				}
 			}
 		}
@@ -686,7 +701,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 			}
 		}
 		if err = e.resolveRunParents(ctx, &source, reads, repo, c, r.Channel, choice.prefix); err != nil {
-			return sourceFailure(runReason(err)), nil
+			return sourceFailure(err), nil
 		}
 		var target int64
 		var reason string
@@ -775,7 +790,7 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 					return err
 				})
 				if err != nil {
-					return sourceFailure(runReason(err)), nil
+					return sourceFailure(err), nil
 				}
 				if !sameSelectionPull(reads.pulls[repository.FullName][target], live) {
 					e.syncedPulls.drop(repo, target)
@@ -1110,6 +1125,12 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 						current, resultErr = automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
 						settle = resultErr == nil && current == choice.automaticBasisRevision
 					}
+					if settle && choice.automaticBasisRevision != 0 && r.ExpectedPullNumber == 0 {
+						resultErr = e.recordWalkFailure(ctx, tx, r.ID, r.ProjectID, choice.automaticBasisRevision)
+					}
+					if resultErr != nil {
+						return
+					}
 					if settle {
 						// A repository mismatch proves no new source facts: keep the
 						// original suppression only if the accepted basis is still current.
@@ -1181,7 +1202,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if err = writeSourceFrame(ctx, tx, current, repo, c, choice); err != nil {
 				return err
 			}
-			if choice.automaticBasisRevision != 0 && current.ExpectedPullNumber == 0 && choice.sourceReason == "" && walkEnding(choice.state, choice.reason, false) == walkJudged {
+			if choice.automaticBasisRevision != 0 && current.ExpectedPullNumber == 0 && choice.sourceReason == "" && walkEnding(choice.state, choice.reason) == walkJudged {
 				// A PR this walk read has changed since, so neither its verdicts
 				// nor its choice hold. Record that before any request is filed.
 				if contradicted, err := walkContradicted(ctx, tx, current.ProjectID, choice); err != nil {

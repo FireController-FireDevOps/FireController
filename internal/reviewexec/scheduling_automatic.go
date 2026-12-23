@@ -1045,6 +1045,9 @@ func (e *Engine) generateAutomaticProject(ctx context.Context, project, channel 
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
+	if err == nil {
+		err = e.clearIdleWalkFailure(ctx, project, channel)
+	}
 	if err != nil || candidate == nil {
 		return false, err
 	}

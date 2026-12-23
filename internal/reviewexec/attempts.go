@@ -554,6 +554,7 @@ func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expecte
 		if a.State == "posting" && state == "active" && a.ExternalID == "" {
 			return invalid()
 		}
+		posting := a.State == "posting"
 		a.State = state
 		a.Revision++
 		if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=?,external_id=? WHERE id=?`, state, a.Revision, a.ExternalID, a.ID); err != nil {
@@ -564,7 +565,17 @@ func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expecte
 		if retainQueued && state == "held" && o.State == "preparing" && o.AttemptID == a.ID && a.Anchor == nil && a.Intent == "" && a.ExternalID == "" {
 			operationState, operationAttempt = "queued", ""
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,revision=revision+1,reason=?,attempt_id=?,updated_at=? WHERE id=?`, operationState, reason, operationAttempt, at, a.OperationID); err != nil {
+		operationReason := reason
+		chatRefused, err := hostedChatRefusedUnposted(ctx, tx, o, a, posting, state, reason)
+		if err != nil {
+			return err
+		}
+		if chatRefused {
+			// Nothing was asked or posted. The request keeps its place and
+			// waits for the chat cooldown like any other queued request.
+			operationState, operationAttempt, operationReason = "queued", "", ""
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,revision=revision+1,reason=?,attempt_id=?,updated_at=? WHERE id=?`, operationState, operationReason, operationAttempt, at, a.OperationID); err != nil {
 			return err
 		}
 		if state != "posting" && state != "active" && state != "uncertain" {
@@ -677,7 +688,10 @@ func (e *Engine) RecoverInterrupted(ctx context.Context) error {
 }
 
 func (e *Engine) recoverInterrupted(ctx context.Context, skipped map[string]bool) error {
-	return e.recoverInterruptedSelected(ctx, skipped, nil)
+	if err := e.recoverInterruptedSelected(ctx, skipped, nil); err != nil {
+		return err
+	}
+	return e.requeueChatStops(ctx)
 }
 
 // Startup exclusions preserve preparations whose original replay driver is absent.

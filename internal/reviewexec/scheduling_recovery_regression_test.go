@@ -73,9 +73,14 @@ func TestAutomaticCLISourceRetryKeepsOriginalIntentAndBudget(t *testing.T) {
 					t.Fatal(r)
 				}
 			}
+			// Its retries used up, a failed walk is followed by a new one.
 			ageSourceRetry(t, f, original.ID)
-			schedulingCLIGenerate(t, f, false)
-			if attemptCount(t, f.store, `SELECT count(*) FROM review_selections`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 0 {
+			schedulingCLIGenerate(t, f, mode == "budget")
+			walks := 1
+			if mode == "budget" {
+				walks = 2
+			}
+			if attemptCount(t, f.store, `SELECT count(*) FROM review_selections`) != walks || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 0 {
 				t.Fatal("recovery manufactured intent or provider work")
 			}
 		})

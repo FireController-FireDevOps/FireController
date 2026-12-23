@@ -2,6 +2,7 @@ package reviewruntime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,7 +151,9 @@ func (d *chatThrottleBetweenPrepareAndDispatch) Dispatch(ctx context.Context, o 
 	return d.sibling.Dispatch(ctx, o, a, record)
 }
 
-func TestHostedChatCooldownFinalDispatchSupervisorPreservesReason(t *testing.T) {
+// The first review meets the limit in the last check before posting. Its request
+// goes back to the queue instead of ending as failed, and nothing was posted.
+func TestHostedChatCooldownFinalDispatchSupervisorRequeues(t *testing.T) {
 	f := newHostedDriverFixture(t)
 	local := handoffProject(t, f.cliEvidenceFixture, f.engine, "chat-sibling-project", f.capability.ID, "hosted", 4)
 	cache, err := f.manager.CachePath(903)
@@ -203,11 +206,42 @@ func TestHostedChatCooldownFinalDispatchSupervisorPreservesReason(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, terminal, err := f.engine.WaitOperation(t.Context(), f.scope(t, f.writer, false), receipts[0].ID, 10)
+	var result reviewexec.Operation
+	refused := `SELECT count(*) FROM review_execution_attempts WHERE operation_id='` + receipts[0].ID + `' AND state='failed' AND intent<>'' AND external_id=''`
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if result, err = f.engine.ReadOperation(t.Context(), f.scope(t, f.writer, false), receipts[0].ID); err != nil || result.State == "queued" && cliCount(t, f.store, refused) == 1 {
+			break
+		}
+	}
 	cancel()
 	workerErr := <-done
-	if err != nil || workerErr != nil || !terminal || result.State != "failed" || result.Reason != "hosted_chat_cooldown" || result.Wait != nil {
-		t.Fatal("final chat refusal lost through dispatch/supervisor", result, terminal, err, workerErr)
+	if err != nil || workerErr != nil || result.State != "queued" || result.Reason != "" || result.AttemptID != "" || result.Wait != nil || cliCount(t, f.store, refused) != 1 {
+		t.Fatal("final chat refusal did not go back to the queue", result, err, workerErr)
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(
+		reviewexec.ValidateAllowanceSnapshot(t.Context(), tx),
+		reviewexec.ValidateOperationWaitsSnapshot(t.Context(), tx),
+		reviewexec.ValidateSourceRefusalsSnapshot(t.Context(), tx),
+		reviewexec.ValidateIntentRebindingSnapshot(t.Context(), tx),
+		reviewexec.ValidateRoundSnapshot(t.Context(), tx),
+		reviewexec.ValidateSelectionSnapshot(t.Context(), tx),
+		reviewexec.ValidateHostedSubmissionEvidenceSnapshot(t.Context(), tx),
+	); err != nil {
+		t.Fatal("the refused attempt failed backup validation", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var stopped string
+	if err := f.store.DB().QueryRow(`SELECT id FROM review_execution_attempts WHERE operation_id=? AND state='failed'`, receipts[0].ID).Scan(&stopped); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := f.engine.ReadHostedObservations(t.Context(), f.project, stopped); err != nil || len(kept) == 0 {
+		t.Fatal("the refused attempt lost its observations", kept, err)
 	}
 	if f.provider.queries != 1 || provider.queries != 1 || f.provider.reviews != 0 || provider.reviews != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 || cliCount(t, f.store, `SELECT count(*) FROM review_operation_waits WHERE operation_id='`+receipts[1].ID+`'`) != 1 || cliCount(t, f.store, `SELECT count(*) FROM review_operation_waits`) != 1 {
 		// Only the sibling that met the chat limit itself waits on its timer.

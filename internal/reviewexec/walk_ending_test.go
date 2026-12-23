@@ -3,18 +3,19 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // walkEndCase is one way an automatic walk can end.
 type walkEndCase struct {
 	name string
 	end  func(*testing.T, *turnFixture, Run)
-	// final marks a provider failure that is not retried while the facts stay
-	// the same. After every other end, a ready PR must get another walk.
-	final bool
 }
 
 // walkEndCases is the full list. Add every new way to end a walk here.
@@ -95,19 +96,24 @@ func walkEndCases() []walkEndCase {
 	for _, reason := range slices.Concat([]string{"source_obligations_pending", "routed_findings_pending", "external_hosted_pending", hostedCaptureAttentionHold,
 		"review_evidence_pending", "pull_scheduling_paused", "project_file_limit", "automatic_intent_retained", "pull_not_open", "predecessor_unfinished",
 		"pull_draft", "parent_moved", "parent_unavailable", "parent_identity_changed", "default_base_changed", "target_changed"},
-		automaticSourceHoldReasons[:], []string{"comparison_changed", "capability_unavailable", "a_new_reason"}) {
+		automaticSourceHoldReasons[:], []string{"source_unavailable", "observation_incomplete", "comparison_changed", "capability_unavailable", "a_new_reason"}) {
 		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason)})
 	}
-	for _, reason := range []string{"source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete",
+	for _, reason := range []string{"source_unauthorized", "source_not_found", "source_response_invalid",
 		"repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable"} {
-		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason), final: true})
+		cases = append(cases, walkEndCase{name: reason, end: finish("held", reason)})
+	}
+	for _, reason := range automaticSourceHoldReasons {
+		cases = append(cases, walkEndCase{name: "used up " + reason, end: func(t *testing.T, f *turnFixture, r Run) {
+			finish("held", reason)(t, f, r)
+			admissionSQL(t, f.attemptFixture, `UPDATE review_selections SET revision=21 WHERE id=?`, r.ID)
+		}})
 	}
 	return cases
 }
 
 // However a walk ends, and whatever the end before it was, a ready PR gets
-// another walk by itself: nothing here files a request or changes a PR. Only a
-// final provider failure holds the lane.
+// another walk by itself: nothing here files a request or changes a PR.
 func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 	cases := walkEndCases()
 	pair := func(channel string, first, second walkEndCase) {
@@ -119,7 +125,7 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 				if r := schedulingLatest(t, f.attemptFixture); r.State == "queued" {
 					return r
 				}
-				ageWalks(t, f)
+				ageWalks(t, f, 40*time.Minute)
 				f.now = time.Now()
 				f.e.planNow.Store(true)
 				if !f.plan(t) {
@@ -138,18 +144,7 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 				t.Fatal("no walk after the first end")
 			}
 			second.end(t, f, again)
-			final := second.final
-			if second.name == "selection_superseded" && again.ID == r.ID {
-				// The retry of a failed walk stays given up.
-				final = slices.Contains(automaticSourceHoldReasons[:], first.name)
-			}
 			last := next()
-			if final {
-				if last.ID != "" {
-					t.Fatal("a final provider failure was walked again")
-				}
-				return
-			}
 			if last.ID == "" {
 				t.Fatal("ready PRs are left without a walk")
 			}
@@ -179,8 +174,8 @@ func TestEveryWalkEndingLeadsToAnotherWalk(t *testing.T) {
 	}
 }
 
-// ageWalks moves every walk and request ten minutes into the past, in order.
-func ageWalks(t *testing.T, f *turnFixture) {
+// ageWalks moves every walk and request into the past, in order.
+func ageWalks(t *testing.T, f *turnFixture, by time.Duration) {
 	t.Helper()
 	rows, err := f.store.DB().Query(`SELECT 'review_selections',id,created_at,updated_at FROM review_selections UNION ALL SELECT 'review_operations',id,created_at,updated_at FROM review_operations`)
 	if err != nil {
@@ -203,8 +198,329 @@ func ageWalks(t *testing.T, f *turnFixture) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w[i] = at.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+			w[i] = at.Add(-by).Format(time.RFC3339Nano)
 		}
 		admissionSQL(t, f.attemptFixture, `UPDATE `+w[0]+` SET created_at=?,updated_at=? WHERE id=?`, w[2], w[3], w[1])
 	}
+}
+
+// A later request, even one cancelled at once, takes over a failed walk's own
+// retries. The ready PRs then get a new walk instead of waiting for a change.
+func TestSupersededWalkRetryLeadsToAnotherWalk(t *testing.T) {
+	for _, channel := range []string{"hosted", "cli"} {
+		for _, reason := range automaticSourceHoldReasons {
+			t.Run(channel+"/"+reason, func(t *testing.T) {
+				f := newTurnFixture(t, channel, 2, 4, 6)
+				f.e.planNow.Store(true)
+				if !f.plan(t) {
+					t.Fatal("no first walk")
+				}
+				failed := schedulingLatest(t, f.attemptFixture)
+				cases := walkEndCases()
+				cases[slices.IndexFunc(cases, func(c walkEndCase) bool { return c.name == reason })].end(t, f, failed)
+				later := f.ask(t, 6)
+				admissionSQL(t, f.attemptFixture, `UPDATE review_operations SET state='cancelled' WHERE id=?`, later.ID)
+				ageWalks(t, f, 31*time.Second)
+				f.now = time.Now()
+				f.e.planNow.Store(true)
+				if !f.plan(t) {
+					t.Fatal("ready PRs are left without a walk")
+				}
+				again := schedulingLatest(t, f.attemptFixture)
+				if again.ID == failed.ID || again.State != "queued" {
+					t.Fatal("no new walk", again)
+				}
+				// The new walk fails too: it has its own retries and brings no
+				// further new walk on later passes.
+				cases[slices.IndexFunc(cases, func(c walkEndCase) bool { return c.name == reason })].end(t, f, again)
+				for range 3 {
+					ageWalks(t, f, 5*time.Second)
+					f.now = time.Now()
+					f.e.planNow.Store(true)
+					if f.plan(t) {
+						t.Fatal("walked again at once")
+					}
+				}
+			})
+		}
+	}
+}
+
+// The same with a real timeout and a real cancellation: only the untouched PR
+// is asked for, and the cancelled one stays cancelled.
+func TestCancelledRequestDoesNotStrandTheReadyFront(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2, 4)
+	f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+		return reviewprovider.Repository{}, context.DeadlineExceeded
+	}
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("no first walk")
+	}
+	f.reader.repository = nil
+	later := f.ask(t, 4)
+	if _, err := f.e.ControlOperation(t.Context(), selectionScope(t, f.attemptFixture, attemptProject, f.writer, "write"), "cancel-later", later.ID, OperationControl{ExpectedRevision: 1, Action: "cancel"}); err != nil {
+		t.Fatal(err)
+	}
+	ageWalks(t, f, 31*time.Second)
+	f.now = time.Now()
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("the ready front is left without a walk")
+	}
+	if _, found := f.queued(t, 2); !found {
+		t.Fatal("the front PR filed no request")
+	}
+	if _, found := f.queued(t, 4); found {
+		t.Fatal("the cancelled request came back")
+	}
+}
+
+// restart replaces the engine, as a deploy does.
+func (f *turnFixture) restart(t *testing.T, capabilities []Capability) {
+	t.Helper()
+	old := f.e
+	e, err := New(f.store, capabilities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.schedulingNow, e.attemptNow = old.schedulingNow, old.attemptNow
+	e.queueSortingWrites, e.decisionHistory.inline = true, true
+	e.publishAttempt = publishAttemptTransition
+	e.runRunning.Store(true)
+	f.e = e
+}
+
+// A GitHub limit belongs to the login: nothing is walked before the latest time
+// GitHub gave, however the limited walk ended, whichever CLI accounts the lane
+// uses, and across a restart. Then the ready PR is asked for.
+func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
+	for _, pooled := range []bool{false, true} {
+		for _, interrupted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pooled=%t/interrupted=%t", pooled, interrupted), func(t *testing.T) {
+				turnChannels(t, func(t *testing.T, channel string) {
+					f := newTurnFixture(t, channel, 2, 4)
+					capabilities := slices.Clone(attemptCapabilities)
+					if pooled {
+						capabilities[0].CLIAccounts = []CLIAccount{{Account: capabilities[0].Account, Fingerprint: strings.Repeat("a", 64)}, {Account: capabilities[1].Account, Fingerprint: strings.Repeat("f", 64)}}
+					}
+					f.restart(t, capabilities)
+					start := f.now
+					reset := start.Add(20 * time.Minute)
+					limited := reviewprovider.RetainedGitHubRateLimit("limited", 1200, reviewprovider.RetryTimingEvidence{State: "proven", ObservedAt: start, NotBefore: reset})
+					live, reads := f.reader.pull, 0
+					f.reader.pull = func(context.Context, string, int64) (reviewprovider.Pull, error) {
+						reads++
+						if interrupted {
+							admissionSQL(t, f.attemptFixture, `INSERT INTO review_queue_priority VALUES(?,1,'[4]') ON CONFLICT(project_id) DO UPDATE SET pulls_json='[4]'`, attemptProject)
+						}
+						return reviewprovider.Pull{}, limited
+					}
+					f.e.planNow.Store(true)
+					if !f.check(t) {
+						t.Fatal("no first walk")
+					}
+					want := "source_rate_limited"
+					if interrupted {
+						want = "selection_changed"
+						admissionSQL(t, f.attemptFixture, `DELETE FROM review_queue_priority`)
+					}
+					if got := schedulingLatest(t, f.attemptFixture); got.Reason != want {
+						t.Fatal("wrong end", got)
+					}
+					// A later answer with an earlier time does not shorten the wait.
+					if err := f.e.recordSourceLimit(t.Context(), "test-capability", start.Add(time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+					before := reads
+					quiet := func() {
+						t.Helper()
+						for _, at := range []time.Time{start.Add(31 * time.Second), reset.Add(-time.Second)} {
+							f.now = at
+							f.e.planNow.Store(true)
+							if f.check(t) || reads != before {
+								t.Fatal("walked before GitHub's retry time", at.Sub(start), reads)
+							}
+						}
+					}
+					ageWalks(t, f, 40*time.Minute)
+					quiet()
+					f.restart(t, capabilities)
+					quiet()
+					f.reader.pull = live
+					f.now = reset
+					f.e.planNow.Store(true)
+					if !f.check(t) {
+						t.Fatal("no walk after the limit ended")
+					}
+					if _, found := f.queued(t, 2); !found {
+						t.Fatal("the front PR filed no request")
+					}
+				})
+			})
+		}
+	}
+}
+
+// A walk that a restart resumes during a GitHub limit does not ask GitHub.
+func TestResumedWalkKeepsGitHubLimit(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2, 4)
+	f.e.planNow.Store(true)
+	if !f.plan(t) {
+		t.Fatal("no first walk")
+	}
+	if err := f.e.recordSourceLimit(t.Context(), "test-capability", f.now.Add(20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+		t.Error("GitHub was asked during its limit")
+		return reviewprovider.Repository{}, context.DeadlineExceeded
+	}
+	selectionNext(t, f.attemptFixture, f.reader)
+	if got := schedulingLatest(t, f.attemptFixture); got.State != "held" || got.Reason != "source_rate_limited" {
+		t.Fatal(got)
+	}
+}
+
+// Refused access is checked again every 30 minutes and no sooner. The lane is
+// reported while that keeps failing, and not once access works again.
+func TestRefusedAccessIsReportedAndRecovers(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		f := newTurnFixture(t, channel, 2, 4)
+		failing := func() []FailingLane {
+			t.Helper()
+			var lanes []FailingLane
+			if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+				lanes, err = FailingLanes(ctx, tx)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return lanes
+		}
+		look := func() bool {
+			t.Helper()
+			f.e.planNow.Store(true)
+			return f.check(t)
+		}
+		f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+			return reviewprovider.Repository{}, &reviewprovider.Error{Code: "provider_unauthorized"}
+		}
+		if !look() || len(failing()) != 0 {
+			t.Fatal("one refusal was reported, or no walk ran")
+		}
+		if got := schedulingLatest(t, f.attemptFixture); got.Reason != "source_unauthorized" {
+			t.Fatal(got)
+		}
+		f.now = f.now.Add(29 * time.Minute)
+		if look() {
+			t.Fatal("checked again too soon")
+		}
+		f.now = f.now.Add(2 * time.Minute)
+		if !look() {
+			t.Fatal("refused access was not checked again")
+		}
+		if lanes := failing(); len(lanes) != 1 || lanes[0].Channel != channel || lanes[0].Reason != "source_unauthorized" {
+			t.Fatal("the lasting refusal was not reported once", lanes)
+		}
+		// The report stays while no check can run at all but work remains.
+		f.now = f.now.Add(5 * time.Hour)
+		f.e.planNow.Store(true)
+		if planned, err := f.e.coordinateAutomaticHosted(t.Context(), map[string]TargetReader{}); err != nil || planned {
+			t.Fatal(planned, err)
+		}
+		if len(failing()) != 1 {
+			t.Fatal("the report went away although #2 still waits")
+		}
+		f.reader.repository = nil
+		ageWalks(t, f, 31*time.Minute)
+		if !look() {
+			t.Fatal("no walk after access was repaired")
+		}
+		if _, found := f.queued(t, 2); !found || len(failing()) != 0 {
+			t.Fatal("the front PR filed no request, or the lane is still reported")
+		}
+	})
+}
+
+// The report ends when nothing in the lane waits for a review any more, and
+// when the lane was turned off, also after it is turned on again.
+func TestFailingLaneReportEndsWithoutWork(t *testing.T) {
+	turnChannels(t, func(t *testing.T, channel string) {
+		for _, end := range []string{"requested", "damaged", "closed", "turned off"} {
+			t.Run(end, func(t *testing.T) {
+				f := newTurnFixture(t, channel, 2)
+				failing := func() (lanes []FailingLane) {
+					t.Helper()
+					if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+						lanes, err = FailingLanes(ctx, tx)
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return lanes
+				}
+				f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+					return reviewprovider.Repository{}, &reviewprovider.Error{Code: "provider_unauthorized"}
+				}
+				for range 2 {
+					f.e.planNow.Store(true)
+					if !f.check(t) {
+						t.Fatal("no walk")
+					}
+					f.now = f.now.Add(31 * time.Minute)
+				}
+				if len(failing()) != 1 {
+					t.Fatal("not reported")
+				}
+				look := func() {
+					t.Helper()
+					f.e.planNow.Store(true)
+					f.plan(t)
+				}
+				switch end {
+				case "requested":
+					request := f.ask(t, 2)
+					look()
+					if len(failing()) != 1 {
+						t.Fatal("cleared while a request waits")
+					}
+					admissionSQL(t, f.attemptFixture, `UPDATE review_operations SET state='cancelled' WHERE id=?`, request.ID)
+					look()
+					if len(failing()) != 1 {
+						t.Fatal("cleared while the PR still needs a review")
+					}
+					return
+				case "damaged":
+					// A worker that cannot run or stored data that cannot be read
+					// does not prove that the work is gone.
+					f.e.runRunning.Store(false)
+					look()
+					f.e.runRunning.Store(true)
+					admissionSQL(t, f.attemptFixture, `UPDATE review_execution_config SET body_json='{}'`)
+					if err := f.e.clearIdleWalkFailure(t.Context(), attemptProject, channel); err != nil {
+						t.Fatal(err)
+					}
+					if len(failing()) != 1 {
+						t.Fatal("cleared without proof")
+					}
+					return
+				case "closed":
+					f.closed[2] = true
+					f.observe(t, 2)
+					look()
+				case "turned off":
+					enable, _ := schedulingLaneHelpers(channel)
+					enable(t, f.attemptFixture, 1, false)
+					if len(failing()) != 0 {
+						t.Fatal("still reported while off")
+					}
+					enable(t, f.attemptFixture, 2, true)
+				}
+				if got := failing(); len(got) != 0 {
+					t.Fatal("still reported", got)
+				}
+			})
+		}
+	})
 }

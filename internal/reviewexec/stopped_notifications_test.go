@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -90,6 +91,31 @@ func TestStoppedNoticeExplicitRequesterOneAndDone(t *testing.T) {
 	var replay Receipt
 	if err != nil || json.Unmarshal(raw, &replay) != nil || replay.ID != r.ID || completionNoticeCount(t, f) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM inbox_recipient_state WHERE acknowledged=0`) != 0 {
 		t.Fatal("replay duplicated or resurrected notice", err)
+	}
+}
+
+// A review somebody asked for that meets CodeRabbit's chat limit is only
+// waiting: its requester hears nothing (23 Dec 2026).
+func TestStoppedNoticeSilentWhileChatCooldownWaits(t *testing.T) {
+	for _, lastStep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("last step=%t", lastStep), func(t *testing.T) {
+			f, r := stoppedQueuedFixture(t, "hosted")
+			a := f.start(t, attemptProject, r)
+			state := "held"
+			if lastStep {
+				var err error
+				if a, err = f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, attemptAnchor(attemptProject, 2), "review intent"); err != nil {
+					t.Fatal(err)
+				}
+				state = "failed"
+			}
+			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, state, hostedChatGateHold, ""); err != nil {
+				t.Fatal(err)
+			}
+			if o := stoppedRead(t, f, r.ID); o.State != "queued" || completionNoticeCount(t, f) != 0 {
+				t.Fatal("a waiting review was reported as stopped", o, completionNoticeCount(t, f))
+			}
+		})
 	}
 }
 

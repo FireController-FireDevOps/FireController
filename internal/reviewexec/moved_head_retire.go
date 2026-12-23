@@ -69,7 +69,7 @@ func (e *Engine) retireMovedAutomatic(ctx context.Context, tx *sql.Tx, project s
 
 // retireMovedUnusedStops closes automatic requests on a PR's old head that
 // were stopped before any provider contact on a hold that retries on its own
-// (the Hosted chat gate or a transient source hold). Their retry only ever
+// (a transient source hold). Their retry only ever
 // fires for the head they name, so once the PR moves they stayed held
 // forever beside the request for the new head (FireMUD #3461, 12 Dec 2026).
 // Each is returned to queued and cancelled as target_superseded, the same
@@ -78,7 +78,7 @@ func (e *Engine) retireMovedUnusedStops(ctx context.Context, tx *sql.Tx, project
 	rows, err := tx.QueryContext(ctx, `SELECT o.id FROM review_operations o
 		JOIN review_execution_attempts current ON current.id=o.attempt_id AND current.operation_id=o.id
 		WHERE o.project_id=? AND o.pull_number=? AND o.head_sha<>? AND o.created_at<? AND o.state='held'
-		AND (`+unusedRetrySQL("o", "o.reason")+` OR o.channel='hosted' AND o.reason='`+hostedChatGateHold+`')
+		AND (`+unusedRetrySQL("o", "o.reason")+`)
 		AND current.state='held' AND current.revision=2 AND current.anchor_json='null' AND current.intent='' AND current.external_id=''
 		AND NOT EXISTS(SELECT 1 FROM review_cli_preflight p WHERE p.attempt_id=current.id)
 		AND NOT EXISTS(SELECT 1 FROM review_hosted_preflight p WHERE p.attempt_id=current.id)

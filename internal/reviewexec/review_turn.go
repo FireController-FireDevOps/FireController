@@ -28,6 +28,9 @@ const (
 	// walkAgainDelayLimit the longest.
 	walkAgainDelay      = 30 * time.Second
 	walkAgainDelayLimit = 5 * time.Minute
+	// walkFailedDelay is the pause before a new walk after a failed one whose
+	// own retries are used up or that has none.
+	walkFailedDelay = 30 * time.Minute
 )
 
 // reviewTurnBackoff spaces repeated releases in one lane before a review
@@ -145,8 +148,7 @@ const (
 // walkEnding says what a finished automatic walk means for walking the same
 // facts again. Only known verdicts and failures are listed: any other end counts
 // as interrupted, so that a new reason cannot stop automatic reviews for good.
-// refused says that an earlier try of this walk had already failed.
-func walkEnding(state, reason string, refused bool) walkEnd {
+func walkEnding(state, reason string) walkEnd {
 	if state != "held" || perPullSourceHold(reason) {
 		return walkJudged
 	}
@@ -156,11 +158,6 @@ func walkEnding(state, reason string, refused bool) walkEnd {
 		return walkJudged
 	case "source_rate_limited", "source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete":
 		return walkFailed
-	case "selection_superseded":
-		if refused {
-			return walkFailed
-		}
-		return walkInterrupted
 	}
 	if globalSourceHold(reason) || slices.Contains(automaticSourceHoldReasons[:], reason) {
 		return walkFailed
@@ -371,15 +368,16 @@ func (e *Engine) turnIntentRetained(ctx context.Context, tx *sql.Tx, o Operation
 //   - it judged the PRs or picked one: walk again only while a PR in queue may
 //     be ready but is unchecked, because something outside the planning basis
 //     was settled since;
-//   - it failed: provider and local failures keep their own retry rules.
+//   - it failed: walk again when a later request took over its own retries, or
+//     30 minutes after the last of them. Repaired access or data changes none of
+//     the facts that planning compares, so only another walk can notice it.
 //
 // Each walk of the same facts doubles the delay to the next, up to five minutes.
 func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channel, basis string, queue []int64) (string, error) {
 	var last, state, reason, updated string
-	var refused bool
 	walks := 0
 	read := func(where string, args ...any) error {
-		return tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at,a.settled_basis_sha256<>'' FROM review_automatic_selections a JOIN review_selections s ON s.id=a.selection_id WHERE a.project_id=? AND s.channel=? AND `+where, append([]any{project, channel}, args...)...).Scan(&last, &state, &reason, &updated, &refused)
+		return tx.QueryRowContext(ctx, `SELECT s.id,s.state,s.reason,s.updated_at FROM review_automatic_selections a JOIN review_selections s ON s.id=a.selection_id WHERE a.project_id=? AND s.channel=? AND `+where, append([]any{project, channel}, args...)...).Scan(&last, &state, &reason, &updated)
 	}
 	const same = `project_id=? AND (basis_sha256=? OR settled_basis_sha256=?)`
 	if err := tx.QueryRowContext(ctx, `SELECT count(*)-1 FROM review_automatic_selections WHERE `+same, project, basis, basis).Scan(&walks); err != nil || walks < 0 {
@@ -408,9 +406,21 @@ func (e *Engine) walkAgainBasis(ctx context.Context, tx *sql.Tx, project, channe
 	if !valid || schedulingNow(ctx).Before(at.Add(delay)) {
 		return "", nil
 	}
-	switch walkEnding(state, reason, refused) {
+	switch walkEnding(state, reason) {
 	case walkFailed:
-		return "", nil
+		r, err := readRun(ctx, tx, project, last)
+		if err != nil {
+			return "", err
+		}
+		superseded := false
+		if transientAutomaticSourceHold(r) {
+			if superseded, err = automaticSourceSuperseded(ctx, tx, r); err != nil {
+				return "", err
+			}
+		}
+		if !superseded && schedulingNow(ctx).Before(at.Add(walkFailedDelay)) {
+			return "", nil
+		}
 	case walkJudged:
 		unchecked, err := e.unsettledAhead(ctx, tx, Operation{ProjectID: project, Channel: channel}, true)
 		if err != nil || len(unchecked) == 0 || !slices.Contains(queue, unchecked[0]) {
