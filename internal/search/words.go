@@ -133,7 +133,9 @@ func foldSearchWord(text string) string {
 			r = to
 		} else if r == 'ς' {
 			r = 'σ'
-		} else {
+		} else if !unicode.Is(unicode.Cherokee, r) {
+			// Cherokee acquired lowercase forms after Unicode 6.1. SQLite
+			// unicode61 preserves their original case.
 			r = unicode.ToLower(r)
 		}
 		folded.WriteRune(r)
