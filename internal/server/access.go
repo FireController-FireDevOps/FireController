@@ -177,6 +177,8 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 	var wire struct {
 		ExpectedPermissions *[]string `json:"expected_permissions"`
 		Permissions         *[]string `json:"permissions"`
+		ConnectorWorkerID   *string   `json:"connector_worker_id,omitempty"`
+		AnyWorker           bool      `json:"any_worker,omitempty"`
 	}
 	if err = core.ReadJSON(w, r, &wire); err != nil {
 		core.WriteError(w, err)
@@ -196,6 +198,14 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	var connectorWorker string
+	if wire.ConnectorWorkerID != nil {
+		connectorWorker = *wire.ConnectorWorkerID
+		if !boundedText(connectorWorker, 128) || wire.AnyWorker {
+			core.WriteError(w, core.Fail("validation_failed", "Choose one active worker in connector_worker_id, or any_worker, not both.", 400))
+			return
+		}
+	}
 	k, err := key(r)
 	if err != nil {
 		core.WriteError(w, err)
@@ -205,7 +215,9 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 	input := struct {
 		ExpectedPermissions []string `json:"expected_permissions"`
 		Permissions         []string `json:"permissions"`
-	}{expected, permissions}
+		ConnectorWorkerID   string   `json:"connector_worker_id,omitempty"`
+		AnyWorker           bool     `json:"any_worker,omitempty"`
+	}{expected, permissions, connectorWorker, wire.AnyWorker}
 	value, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "credentials.permissions.replace", Target: id, Key: k, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var previous projectPermissions
 		err := tx.QueryRowContext(ctx, `SELECT g.can_read,g.can_write,g.can_manage FROM grants g JOIN credentials c ON c.id=g.credential_id WHERE c.id=? AND g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1`, id, scope.ProjectID).Scan(&previous.read, &previous.write, &previous.manage)
@@ -219,12 +231,42 @@ func (a *api) replaceGrant(w http.ResponseWriter, r *http.Request) {
 		if !slices.Equal(current, expected) {
 			return nil, &core.Error{Code: "credential_permissions_changed", Message: "The credential permissions changed; compare the returned current_permissions with the intended change before retrying.", Status: 409, Details: map[string]any{"credential_id": id, "current_permissions": current}}
 		}
+		// Giving a read-only login write is the same choice as making a new read
+		// and write login. A login already tied to workers keeps them.
+		var tied, elsewhere bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connector_credentials WHERE credential_id=?),
+EXISTS(SELECT 1 FROM grants WHERE credential_id=? AND project_id<>? AND can_read=1)`, id, id, scope.ProjectID).Scan(&tied, &elsewhere); err != nil {
+			return nil, err
+		}
+		choosing := !tied && previous.write == 0 && next.write == 1 && next.manage == 0
+		chosen := connectorWorker != "" || wire.AnyWorker
+		if choosing && !chosen {
+			return nil, core.Fail("login_worker_required", "Name the worker this login acts as in connector_worker_id, or set any_worker to let it act as every worker.", 400)
+		}
+		if chosen && !choosing {
+			return nil, core.Fail("validation_failed", "connector_worker_id and any_worker apply only when a read-only login that names no worker is given read and write.", 400)
+		}
+		// Naming a worker ties the login everywhere, which would cut off its
+		// other projects.
+		if connectorWorker != "" && elsewhere {
+			return nil, core.Fail("validation_failed", "This login also reaches other projects, so it cannot be tied to one worker here. Make a new login for the agent, or set any_worker.", 400)
+		}
 		outcome := "unchanged"
 		if !slices.Equal(current, permissions) {
 			if _, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, next.read, next.write, next.manage, id, scope.ProjectID); err != nil {
 				return nil, err
 			}
-			if err = core.AppendEvent(ctx, tx, scope, "credentials.permissions_changed", id, 1, map[string]any{"id": id, "previous_permissions": current, "permissions": permissions}); err != nil {
+			event := map[string]any{"id": id, "previous_permissions": current, "permissions": permissions}
+			if connectorWorker != "" {
+				if err = core.BindConnectorCredential(ctx, tx, id, scope.ProjectID, connectorWorker); err != nil {
+					return nil, err
+				}
+				event["connector_worker_id"] = connectorWorker
+			}
+			if wire.AnyWorker {
+				event["any_worker"] = true
+			}
+			if err = core.AppendEvent(ctx, tx, scope, "credentials.permissions_changed", id, 1, event); err != nil {
 				return nil, err
 			}
 			outcome = "updated"

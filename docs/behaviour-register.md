@@ -425,9 +425,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### An agent's login works only as that agent
 
-- **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
+- **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Giving a read-only login write needs the same choice. Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
 - **Origin.** The user, 23 Dec 2026, after a setup trial where one agent could send messages as another.
-- **Pinned by.** `internal/server/login_worker_test.go`: `TestReadWriteLoginNeedsItsWorkerNamed`.
+- **Pinned by.** `internal/server/login_worker_test.go`: `TestReadWriteLoginNeedsItsWorkerNamed`, `TestGivingAReaderWriteNeedsItsWorkerNamed`.
 
 ### Agents' questions go to the user's own inbox
 

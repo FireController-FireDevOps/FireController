@@ -132,6 +132,7 @@ const serverErrorCodes = new Set([
   'invalid_revision',
   'invalid_status',
   'invalid_title',
+  'login_worker_required',
   'method_not_allowed',
   'not_found',
   'note_not_found',
@@ -2612,6 +2613,9 @@ export class Api {
     credentialId: string,
     expected: string[],
     permissions: string[],
+    // Who a read-only login acts as once it can write: a worker ID, '*' for
+    // every worker, or '' when the change needs no choice.
+    actsAs: string,
     actingWorker: string,
     key: string,
     signal?: AbortSignal,
@@ -2626,6 +2630,7 @@ export class Api {
       !id(credentialId) ||
       !level(expected) ||
       !level(permissions) ||
+      (actsAs !== '' && actsAs !== '*' && !id(actsAs)) ||
       (actingWorker !== '' && !id(actingWorker)) ||
       !mutationKey(key)
     )
@@ -2636,7 +2641,11 @@ export class Api {
         'PUT',
         actingWorker,
         key,
-        { expected_permissions: expected, permissions },
+        {
+          expected_permissions: expected,
+          permissions,
+          ...(actsAs === '*' ? { any_worker: true } : actsAs ? { connector_worker_id: actsAs } : {}),
+        },
         200,
         (value): value is { id: string; outcome: 'updated' | 'unchanged'; permissions: string[] } =>
           record(value) &&

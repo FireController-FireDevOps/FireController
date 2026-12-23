@@ -363,6 +363,8 @@ func (c *Client) RevokeProjectCredential(ctx context.Context, key, id string) (P
 type UpdateProjectCredentialRequest struct {
 	ExpectedPermissions []string `json:"expected_permissions"`
 	Permissions         []string `json:"permissions"`
+	ConnectorWorkerID   string   `json:"connector_worker_id,omitempty"`
+	AnyWorker           bool     `json:"any_worker,omitempty"`
 }
 type ProjectCredentialUpdateReceipt struct {
 	ID          string   `json:"id"`
@@ -372,7 +374,7 @@ type ProjectCredentialUpdateReceipt struct {
 }
 
 func ValidateUpdateProjectCredential(id string, r UpdateProjectCredentialRequest) error {
-	if !validID(id) || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.ExpectedPermissions}) != nil || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.Permissions}) != nil {
+	if !validID(id) || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.ExpectedPermissions}) != nil || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.Permissions, ConnectorWorkerID: r.ConnectorWorkerID, AnyWorker: r.AnyWorker}) != nil {
 		return mutationValidation()
 	}
 	return nil

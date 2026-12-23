@@ -60,3 +60,59 @@ func TestReadWriteLoginNeedsItsWorkerNamed(t *testing.T) {
 	write("older-login-token", one, 200)
 	write("older-login-token", two, 200)
 }
+
+// Giving a read-only login write is the same choice as making a new one.
+func TestGivingAReaderWriteNeedsItsWorkerNamed(t *testing.T) {
+	f := setup(t)
+	project, other := f.project(t, "owner/one"), f.project(t, "owner/two")
+	one, two := f.worker(t, project, "One"), f.worker(t, project, "Two")
+	reader := func(token string) string {
+		t.Helper()
+		sum := sha256.Sum256([]byte(token))
+		body := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/credentials", f.admin, core.NewID("key"), "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","permissions":["read"]}`), 200)
+		return body["id"].(string)
+	}
+	change := func(id, from, to, choice string, want int) map[string]any {
+		t.Helper()
+		return require(t, request(f.handler, "PUT", "/api/v1/projects/"+project+"/credentials/"+id, f.admin, core.NewID("key"), "", `{"expected_permissions":[`+from+`],"permissions":[`+to+`]`+choice+`}`), want)
+	}
+	write := func(token, worker string, want int) {
+		t.Helper()
+		require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", token, core.NewID("key"), worker, `{"name":"`+core.NewID("w")+`"}`), want)
+	}
+	const read, readWrite, manage = `"read"`, `"read","write"`, `"read","write","manage"`
+	asOne, asAny := `,"connector_worker_id":"`+one+`"`, `,"any_worker":true`
+
+	agent := reader("agent-reader-token")
+	if code := errorCode(t, change(agent, read, readWrite, "", http.StatusBadRequest)); code != "login_worker_required" {
+		t.Fatalf("an unnamed raise returned %q", code)
+	}
+	change(agent, read, readWrite, asOne+asAny, http.StatusBadRequest)
+	change(agent, read, manage, asOne, http.StatusBadRequest)
+	write("agent-reader-token", one, http.StatusForbidden)
+	change(agent, read, readWrite, asOne, 200)
+	write("agent-reader-token", one, 200)
+	write("agent-reader-token", two, http.StatusForbidden)
+	// It keeps its worker, so later changes ask nothing.
+	change(agent, readWrite, read, "", 200)
+	change(agent, read, readWrite, "", 200)
+	write("agent-reader-token", two, http.StatusForbidden)
+
+	every := reader("every-reader-token")
+	change(every, read, readWrite, asAny, 200)
+	write("every-reader-token", two, 200)
+
+	person := reader("person-reader-token")
+	change(person, read, manage, "", 200)
+
+	// Tying a login used elsewhere to one worker would cut off its other project.
+	shared := reader("shared-reader-token")
+	if _, err := f.store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,?,1,0,0)`, shared, other); err != nil {
+		t.Fatal(err)
+	}
+	if code := errorCode(t, change(shared, read, readWrite, asOne, http.StatusBadRequest)); code != "validation_failed" {
+		t.Fatalf("tying a shared login returned %q", code)
+	}
+	change(shared, read, readWrite, asAny, 200)
+	require(t, request(f.handler, "GET", "/api/v1/projects/"+other+"/workers", "shared-reader-token", "", "", ""), 200)
+}

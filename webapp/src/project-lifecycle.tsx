@@ -147,13 +147,17 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
   const current = accessLevel(item.permissions);
   const [editing, setEditing] = useState(false);
   const [level, setLevel] = useState(current);
-  const action = useBrowserAction<{ permissions: string[]; actor: string }, unknown>(
+  const [actsAs, setActsAs] = useState('');
+  // A read-only login names no worker; giving it write means choosing one.
+  const choosing = item.kind === 'personal' && current === 'read' && level === 'write';
+  const action = useBrowserAction<{ permissions: string[]; actsAs: string; actor: string }, unknown>(
     JSON.stringify(['credential-access', item.id, item.permissions]),
     (input, actionKey, signal) =>
       session.api.updateProjectCredentialPermissions(
         item.id,
         item.permissions,
         input.permissions,
+        input.actsAs,
         input.actor,
         actionKey,
         signal,
@@ -174,6 +178,7 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
         type="button"
         onClick={() => {
           setLevel(current);
+          setActsAs('');
           setEditing(true);
         }}
       >
@@ -186,7 +191,11 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       className="inline-form"
       onSubmit={(event) => {
         event.preventDefault();
-        void action.run({ permissions: [...chosen.permissions], actor: session.worker?.id ?? '' });
+        void action.run({
+          permissions: [...chosen.permissions],
+          actsAs: choosing ? actsAs : '',
+          actor: session.worker?.id ?? '',
+        });
       }}
     >
       <select aria-label="Access" value={level} onChange={(event) => setLevel(event.target.value)}>
@@ -197,7 +206,8 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
         ))}
       </select>
       {level === 'manage' && <small>Manage also lets it give others access, and archive or delete this project.</small>}
-      <button type="submit" disabled={action.busy || level === current}>
+      {choosing && <ActsAsChoice item={item} value={actsAs} onChange={setActsAs} />}
+      <button type="submit" disabled={action.busy || level === current || (choosing && !actsAs)}>
         {action.busy ? 'Saving…' : 'Save'}
       </button>
       <button type="button" onClick={() => setEditing(false)}>
@@ -207,6 +217,59 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
         Access changed.
       </ActionNotice>
     </form>
+  );
+}
+
+// Tying a login to one worker would cut off its other projects, so a login that
+// has some can only act as every worker.
+export function ActsAsChoice({
+  item,
+  value,
+  onChange,
+}: {
+  item: ProjectCredential;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const { session, key } = useWorkspace();
+  const shared = Boolean(item.other_projects?.length);
+  const workers = useQuery({
+    queryKey: [...key, 'workers', 'acts-as'],
+    enabled: !shared,
+    queryFn: async ({ signal }) => {
+      const items: { id: string; name: string }[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await session.api.workers(
+          { limit: 100, ...(cursor ? { cursor } : {}) },
+          signalFor(session, signal),
+        );
+        items.push(...page.items);
+        cursor = page.has_more ? page.next_cursor : undefined;
+      } while (cursor);
+      return { items, has_more: false };
+    },
+  });
+  return (
+    <>
+      <select aria-label="Acts as" required value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">Acts as…</option>
+        {!shared &&
+          workers.data?.items.map((worker) => (
+            <option key={worker.id} value={worker.id}>
+              {worker.name}
+            </option>
+          ))}
+        <option value="*">Every worker</option>
+      </select>
+      {shared && (
+        <small>
+          This login is used in other projects, so it can't be tied to one worker. Give the agent its own login.
+        </small>
+      )}
+      {value !== '' && value !== '*' && <small>It will no longer be able to sign in to this website.</small>}
+      {workers.error && <small>Worker choices could not be loaded.</small>}
+    </>
   );
 }
 

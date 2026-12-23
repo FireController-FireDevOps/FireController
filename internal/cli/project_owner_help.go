@@ -89,7 +89,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " CREDENTIAL_ID --file PERMISSIONS_JSON --key KEY"
 		out.Required = []string{"CREDENTIAL_ID", "--file (owner-private absolute JSON path)", "--key KEY"}
 		out.FileExample = map[string]any{"expected_permissions": []string{"read", "write"}, "permissions": []string{"read", "write", "manage"}}
-		out.Semantics = append(out.Semantics, "Project writer; exact permission-set guard on one active non-admin credential's grant. Preserves credential, token, principal and worker binding. Changes no other project. manage implies read/write. Manage also lets it give others access, and archive or delete this project.")
+		out.Semantics = append(out.Semantics, "Project writer; exact permission-set guard on one active non-admin credential's grant. Preserves credential, token, principal and worker binding. Giving a read-only login read and write also needs \"connector_worker_id\" (the one worker it then acts as) or \"any_worker\": true in the file, unless it already names its workers. Changes no other project. manage implies read/write. Manage also lets it give others access, and archive or delete this project.")
 		out.Documentation = "docs/local-api.md"
 	default:
 		return operationHelpResponse{}, false
