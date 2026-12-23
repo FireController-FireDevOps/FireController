@@ -1,6 +1,7 @@
 package jobs_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -62,5 +63,29 @@ func TestCombinedWhatChangedReceiptDoesNotReplayThroughSummaryRoute(t *testing.T
 	if got := summaryRead(t, a, base, token); got.Revision != 1 || got.JobRevision != 2 ||
 		got.Title != "Faster backups" || got.Body != "They finish sooner." {
 		t.Fatalf("recovery changed committed summary: %+v", got)
+	}
+}
+
+// what_changed.expected_revision is optional: sent, it must match the
+// summary's own revision; omitted, only the job revision guards the edit.
+func TestCombinedWhatChangedOptionalSummaryRevision(t *testing.T) {
+	a, _, token, worker, base := progressFixture(t)
+	edit := func(jobRevision int64, summary map[string]any, key string) (int, string) {
+		t.Helper()
+		w := a.callWorker("PATCH", base, token, worker, key, map[string]any{"expected_revision": jobRevision, "what_changed": summary})
+		return w.Code, w.Body.String()
+	}
+	if code, body := edit(1, map[string]any{"title": "First", "body": "One.", "expected_revision": 0}, "guarded-first"); code != 200 {
+		t.Fatalf("matching summary revision refused: %d %s", code, body)
+	}
+	code, body := edit(2, map[string]any{"title": "Second", "body": "Two.", "expected_revision": 0}, "guarded-stale")
+	if code != 409 || !strings.Contains(body, "summary_revision_conflict") || !strings.Contains(body, `"current_revision":1`) {
+		t.Fatalf("stale summary revision = %d %s", code, body)
+	}
+	if code, body := edit(2, map[string]any{"title": "Second", "body": "Two."}, "unguarded"); code != 200 {
+		t.Fatalf("omitted summary revision refused: %d %s", code, body)
+	}
+	if code, _ := edit(3, map[string]any{"title": "Third", "body": "Three.", "expected_revision": -1}, "negative"); code != 400 {
+		t.Fatalf("negative summary revision accepted: %d", code)
 	}
 }

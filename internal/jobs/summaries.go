@@ -127,6 +127,9 @@ func validSummaryRevision(v SummaryRevision, currentJobRevision int64) bool {
 type whatChanged struct {
 	Title *string `json:"title"`
 	Body  *string `json:"body"`
+	// ExpectedRevision optionally guards the summary itself. Omitted keeps
+	// the job revision as the only guard, as before.
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 }
 
 func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, jobRevision int64, id, title, body, at string) error {

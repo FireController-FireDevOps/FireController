@@ -498,6 +498,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		r.Header.Set("X-FC-Job-Writers", "2")
 		r.Header.Set("X-FC-Job-Questions", "1")
 		r.Header.Set("X-FC-Job-Finish", "1")
+		r.Header.Set("X-FC-Job-Summary-Revision", "1")
 	}
 	if method == http.MethodGet && len(segments) == 5 && segments[4] == "jobs" {
 		r.Header.Set("X-FC-Job-Finish", "1")

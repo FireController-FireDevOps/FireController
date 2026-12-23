@@ -469,6 +469,11 @@ func getJob(store *core.Store) http.HandlerFunc {
 			if err == nil && wantsJobFinish(r) {
 				item.Finish, err = readJobFinish(ctx, tx, scope.ProjectID, item.ID)
 			}
+			if err == nil && wantsJobSummaryRevision(r) {
+				var summary Summary
+				summary, err = ReadSummary(ctx, tx, scope.ProjectID, item.ID)
+				item.SummaryRevision = &summary.Revision
+			}
 			if err == nil && wantsJobFinish(r) {
 				var work map[string]*jobWork
 				work, err = readJobWork(ctx, tx, scope.ProjectID, []string{item.ID}, time.Now())
@@ -639,6 +644,9 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if req.WhatChanged != nil {
 		if note, err = ReadSummary(ctx, tx, scope.ProjectID, jobID); err != nil {
 			return receipt{}, err
+		}
+		if want := req.WhatChanged.ExpectedRevision; want != nil && *want != note.Revision {
+			return receipt{}, &core.Error{Code: "summary_revision_conflict", Message: "Reload the current summary before replacing it.", Status: 409, Details: map[string]any{"current_revision": note.Revision}}
 		}
 		noteChanged = note.Title != *req.WhatChanged.Title || note.Body != *req.WhatChanged.Body
 	}
@@ -958,6 +966,9 @@ func validateEdit(req editRequest) error {
 	}
 	if req.WhatChanged != nil && (req.WhatChanged.Title == nil || req.WhatChanged.Body == nil || !validSummary(*req.WhatChanged.Title, *req.WhatChanged.Body)) {
 		return core.Fail("validation_failed", "what_changed needs a title up to 240 bytes and a body up to 2000 bytes, or both empty to clear.", http.StatusBadRequest)
+	}
+	if req.WhatChanged != nil && req.WhatChanged.ExpectedRevision != nil && (*req.WhatChanged.ExpectedRevision < 0 || *req.WhatChanged.ExpectedRevision == math.MaxInt64) {
+		return core.Fail("invalid_revision", "what_changed.expected_revision must be the current summary revision (0 when there is none).", http.StatusBadRequest)
 	}
 	if err := validateFinish(req.DoneWhen, req.ApprovedWork, req.CheckOffReason, req.NeedsCheck, req.Result, req.Check); err != nil {
 		return err
