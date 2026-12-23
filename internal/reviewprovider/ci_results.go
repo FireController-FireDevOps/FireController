@@ -2,12 +2,15 @@ package reviewprovider
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // CIResultInventory retains all selected check runs and commit statuses. It
@@ -381,7 +384,26 @@ func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {
 	return row, ok
 }
 
+// boundedCheckName shortens a job or check name over 255 bytes. GitHub shows a
+// skipped job's unevaluated name expression, which can be longer: one such name
+// made every check on FireMUD's develop unreadable, so the branch could not
+// alert (12 to 23 Dec 2026). A required check name cannot be this long. The hash keeps
+// two long names that start alike apart.
+func boundedCheckName(name string) string {
+	const limit = 255
+	if len(name) <= limit || !utf8.ValidString(name) {
+		return name
+	}
+	suffix := fmt.Sprintf("… %x", sha256.Sum256([]byte(name)))[:len("… ")+8]
+	cut := limit - len(suffix)
+	for !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut] + suffix
+}
+
 func normalizeCICheckWithIssue(raw githubCICheck, head string) (CICheckRun, bool, string) {
+	raw.Name = boundedCheckName(raw.Name)
 	conclusion, ok := actionsState(raw.Status, raw.Conclusion)
 	if !ok || raw.ID <= 0 || raw.Suite.ID <= 0 || raw.App.ID <= 0 || raw.HeadSHA != head || !validRequiredContext(raw.Name) {
 		return CICheckRun{}, false, ""

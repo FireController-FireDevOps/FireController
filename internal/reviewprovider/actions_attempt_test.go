@@ -693,6 +693,7 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
 		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
 		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
+		{"skipped with its long name expression", map[string]any{"conclusion": "skipped", "name": strings.Repeat("needs.x && ", 40)}, false},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body := actionsDefaultResponse(r)
