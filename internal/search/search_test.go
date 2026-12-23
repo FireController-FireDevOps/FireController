@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -199,12 +200,23 @@ func TestSearchStaysInsideTheProject(t *testing.T) {
 	if w := f.call("GET", path, readerToken("one"), nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Theirs") {
 		t.Fatalf("another project's reader: %d %s", w.Code, w.Body)
 	}
+	// A previously admitted scope must still recheck current access, even when
+	// the index supplies no hits.
+	request := httptest.NewRequest("GET", "/api/v1/projects/project_two/search", nil)
+	request.SetPathValue("project_id", "project_two")
+	request.Header.Set("Authorization", "Bearer "+readerToken("two"))
+	scope, err := f.store.Scope(request, "read")
+	f.must(err)
 	// Access is checked again at the read, after the index answers.
 	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id='credential_two'`); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.call("GET", path, readerToken("two"), nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked reader: %d %s", w.Code, w.Body)
+	}
+
+	if out, err := f.index.Search(t.Context(), scope, "absentword", "", 0, ""); err == nil || len(out.Items) != 0 || out.Counts != (Counts{}) {
+		t.Fatalf("revoked zero-hit scope: %+v, %v", out, err)
 	}
 
 	seen, cursor := map[string]bool{}, ""
@@ -390,5 +402,54 @@ func TestSearchStaysSmallAtRealSize(t *testing.T) {
 		if records > read.records || words > read.words {
 			t.Errorf("%s read %d database and %d index pages; its budget is %d and %d. It probably reads a whole table.", read.name, records, words, read.records, read.words)
 		}
+	}
+}
+
+func TestIndexRefusesUnsafeFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode and symlink test")
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		t.Run("symlink"+suffix, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "search-index")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "words.sqlite")
+			target := filepath.Join(t.TempDir(), "unrelated")
+			if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path+suffix); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := openIndexFile(t.Context(), path, "fixture"); err == nil {
+				t.Fatal("opened a symlink")
+			}
+			x := &Index{path: path}
+			if err := x.remove(); err == nil {
+				t.Fatal("disposed an unsafe path")
+			}
+			if value, err := os.ReadFile(target); err != nil || string(value) != "keep" {
+				t.Fatal("unrelated target changed")
+			}
+		})
+	}
+	dir := filepath.Join(t.TempDir(), "search-index")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "words.sqlite")
+	if err := os.WriteFile(path, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openIndexFile(t.Context(), path, "fixture"); err == nil {
+		t.Fatal("opened shared index")
+	}
+	if err := (&Index{path: path}).remove(); err == nil {
+		t.Fatal("removed shared index")
 	}
 }

@@ -22,7 +22,7 @@ func searchArguments(raw json.RawMessage) (arguments, error) {
 	}
 	normalized, err := json.Marshal(supplied)
 	if err != nil || strictjson.Decode(normalized, &args.search) != nil || client.ValidateSearchOptions(args.search) != nil ||
-		supplied["limit"] != nil && args.search.Limit == 0 {
+		supplied["limit"] != nil && args.search.Limit == 0 || supplied["kind"] != nil && args.search.Kind == "" || supplied["cursor"] != nil && !validEventCursor(args.search.Cursor) {
 		return args, invalidArguments()
 	}
 	return args, nil

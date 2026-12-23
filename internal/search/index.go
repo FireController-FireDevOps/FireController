@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,7 +82,9 @@ func (x *Index) Run(ctx context.Context) <-chan struct{} {
 				compared = time.Time{}
 				x.close()
 				if damaged(err) {
-					x.remove()
+					if removeErr := x.remove(); removeErr != nil {
+						slog.WarnContext(ctx, "search_index_disposal_failed")
+					}
 				}
 				select {
 				case <-ctx.Done():
@@ -123,6 +126,9 @@ func (x *Index) open(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(x.path), 0700); err != nil {
 		return err
 	}
+	if err := core.CheckPrivateDataDirectory(filepath.Dir(x.path)); err != nil {
+		return err
+	}
 	for attempt := 0; ; attempt++ {
 		reader, writer, err := openIndexFile(ctx, x.path, x.store.InstanceID())
 		if err == nil {
@@ -137,17 +143,43 @@ func (x *Index) open(ctx context.Context) error {
 			x.mu.Unlock()
 			return nil
 		}
-		if attempt > 0 || ctx.Err() != nil {
+		if attempt > 0 || ctx.Err() != nil || (!errors.Is(err, errOtherIndex) && !damaged(err)) {
 			return err
 		}
-		x.remove()
+		if removeErr := x.remove(); removeErr != nil {
+			return errors.Join(err, removeErr)
+		}
 	}
 }
 
-func (x *Index) remove() {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(x.path + suffix)
+// Refuse unexpected inodes or shared permissions before opening or disposal.
+// The owner-restricted index directory is the trust boundary.
+func checkIndexFiles(path string) error {
+	if err := core.CheckPrivateDataDirectory(filepath.Dir(path)); err != nil {
+		return err
 	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, err := os.Lstat(path + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			return errors.New("unsafe search index file")
+		}
+	}
+	return nil
+}
+
+func (x *Index) remove() error {
+	if err := checkIndexFiles(x.path); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(x.path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (x *Index) close() {
@@ -173,11 +205,16 @@ func damaged(err error) bool {
 var errOtherIndex = errors.New("the search index belongs to another version or instance")
 
 func openIndexFile(ctx context.Context, path, instance string) (_, _ *sql.DB, err error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
+	if err = checkIndexFiles(path); err != nil {
 		return nil, nil, err
 	}
-	if err = f.Close(); err != nil {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err == nil {
+		err = f.Close()
+	} else if errors.Is(err, os.ErrExist) {
+		err = checkIndexFiles(path)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
 	slash := filepath.ToSlash(path)

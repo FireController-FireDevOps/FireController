@@ -107,18 +107,21 @@ function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string
 
 function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }) {
   const { session, key } = useWorkspace();
-  const paging = usePaging();
+  const paging = usePaging(JSON.stringify([key, kind, query]));
   const read = useQuery({
     queryKey: [...key, 'search', query, kind ?? '', paging.cursor],
     queryFn: ({ signal }) =>
       session.api.search(
         { query, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
+        AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
       ),
     staleTime: 30_000,
     retry: retryOverloaded,
   });
-  const results = read.data;
+  const results =
+    read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind
+      ? read.data
+      : undefined;
   if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
     return (
       <div className="notice" role="alert">

@@ -54,9 +54,17 @@ func readPrivateTextFileMeasured(path string, maxBytes int) (string, textFileFai
 	if failure := privateTextFileInfo(opened, maxBytes); failure != textFileOK {
 		return "", failure, opened.Size()
 	}
+	pathInfo, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, pathInfo) || privateTextFileInfo(pathInfo, maxBytes) != textFileOK {
+		return "", textFileInvalid, 0
+	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {
 		return "", textFileUnreadable, 0
+	}
+	latest, err := f.Stat()
+	if err != nil || !os.SameFile(info, latest) || privateTextFileInfo(latest, maxBytes) != textFileOK {
+		return "", textFileInvalid, 0
 	}
 	if len(data) > maxBytes || !utf8.Valid(data) {
 		return "", textFileInvalid, 0

@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { Api } from './api';
 import { changeDays, ChangesPage } from './changes-page';
 import type { JobChange, JobChanges } from './types';
 import { WorkspaceContext } from './workspace';
@@ -21,7 +22,9 @@ const page = (items: JobChange[]) => {
   fixture.query.data = { project_id: 'project_one', days: 14, items } satisfies JobChanges;
   return renderToStaticMarkup(
     <MemoryRouter>
-      <WorkspaceContext.Provider value={{ session: {}, key: [], home: '/projects/one', fail: vi.fn() } as never}>
+      <WorkspaceContext.Provider
+        value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/one', fail: vi.fn() } as never}
+      >
         <ChangesPage />
       </WorkspaceContext.Provider>
     </MemoryRouter>,
@@ -51,4 +54,37 @@ it('shows each change with its job', () => {
   expect(html).toContain('Title &lt;job_one&gt;');
   expect(html).toContain('href="/projects/one/jobs/job_one"');
   expect(page([])).toContain('Nothing in the last 14 days.');
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+async function readChanges(value: unknown) {
+  vi.stubGlobal('location', { origin: 'https://service.example' });
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(json({ instance_id: 'instance_one' }))
+    .mockResolvedValueOnce(
+      json({ id: 'project_one', name: 'One', github_repository_id: 1, repository: 'owner/repository' }),
+    )
+    .mockResolvedValueOnce(json(value));
+  vi.stubGlobal('fetch', fetch);
+  const api = new Api('synthetic-private-token', 'project_one');
+  await api.connect();
+  return api.changes();
+}
+it('accepts exact newest-first changes but refuses invalid dates, order, scope or truncation', async () => {
+  const newest = change('job_one', new Date('2026-12-22T00:00:00Z'));
+  const older = change('job_two', new Date('2026-12-21T00:00:00Z'));
+  const response = { project_id: 'project_one', days: 14, items: [newest, older] };
+  await expect(readChanges(response)).resolves.toEqual(response);
+  for (const invalid of [
+    { ...response, project_id: 'other' },
+    { ...response, days: 30 },
+    { ...response, items: [older, newest] },
+    { ...response, items: [{ ...newest, at: 'unknown' }] },
+    { ...response, truncated: true },
+  ])
+    await expect(readChanges(invalid)).rejects.toMatchObject({ code: 'invalid_response' });
 });

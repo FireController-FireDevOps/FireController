@@ -74,7 +74,9 @@ export class BrowserActionMemory {
         (error) => {
           retained.running = false;
           retained.error = error;
-          retained.uncertain = !(error instanceof ApiError) || error.outcomeUnknown;
+          // A refusal of a later retry does not establish the outcome of an
+          // earlier dispatched request whose receipt was lost.
+          retained.uncertain = retained.uncertain || !(error instanceof ApiError) || error.outcomeUnknown;
           if (!retained.uncertain) this.actions.delete(slot);
           this.changed();
           throw error;

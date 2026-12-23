@@ -49,11 +49,12 @@ export function ChangesPage() {
   useMinuteRefresh(true);
   const read = useQuery({
     queryKey: [...key, 'changes'],
-    queryFn: ({ signal }) => session.api.changes(signalFor(session, signal)),
+    queryFn: ({ signal }) =>
+      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
     staleTime: 60_000,
     refetchInterval: 300_000,
   });
-  const changes = read.data;
+  const changes = read.data?.project_id === session.project.id ? read.data : undefined;
   return (
     <>
       <div className="page-heading tab-heading">

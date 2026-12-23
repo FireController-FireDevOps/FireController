@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 )
 
 const maxMapImportDocument = 256 << 10
+
+var mapImportTimeZone = regexp.MustCompile(`(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 type MapImportSource struct {
 	Key                   string `json:"key"`
@@ -148,6 +151,17 @@ func DecodeMapImportDocument(raw []byte) (MapImportDocument, error) {
 	s := &d.Source
 	if !ValidMapImportSourceKey(s.Key) || s.RepositoryID < 1 || s.Kind != "prepared" || !noteText(s.Snapshot, 512, true, true) || !noteText(s.Scope, 1024, true, true) || s.TransformationVersion != 1 || len(s.CollectedAt) > 64 {
 		return d, mapImportValidation()
+	}
+	zone := mapImportTimeZone.FindStringIndex(s.CollectedAt)
+	if zone == nil {
+		return d, mapImportValidation()
+	}
+	local := s.CollectedAt[:zone[0]]
+	if separator := strings.IndexAny(local, ".,"); separator >= 0 {
+		fraction := local[separator+1:]
+		if len(fraction) > 9 && strings.Trim(fraction[9:], "0") != "" {
+			return d, mapImportValidation()
+		}
 	}
 	at, e := time.Parse(time.RFC3339Nano, s.CollectedAt)
 	if e != nil || at.IsZero() || at.Year() < 1 || at.Year() > 9999 {

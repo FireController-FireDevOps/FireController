@@ -455,3 +455,19 @@ func TestMapImportClientRetainedReasonNeverWidensUpdateOrOtherStalePlan(t *testi
 		}
 	}
 }
+
+func TestMapImportTimePreflightPreservesServerGuard(t *testing.T) {
+	for _, stamp := range []string{"2026-10-17T00:00:00+24:00", "2026-10-17T00:00:00+11:60", "2026-10-17T00:00:00.1234567891Z"} {
+		d := preparedMapDocument()
+		d.Source.CollectedAt = stamp
+		if client.ValidateMapImportDocument(preparedMapJSON(t, d)) == nil {
+			t.Fatalf("accepted %s", stamp)
+		}
+	}
+	d := preparedMapDocument()
+	d.Source.CollectedAt = "2026-10-17T00:00:00.123456789000Z"
+	out, err := client.DecodeMapImportDocument(preparedMapJSON(t, d))
+	if err != nil || out.Source.CollectedAt != "2026-10-17T00:00:00.123456789Z" {
+		t.Fatal(out, err)
+	}
+}

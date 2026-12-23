@@ -48,6 +48,15 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 	if items := read(); len(items) != 1 || items[0].At != first[0].At || items[0].Body != fixed["body"] {
 		t.Fatalf("corrected = %+v, first = %+v", items, first)
 	}
+	if got := edit("first", 1, map[string]any{"what_changed": note}); got.Revision != 2 || got.Outcome != "updated" {
+		t.Fatalf("same-key replay = %+v", got)
+	}
+	if got := read(); len(got) != 1 || got[0].Body != fixed["body"] {
+		t.Fatalf("replayed stale note changed history = %+v", got)
+	}
+	if r := a.callWorker("PATCH", base, token, worker, "stale", map[string]any{"expected_revision": 1, "what_changed": note}); r.Code != 409 {
+		t.Fatalf("stale new key = %d %s", r.Code, r.Body)
+	}
 	// A new title is a further change from the same job; the first one stays.
 	edit("second", 3, map[string]any{"status": "completed", "what_changed": map[string]any{"title": "Backups retry", "body": "A failed one runs again."}})
 	if items := read(); len(items) != 2 || items[0].Title != "Backups retry" || items[1].Body != fixed["body"] {
@@ -61,7 +70,7 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		t.Fatalf("withdrawn notes listed: %+v", items)
 	}
 
-	for _, bad := range []map[string]any{{"title": "Only a title", "body": ""}, {"title": strings.Repeat("x", 241), "body": "Text"}} {
+	for _, bad := range []map[string]any{{}, {"title": ""}, {"body": ""}, {"title": nil, "body": ""}, {"title": "", "body": nil}, {"title": "Only a title", "body": ""}, {"title": strings.Repeat("x", 241), "body": "Text"}} {
 		if r := a.call("PATCH", base, token, "bad", map[string]any{"expected_revision": 5, "what_changed": bad}); r.Code != 400 {
 			t.Fatalf("invalid note = %d %s", r.Code, r.Body)
 		}

@@ -1208,7 +1208,7 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
         },
       );
     case 'changes':
-      return ok(at.reads.changes ?? { project_id: at.project.id, days: 7, items: [] });
+      return ok(at.reads.changes ?? { project_id: at.project.id, days: 14, items: [] });
     case 'credentials':
       return ok(at.reads.credentials ?? { items: [] });
     case 'backup-health':

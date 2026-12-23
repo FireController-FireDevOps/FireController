@@ -584,7 +584,7 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		if note, err = ReadSummary(ctx, tx, scope.ProjectID, jobID); err != nil {
 			return receipt{}, err
 		}
-		noteChanged = note.Title != req.WhatChanged.Title || note.Body != req.WhatChanged.Body
+		noteChanged = note.Title != *req.WhatChanged.Title || note.Body != *req.WhatChanged.Body
 	}
 	if next == current && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !noteChanged {
 		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
@@ -621,7 +621,10 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		}
 	}
 	if noteChanged {
-		if err := storeSummary(ctx, tx, scope, note.Revision+1, next.Revision, jobID, req.WhatChanged.Title, req.WhatChanged.Body, next.UpdatedAt); err != nil {
+		if note.Revision == math.MaxInt64 {
+			return receipt{}, core.Fail("invalid_revision", "The current summary revision cannot advance.", 409)
+		}
+		if err := storeSummary(ctx, tx, scope, note.Revision+1, next.Revision, jobID, *req.WhatChanged.Title, *req.WhatChanged.Body, next.UpdatedAt); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -878,7 +881,7 @@ func validateEdit(req editRequest) error {
 		req.ClearBlocker != nil && !req.ClearBlocker.Valid() {
 		return invalidBlocker("Supply one valid blocker to add or clear.")
 	}
-	if req.WhatChanged != nil && !validSummary(req.WhatChanged.Title, req.WhatChanged.Body) {
+	if req.WhatChanged != nil && (req.WhatChanged.Title == nil || req.WhatChanged.Body == nil || !validSummary(*req.WhatChanged.Title, *req.WhatChanged.Body)) {
 		return core.Fail("validation_failed", "what_changed needs a title up to 240 bytes and a body up to 2000 bytes, or both empty to clear.", http.StatusBadRequest)
 	}
 	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {

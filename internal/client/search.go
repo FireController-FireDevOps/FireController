@@ -59,7 +59,7 @@ var searchKinds = []string{"job", "note", "finding"}
 func ValidateSearchOptions(o SearchOptions) error {
 	if strings.TrimSpace(o.Query) == "" || len(o.Query) > 200 || !utf8.ValidString(o.Query) ||
 		o.Kind != "" && !slices.Contains(searchKinds, o.Kind) || o.Limit < 0 || o.Limit > 100 ||
-		len(o.Cursor) > 4096 || o.Cursor != "" && o.Kind == "" {
+		len(o.Cursor) > 4096 || o.Cursor != "" && (o.Kind == "" || !utf8.ValidString(o.Cursor) || strings.TrimSpace(o.Cursor) != o.Cursor) {
 		return validation()
 	}
 	return nil
@@ -82,14 +82,31 @@ func (c *Client) Search(ctx context.Context, options SearchOptions) (SearchResul
 		query.Set("cursor", options.Cursor)
 	}
 	var result SearchResults
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("search"), query, true, "", nil, http.StatusOK, false, &result, 1<<20, decodeReviewResponse); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("search"), query, true, "", nil, http.StatusOK, false, &result, 2<<20, decodeReviewResponse); err != nil {
 		return SearchResults{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || result.Query != options.Query || result.Kind != options.Kind || result.Items == nil || result.HasMore != (result.Cursor != "") || len(result.Items) > 300 {
+	limit := options.Limit
+	if limit == 0 {
+		limit = 20
+		if options.Kind == "" {
+			limit = 5
+		}
+	}
+	maxItems := limit
+	if options.Kind == "" {
+		maxItems *= len(searchKinds)
+	}
+	if result.ProjectID != c.identity.ProjectID || result.Query != options.Query || result.Kind != options.Kind || result.Items == nil || result.HasMore != (result.Cursor != "") || len(result.Items) > maxItems || (options.Kind == "" && result.HasMore) || len(result.Cursor) > 4096 || strings.TrimSpace(result.Cursor) != result.Cursor || result.Counts.Job < 0 || result.Counts.Note < 0 || result.Counts.Finding < 0 {
 		return SearchResults{}, invalidResponse()
 	}
+	counts := map[string]int64{"job": result.Counts.Job, "note": result.Counts.Note, "finding": result.Counts.Finding}
+	seen := map[string]int64{}
 	for _, item := range result.Items {
-		if !slices.Contains(searchKinds, item.Kind) || item.ID == "" || options.Kind != "" && item.Kind != options.Kind || (item.Kind == "finding") != (item.Finding != nil) {
+		if !slices.Contains(searchKinds, item.Kind) || !validID(item.ID) || options.Kind != "" && item.Kind != options.Kind || (item.Kind == "finding") != (item.Finding != nil) || (!validTimestamp(item.At) && !(item.Kind == "finding" && item.At == "")) || item.Finding != nil && (*item.Finding < 0 || !validPullNumber(item.PullNumber) || !validReviewRunID(item.ID)) {
+			return SearchResults{}, invalidResponse()
+		}
+		seen[item.Kind]++
+		if seen[item.Kind] > int64(limit) || seen[item.Kind] > counts[item.Kind] {
 			return SearchResults{}, invalidResponse()
 		}
 	}

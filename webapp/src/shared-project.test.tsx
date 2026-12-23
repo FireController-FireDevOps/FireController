@@ -133,6 +133,16 @@ describe('one public/private project address', () => {
     expect(projectMatches(project, 'firemud')).toBe(true);
     expect(projectMatches(project, 'another')).toBe(false);
   });
+  it('does not throw or carry an unverified malformed project address on connection', () => {
+    expect(
+      canonicalProjectLocation(project, {
+        pathname: '/projects/%GG/jobs/job_one',
+        search: '?status=open',
+        hash: '#checkpoint',
+      }),
+    ).toBe('/projects/firemud');
+  });
+
   it('preserves a legacy publication destination only for the exact authenticated initial selector', () => {
     const location = { pathname: '/projects/legacy-public/jobs/job_one', search: '?status=open', hash: '#checkpoint' };
     expect(canonicalProjectLocation(project, location, 'legacy-public')).toBe(

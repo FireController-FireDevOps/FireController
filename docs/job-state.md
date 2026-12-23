@@ -16,7 +16,7 @@ The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-
 
 ## Typed blockers
 
-An actionable job with one or more live blockers shows as blocked. It can hold up to twenty unique waits. Each has a stable ID.
+An actionable job with one or more live blockers shows as blocked. New writes admit at most twenty unique waits. Each has a stable ID. Older independent limits and migrated waits can leave a retained set above twenty; current live-blocker reads accept up to 41 for recovery. Read the live blocker IDs and revision, clear one confirmed resolved wait by its ID with its reason and the current revision and key, and reread before clearing another. New additions remain limited to twenty.
 
 | Kind | Add fields | Clear condition |
 | --- | --- | --- |

@@ -51,7 +51,14 @@ const page = (path: string) =>
   renderToStaticMarkup(
     <MemoryRouter initialEntries={[path]}>
       <WorkspaceContext.Provider
-        value={{ session: {}, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
+        value={
+          {
+            session: { project: { id: 'project_one' } },
+            key: [],
+            home: '/projects/project_one',
+            fail: vi.fn(),
+          } as never
+        }
       >
         <SearchPage />
       </WorkspaceContext.Provider>
@@ -88,6 +95,13 @@ describe('search page', () => {
     expect(page('/projects/project_one/search?q=backup')).toContain('still reading older records');
     expect(page('/projects/project_one/search?q=%22')).toContain('Search for 1 to 12 words.');
     expect(page('/projects/project_one/search')).not.toContain('Nothing matches');
+  });
+
+  it('does not render retained data from another query or project', () => {
+    fixture.query.data = results({ project_id: 'project_two' });
+    expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
+    fixture.query.data = results({ query: 'other words' });
+    expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
   });
 
   it('offers a retry while search starts up', () => {
@@ -152,7 +166,7 @@ describe('search request', () => {
 
   it('sends the words and kind, and accepts matching results', async () => {
     const { result, url } = await searched(
-      results({ kind: 'job', items: [job], has_more: true, cursor: 'next' }),
+      results({ query: 'two words', kind: 'job', items: [job], has_more: true, cursor: 'next' }),
       'job',
     );
     expect(url).toContain('/projects/project_one/search?q=two+words&kind=job');
@@ -160,9 +174,14 @@ describe('search request', () => {
   });
 
   it.each([
-    results({ project_id: 'project_two' }),
-    results({ items: [{ ...finding, finding: undefined }] }),
-    results({ has_more: true }),
+    results({ query: 'two words', project_id: 'project_two' }),
+    results({ query: 'two words', items: [{ ...finding, finding: undefined }] }),
+    results({ query: 'two words', has_more: true }),
+    results({ query: 'wrong words' }),
+    results({ query: 'two words', counts: { job: 0, note: 0, finding: 1 } }),
+    results({ query: 'two words', items: [{ ...finding, id: 'wrong_run' }] }),
+    results({ query: 'two words', items: [{ ...finding, pull_number: 0 }] }),
+    results({ query: 'two words', items: [{ ...job, at: 'not-a-date' }] }),
   ])('refuses results that do not fit the request', async (value) => {
     await expect(searched(value)).rejects.toMatchObject({ code: 'invalid_response' });
   });
