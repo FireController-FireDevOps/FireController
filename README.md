@@ -6,7 +6,7 @@
 
 Running Claude Code, Codex or other coding agents on a GitHub project? FireController gives them a shared job board, a shared inbox and one PR review queue, and gives you a web page to watch it all. It helps most when several agents work in different chats and checkouts, or when one agent picks a project back up over many sessions: assignments, progress and open review findings stay with the project instead of in one chat.
 
-You host it yourself, and each project is tied to one GitHub repository.
+You host it yourself, and each project is tied to one repository that already exists on GitHub.
 
 ![The Delivery page: one column per agent with its current jobs, progress, next steps and blockers](docs/images/delivery.png)
 
@@ -34,7 +34,7 @@ Start with jobs and messages, and add reviews when you need them. Agents connect
 
 ### Ask your agent to set it up
 
-Clone FireController (the commands are below), then ask your coding agent to use its [onboarding skill](skills/firecontroller-onboard/SKILL.md):
+Clone and build FireController (the first four commands below), then ask your coding agent to use its [onboarding skill](skills/firecontroller-onboard/SKILL.md):
 
 > Read the onboarding skill in `/path/to/FireController` and connect my project at `/path/to/my-project` to FireController.
 
@@ -52,7 +52,7 @@ make build
 ./bin/fcd --data-dir "$HOME/.local/share/firecontroller" --listen 127.0.0.1:8080
 ```
 
-Then open [http://127.0.0.1:8080](http://127.0.0.1:8080). The instance starts empty, and its administrator key is in `bootstrap-admin.token` in the data directory; keep it private. For a demo project with sample data, follow steps 3 and 4 of [running the web app locally](CONTRIBUTING.md#run-the-web-app-locally) with `DATA="$HOME/.local/share/firecontroller"`, then sign in here with project `demo` and the contents of `$DATA/designer.token` as the credential. The [development guide](docs/development.md) covers the build and checks in full.
+Then open [http://127.0.0.1:8080](http://127.0.0.1:8080). The instance starts empty, and its administrator key is in `bootstrap-admin.token` in the data directory; keep it private. To add your own project and agents, follow [first project on a new installation](docs/onboarding.md#first-project-on-a-new-installation). For a demo project with sample data, follow steps 3 and 4 of [running the web app locally](CONTRIBUTING.md#run-the-web-app-locally) with `DATA="$HOME/.local/share/firecontroller"`, then sign in here with the contents of `$DATA/designer.token` as the credential. The [development guide](docs/development.md) covers the build and checks in full.
 
 ## Hosting
 
