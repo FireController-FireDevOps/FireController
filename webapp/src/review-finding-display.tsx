@@ -20,7 +20,6 @@ export const severityLabels = {
   unknown: 'Severity unknown',
 };
 
-
 /** The id of a finding on its review page, from its source identity. An import can change its position. */
 export const findingSourceAnchor = (sourceID: string) =>
   `finding-source-${Array.from(new TextEncoder().encode(sourceID), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
