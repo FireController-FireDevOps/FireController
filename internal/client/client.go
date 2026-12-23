@@ -702,6 +702,48 @@ type serviceFailure struct {
 	RequestID string `json:"request_id"`
 }
 
+// The enclosing service failure was already strictly validated. Decode the
+// exact raw details so int64 revisions do not round through interface{} numbers.
+func validLargeMapImportConflict(data []byte) bool {
+	var envelope struct {
+		Error struct {
+			Details json.RawMessage `json:"details"`
+		} `json:"error"`
+	}
+	var detail struct {
+		Conflicts int `json:"conflicts"`
+		Items     []struct {
+			SourceKey       string `json:"source_key"`
+			Reason          string `json:"reason"`
+			CurrentRevision int64  `json:"current_revision,omitempty"`
+		} `json:"items"`
+		HasMore bool `json:"has_more"`
+	}
+	if json.Unmarshal(data, &envelope) != nil || len(envelope.Error.Details) > 8<<10 || strictjson.Decode(envelope.Error.Details, &detail) != nil || !completeShape(envelope.Error.Details, &detail) || detail.Conflicts < 1 || detail.Conflicts > 100 || len(detail.Items) != min(detail.Conflicts, 20) || detail.HasMore != (len(detail.Items) < detail.Conflicts) {
+		return false
+	}
+	seen := make(map[string]bool, len(detail.Items))
+	for _, item := range detail.Items {
+		if !ValidMapImportSourceKey(item.SourceKey) || seen[item.SourceKey] {
+			return false
+		}
+		seen[item.SourceKey] = true
+		switch item.Reason {
+		case "unmapped_source_item":
+			if item.CurrentRevision != 0 {
+				return false
+			}
+		case "entry_changed", "source_content_changed", "revision_changed", "map_contract_conflict":
+			if item.CurrentRevision < 1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	return c.serviceWaitError(data, status, false, false)
 }
@@ -718,8 +760,14 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	// Three groups of twenty 128-byte identities can exceed the ordinary
 	// detail budget. Allow only the validated blocker shape in a 48 KiB
 	// envelope, including worst-case six-byte JSON escapes per identity byte.
-	if len(details) > 4096 && (value.Error.Code != "worker_retirement_blocked" || len(details) > 48<<10 || safeWorkerRetirementBlockers(value.Error.Details) == nil) {
-		return invalidResponse(), false
+	if len(details) > 4096 {
+		retirement := value.Error.Code == "worker_retirement_blocked" && len(details) <= 48<<10 && safeWorkerRetirementBlockers(value.Error.Details) != nil
+		// A map import may report twenty bounded conflicts. Validate its exact
+		// refusal shape before admitting the larger detail budget.
+		mapConflict := value.Error.Code == "map_import_conflict" && status == http.StatusConflict && len(details) <= 8<<10 && validLargeMapImportConflict(data)
+		if !retirement && !mapConflict {
+			return invalidResponse(), false
+		}
 	}
 	result := fail(value.Error.Code, "The service refused this scoped request.", "Check the selected instance, project, worker and current access.", status)
 	result.RequestID = value.RequestID
