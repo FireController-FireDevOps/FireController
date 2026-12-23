@@ -84,51 +84,6 @@ func TestPackagedMapImportSmoke(t *testing.T) {
 		return body
 	}
 	call("profile", "create", "--server", gateway.URL, "--instance", daemon.instance, "--project", project, "--worker", worker, "--credential-file", adminFile)
-	// Every refusal below must happen before even the bound instance handshake.
-	badFile := filepath.Join(private, "invalid.json")
-	if err = os.WriteFile(badFile, []byte(`{"version":1,"version":1}`), 0600); err != nil {
-		t.Fatal("invalid fixture unavailable")
-	}
-	refused := []string{badFile, private, filepath.Join(private, "missing.json")}
-	if runtime.GOOS != "windows" {
-		exposed := filepath.Join(private, "exposed.json")
-		if err = os.WriteFile(exposed, []byte(`{}`), 0644); err != nil {
-			t.Fatal("exposed fixture unavailable")
-		}
-		refused = append(refused, exposed)
-	}
-	if link := filepath.Join(private, "linked.json"); os.Symlink(badFile, link) == nil {
-		refused = append(refused, link)
-	}
-	beforeRequests := requests.Load()
-	for _, file := range refused {
-		bounded, stop := context.WithTimeout(ctx, stepTimeout)
-		command := exec.CommandContext(bounded, fc, "--profiles-file", filepath.Join(private, "absent-profiles.json"), "--profile", "admin", "map", "import-preview", "--file", file)
-		command.Env = env
-		command.WaitDelay = time.Second
-		stdout, stderr := &boundedOutput{}, &boundedOutput{}
-		command.Stdout, command.Stderr = stdout, stderr
-		runErr := command.Run()
-		stop()
-		if runErr == nil || stdout.len() != 0 || stderr.len() > 4096 || !json.Valid(stderr.bytes()) {
-			t.Fatal("private file refusal failed")
-		}
-		var diagnostic struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		decode(t, stderr.bytes(), &diagnostic)
-		if diagnostic.Error.Code != "invalid_import_file" && diagnostic.Error.Code != "validation_failed" {
-			t.Fatal("invalid file loaded profiles instead of local admission")
-		}
-		if bytes.Contains(stderr.bytes(), []byte(file)) || bytes.Contains(stderr.bytes(), bytes.TrimSpace(token)) {
-			t.Fatal("private file diagnostic disclosed input")
-		}
-	}
-	if requests.Load() != beforeRequests {
-		t.Fatal("invalid private input contacted service")
-	}
 	entry := client.ProjectMapEditable{Kind: "workstream", Title: "Approved first track", Description: "Synthetic private proposal <literal>", Phases: []client.ProjectMapPhase{{ID: "foundation", Name: "Foundation", State: "Pending"}}, Links: []client.ProjectMapLink{}}
 	provenance := client.MapImportProvenance{References: []string{"https://example.invalid/selected-source"}, Inferred: true, Confidence: "medium", Uncertainty: "Authored proposal from selected sources only"}
 	other := entry
@@ -147,6 +102,70 @@ func TestPackagedMapImportSmoke(t *testing.T) {
 		return file
 	}
 	originalFile := writeFile("approved-one.json", document)
+	// Every refusal below must happen before even the bound instance handshake.
+	badFile := filepath.Join(private, "invalid.json")
+	if err = os.WriteFile(badFile, []byte(`{"version":1,"version":1}`), 0600); err != nil {
+		t.Fatal("invalid fixture unavailable")
+	}
+	// Test file admission with the same valid document used in the successful
+	// preview below, independently of strict JSON validation.
+	validBody, err := os.ReadFile(originalFile)
+	if err != nil {
+		t.Fatal("approved fixture unavailable")
+	}
+	type refusal struct{ file, code string }
+	refused := []refusal{
+		{badFile, "validation_failed"},
+		{private, "invalid_import_file"},
+		{filepath.Join(private, "missing.json"), "invalid_import_file"},
+	}
+	if runtime.GOOS != "windows" {
+		exposed := filepath.Join(private, "exposed.json")
+		if err = os.WriteFile(exposed, validBody, 0644); err != nil {
+			t.Fatal("exposed fixture unavailable")
+		}
+		// Ensure the test is independent of the current process umask.
+		if err = os.Chmod(exposed, 0644); err != nil {
+			t.Fatal("exposed fixture permissions unavailable")
+		}
+		refused = append(refused, refusal{exposed, "invalid_import_file"})
+	}
+	link := filepath.Join(private, "linked.json")
+	if err = os.Symlink(originalFile, link); err == nil {
+		refused = append(refused, refusal{link, "invalid_import_file"})
+	} else if runtime.GOOS != "windows" {
+		t.Fatal("symlink fixture unavailable")
+	}
+	beforeRequests := requests.Load()
+	for _, test := range refused {
+		file := test.file
+		bounded, stop := context.WithTimeout(ctx, stepTimeout)
+		command := exec.CommandContext(bounded, fc, "--profiles-file", filepath.Join(private, "absent-profiles.json"), "--profile", "admin", "map", "import-preview", "--file", file)
+		command.Env = env
+		command.WaitDelay = time.Second
+		stdout, stderr := &boundedOutput{}, &boundedOutput{}
+		command.Stdout, command.Stderr = stdout, stderr
+		runErr := command.Run()
+		stop()
+		if runErr == nil || stdout.len() != 0 || stderr.len() > 4096 || !json.Valid(stderr.bytes()) {
+			t.Fatal("private file refusal failed")
+		}
+		var diagnostic struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		decode(t, stderr.bytes(), &diagnostic)
+		if diagnostic.Error.Code != test.code {
+			t.Fatal("invalid file loaded profiles instead of local admission")
+		}
+		if bytes.Contains(stderr.bytes(), []byte(file)) || bytes.Contains(stderr.bytes(), bytes.TrimSpace(token)) {
+			t.Fatal("private file diagnostic disclosed input")
+		}
+	}
+	if requests.Load() != beforeRequests {
+		t.Fatal("invalid private input contacted service")
+	}
 	preview := func(file string) client.MapImportPreview {
 		t.Helper()
 		var out client.MapImportPreview

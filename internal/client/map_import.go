@@ -351,7 +351,7 @@ func (c *Client) ApplyMapImport(ctx context.Context, key, hash string, raw []byt
 		var refusal *Error
 		if errors.As(err, &refusal) && !refusal.OutcomeUnknown && refusal.Status == http.StatusConflict && (refusal.Code == "import_preview_mismatch" || refusal.Code == "map_import_conflict") {
 			safe := *refusal
-			safe.Action = "Preview the selected map document again and inspect its plan before applying."
+			safe.Action += " Preview the selected map document again and inspect its plan before applying."
 			return MapImportReceipt{}, &safe
 		}
 		return v, err

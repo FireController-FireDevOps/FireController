@@ -413,7 +413,9 @@ func TestMapImportClientPositiveRevisionDocumentRetryAndStaleRefusals(t *testing
 	}
 	_, err = c.ApplyMapImport(t.Context(), "stale-changed-document", retryPreview.PreviewSHA256, staleRaw)
 	var failure *client.Error
-	if !errors.As(err, &failure) || failure.Code != "import_preview_mismatch" || failure.OutcomeUnknown {
+	if !errors.As(err, &failure) || failure.Code != "import_preview_mismatch" || failure.OutcomeUnknown || failure.Status != 409 ||
+		!strings.Contains(failure.Action, "Recover any earlier uncertain apply using its original request, key and binding.") ||
+		!strings.Contains(failure.Action, "Preview the selected map document again and inspect its plan before applying.") {
 		t.Fatal("stale changed apply", err)
 	}
 	manual := doc.Entries[0].Entry
@@ -427,7 +429,9 @@ func TestMapImportClientPositiveRevisionDocumentRetryAndStaleRefusals(t *testing
 		t.Fatal("retained retry overwrote manual change", conflict, err)
 	}
 	_, err = c.ApplyMapImport(t.Context(), "manual-conflict-new-key", retryPreview.PreviewSHA256, raw)
-	if !errors.As(err, &failure) || failure.Code != "map_import_conflict" || failure.OutcomeUnknown {
+	if !errors.As(err, &failure) || failure.Code != "map_import_conflict" || failure.OutcomeUnknown || failure.Status != 409 ||
+		!strings.Contains(failure.Action, "Recover any earlier uncertain apply using its original request, key and binding.") ||
+		!strings.Contains(failure.Action, "Preview the selected map document again and inspect its plan before applying.") {
 		t.Fatal("manual change not refused", err)
 	}
 	if _, err = c.ReplaceProjectMapEntry(t.Context(), "manual-revert", id, client.ReplaceProjectMapEntryRequest{ExpectedRevision: 3, Entry: doc.Entries[0].Entry}); err != nil {
