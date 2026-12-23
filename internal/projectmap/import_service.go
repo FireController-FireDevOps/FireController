@@ -11,20 +11,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
-func readImportMapping(ctx context.Context, tx *sql.Tx, project, source, key string) (ImportMapping, bool, error) {
-	m := ImportMapping{SourceKey: key}
-	err := tx.QueryRowContext(ctx, `SELECT entry_id,entry_revision,source_revision FROM project_map_import_items WHERE project_id=? AND source_key=? AND item_key=?`, project, source, key).Scan(&m.EntryID, &m.EntryRevision, &m.SourceRevision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return m, false, nil
-	}
-	if err != nil {
-		return m, false, err
-	}
-	if !entryID.MatchString(m.EntryID) || m.EntryRevision < 1 || m.SourceRevision < 1 {
-		return m, false, unavailable()
-	}
-	return m, true, nil
-}
 func mappedEntryError(err error) error {
 	var classified *core.Error
 	if errors.As(err, &classified) && classified.Code == "not_found" {
@@ -113,7 +99,7 @@ func existingImportRecord(ctx context.Context, tx *sql.Tx, project, source strin
 	}
 	return record, err == nil, err
 }
-func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocument, retained ImportRecord, retainedExists bool) ([]ImportPlanItem, int, error) {
+func planImport(ctx context.Context, tx importPlanReader, project string, doc ImportDocument, retained ImportRecord, retainedExists bool) ([]ImportPlanItem, int, error) {
 	var repository int64
 	if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repository); err != nil {
 		return nil, 0, err
@@ -126,22 +112,26 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 	for _, mapping := range retained.Mappings {
 		retainedMappings[mapping.SourceKey] = mapping
 	}
+	facts, err := loadImportPlanFacts(ctx, tx, project, doc)
+	if err != nil {
+		return nil, 0, err
+	}
 	plan := make([]ImportPlanItem, 0, len(doc.Entries))
 	conflicts := 0
 	for n, item := range doc.Entries {
-		m, exists, err := readImportMapping(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		m, exists, err := facts.mapping(facts.mappings, item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
-		identity, known, err := readImportIdentity(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		identity, known, err := facts.identity(item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
-		approval, approved, err := readImportApproval(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		approval, approved, err := facts.mapping(facts.approvals, item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
-		memberID, firstRevision, member, err := readImportMembership(ctx, tx, project, doc.Source.Key, item.SourceKey)
+		memberID, firstRevision, member, err := facts.membership(item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -154,7 +144,7 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 		// The v7 projection is append-only and bound to exact source and entry
 		// history by foreign keys. Each requested key uses one indexed seek,
 		// independent of the size or number of historical source documents.
-		historical, hasHistory, err := readImportApprovalHistory(ctx, tx, project, doc.Source.Key, item.SourceKey, 0)
+		historical, hasHistory, err := facts.mapping(facts.history, item.SourceKey)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -176,13 +166,13 @@ func planImport(ctx context.Context, tx *sql.Tx, project string, doc ImportDocum
 				p.Reason = "unmapped_source_item"
 			}
 		} else {
-			current, err := readEntry(ctx, tx, project, m.EntryID)
+			current, err := facts.entry(project, m.EntryID)
 			if err != nil {
 				return nil, 0, mappedEntryError(err)
 			}
 			// The catalog is already mapped. Verify its current immutable
 			// state before an approval can capture this revision as unchanged.
-			history, err := ReadRevision(ctx, tx, project, current.ID, current.Revision)
+			history, err := facts.revision(project, current.ID, current.Revision)
 			if err != nil {
 				return nil, 0, mappedEntryError(err)
 			}
