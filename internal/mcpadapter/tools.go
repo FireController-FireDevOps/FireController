@@ -256,24 +256,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					buildinfo.Connection
 				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
-			timeout := 5 * time.Second
-			if tool.name == "wait_for_ci" {
-				timeout = toolCallBudget(args)
-			}
-			if tool.name == "wait_for_messages" {
-				timeout = client.MessageWaitBudget(args.messageWaitSeconds) + 10*time.Second
-			}
-			if tool.name == "review_source_refresh" || checkpointWrite(tool.name) {
-				timeout = client.SourceRefreshBudget(args.reviewSourceWait) + 10*time.Second
-			}
-			if tool.name == "review_start" || tool.name == "review_selection_read" || tool.name == "review_request" || tool.name == "review_operation_read" {
-				timeout = client.ReviewOperationBudget(args.reviewSourceWait) + 10*time.Second
-			}
-			if args.existingManagement != nil {
-				timeout = existingManagementBudget(args.existingManagement)
-			}
+			timeout, admissionBudget := toolWaitBudgets(tool.name, args)
 			// Identity recovery gets up to ten seconds; operations keep their own limits.
-			ctx, cancel, timeout := toolDispatchContext(ctx, tool.name, timeout)
+			ctx, cancel, _ := toolDispatchContext(ctx, tool.name, timeout)
 			defer cancel()
 			var service *client.Client
 			if connector == nil {
@@ -281,7 +266,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if slots := remote.waitPool(tool.name, timeout, args.waitMS > 0); slots != nil {
+				if slots := remote.waitPool(tool.name, admissionBudget, args.waitMS > 0); slots != nil {
 					select {
 					case slots <- struct{}{}:
 						if actionsReadTool(tool.name) {
@@ -546,6 +531,32 @@ func resultFailure(err error) *mcp.CallToolResult {
 	return result(struct {
 		Error *Diagnostic `json:"error"`
 	}{d}, true)
+}
+
+// toolWaitBudgets separates the actual operation's admission budget from the
+// outer dispatch allowance for identity recovery. Only the operation's wait
+// may consume the connector-wide long-wait slots.
+func toolWaitBudgets(name string, args arguments) (dispatch, admission time.Duration) {
+	admission = 5 * time.Second
+	setup := time.Duration(0)
+	switch {
+	case name == "wait_for_ci":
+		admission = toolCallBudget(args)
+	case name == "wait_for_messages":
+		admission = client.MessageWaitBudget(args.messageWaitSeconds)
+		setup = 10 * time.Second
+	case name == "review_source_refresh" || checkpointWrite(name):
+		admission = client.SourceRefreshBudget(args.reviewSourceWait)
+		setup = 10 * time.Second
+	case name == "review_start" || name == "review_selection_read" || name == "review_request" || name == "review_operation_read":
+		admission = client.ReviewOperationBudget(args.reviewSourceWait)
+		setup = 10 * time.Second
+	}
+	if args.existingManagement != nil {
+		admission = existingManagementBudget(args.existingManagement)
+		setup = 0
+	}
+	return admission + setup, max(admission, 15*time.Second)
 }
 
 // Actions reads have their own bounded admission from bootstrap through

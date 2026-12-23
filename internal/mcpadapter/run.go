@@ -75,10 +75,6 @@ func New(args []string, env map[string]string) (*mcp.Server, error) {
 	return boundServer(binding), nil
 }
 
-type writerCloser struct{ io.Writer }
-
-func (writerCloser) Close() error { return nil }
-
 // Run owns an SDK IO transport; callers should provide a closable stdin when
 // they need cancellation to interrupt a blocked input read.
 func Run(ctx context.Context, args []string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -103,7 +99,7 @@ func Run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 	// Leave room for a job edit and its JSON-RPC envelope. Each tool still
 	// enforces its own independent argument and decoded-field limits.
 	const maxRequestLine = maxJobEditArguments + (4 << 10)
-	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writerCloser{stdout}, MaxLineLength: maxRequestLine}); err != nil {
+	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: &progressStdioWriter{writer: stdout}, MaxLineLength: maxRequestLine}); err != nil {
 		if ctx.Err() != nil {
 			return 6
 		}

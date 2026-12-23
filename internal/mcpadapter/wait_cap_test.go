@@ -1,9 +1,11 @@
 package mcpadapter
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMCPWaitCapShortensAndExplainsWithoutLosingExactIntegers(t *testing.T) {
@@ -39,5 +41,20 @@ func TestMCPWaitCapShortensAndExplainsWithoutLosingExactIntegers(t *testing.T) {
 	failure := resultFailure(invalidArguments())
 	if noteWaitCap(failure, 900) != failure || noteWaitCap(nil, 900) != nil {
 		t.Fatal("errors modified")
+	}
+}
+
+func TestWaitCapReportsPolicyCeilingWhenCallerFitsShorterWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	args, requested := capParsedToolWait("wait_for_ci", arguments{reviewSourceWait: 900})
+	fitted := fitReviewWait(ctx, "wait_for_ci", args)
+	if fitted.reviewSourceWait != 0 || requested != 900 {
+		t.Fatal("caller deadline did not shorten the capped wait", fitted.reviewSourceWait, requested)
+	}
+	got := noteWaitCap(result(map[string]any{"timed_out": true}, false), requested)
+	data, err := json.Marshal(got.StructuredContent)
+	if err != nil || !strings.Contains(string(data), `"applied_seconds":180`) || !strings.Contains(string(data), "policy ceiling") || !strings.Contains(string(data), "remaining caller deadline can shorten the forwarded wait further") {
+		t.Fatal("cap notice misstates the forwarded wait", string(data), err)
 	}
 }

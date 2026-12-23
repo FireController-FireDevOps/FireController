@@ -212,7 +212,11 @@ func TestWaitTransportFailedCallPreservesBoundsAndRecovers(t *testing.T) {
 	if time.Since(started) > time.Second {
 		t.Fatal("cached transport extended caller deadline")
 	}
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed-out wait never entered the handler")
+	}
 	mode.Store(0)
 	if _, err = c.WaitReviewOperation(t.Context(), executionOperationID, 3); err != nil {
 		t.Fatal("failed lease poisoned next call", err)
