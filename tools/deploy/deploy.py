@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 import helper_generation
@@ -383,12 +384,10 @@ def require_develop_ci(source, a):
         spec.loader.exec_module(proof)
         candidates = out(["git", "--no-replace-objects", "-C", str(REPO), "rev-list", "--first-parent",
                           "--max-count=" + str(GREEN_LOOKBACK), source]).split()
-        # A run fails as a whole when GitHub had no free Mac; the exact proof
-        # accepts that case and no other failure.
         passed = {run.get("head_sha") for run in proof.github_reader()(
             f"repos/{proof.CANONICAL_REPOSITORY}/actions/workflows/{proof.CANONICAL_CI_WORKFLOW_ID}/runs"
             "?event=push&branch=develop&status=completed&per_page=100")["workflow_runs"]
-            if run.get("conclusion") in ("success", "failure")}
+            if run.get("conclusion") == "success"}
         chosen = newest_green([c for c in candidates if a.recover_crashloop or c in gated], passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         chosen = None
@@ -439,7 +438,9 @@ def run_pinned(a, head, args, ensure_queued):
                 return run_postflight(a, live, args, ensure_queued)
             print(source, "already live at", live, flush=True)
             return 0
-    with tempfile.TemporaryDirectory(prefix="fc-deploy-source-") as work:
+    # The generation package pins canonical paths; resolve only our temp parent before creation.
+    temporary_parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="fc-deploy-source-", dir=temporary_parent) as work:
         tree = Path(work) / "FireController"
         tmp = Path(work) / "build"
         tmp.mkdir(mode=0o700)  # generation_package.py refuses a group- or world-readable output parent
@@ -484,7 +485,13 @@ def run_pinned(a, head, args, ensure_queued):
 
 
 def run_phase(command, pinned_env, phase):
-    child = subprocess.Popen(command, env={**os.environ, **pinned_env, PHASE_ENV: phase})
+    # A pinned worktree must discover its own Git repository, not the caller's.
+    repository_location = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    }
+    inherited = {k: v for k, v in os.environ.items() if k not in repository_location}
+    child = subprocess.Popen(command, env={**inherited, **pinned_env, PHASE_ENV: phase})
     while True:
         try:
             return child.wait()
@@ -750,6 +757,40 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
         return 0
 
 
+UPLOAD_STALL_SECONDS = 600  # longer than the host may go without reading, so its own limits act first
+
+
+@contextlib.contextmanager
+def ends_stalled_upload(session):
+    """End the connection if the upload stops moving: a blocked write can't end itself.
+
+    Yields a function to call after each write. Once the block exits, nothing
+    here can end the session, so an accepted rollout is never cut off."""
+    lock, done, moved = threading.Lock(), threading.Event(), time.monotonic()
+
+    def progressed():
+        nonlocal moved
+        moved = time.monotonic()
+
+    def watch():
+        while not done.wait(max(0, moved + UPLOAD_STALL_SECONDS - time.monotonic())):
+            with lock:
+                if not done.is_set() and time.monotonic() >= moved + UPLOAD_STALL_SECONDS:
+                    print("deploy upload stalled for %g s; ended the connection. The live service is unchanged"
+                          % UPLOAD_STALL_SECONDS, flush=True)
+                    session.kill()
+                    return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield progressed
+    finally:
+        with lock:
+            done.set()
+        watcher.join()
+
+
 def send_release(command, files):
     """Stream only after the same remote process that receives it has custody."""
     sent = False
@@ -763,10 +804,12 @@ def send_release(command, files):
             if sent or not isinstance(message, dict) or message.get("event") != "deploy_upload_ready":
                 continue
             try:
-                with session.stdin:
+                with ends_stalled_upload(session) as progressed, session.stdin:
                     for path in files:
                         with path.open("rb") as stream:
-                            shutil.copyfileobj(stream, session.stdin, 1 << 20)
+                            while block := stream.read(1 << 20):
+                                session.stdin.write(block)
+                                progressed()
                     session.stdin.write(b"\n")
                 sent = True
             except BrokenPipeError:
@@ -1174,7 +1217,10 @@ def _publish_plugin(source, branch, remote):
         parent = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
     elif "couldn't find remote ref" not in fetched.stderr:
         raise ValueError(fetched.stderr.strip()[-300:])
-    with tempfile.TemporaryDirectory(prefix="fc-plugin-") as work:
+    # Normalize only the system temp parent before creating our private workspace.
+    # The packager still refuses untrusted real ancestors or symlinked output paths.
+    temporary_parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="fc-plugin-", dir=temporary_parent) as work:
         root = Path(work)
         command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "build-plugin",
                    "--source", source]

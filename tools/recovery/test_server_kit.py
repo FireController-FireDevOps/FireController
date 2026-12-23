@@ -1,0 +1,101 @@
+import io
+import json
+import os
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import server_kit
+
+FAKE_KUBECTL = '''#!%s
+import json, sys
+if "deployments," in " ".join(sys.argv):
+    print(json.dumps({"items": [
+        {"kind": "Secret", "type": "Opaque", "metadata": {"name": "keys"}},
+        {"kind": "Secret", "type": "kubernetes.io/tls", "metadata": {"name": "certificate"}},
+        {"kind": "Deployment", "spec": {"volumes": [{"hostPath": {"path": p}} for p in %r]}}]}))
+elif "certificates.cert-manager.io" in sys.argv:
+    print(json.dumps({"items": []}))
+else:
+    sys.exit("no such kind")
+'''
+
+
+class ServerKit(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.top = Path(temporary.name).resolve()
+        self.root, self.units, self.login = self.top / "root", self.top / "units", self.top / "login"
+        for path, body in {
+            self.root / "data/firecontroller.sqlite": "records",
+            self.root / "operator-hosted-v1/merge-gate.pem": "key",
+            self.root / "operator-offsite-v1/releases/abc/fcd": "program",
+            self.root / "operator-hosted-v1/big": "x" * (server_kit.MAX_FILE + 1),
+            self.units / "firecontroller-heartbeat.service": "unit",
+            self.units / "firecontroller-batch.service.d/60.conf": "drop-in",
+            self.units / "other.service": "not ours",
+            self.login / "auth.json": "login",
+            self.top / "instance": "instance_1",
+        }.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        kubectl = self.top / "kubectl"
+        kubectl.write_text(FAKE_KUBECTL % (sys.executable, [str(self.root / "data"), str(self.root / "operator-hosted-v1"), str(self.login)]))
+        kubectl.chmod(0o700)
+        self.settings = {"data_root": str(self.root), "kubectl": [str(kubectl)], "namespace": "fc", "instance_file": str(self.top / "instance")}
+
+    def collect(self):
+        body = io.BytesIO()
+        server_kit.collect(self.settings, body, self.units)
+        path = self.top / "kit.tar.gz"
+        path.write_bytes(body.getvalue())
+        return path
+
+    def test_saves_the_set_up_and_names_what_it_leaves_out(self):
+        path = self.collect()
+        kit = server_kit.read_kit(path)
+        self.assertEqual({Path(p).name for p in kit["saved"]}, {"merge-gate.pem", "firecontroller-heartbeat.service", "60.conf", "auth.json", "instance"})
+        skipped = "\n".join(kit["skipped"])
+        for expected in ("releases: folder skipped", "big: 1 MB file skipped", "clusterissuers.cert-manager.io: not on this server"):
+            self.assertIn(expected, skipped)
+        with tarfile.open(path) as archive:
+            items = json.load(archive.extractfile("kubernetes/objects.json"))["items"]
+            self.assertEqual([i.get("type") for i in items if i["kind"] == "Secret"], ["Opaque"])
+            self.assertFalse([n for n in archive.getnames() if "firecontroller.sqlite" in n])
+
+    def run_main(self, ssh_body):
+        ssh = self.top / "bin/ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(ssh_body)
+        ssh.chmod(0o700)
+        config = self.top / "deploy.json"
+        config.write_text(json.dumps({**self.settings, "host": "root@server", "url": "https://example.com"}))
+        old = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["PATH"] = str(ssh.parent) + os.pathsep + old
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = server_kit.main(["--settings", str(config), "--output-dir", str(self.top / "kits")])
+        return code, out.getvalue(), list((self.top / "kits").iterdir())
+
+    def test_the_program_sent_over_ssh_runs_and_the_kit_is_private(self):
+        code, out, kits = self.run_main('#!/bin/sh\nexec %s -I -\n' % sys.executable)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(kits), 1)
+        self.assertEqual(stat.S_IMODE(kits[0].stat().st_mode), 0o600)
+        self.assertIn("merge-gate.pem", " ".join(server_kit.read_kit(kits[0])["saved"]))
+
+    def test_a_kit_cut_short_is_not_kept(self):
+        code, out, kits = self.run_main('#!/bin/sh\n%s -I - | head -c 200\n' % sys.executable)
+        self.assertEqual((code, kits), (1, []), out)
+        self.assertIn("No kit was saved", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -181,6 +181,9 @@ try {
     const receipt = await response.json();
     need(receipt && Object.keys(receipt).length > 0);
     fixtureWrites++;
+    // Live refreshes start at least three seconds apart. Move the browser past
+    // that gap, or every step after the first one waits it out.
+    await page.clock.fastForward(3000);
     return receipt;
   };
   let deliveryFixtureWrites = 0;
@@ -1505,6 +1508,9 @@ try {
   const queuePattern = config.origin + prefix + '/reviews/queue?*';
   const holdReloadQueue = async route => { if (route.request().method() === 'GET') { reloadQueueHeld = true; await reloadQueueGate; } await route.fallback(); };
   const deliveryReadsBeforeReload = deliveryReads;
+  // Each trusted write moves the browser's clock, so the quiet inbox stream may
+  // reach its 45-second idle limit and reopen before this phase. Leave those out.
+  const idleInboxReopens = inboxStreams - 1;
   await page.route(queuePattern, holdReloadQueue);
   const reloadQueueResponsePromise = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/reviews/queue');
   try {
@@ -1599,11 +1605,12 @@ try {
   checkpoint = 'reload-metadata-live';
   await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
   checkpoint = 'reload-reader-counts';
-  need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams >= 3 && metadataStreams <= 4 && presentationReads === 4 && inboxStreams >= 2 && inboxStreams <= 3);
+  const expectedInboxStreams = inboxStreams - idleInboxReopens;
+  need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams >= 3 && metadataStreams <= 4 && presentationReads === 4 && expectedInboxStreams >= 2 && expectedInboxStreams <= 3);
 
   // Renewal replaces streams that opened before its cookie response. Capture
   // this reader phase before clock advancement and later writer sessions.
-  const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams};
+  const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:expectedInboxStreams};
 
   beginPhase('renewal-activity');
   // Advance only Chromium's clock across client throttle admission. The real

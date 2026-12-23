@@ -1565,7 +1565,8 @@ class Prune(unittest.TestCase):
             unit.write_text("ExecStart=/x/releases/" + names[0] + "/fcd backup-push-batch\n")
             listing = mock.Mock(stdout="REF TYPE DIGEST\nlocalhost/firecontroller@sha256:1 t sha256:1\nlocalhost/firecontroller@sha256:2 t sha256:2\ndocker.io/x t sha256:3\n")
             with mock.patch.object(h.subprocess, "run", return_value=listing) as run:
-                out = h.prune_after_deploy({"sha256:1"}, releases, [unit])
+                out = h.prune_after_deploy({"sha256:1"}, releases, [unit],
+                                           selector=d / "helper-generation.json")
             self.assertEqual(out, {"images_removed": 1, "helper_releases_removed": 2})
             self.assertEqual(sorted(p.name for p in releases.iterdir()), sorted([names[0], names[3], names[4]]))
             self.assertIn(["k3s", "ctr", "-n", "k8s.io", "images", "rm", "localhost/firecontroller@sha256:2"], [c.args[0] for c in run.call_args_list])
@@ -1617,6 +1618,32 @@ class Prune(unittest.TestCase):
                     text + "ExecStartPost=/bin/true\n"):
             with self.assertRaises(h.helper_generation.GenerationError):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
+
+
+class SendRelease(unittest.TestCase):
+    def send(self, receiver, stall):
+        with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()) as output:
+            image = Path(work) / "image.tar"
+            image.write_bytes(bytes(2 << 20))  # more than a pipe holds
+            with patch.object(deploy, "UPLOAD_STALL_SECONDS", stall):
+                code = deploy.send_release([sys.executable, "-c", "import sys, time\n" + receiver], (image,))
+        return code, output.getvalue()
+
+    READY = "print('{\"event\": \"deploy_upload_ready\"}', flush=True)\n"
+
+    def test_stalled_receiver_ends_the_upload(self):
+        started = time.monotonic()
+        code, output = self.send(self.READY + "time.sleep(60)", .3)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertNotEqual(code, 0)
+        self.assertIn("deploy upload stalled for 0.3 s", output)
+
+    def test_waits_before_and_after_the_upload_are_never_cut_off(self):
+        code, output = self.send("time.sleep(1.2)\n" + self.READY + "assert len(sys.stdin.buffer.read()) == (2 << 20) + 1\n"
+                                 "time.sleep(1.2)\nprint('rolled out', flush=True)", .8)
+        self.assertEqual(code, 0, output)
+        self.assertIn("rolled out", output)
+        self.assertNotIn("stalled", output)
 
 
 class HeartbeatSettings(unittest.TestCase):
@@ -1680,20 +1707,36 @@ class DeployQueue(unittest.TestCase):
     def setUp(self):
         isolate_temporary_git_environment(self)
 
-    def test_a_failed_run_is_left_to_the_exact_proof_and_a_cancelled_one_is_not(self):
-        tip, no_mac, green = ("%040d" % i for i in range(3))
-        runs = [{"head_sha": tip, "conclusion": "cancelled"}, {"head_sha": no_mac, "conclusion": "failure"},
+    def test_only_a_successful_run_is_a_candidate(self):
+        tip, failed, green = ("%040d" % i for i in range(3))
+        runs = [{"head_sha": tip, "conclusion": "cancelled"}, {"head_sha": failed, "conclusion": "failure"},
                 {"head_sha": green, "conclusion": "success"}]
         proof = Mock(**{"github_reader.return_value.return_value": {"workflow_runs": runs}})
-        for accepted, chosen in ((True, no_mac), (False, green)):
-            proof.exact_develop_push_green = lambda c, _: accepted or c == green
-            with patch.object(deploy.importlib.util, "spec_from_file_location"), \
-                    patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
-                    patch.object(deploy, "gated_commits", return_value=[tip, no_mac, green]), \
-                    patch.object(deploy, "out", return_value="\n".join((tip, no_mac, green))), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(deploy.require_develop_ci(tip, SimpleNamespace(urgent=None, recover_crashloop=False)), chosen)
+        proof.exact_develop_push_green = lambda c, _: True
+        with patch.object(deploy.importlib.util, "spec_from_file_location"), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "gated_commits", return_value=[tip, failed, green]), \
+                patch.object(deploy, "out", return_value="\n".join((tip, failed, green))), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.require_develop_ci(tip, SimpleNamespace(urgent=None, recover_crashloop=False)), green)
         self.assertIn("status=completed", proof.github_reader.return_value.call_args.args[0])
+
+    def test_pinned_phase_ignores_inherited_git_repository_location(self):
+        locations = dict.fromkeys((
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+        ), "synthetic-location")
+        transport = {"GIT_SSH_COMMAND": "ssh -F synthetic-config", "PATH": "/synthetic/path",
+                     "GIT_CONFIG_COUNT": "0"}
+        pinned = {deploy.PINNED_ENV: NEW, deploy.WORK_ENV: "/synthetic/work"}
+        command = ["python3", "/synthetic/worktree/tools/deploy/deploy.py"]
+        for phase in ("build", "host", "postflight"):
+            with self.subTest(phase=phase), patch.dict(os.environ, {**locations, **transport}, clear=True), \
+                    patch.object(deploy.subprocess, "Popen") as popen:
+                popen.return_value.wait.return_value = 7
+                self.assertEqual(deploy.run_phase(command, pinned, phase), 7)
+                popen.assert_called_once_with(command, env={**transport, **pinned, deploy.PHASE_ENV: phase})
+                self.assertEqual(dict(os.environ), {**locations, **transport})
 
     def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
         tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40
@@ -2362,8 +2405,15 @@ class PluginPublication(unittest.TestCase):
         remote = self.root / "remote.git"
         self.git("init", "-q", "--bare", str(remote))
         self.git("remote", "add", "test", str(remote))
-        with patch.dict(os.environ, {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
-                                     "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test"}):
+        # Exercise a real symlinked temporary-directory alias, as ci-selection-check does.
+        plugin_temp = self.root.resolve()
+        if os.name == "posix":
+            alias = plugin_temp / "plugin-temp-alias"
+            alias.symlink_to(plugin_temp, target_is_directory=True)
+            plugin_temp = alias
+        with patch.object(deploy.tempfile, "tempdir", str(plugin_temp)), \
+                patch.dict(os.environ, {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
+                                        "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test"}):
             first = deploy._publish_plugin(self.first, "plugin", "test")
             self.assertIsNotNone(first)
             self.assertIsNone(deploy._publish_plugin(self.same, "plugin", "test"))
@@ -2487,7 +2537,10 @@ class PinnedSource(unittest.TestCase):
         # caller's checkout gets an edit and a new commit. The child must still
         # run its own pinned code and see the pinned files.
         with tempfile.TemporaryDirectory() as tmp:
-            repo, report = Path(tmp) / "repo", Path(tmp) / "report"
+            parent = Path(tmp).resolve(strict=True)
+            repo, report = parent / "repo", parent / "report"
+            temp_alias = parent / "tmp-alias"
+            temp_alias.symlink_to(parent, target_is_directory=True)
             git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             child = repo / "tools/deploy/deploy.py"
@@ -2499,14 +2552,17 @@ class PinnedSource(unittest.TestCase):
                 "subprocess.run(['git', '-C', str(caller), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',"
                 " 'commit', '-qam', 'later'], check=True)\n"
                 "here = pathlib.Path(__file__).resolve().parents[2]\n"
+                "work = pathlib.Path(os.environ[%r])\n"
+                "assert work == work.resolve(strict=True)\n"
                 "pathlib.Path(%r).write_text(' '.join([(here / 'payload').read_text(), os.environ['%s'], *sys.argv[1:]]))\n"
-                % (str(repo), str(report), deploy.PINNED_ENV))
+                % (str(repo), deploy.WORK_ENV, str(report), deploy.PINNED_ENV))
             (repo / "payload").write_text("validated")
             subprocess.run(git + ["add", "."], check=True)
             subprocess.run(git + ["commit", "-qm", "validated"], check=True)
             source = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
             a = SimpleNamespace(dry_run=True, settings_values={})
             with patch.object(deploy, "REPO", repo), patch.object(deploy, "develop_after_wait", return_value=source), \
+                    patch.object(deploy.tempfile, "gettempdir", return_value=str(temp_alias)), \
                     patch.object(deploy, "local_machine_lock", return_value=SimpleNamespace(held=lambda _: contextlib.nullcontext())), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(deploy.run_pinned(a, source, ["--dry-run"], None), 0)

@@ -676,17 +676,56 @@ def plugin_tree_matches(revision, published_source, expected_tree, *, root=None)
     return True
 
 
+def require_plugin_directory(path, *, private=False):
+    if path_kind(path) != "directory":
+        raise ValueError("plugin output crosses a non-directory or link: " + str(path))
+    if os.name == "posix":
+        info = path.lstat()
+        if private:
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError("plugin output is not owner-private: " + str(path))
+        elif info.st_uid not in (0, os.geteuid()) or (
+                info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not info.st_mode & stat.S_ISVTX):
+            raise ValueError("plugin output crosses an untrusted directory: " + str(path))
+
+
+def create_plugin_output(output):
+    # Do not resolve links or change the meaning of a parent traversal.
+    if ".." in output.parts:
+        raise ValueError("plugin output must not traverse parent directories")
+    output = output.absolute()
+    for directory in reversed(output.parents):
+        if path_kind(directory) == "missing":
+            directory.mkdir(mode=0o700)
+            require_plugin_directory(directory, private=True)
+        else:
+            require_plugin_directory(directory)
+    output.mkdir(mode=0o700)
+    return output
+
+
+def write_plugin_file(path, body):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                           getattr(os, "O_BINARY", 0), 0o600), "wb") as stream:
+        stream.write(body)
+
+
 def build_plugin(revision, output, *, published_source=None, root=None):
-    """Create a plugin tree at a new path without replacing existing files."""
+    """Create a private plugin tree at a new path without replacing existing files."""
     files = plugin_files(revision, published_source=published_source, root=root)
-    output = Path(output)
-    output.mkdir(parents=True, exist_ok=False)
+    output = create_plugin_output(Path(output))
     created = output.lstat()
     try:
+        require_plugin_directory(output, private=True)
         for name, body in files.items():
             path = output / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(body)
+            directory = output
+            for component in Path(name).parent.parts:
+                directory /= component
+                if path_kind(directory) == "missing":
+                    directory.mkdir(mode=0o700)
+                require_plugin_directory(directory, private=True)
+            write_plugin_file(path, body)
     except BaseException:
         # Only discard this invocation's incomplete output, not a replaced path.
         try:

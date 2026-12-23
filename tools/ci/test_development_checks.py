@@ -333,7 +333,7 @@ python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
                        CONTAINER_RESULT="success", LINUX_RESULT="success", NATIVE_RESULT="success",
                        BASE_REF="", RACE_MODE="full", DEVELOPMENT="true",
                    SAME_REPOSITORY="true", HEAVY_REUSE="false", MACOS_REUSE="false",
-                   NATIVE_OS='["windows-latest","macos-latest"]')
+                   NATIVE_OS='["windows-latest"]')
         for website in (False, True):
             env = results | dict(WEBSITE_ONLY=str(website).lower(), DOCS_ONLY="false", EVENT_NAME="push",
                                  SOURCE_REF="refs/heads/develop")

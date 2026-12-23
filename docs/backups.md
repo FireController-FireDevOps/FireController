@@ -8,7 +8,7 @@ When qualifying a historical writer, record the exact writer and reader revision
 
 ## Implementation status
 
-Local operator bundle creation, read-only inspection, inactive restore, managed scheduling and retention are implemented. Local coordination activation establishes fresh access with a persistent provider hold. Proof and limits are recorded below. Recovery-generation backups retain prior activation provenance and support explicitly configured local scheduling under the provider hold. The [provider reconciliation and resumption contract](provider-resumption.md) owns its implementation status and proof limits. [Installed QA proof](records/hosting.md#recovery-generation-qa-upgrade) includes a manual pre-upgrade backup; an installed recurring backup policy and complete disaster recovery workflow remain unproved.
+Local operator bundle creation, read-only inspection, inactive restore, managed scheduling and retention are implemented. Local coordination activation establishes fresh access with a persistent provider hold. Proof and limits are recorded below. Recovery-generation backups retain prior activation provenance and support explicitly configured local scheduling under the provider hold. The [provider reconciliation and resumption contract](provider-resumption.md) owns its implementation status and proof limits. [Installed QA proof](records/hosting.md#recovery-generation-qa-upgrade) includes a manual pre-upgrade backup; [Rebuilding after a lost server](rebuild-lost-server.md) is the whole procedure and says which parts have been practised.
 
 ## Canonical data and local format
 
@@ -69,7 +69,7 @@ Activation validates the completed restore's private database, schema, integrity
 
 An activated copy can serve local coordination and stored review reads after explicit client rebind and fresh project access grants. Until explicit [provider release](provider-resumption.md), every provider path remains held: startup ignores supplied provider catalogs and GitHub token files, creates no executors and starts no review, hosted-recovery, source/CI/readiness or public-checkpoint workers. Retained queued and uncertain work stays retained. Repository verification is unavailable. Changing project settings or restarting with an old catalog cannot release this hold. Old pending requests remain bound to their predecessor; rebind is not authorization to submit them as new actions.
 
-The separate [provider resumption contract](provider-resumption.md) owns the local reconciliation and release action. Keep verified predecessor bundles according to the retention policy. Local activation and repeatable local recovery do not establish a complete operational disaster-recovery workflow.
+The separate [provider resumption contract](provider-resumption.md) owns the local reconciliation and release action. Keep verified predecessor bundles according to the retention policy. For a real loss, follow [rebuilding after a lost server](rebuild-lost-server.md).
 
 ### Recovery generations
 

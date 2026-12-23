@@ -208,7 +208,7 @@ def _private_output_parent(output):
     output = Path(output).absolute()
     try:
         parent = platform_prerequisites.open_directory(str(output.parent))
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         raise Invalid("canonical generation output path required") from error
     try:
         parent_info = os.fstat(parent)
@@ -326,7 +326,9 @@ def _extract_fcd(image, source, output):
 def assemble(repository, source, image, fcd_sha256, rclone, rclone_sha256, output):
     """Extract the selected image's daemon and publish one verified payload."""
     _validate_pins(source, image, fcd_sha256, rclone_sha256)
-    with tempfile.TemporaryDirectory(prefix="firecontroller-package-image-") as directory:
+    # Canonicalize only the parent used for our newly created private workspace.
+    temporary_parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="firecontroller-package-image-", dir=temporary_parent) as directory:
         fcd = Path(directory) / "fcd"
         _extract_fcd(image, source, fcd)
         executables = {"fcd": (fcd, fcd_sha256), "rclone": (Path(rclone), rclone_sha256)}
