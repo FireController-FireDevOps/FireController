@@ -33,8 +33,8 @@ func TestJobsInventoryOperationalReadFailureIsUnavailable(t *testing.T) {
 			t.Fatalf("error %v want %s", err, want)
 		}
 	}
-	requireCode(validateJobsOwnedRows(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1}), "backup_unavailable")
-	requireCode(validateJobsOwnedSchema(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1}), "backup_unavailable")
+	requireCode(validateJobsOwnedRows(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, jobs.JobChangesDomain: 1}), "backup_unavailable")
+	requireCode(validateJobsOwnedSchema(ctx, tx, map[string]int{"jobs": jobs.SchemaVersion, jobs.ProgressRetentionDomain: 1, jobs.AssignmentProvenanceDomain: 1, jobs.JobChangesDomain: 1}), "backup_unavailable")
 	requireCode(validatedSchemaInventoryError(ctx, jobs.ValidateCurrentJobsSchema(ctx, tx)), "backup_unavailable")
 	requireCode(validateJobAssignmentPhysicalSchema(ctx, tx), "backup_unavailable")
 	layoutErr := jobs.ValidateAssignmentProvenanceLayoutForBackup(ctx, tx)
@@ -88,6 +88,7 @@ func TestJobsSchemaInventoryAcceptsCleanAbsentAndCurrentJobs(t *testing.T) {
 		"jobs":                          jobs.SchemaVersion,
 		jobs.ProgressRetentionDomain:    1,
 		jobs.AssignmentProvenanceDomain: 1,
+		jobs.JobChangesDomain:           1,
 		jobs.TypedWaitAuditDomain:       jobs.TypedWaitAuditSchemaVersion,
 	}); err != nil {
 		t.Fatal("current Jobs domain", err)

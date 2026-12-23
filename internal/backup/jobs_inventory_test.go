@@ -296,7 +296,7 @@ func TestJobsInventoryUTF16PreservesValidProgressAndSummary(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			for _, table := range []string{"job_progress", "job_progress_history", "job_history", "job_summaries", "job_summary_history"} {
+			for _, table := range []string{"job_progress", "job_progress_history", "job_history", "job_summaries", "job_summary_history", "job_change_entries"} {
 				q := "SELECT * FROM " + table + " ORDER BY rowid"
 				if want, got := restoreRows(t, f.store.DB(), q), restoreRows(t, db, q); len(want) == 0 || !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s did not round trip exactly", table)

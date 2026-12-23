@@ -295,8 +295,11 @@ func validateJobChangeEntries(ctx context.Context, db sqlReader) error {
  (c.title='' AND EXISTS(SELECT 1 FROM job_change_entries e WHERE e.project_id=c.project_id AND e.job_id=c.job_id))
  OR (c.title<>'' AND NOT EXISTS(SELECT 1 FROM job_change_entries e WHERE e.project_id=c.project_id AND e.job_id=c.job_id AND e.title=c.title AND e.body=c.body AND e.last_revision=c.revision))
 LIMIT 1`).Scan(&bad)
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err == nil {
 		return invalid()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return jobsInventoryReadError(ctx, err)
 	}
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries e
  LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
@@ -305,40 +308,49 @@ LIMIT 1`).Scan(&bad)
  OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.last_revision AND (h.title<>e.title OR h.body<>e.body))
  OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision>=e.first_revision AND h.revision<=c.revision AND h.title='')
  LIMIT 1`).Scan(&bad)
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err == nil {
 		return invalid()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return jobsInventoryReadError(ctx, err)
 	}
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries GROUP BY project_id,job_id
  HAVING min(at_is_latest_possible_start)<>max(at_is_latest_possible_start) LIMIT 1`).Scan(&bad)
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err == nil {
 		return invalid()
 	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return jobsInventoryReadError(ctx, err)
+	}
 	rows, err := db.QueryContext(ctx, `SELECT
- CASE WHEN typeof(job_id)='text' AND length(CAST(job_id AS BLOB))<=128 THEN job_id END,
- CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=240 THEN title END,
- CASE WHEN typeof(body)='text' AND length(CAST(body AS BLOB))<=2000 THEN body END,
- CASE WHEN typeof(original_at)='text' AND length(CAST(original_at AS BLOB))<=64 THEN original_at END,
+ CASE WHEN typeof(job_id)='text' AND octet_length(job_id)<=128*octet_length('a') THEN job_id END,
+ CASE WHEN typeof(title)='text' AND octet_length(title)<=240*octet_length('a') THEN title END,
+ CASE WHEN typeof(body)='text' AND octet_length(body)<=2000*octet_length('a') THEN body END,
+ CASE WHEN typeof(original_at)='text' AND octet_length(original_at)<=64*octet_length('a') THEN original_at END,
  CASE WHEN typeof(first_revision)='integer' THEN first_revision END,
  CASE WHEN typeof(last_revision)='integer' THEN last_revision END,
  CASE WHEN typeof(at_is_latest_possible_start)='integer' THEN at_is_latest_possible_start END
  FROM job_change_entries`)
 	if err != nil {
-		return invalid()
+		return jobsInventoryReadError(ctx, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var job, title, body, at string
-		var first, last, uncertain int64
-		if rows.Scan(&job, &title, &body, &at, &first, &last, &uncertain) != nil || !summaryIdentity(job) || title == "" || !validRetainedSummary(title, body) || first < 1 || last < first || (uncertain != 0 && uncertain != 1) {
+		var job, title, body, at sql.NullString
+		var first, last, uncertain sql.NullInt64
+		if err := rows.Scan(&job, &title, &body, &at, &first, &last, &uncertain); err != nil {
+			return jobsInventoryReadError(ctx, err)
+		}
+		if !job.Valid || !title.Valid || !body.Valid || !at.Valid || !first.Valid || !last.Valid || !uncertain.Valid || !summaryIdentity(job.String) || title.String == "" || !validRetainedSummary(title.String, body.String) || first.Int64 < 1 || last.Int64 < first.Int64 || (uncertain.Int64 != 0 && uncertain.Int64 != 1) {
 			return invalid()
 		}
-		date, err := time.Parse(time.RFC3339Nano, at)
-		if err != nil || date.IsZero() {
+		date, err := time.Parse(time.RFC3339Nano, at.String)
+		if err != nil || date.IsZero() || len(at.String) > 64 {
 			return invalid()
 		}
 	}
-	if rows.Err() != nil {
-		return invalid()
+	if err := rows.Err(); err != nil {
+		return jobsInventoryReadError(ctx, err)
 	}
 	return nil
 }
