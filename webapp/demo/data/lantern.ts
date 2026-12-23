@@ -44,6 +44,18 @@ const jobs: DemoJob[] = [
       [5 * hours, 'Opening a saved article works with the network off.'],
       [2 * days, 'Saving article text works.'],
     ],
+    finish: {
+      needsCheck: true,
+      doneWhen: [
+        [
+          1 * days,
+          'A reader can save an article and open it in flight mode, with its text and images.\n\n- The article page shows how much space it takes\n- Works on a phone with little space left',
+          'coordinator',
+        ],
+        [6 * days, 'A reader can save an article and open it in flight mode, with its text and images.', 'coordinator'],
+      ],
+    },
+    approved: 'A smaller copy of large images, and showing how much space saved articles use.',
     published: 'Read saved articles without a connection.',
     workstream: 'reading',
     created: 6 * days,
@@ -102,6 +114,7 @@ const jobs: DemoJob[] = [
     status: 'parked',
     brief: 'The icons blur on small screens. Worth doing, not urgent.',
     summary: 'Not started.',
+    approved: 'Redraw all 14 icons in the thicker style.',
     created: 20 * days,
     updated: 12 * days,
   },
@@ -118,6 +131,24 @@ const jobs: DemoJob[] = [
       ['Search', true],
     ],
     evidence: ['PR #43 merged'],
+    finish: {
+      needsCheck: true,
+      doneWhen: [
+        [14 * days, 'Next, previous, save and search all work from the keyboard, and ? lists them.', 'coordinator'],
+      ],
+      result: {
+        at: 2 * days + 90,
+        delivered:
+          'Live. Next, previous, save and search work from the keyboard. Press ? in the reader to see them all.',
+        howChecked: 'Used each shortcut on the live site in two browsers.',
+      },
+      check: {
+        at: 2 * days,
+        by: 'designer',
+        matches: true,
+        note: 'Tried all four and the ? list on the live site. All there.',
+      },
+    },
     published: 'Use the reader from the keyboard.',
     created: 14 * days,
     updated: 2 * days,
@@ -523,7 +554,7 @@ export const lantern: DemoProject = {
   reads: {
     changes: {
       project_id: own.id,
-      days: 7,
+      days: 14,
       items: [
         {
           job_id: id('job', `${at}/search`),

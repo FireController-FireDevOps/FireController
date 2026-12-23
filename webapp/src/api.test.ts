@@ -195,6 +195,76 @@ describe('retained finding titles', () => {
   });
 });
 
+describe('retained Changes timestamps', () => {
+  it('orders retained Changes through nanosecond precision and allows equal offset-normalized instants', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = { job_id: 'job_one', title: 'First', body: 'What changed.' };
+    const read = (times: string[]) => {
+      const response = { project_id: 'project_one', days: 14, items: times.map((at) => ({ ...change, at })) };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(response)),
+      );
+      return { response, promise: client.changes() };
+    };
+    const good = read([
+      '2026-12-23T9:30:00,000000002Z',
+      '2026-12-24T09:30:00.000000002+24:00',
+      '2026-12-23T10:30:00.000000001+01:00',
+      '2026-12-23T09:30:00.0000000019Z',
+      '2026-12-23T09:30:00Z',
+    ]);
+    await expect(good.promise).resolves.toEqual(good.response);
+    for (const times of [
+      ['2026-12-23T09:30:00.000000001Z', '2026-12-23T09:30:00.000000002Z'],
+      ['2026-12-23T10:30:00.000000001+01:00', '2026-12-23T9:30:00,000000002Z'],
+      ['2026-12-23T09:30:00Z', '2026-12-24T09:30:00.000000001+24:00'],
+    ])
+      await expect(read(times).promise).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('accepts original Go RFC3339Nano spellings and checks chronological order', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = { job_id: 'job_one', title: 'First', body: 'What changed.' };
+    const items = [
+      { ...change, at: '2026-12-23T9:30:00,123Z' },
+      { ...change, at: '2026-12-23T10:30:00+02:00' },
+      { ...change, at: '2026-12-24T08:30:00+24:00' },
+    ];
+    const response = { project_id: 'project_one', days: 14, items };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(response)),
+    );
+    await expect(client.changes()).resolves.toEqual(response);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...response, items: [items[2], items[0]] })),
+    );
+    await expect(client.changes()).rejects.toMatchObject({ code: 'invalid_response' });
+    for (const at of [
+      '2026-02-30T9:30:00,1Z',
+      '2026-12-23T24:30:00Z',
+      '2026-12-23T9:60:00Z',
+      '2026-12-23T9:30:60Z',
+      '2026-12-23T9:30:00,1+25:00',
+      '2026-12-23T9:30:00,1+01:61',
+      '2026-12-23T9:30:00,1',
+      '2026-12-23T9:30:00.' + '1'.repeat(64) + 'Z',
+    ]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...response, items: [{ ...change, at }] })),
+      );
+      await expect(client.changes()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+});
+
 describe('retained merge timestamps', () => {
   it.each(['recent', 'merged'] as const)(
     'normalizes timestamps in the %s live queue slice without changing position or observation selection',

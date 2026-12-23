@@ -475,6 +475,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value, err = service.JobRevision(requestCtx, call.position[0], call.jobRevision)
 	case call.command == "jobs" && call.subcommand == "history":
 		value, err = service.JobHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+	case call.command == "jobs" && call.subcommand == "log":
+		value, err = service.JobLog(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case call.command == "jobs" && call.subcommand == "progress-history":
 		value, err = service.JobProgressHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case call.command == "jobs" && call.subcommand == "summary":
@@ -508,6 +510,33 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	return emit(stdout, stderr, value)
 }
 
+// privateTextMutationOption matches bare value-taking flags in the command
+// families whose text values can look like global options. Match their full
+// value grammar, not only the text/file flags, so a value cannot masquerade as
+// the next option. Assigned forms and note booleans take no following token.
+func privateTextMutationOption(command, operation, argument string) bool {
+	switch command + " " + operation {
+	case "jobs create":
+		return argument == "--key" || argument == "--title" || argument == "--brief" ||
+			argument == "--brief-file" || argument == "--worker" || argument == "--status"
+	case "inbox send":
+		return argument == "--key" || argument == "--to" || argument == "--body" ||
+			argument == "--body-file" || argument == "--reply-to"
+	case "notes add", "notes update":
+		switch argument {
+		case "--key", "--worker", "--job", "--phase", "--kind", "--body", "--body-file":
+			return true
+		case "--expect-revision", "--status", "--reason":
+			return operation == "update"
+		}
+	case "map import-apply":
+		return argument == "--file" || argument == "--preview-sha256" || argument == "--key"
+	case "import apply":
+		return argument == "--file" || argument == "--preview" || argument == "--key"
+	}
+	return false
+}
+
 // splitInvocationOptions extracts global options using the real invocation grammar.
 func splitInvocationOptions(args []string) (invocation, []string, bool) {
 	var call invocation
@@ -536,6 +565,11 @@ func splitInvocationOptions(args []string) (invocation, []string, bool) {
 		if len(remaining) >= 2 && remaining[0] == "jobs" &&
 			(remaining[1] == "update" || remaining[1] == "checklist-set") &&
 			jobProgressOption(remaining[1], argument) && i+1 < len(args) {
+			remaining = append(remaining, argument, args[i+1])
+			i++
+			continue
+		}
+		if len(remaining) >= 2 && i+1 < len(args) && privateTextMutationOption(remaining[0], remaining[1], argument) {
 			remaining = append(remaining, argument, args[i+1])
 			i++
 			continue
@@ -795,7 +829,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		}
 		call.vars, ok = parseVars(operation, operationArgs, true)
 		return call, ok
-	case "workers pause-history", "jobs primary-history", "workers list", "jobs history", "jobs progress-history", "jobs checklist-history", "inbox thread":
+	case "workers pause-history", "jobs primary-history", "workers list", "jobs history", "jobs log", "jobs progress-history", "jobs checklist-history", "inbox thread":
 		allowed["--limit"], allowed["--cursor"] = true, true
 	case "jobs list":
 		allowed["--limit"], allowed["--cursor"], allowed["--worker"], allowed["--status"] = true, true, true, true
@@ -915,7 +949,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		return call, false
 	}
 	expected := 0
-	if call.command == "jobs" && (call.subcommand == "status" || call.subcommand == "read" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history" || call.subcommand == "summary") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "read" || call.subcommand == "delivery") {
+	if call.command == "jobs" && (call.subcommand == "status" || call.subcommand == "read" || call.subcommand == "history" || call.subcommand == "log" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history" || call.subcommand == "summary") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "read" || call.subcommand == "delivery") {
 		expected = 1
 	}
 	if len(call.position) != expected {

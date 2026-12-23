@@ -29,7 +29,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R1 | `settings.review.auto_restack` | `off` | Keep live (1) | Stop unexpected branch pushes without stopping coordination. Now wired: the code-level pause was removed. |
 | R2 | `settings.review.hosted_dispatch` | `on` | Keep live (2) | Stop new CodeRabbit quota spend while issued work settles. |
 | R3 | `settings.review.cli_dispatch` | `on` | Keep live (3) | Drain a broken CLI reviewer without killing running attempts. |
-| R4 | `settings.jobs.quiet_timeout_seconds` **NEW** | 7200 | Keep live | Projects differ in how long work can sit before it counts as quiet. A per-job value still wins. |
+| R4 | `settings.jobs.quiet_timeout_seconds` **NEW** | 14400 (7200 until 23 Dec 2026) | Keep live | Projects differ in how long work can sit before it counts as quiet. A per-job value still wins. |
 | R5 | `settings.workers.launch_deadline_seconds` **NEW** | 600 | Keep live | Slow hosts need longer for a spawned worker to send its startup receipt. |
 | R6 | `settings.coordinator.feed` (project only) **NEW** | `off` | Keep live | Lets a project choose whether its coordinator is woken, only inboxed or not told about red watched branches and merges. |
 | R7 | `settings.wake.routine_interval_seconds.<worker>` | 900 | Keep live (20) | The routine wake interval is the main usage cost of an idle worker. |

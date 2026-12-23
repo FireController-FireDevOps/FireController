@@ -946,7 +946,7 @@ func seedAccess(t *testing.T, ctx context.Context, data, instance, admin, privat
 	}
 	token := hex.EncodeToString(secret)
 	digest := sha256.Sum256([]byte(token))
-	call(prefix+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "permissions": []string{"read", "write"}})
+	call(prefix+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(digest[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 	credential := filepath.Join(private, "worker.token")
 	if err := os.WriteFile(credential, []byte(token+"\n"), 0600); err != nil {
 		t.Fatal("fixture credential file unavailable")

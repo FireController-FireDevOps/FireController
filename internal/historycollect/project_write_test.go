@@ -13,7 +13,7 @@ func collectionGrant(t *testing.T, f *collectionStoreFixture, p, w, permissions 
 	t.Helper()
 	token = core.NewID("history_test_credential")
 	sum := sha256.Sum256([]byte(token))
-	response := f.request(t, "POST", "/api/v1/projects/"+p+"/credentials", f.admin, w, `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","permissions":`+permissions+`}`, 200)
+	response := f.request(t, "POST", "/api/v1/projects/"+p+"/credentials", f.admin, w, `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","any_worker":true,"permissions":`+permissions+`}`, 200)
 	var receipt struct {
 		ID string `json:"id"`
 	}

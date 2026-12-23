@@ -1,0 +1,62 @@
+/* Phones only: − and + around a number that opens the phone's scroll wheel. */
+.number-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.number-field-control {
+  display: grid;
+  grid-template-columns: 48px 64px 48px;
+  height: 44px;
+  overflow: hidden;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 6px;
+  background: var(--fc-surface_background, #fff);
+  color: var(--fc-surface_text, #252833);
+}
+.number-field .number-field-control > button,
+.number-field .number-field-control > select {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  touch-action: manipulation;
+}
+.number-field .number-field-control > button {
+  /* Outranks the smaller button text inside dialogs. */
+  font-size: 1.4rem !important;
+  line-height: 1;
+}
+.number-field-control > button:disabled {
+  opacity: 0.35;
+}
+.number-field .number-field-control > select {
+  appearance: none;
+  border-inline: 1px solid var(--fc-surface_border, #cfccc7);
+  font-weight: 600;
+  text-align: center;
+  text-align-last: center;
+}
+.number-field-control > :focus-visible {
+  outline: 3px solid var(--fc-focus, #e68151);
+  outline-offset: -3px;
+}
+/* The number needs the dialog's width, so its button goes underneath. */
+.review-rounds-form:has(.number-field) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.review-rounds-form .number-field > label:first-child {
+  grid-column: auto;
+  font-size: 0.85rem;
+}
+.recipient-actions > .number-field {
+  flex: 1 1 100%;
+}

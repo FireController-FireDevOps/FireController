@@ -111,7 +111,7 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 	worker := w["id"].(string)
 	oldClient := "synthetic-predecessor-client-credential-0000"
 	hash := sha256.Sum256([]byte(oldClient))
-	status, v := activationHTTP(t, host.URL, "POST", base+"/credentials", oldAdmin, s.InstanceID(), worker, map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "permissions": []string{"read", "write"}})
+	status, v := activationHTTP(t, host.URL, "POST", base+"/credentials", oldAdmin, s.InstanceID(), worker, map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 	if status != 200 {
 		t.Fatal(status, v)
 	}
@@ -354,7 +354,7 @@ func TestRestoreActivationCommandCoordinationAndHeldRestart(t *testing.T) {
 		projectBase := "/api/v1/projects/" + f.project
 		newToken := "synthetic-post-activation-worker-credential-" + strings.Repeat("x", restart+1)
 		hash := sha256.Sum256([]byte(newToken))
-		status, v = activationHTTP(t, base, "POST", projectBase+"/credentials", f.token, f.instance, f.worker, map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "permissions": []string{"read", "write"}})
+		status, v = activationHTTP(t, base, "POST", projectBase+"/credentials", f.token, f.instance, f.worker, map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 		if status != 200 {
 			t.Fatal("new project client provisioning", status, v)
 		}

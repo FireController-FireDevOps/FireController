@@ -146,6 +146,7 @@ Supply `FC_PROFILE` through the agent host's process environment or select `--pr
 | `fc jobs summary ID` | Optional authored title/body and independent summary revision; private until explicitly published. |
 | `fc jobs revision ID REVISION` | One exact retained full-state snapshot, including the original brief. Missing history returns not_found; no paging or current context expansion. |
 | `fc jobs history ID [--limit N] [--cursor CURSOR]` | One oldest-first private state page, including historical standing briefs. Default 20/max 100; byte budgets may shorten the page. Use jobs revision for a known revision without paging. Local `--help` gives recovery guidance. |
+| `fc jobs log ID [--limit N] [--cursor CURSOR]` | One newest-first page of [what happened on a job](job-history.md). |
 | `fc jobs progress-history ID [--limit N] [--cursor CURSOR]` | One newest-first page of unified progress history, without standing briefs. Default 20/max 100 and explicit continuation. |
 | `fc jobs checklist ID` | Current ordered checklist, its revision and the current job revision. |
 | `fc jobs checklist-history ID` | Explicit newest-first full checklist revision page. |

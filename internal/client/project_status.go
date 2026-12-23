@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 // StuckWork is one of this project's own waits that needs someone: a blocked
@@ -104,16 +105,19 @@ func (c *Client) JobChanges(ctx context.Context, days int) (JobChanges, error) {
 		query.Set("days", strconv.Itoa(days))
 	}
 	var out JobChanges
-	if err := c.get(ctx, c.projectPath("changes"), query, true, &out); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("changes"), query, true, "", nil, http.StatusOK, false, &out, 5<<20, decodeReviewResponse); err != nil {
 		return JobChanges{}, err
 	}
-	if out.ProjectID != c.identity.ProjectID || out.Days < 1 || days != 0 && out.Days != days || out.Items == nil {
+	if out.ProjectID != c.identity.ProjectID || out.Days < 1 || out.Days > 30 || (days == 0 && out.Days != 14) || days != 0 && out.Days != days || out.Items == nil || len(out.Items) > 300 || out.Truncated && len(out.Items) != 300 {
 		return JobChanges{}, invalidResponse()
 	}
+	var previous time.Time
 	for _, item := range out.Items {
-		if !validID(item.JobID) || !validTimestamp(item.At) {
+		at, err := time.Parse(time.RFC3339Nano, item.At)
+		if !validID(item.JobID) || !validTimestamp(item.At) || err != nil || !previous.IsZero() && at.After(previous) || item.Title == "" || !validSummaryText(item.Title, item.Body) {
 			return JobChanges{}, invalidResponse()
 		}
+		previous = at
 	}
 	return out, nil
 }

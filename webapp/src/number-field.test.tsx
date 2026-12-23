@@ -1,0 +1,37 @@
+import { expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NumberField, PhoneNumberField, wheelNumbers } from './number-field';
+
+it('lists every small number, then every fiftieth, with both ends and the current number', () => {
+  expect(wheelNumbers(0, 3, 2)).toEqual([0, 1, 2, 3]);
+  const rounds = wheelNumbers(1, 1000, 333);
+  expect(rounds.slice(0, 101)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
+  expect(rounds.slice(101, 107)).toEqual([150, 200, 250, 300, 333, 350]);
+  expect(rounds.at(-1)).toBe(1000);
+});
+
+it('gives phones two buttons and a native wheel, with nothing to type in', () => {
+  const field = (value: string, shown?: boolean) =>
+    renderToStaticMarkup(
+      <PhoneNumberField label="Rounds" min={1} max={9} value={value} onChange={vi.fn()} shown={shown} />,
+    );
+  const html = field('4');
+  expect(html).not.toContain('<input');
+  expect(html).toMatch(
+    /aria-label="Decrease"[^>]*>−<\/button><select.*<option selected="">4<\/option>.*>\+<\/button>/u,
+  );
+  expect(html).not.toContain('disabled');
+  // A label around the buttons would press the first one when tapped.
+  expect(html).toMatch(/<label[^>]*>Rounds<\/label><div/u);
+  expect(field('1')).toMatch(/aria-label="Decrease"[^>]*disabled/u);
+  expect(field('9')).toMatch(/aria-label="Increase"[^>]*disabled/u);
+  expect(field('')).toContain('<option value="" selected=""></option>');
+  // Out of sight it carries only its own number.
+  expect(field('4', false).match(/<option/gu)).toHaveLength(1);
+});
+
+it('keeps the ordinary number box elsewhere', () => {
+  expect(renderToStaticMarkup(<NumberField label="Rounds" min={1} max={9} value="4" onChange={vi.fn()} />)).toBe(
+    '<label>Rounds<input type="number" min="1" max="9" value="4"/></label>',
+  );
+});

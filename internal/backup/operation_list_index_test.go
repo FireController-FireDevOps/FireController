@@ -25,7 +25,7 @@ func TestOperationListIndexBackupRemainsReadOnly(t *testing.T) {
 		t.Fatal("backup validation changed source")
 	}
 	var retained string
-	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution_indexes'`).Scan(&retained); err != nil || retained != "8" {
+	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_execution_indexes'`).Scan(&retained); err != nil || retained != "9" {
 		t.Fatal("backup inspection migrated source", retained, err)
 	}
 }

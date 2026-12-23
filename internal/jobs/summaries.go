@@ -94,14 +94,18 @@ func ReadSummary(ctx context.Context, tx *sql.Tx, project, id string) (Summary, 
 // publication selects this record explicitly; it never reads a private brief.
 func ReadSummaryRevision(ctx context.Context, tx *sql.Tx, project, id string, revision int64) (SummaryRevision, error) {
 	var out SummaryRevision
-	err := tx.QueryRowContext(ctx, `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=?`, project, id, revision).Scan(&out.JobID, &out.JobRevision, &out.Revision, &out.Title, &out.Body, &out.ActorID, &out.WorkerID, &out.CreatedAt)
+	current, err := readJob(ctx, tx, project, id)
+	if err != nil {
+		return out, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=?`, project, id, revision).Scan(&out.JobID, &out.JobRevision, &out.Revision, &out.Title, &out.Body, &out.ActorID, &out.WorkerID, &out.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, core.Fail("not_found", "The job summary revision is unavailable.", 404)
 	}
 	if err != nil {
 		return out, err
 	}
-	if !validSummaryRevision(out) {
+	if !validSummaryRevision(out, current.Revision) {
 		return SummaryRevision{}, summaryUnavailable()
 	}
 	return out, nil
@@ -114,18 +118,21 @@ func ValidSummaryWorkerID(value string) bool {
 	}) < 0
 }
 
-func validSummaryRevision(v SummaryRevision) bool {
-	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
+func validSummaryRevision(v SummaryRevision, currentJobRevision int64) bool {
+	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.JobRevision <= currentJobRevision && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
 }
 
 // whatChanged writes the job's summary in the same request as a job edit, so an
 // agent can say what a finished job changed as it completes it.
 type whatChanged struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	Title *string `json:"title"`
+	Body  *string `json:"body"`
 }
 
 func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, jobRevision int64, id, title, body, at string) error {
+	if !validPrimaryID(scope.PrincipalID) {
+		return core.Fail("validation_failed", "The authenticated principal identity cannot be recorded in job-summary history.", 400)
+	}
 	if !ValidSummaryWorkerID(scope.WorkerID) {
 		return core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
 	}
@@ -251,7 +258,8 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 		}
 		out := summaryPage{Items: make([]SummaryRevision, 0, limit)}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := readJob(ctx, tx, scope.ProjectID, id); err != nil {
+			current, err := readJob(ctx, tx, scope.ProjectID, id)
+			if err != nil {
 				return err
 			}
 			query := `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=?`
@@ -276,7 +284,7 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 				if err := rows.Scan(&item.JobID, &item.JobRevision, &item.Revision, &item.Title, &item.Body, &item.ActorID, &item.WorkerID, &item.CreatedAt); err != nil {
 					return err
 				}
-				if !validSummaryRevision(item) {
+				if !validSummaryRevision(item, current.Revision) {
 					return summaryUnavailable()
 				}
 				out.Items = append(out.Items, item)

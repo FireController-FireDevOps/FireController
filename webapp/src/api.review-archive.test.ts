@@ -85,7 +85,132 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// PR #226 as the live service sent it on 24 Dec 2026, when its page showed no rounds.
+const levelledOffPull = {
+  levelled_off: { rounds: 3, average_score: 4.666666666666667 },
+  merge_status: { state: 'blocked', reason: 'github_blocked', auto_merge: { method: 'merge', enabled_by: 'operator' } },
+  diff: { files: 50, additions: 737, deletions: 340 },
+  is_draft: false,
+  number: 226,
+  title: 'Refresh the operator and review workflow handbook',
+  state: 'open',
+  head_sha: '5122adb8e38796862b94c40caf7a68d8c0c6809c',
+  base_ref: 'main',
+  base_sha: '200be49f663ea3081630e149a78b7e10a64058f9',
+  ci_state: 'failure',
+  mergeability: 'mergeable',
+  complete: false,
+  run_count: 25,
+  run_counts: { hosted: 7, cli: 17, subagent: 1, manual: 0 },
+  attempt_count: 45,
+  recent_runs: [
+    {
+      source: 'native-executor',
+      id: 'review_run_742e91580ba3fbe76d5b850e53618c53',
+      pull_number: 226,
+      source_run_id: 'review_evidence_94ee98f7b05195aebb9d7d9c82c0d2e3',
+      channel: 'cli',
+      head_sha: '5122adb8e38796862b94c40caf7a68d8c0c6809c',
+      reviewer: 'coderabbit',
+      scope: 'admitted comparison',
+      outcome: 'completed',
+      attributable: true,
+      complete: true,
+      started_at: '2026-12-23T11:54:34.371464064Z',
+      finished_at: '2026-12-23T11:57:24.522131451Z',
+      found: 0,
+      accepted: 0,
+      routed: 0,
+      finalized: true,
+      fixed: 0,
+      coverage_limits: [],
+    },
+    {
+      source: 'native-executor',
+      id: 'review_run_91e3805f25ccd4a9068f8b7d427bf5ad',
+      pull_number: 226,
+      source_run_id: 'review_evidence_de69b70f3331f284063d8456ba88d727',
+      channel: 'cli',
+      head_sha: '4f4be1b55bd718d0f0d8bec2ba1f922725bb3fb1',
+      reviewer: 'coderabbit',
+      scope: 'admitted comparison',
+      outcome: 'completed',
+      attributable: true,
+      complete: true,
+      started_at: '2026-12-23T11:39:52.667507805Z',
+      finished_at: '2026-12-23T11:50:08.330802704Z',
+      found: 2,
+      accepted: 2,
+      routed: 0,
+      finalized: true,
+      fixed: 2,
+      coverage_limits: [],
+    },
+    {
+      source: 'native-executor',
+      id: 'review_run_63303ebd5be2fda2b19b1c236e69229f',
+      pull_number: 226,
+      source_run_id: 'review_evidence_903c6c2cbf38413235c37b9b1448a3e8',
+      channel: 'hosted',
+      head_sha: 'b11623627dd3cc32ef7efdb1ee03f6954a8c7f25',
+      reviewer: 'coderabbit',
+      scope: 'admitted comparison',
+      outcome: 'completed',
+      attributable: true,
+      complete: true,
+      started_at: '2026-12-23T11:26:46Z',
+      finished_at: '2026-12-23T11:34:18Z',
+      found: 5,
+      accepted: 5,
+      routed: 0,
+      finalized: true,
+      fixed: 5,
+      coverage_limits: [],
+    },
+  ],
+  latest_attempts: [
+    {
+      source_attempt_id: 'review_attempt_d3e2823498e660e423fe2ad006c85b8e',
+      channel: 'hosted',
+      head_sha: 'b11623627dd3cc32ef7efdb1ee03f6954a8c7f25',
+      state: 'completed',
+      started_at: '2026-12-23T11:26:08.46909197Z',
+      finished_at: '2026-12-23T11:34:34.952824671Z',
+      duration_seconds: 506,
+      source_run_id: 'review_evidence_903c6c2cbf38413235c37b9b1448a3e8',
+      trigger_id: '7990753463',
+      provider_review_id: '',
+    },
+    {
+      source_attempt_id: 'review_attempt_3f4a7c2a32812afaf14dbb5bd38197f4',
+      channel: 'cli',
+      head_sha: '5122adb8e38796862b94c40caf7a68d8c0c6809c',
+      state: 'completed',
+      started_at: '2026-12-23T11:54:25.400117201Z',
+      finished_at: '2026-12-23T11:57:25.459247172Z',
+      duration_seconds: 180,
+      source_run_id: 'review_evidence_94ee98f7b05195aebb9d7d9c82c0d2e3',
+      trigger_id: '',
+      provider_review_id: '',
+    },
+  ],
+};
+
 describe('bounded review archive API', () => {
+  it('reads a PR and a queue whose levelled-off average is a decimal, but not a decimal count', async () => {
+    const api = await connected();
+    const answer = (value: unknown) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(value)),
+      );
+    answer({ ...metadata, pull: levelledOffPull });
+    expect((await api.reviewPull(226, snapshot)).pull.levelled_off?.average_score).toBe(4.666666666666667);
+    answer({ ...metadata, configured: true, items: [levelledOffPull], has_more: false });
+    expect((await api.reviewQueue()).items[0].levelled_off?.average_score).toBe(4.666666666666667);
+    answer({ ...metadata, pull: { ...levelledOffPull, run_count: 25.5 } });
+    await expect(api.reviewPull(226, snapshot)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
   it('retains optional safe attempt reasons in compact and archive reads without adding requests', async () => {
     const api = await connected();
     for (const reason of [

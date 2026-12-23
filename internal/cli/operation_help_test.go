@@ -25,7 +25,7 @@ func TestOperationHelpIsOfflineBoundedAndDoesNotReadFiles(t *testing.T) {
 	if err := os.WriteFile(path, before, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, operation := range []string{"jobs help", "inbox help", "notes help", "jobs read", "jobs revision", "inbox read", "inbox thread", "notes read", "notes revision", "jobs history", "jobs progress-history", "jobs create", "jobs update", "jobs status", "jobs checklist-set", "jobs checklist-item", "inbox send", "inbox ack", "inbox seen", "notes list", "notes add", "notes update", "reviews evidence", "reviews adjudication", "reviews route-create", "reviews route", "reviews routes", "reviews route-decide", "reviews route-fix", "map update", "publication prepare", "reviews request", "reviews start", "reviews run-read", "reviews operation", "reviews runs", "reviews fix", "reviews decide", "reviews decide-batch", "reviews fix-batch", "reviews finalize", "reviews publish", "reviews publication", "reviews publication-recover", "reviews source-operation", "reviews rounds read", "reviews rounds grant", "reviews rounds close", "reviews rounds taper"} {
+	for _, operation := range []string{"jobs help", "inbox help", "notes help", "jobs read", "jobs revision", "inbox read", "inbox thread", "notes read", "notes revision", "jobs log", "jobs history", "jobs progress-history", "jobs create", "jobs update", "jobs status", "jobs checklist-set", "jobs checklist-item", "inbox send", "inbox ack", "inbox seen", "notes list", "notes add", "notes update", "reviews evidence", "reviews adjudication", "reviews route-create", "reviews route", "reviews routes", "reviews route-decide", "reviews route-fix", "map update", "publication prepare", "reviews request", "reviews start", "reviews run-read", "reviews operation", "reviews runs", "reviews fix", "reviews decide", "reviews decide-batch", "reviews fix-batch", "reviews finalize", "reviews publish", "reviews publication", "reviews publication-recover", "reviews source-operation", "reviews rounds read", "reviews rounds grant", "reviews rounds close", "reviews rounds taper"} {
 		spellings := [][]string{append(strings.Fields(operation), "--help"), append([]string{"help"}, strings.Fields(operation)...)}
 		if operation == "inbox help" || operation == "notes help" {
 			group := strings.Fields(operation)[0]
@@ -404,5 +404,23 @@ func TestJobSummaryHelpSeparatesReadFromMutation(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestInboxDeliveryHelpPointsToCurrentDocumentation(t *testing.T) {
+	var out, errout bytes.Buffer
+	if code := RunContext(t.Context(), []string{"--profiles-file", "/missing/private-profile.json", "inbox", "delivery", "--help"}, nil, &out, &errout); code != ExitSuccess || errout.Len() != 0 {
+		t.Fatalf("inbox delivery help: %d %s", code, &errout)
+	}
+	var help operationHelpResponse
+	if err := json.Unmarshal(out.Bytes(), &help); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile(filepath.Join(docRepoRoot, help.Documentation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(doc, []byte("inbox delivery MESSAGE_ID")) {
+		t.Fatalf("help documentation %q does not describe inbox delivery", help.Documentation)
 	}
 }

@@ -136,7 +136,7 @@ function terminal(error: unknown): boolean {
 export function reviewSnapshotKey(
   key: readonly unknown[],
   snapshot: string | undefined,
-  kind: 'pull' | 'run',
+  kind: 'pull' | 'run' | 'rounds-alone',
   item: string | number,
 ) {
   return [...key, 'reviews', ...(snapshot === undefined ? ['current'] : ['snapshot', snapshot]), kind, item];
@@ -1610,7 +1610,8 @@ export async function readCompletedRunPreview(
         items: completed.slice(0, capacity),
         // The raw cursor comes after every item in this page, including omitted completed runs.
         ...(omittedCompleted ? { has_more: true, cursor: undefined } : {}),
-        ...(omittedCompleted || (completed.length < capacity && page.has_more) ? { previewLimited: true } : {}),
+        // Full slots need no notice: older rounds are always in full history.
+        ...(completed.length < capacity && page.has_more ? { previewLimited: true } : {}),
       };
     }
     cursor = page.cursor;
@@ -2029,7 +2030,57 @@ export function ReviewPullView() {
           </>
         )}
       </ReadState>
+      {!value && query.error instanceof ApiError && query.error.code === 'invalid_response' && (
+        <ReviewRoundsAlone key={`rounds:${number}`} number={number} snapshot={snapshot} />
+      )}
     </article>
+  );
+}
+// Rounds have their own read, so an unreadable PR summary must not hide them.
+export function ReviewRoundsAlone({ number, snapshot }: { number: number; snapshot?: string }) {
+  const { session, key, fail } = useWorkspace();
+  const query = useQuery({
+    queryKey: reviewSnapshotKey(key, snapshot, 'rounds-alone', number),
+    queryFn: ({ signal }) =>
+      session.api.reviewRuns(
+        number,
+        { limit: 100, view: 'timeline', ...(snapshot ? { snapshot } : {}) },
+        signalFor(session, signal),
+      ),
+    staleTime: Infinity,
+  });
+  useEffect(() => {
+    if (query.error) fail(query.error);
+  }, [query.error, fail]);
+  const page = query.data;
+  const count = (channel: ReviewChannel) =>
+    page?.items.filter((run) => run.channel === channel && run.outcome === 'completed').length ?? 0;
+  return (
+    <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
+      <div className="section-heading">
+        <h3>Review rounds</h3>
+      </div>
+      <p>
+        {page?.has_more
+          ? 'The rest of this page could not be read. These are its latest 100 rounds.'
+          : 'The rest of this page could not be read. Its rounds are still here.'}
+      </p>
+      <ReviewHistoryGroups
+        number={number}
+        runs={page?.items ?? []}
+        snapshot={page?.snapshot_id ?? snapshot ?? ''}
+        head={page?.items[0]?.head_sha ?? ''}
+        partial={page?.has_more ?? false}
+        loading={query.isPending}
+        failed={!!query.error}
+        // Round numbers count back from the full total, which only a complete page gives.
+        channelTotals={
+          page?.has_more
+            ? { hosted: 0, cli: 0, subagent: 0, manual: 0 }
+            : { hosted: count('hosted'), cli: count('cli'), subagent: count('subagent'), manual: count('manual') }
+        }
+      />
+    </section>
   );
 }
 function ReviewAutoMergeDetail({ value }: { value: ReviewAutoMerge }) {
