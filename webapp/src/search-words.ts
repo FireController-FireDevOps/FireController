@@ -93,7 +93,9 @@ const cherokee = /\p{Script=Cherokee}/u;
 
 function words(text: string): Word[] {
   const result: Word[] = [];
-  let at = 0, start = -1, folded = '';
+  let at = 0,
+    start = -1,
+    folded = '';
   const finish = () => {
     if (start < 0) return;
     result.push({ text: folded, start, end: at });
@@ -105,7 +107,10 @@ function words(text: string): Word[] {
       if (start < 0) start = at;
       // Lowercase one code point at a time (not contextual final sigma).
       // Cherokee case was added after Unicode 6.1; preserve it as SQLite does.
-      folded += latinFold.get(character) ?? unicode61CaseOverrides.get(character) ?? (cherokee.test(character) ? character : character.toLowerCase());
+      folded +=
+        latinFold.get(character) ??
+        unicode61CaseOverrides.get(character) ??
+        (cherokee.test(character) ? character : character.toLowerCase());
     } else if (!diacritic.test(character)) finish();
     at += character.length;
   }

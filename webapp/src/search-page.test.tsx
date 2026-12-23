@@ -53,7 +53,14 @@ const page = (path: string) =>
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={[path]}>
         <WorkspaceContext.Provider
-          value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
+          value={
+            {
+              session: { project: { id: 'project_one' } },
+              key: [],
+              home: '/projects/project_one',
+              fail: vi.fn(),
+            } as never
+          }
         >
           <SearchPage />
         </WorkspaceContext.Provider>
@@ -151,7 +158,11 @@ describe('search words', () => {
     expect(marked('\u1ed9', 'o')).toEqual([]);
     expect(marked('o\u0323\u0302', 'o')).toEqual(['o\u0323\u0302']);
     const text = 'Start caf\u00e9, \u039f\u03a3\u0391 and e\u0301tude.';
-    expect(highlightParts(text, 'cafe \u039f\u03a3 etude').map(part => part.text).join('')).toBe(text);
+    expect(
+      highlightParts(text, 'cafe \u039f\u03a3 etude')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('uses the unicode61 aliases for Greek letters, micro sign and Angstrom sign', () => {
@@ -231,7 +242,11 @@ describe('search words', () => {
     expect(marked(text, '🤔retry')).toEqual(['retry']);
     expect(marked(text, '"retry deploy"')).toEqual(['retry🚀deploy']);
     expect(marked(text, '"deploy retry"')).toEqual([]);
-    expect(highlightParts(text, 'retry').map(part => part.text).join('')).toBe(text);
+    expect(
+      highlightParts(text, 'retry')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('joins overlapping exact phrases without duplicating or omitting source text', () => {
@@ -244,7 +259,11 @@ describe('search words', () => {
     ]);
     expect(marked('a b a b a', '"a b a"')).toEqual(['a b a b a']);
     expect(marked('backup lock', 'backup lock')).toEqual(['backup', 'lock']);
-    expect(highlightParts(text, query).map(part => part.text).join('')).toBe(text);
+    expect(
+      highlightParts(text, query)
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('marks whole words, longer words and exact phrases only', () => {

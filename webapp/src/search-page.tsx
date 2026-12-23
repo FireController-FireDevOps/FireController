@@ -32,9 +32,19 @@ function searchQueryScope(key: readonly string[], query: string, kind?: SearchKi
 // An explicit repeat of the current valid search refreshes its active page,
 // including when the cached result is still fresh but indexing is incomplete.
 // Leave its URL and paging state alone, and do not restart an in-flight read.
-export function refreshSameSearch(client: QueryClient, key: readonly string[], query: string, next: string, kind: SearchKind | undefined, valid: boolean) {
+export function refreshSameSearch(
+  client: QueryClient,
+  key: readonly string[],
+  query: string,
+  next: string,
+  kind: SearchKind | undefined,
+  valid: boolean,
+) {
   if (!valid || !query || next !== query) return;
-  return client.invalidateQueries({ queryKey: searchQueryScope(key, query, kind), refetchType: 'active' }, { cancelRefetch: false });
+  return client.invalidateQueries(
+    { queryKey: searchQueryScope(key, query, kind), refetchType: 'active' },
+    { cancelRefetch: false },
+  );
 }
 
 function itemPath(home: string, item: SearchItem): string {
@@ -241,7 +251,9 @@ export function SearchPage() {
       {query &&
         (tooManyBytes || invalidWords ? (
           <p className="notice" role="status">
-            {tooManyBytes ? `Search text must be at most ${maxBytes} UTF-8 bytes.` : `Search for 1 to ${maxWords} words.`}
+            {tooManyBytes
+              ? `Search text must be at most ${maxBytes} UTF-8 bytes.`
+              : `Search for 1 to ${maxWords} words.`}
           </p>
         ) : (
           <SearchResultsView key={`${kind ?? ''}/${query}`} query={query} kind={kind} />

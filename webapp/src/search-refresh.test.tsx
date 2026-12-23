@@ -13,8 +13,13 @@ const otherKind = [...key, 'search', 'backup', 'note', ''];
 const otherQuery = [...key, 'search', 'deploy', 'job', ''];
 const otherSession = ['instance_one', 'session_two', 'project_one', 'search', 'backup', 'job', ''];
 const initial: SearchResults = {
-  project_id: 'project_one', query: 'backup', kind: 'job', counts: { job: 0, note: 0, finding: 0 },
-  items: [], has_more: false, indexing: true,
+  project_id: 'project_one',
+  query: 'backup',
+  kind: 'job',
+  counts: { job: 0, note: 0, finding: 0 },
+  items: [],
+  has_more: false,
+  indexing: true,
 };
 const finished = { ...initial, indexing: false };
 
@@ -22,10 +27,21 @@ function view(client: QueryClient, load: () => Promise<SearchResults>) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/projects/project_one/search?q=backup&kind=job']}>
-        <WorkspaceContext.Provider value={{
-          session: { project: { id: 'project_one' }, api: { search: load }, controller: new AbortController(), projectController: new AbortController() },
-          key, home: '/projects/project_one', fail: vi.fn(),
-        } as never}>
+        <WorkspaceContext.Provider
+          value={
+            {
+              session: {
+                project: { id: 'project_one' },
+                api: { search: load },
+                controller: new AbortController(),
+                projectController: new AbortController(),
+              },
+              key,
+              home: '/projects/project_one',
+              fail: vi.fn(),
+            } as never
+          }
+        >
           <SearchPage />
         </WorkspaceContext.Provider>
       </MemoryRouter>
@@ -67,7 +83,9 @@ describe('submitting the current search again', () => {
     client.setQueryData(first, initial);
     client.setQueryData(later, initial);
     let resolve!: (value: SearchResults) => void;
-    const pending = new Promise<SearchResults>((done) => { resolve = done; });
+    const pending = new Promise<SearchResults>((done) => {
+      resolve = done;
+    });
     let signal: AbortSignal | undefined;
     const load = vi.fn((context: { signal: AbortSignal }) => {
       signal = context.signal;
