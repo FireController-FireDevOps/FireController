@@ -372,7 +372,7 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	help := remaining[0] == "help" || (n > 0 && remaining[n-1] == "help") ||
 		(n < len(remaining) && (remaining[n] == "--help" || remaining[n] == "-h"))
 	if help {
-		return parsed && (call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
+		return parsed && (call.helpOperation != "" || call.rounds != nil && call.rounds.operation == "help")
 	}
 	if parsed {
 		return true
