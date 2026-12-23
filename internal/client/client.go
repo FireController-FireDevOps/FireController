@@ -445,6 +445,12 @@ func (c *Client) requestWithTimeout(ctx context.Context, method string, segments
 }
 
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
+	return c.requestWithResponseBudgets(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, min(maxBytes, 64<<10), decode, wait, timeout, facts)
+}
+
+// Distinguish an endpoint's success receipt budget from its structured refusal
+// budget. Callers opt in explicitly; ordinary response limits are unchanged.
+func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes, maxErrorBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
 	operation := requestOperation(method, segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
@@ -667,8 +673,8 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
-	if !success && responseLimit > 64<<10 {
-		responseLimit = 64 << 10
+	if !success {
+		responseLimit = maxErrorBytes
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if err != nil {
