@@ -9,7 +9,12 @@ import {
   type ReviewActivityEvidence,
   type ReviewRoundProgress,
 } from './review-progress';
-import { formatReviewReason, reviewFixesPending, type ReviewChannelPosition } from './review-fronts';
+import {
+  formatReviewReason,
+  hasUnclassifiedClosedPending,
+  reviewFixesPending,
+  type ReviewChannelPosition,
+} from './review-fronts';
 
 export interface ReviewAttemptStatus {
   text: string;
@@ -22,16 +27,6 @@ export interface ReviewAttemptStatus {
   kind?: 'attention' | 'history';
   waitingOn?: number;
   activity?: { startedAt: string; explanation: string; stage?: string; evidence?: ReviewActivityEvidence };
-}
-
-// The status selector already decides which active, stopped or queued state
-// has precedence. A retained wait fills the lane slot only if it left it empty.
-export function visibleReviewOperationWait(
-  status: ReviewAttemptStatus | undefined,
-  wait: ReviewRoundProgress['wait'],
-  historical: boolean,
-): ReviewRoundProgress['wait'] {
-  return !historical && !status ? wait : undefined;
 }
 
 // Use the same 45-minute window as the local lane policy for the display
@@ -383,6 +378,11 @@ export function reviewAttemptStatus(
   if (attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)) {
     return activeAttemptStatus(attempt, progress, now);
   }
+  if (hasUnclassifiedClosedPending(progress) && !progress?.fixes_pending)
+    return {
+      text: 'Pending',
+      description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
+    };
   if (progress?.configured && progress.closed) {
     if ((progress.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
     if (progress.fixes_pending) return reviewFixesPending;
@@ -539,3 +539,14 @@ const exhaustedRounds: ReviewAttemptStatus = {
   text: 'Cap reached',
   description: 'Rounds used up (your limit). Set more rounds to continue.',
 };
+
+export function visibleReviewOperationWait(
+  status: ReviewAttemptStatus | undefined,
+  wait: ReviewRoundProgress['wait'],
+  historical: boolean,
+): ReviewRoundProgress['wait'] {
+  return !historical && !status ? wait : undefined;
+}
+
+// Use the same 45-minute window as the local lane policy for the display
+// only. Age is not evidence of external termination or available capacity.

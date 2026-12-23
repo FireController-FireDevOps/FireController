@@ -28,7 +28,8 @@ describe('provider finding presentation', () => {
 
   it('normalizes closing hashes only for the parsed ATX technical heading label', () => {
     const value = reviewProviderText(
-      'Keep this rationale.\n\n## Diagnostics ##\nTechnical detail.\n\n## C#\nKeep the C# text.', '',
+      'Keep this rationale.\n\n## Diagnostics ##\nTechnical detail.\n\n## C#\nKeep the C# text.',
+      '',
     );
     expect(value.rationale).not.toContain('Technical detail.');
     expect(value.full).toContain('## Diagnostics ##');
@@ -631,7 +632,7 @@ it.each([
     const paragraph = fromMarkdown(output).children[0];
     expect(paragraph?.type).toBe('paragraph');
     if (paragraph?.type !== 'paragraph') throw new Error('Expected a paragraph');
-    expect(paragraph.children.flatMap((child) => child.type === 'inlineCode' ? [child.value] : [])).toEqual(expected);
+    expect(paragraph.children.flatMap((child) => (child.type === 'inlineCode' ? [child.value] : []))).toEqual(expected);
   }
 });
 
@@ -814,12 +815,15 @@ describe('parser-backed structure (review regressions)', () => {
   });
 });
 
-
 it('keeps comments literal in wrapped Markdown code but removes real provider comments', () => {
   const fence = '~~~html\n<!-- fence example -->\n~~~';
   const inline = '`<!-- inline example -->`';
   const detail =
-    '<details><summary>Notes</summary>\n' + fence + '\n\n' + inline + '\n</details>\n\n' +
+    '<details><summary>Notes</summary>\n' +
+    fence +
+    '\n\n' +
+    inline +
+    '\n</details>\n\n' +
     '<!-- real provider note -->\n\nPublic rationale.';
   const value = reviewProviderText(detail, 'Title');
   expect(value.full).toContain(fence);
@@ -894,13 +898,13 @@ it('does not count adjacent dashes as list containers', () => {
   expect(reviewProviderText(detail, 'Title').full).not.toContain('provider note');
 });
 
-
 it.each(['- ', '1. ', '> - ', '> 1. '])('keeps a leading body list item matching the title (%s)', (prefix) => {
   const title = 'Check the decoder';
   const item = prefix + title;
   expect(reviewProviderText(item, title)).toEqual({ full: item, rationale: item });
   expect(reviewProviderText('## ' + title + '\n\nKeep this.', title)).toEqual({
-    full: 'Keep this.', rationale: 'Keep this.',
+    full: 'Keep this.',
+    rationale: 'Keep this.',
   });
 });
 
@@ -921,7 +925,8 @@ it('keeps literal underscores while recognizing parsed emphasis in repeated titl
 });
 
 it('keeps a diagnostic disclosure hidden past an unrelated child quote closer', () => {
-  const before = '> <details>\n> <summary>Diagnostics</summary>\n>\n> First diagnostic line.\n>\n> > </details>\n>\n> Second diagnostic line.';
+  const before =
+    '> <details>\n> <summary>Diagnostics</summary>\n>\n> First diagnostic line.\n>\n> > </details>\n>\n> Second diagnostic line.';
   for (const [ending, hide] of [
     ['\n\nPublic rationale.', ''],
     ['\n>\n> </details>\n>\n> Public rationale.', '>'],
@@ -936,7 +941,8 @@ it('keeps a diagnostic disclosure hidden past an unrelated child quote closer', 
 
 it('pairs ordinary decoration independently across adjacent and nested containers', () => {
   const value = reviewProviderText(
-    '> <picture>Source decoration</picture>\n>\n> > <picture>Child decoration</picture>\n>\n> Explain the change.\n\nPublic rationale.', '',
+    '> <picture>Source decoration</picture>\n>\n> > <picture>Child decoration</picture>\n>\n> Explain the change.\n\nPublic rationale.',
+    '',
   );
   expect(value.full).not.toContain('decoration');
   expect(value.rationale).not.toContain('decoration');
@@ -948,12 +954,14 @@ it('preserves technical-looking literal headings while removing plain provider s
   const literal = '## `Tools`\n\nThis explains the symbol.';
   const provider = '## Tools\n\nHide provider output.';
   const impact = '## Impact\n\nKeep this.';
-  expect(reviewProviderText([literal, provider, impact].join('\n\n'), 'Unrelated title').rationale)
-    .toBe([literal, impact].join('\n\n'));
+  expect(reviewProviderText([literal, provider, impact].join('\n\n'), 'Unrelated title').rationale).toBe(
+    [literal, impact].join('\n\n'),
+  );
 });
 
 it('does not let an escaped unfinished opener hide later parsed disclosure tags', () => {
-  const source = 'The literal \\<img src=" is an example.\n\n' +
+  const source =
+    'The literal \\<img src=" is an example.\n\n' +
     '<details><summary>Diagnostics</summary>Tool output</details>\n\n' +
     'Keep <strong title="literal > delimiter">public impact</strong>.';
   const output = reviewProviderText(source, 'Title');
@@ -965,22 +973,31 @@ it('does not let an escaped unfinished opener hide later parsed disclosure tags'
 
 it('keeps disjoint wrapper text and nested edit precedence under dense HTML', () => {
   const words = Array.from({ length: 180 }, (_, i) => 'finding-' + i);
-  const source = words.map(word => '<strong>' + word + '</strong>').join(' ') +
+  const source =
+    words.map((word) => '<strong>' + word + '</strong>').join(' ') +
     '\n\n<details><summary>Diagnostics</summary><picture><img src="ignored"></picture>tool trailer</details>';
   const output = reviewProviderText(source, 'Title');
-  expect(output.rationale).toBe(words.map(word => '**' + word + '**').join(' '));
+  expect(output.rationale).toBe(words.map((word) => '**' + word + '**').join(' '));
   expect(output.full).toContain('tool trailer');
   expect(output.full).not.toContain('ignored');
 });
 
 it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
-  const lines = Array.from({ length: 100 }, (_, i) =>
-    '- Public ' + i + ' with \x60inline code\x60.\n\n' +
-    '  > ### Diagnostics\n' +
-    '  > Tool output ' + i + '.\n\n' +
-    '  \x60\x60\x60text\n' +
-    '  fenced ' + i + '\n' +
-    '  \x60\x60\x60'
+  const lines = Array.from(
+    { length: 100 },
+    (_, i) =>
+      '- Public ' +
+      i +
+      ' with \x60inline code\x60.\n\n' +
+      '  > ### Diagnostics\n' +
+      '  > Tool output ' +
+      i +
+      '.\n\n' +
+      '  \x60\x60\x60text\n' +
+      '  fenced ' +
+      i +
+      '\n' +
+      '  \x60\x60\x60',
   );
   const { full, rationale } = reviewProviderText('Rationale.\n----------\n\n' + lines.join('\n\n'), 'Rationale');
   expect(rationale.match(/Public \d+ with/gu)).toHaveLength(100);
@@ -989,6 +1006,54 @@ it('keeps dense sibling and nested line ranges isolated during cleanup', () => {
   expect(full.match(/Tool output \d+\./gu)).toHaveLength(100);
   expect(full.match(/fenced \d+/gu)).toHaveLength(100);
   expect(full).toContain('\x60inline code\x60');
+});
+
+describe('inherited container depth', () => {
+  const note = '<!-- provider note -->';
+  const structured = (detail: string) => expect(reviewProviderText(detail, 'Title').full).not.toContain(note);
+  const raw = (detail: string) =>
+    expect(reviewProviderText(detail, 'Title')).toEqual({ full: detail, rationale: detail, literal: true });
+  const ladder = (depth: number, marker: string, width: number, prefix = '') =>
+    Array.from({ length: depth }, (_, level) => prefix + ' '.repeat(level * width) + marker + 'Item.').join('\n') +
+    '\n\n' +
+    note;
+
+  it('counts list items inherited by indentation', () => {
+    structured(ladder(32, '- ', 2));
+    raw(ladder(33, '- ', 2));
+  });
+
+  it('counts ordered items at their content columns', () => {
+    // Two columns count a level, so deep ordered nesting falls back early (from
+    // about 22 levels): the bound may be high, never low.
+    structured(ladder(4, '1. ', 3));
+    raw(ladder(33, '1. ', 3));
+    structured('1.  Item.\n    1. Nested.\n\n' + note);
+  });
+
+  it('counts tab indentation by tab stops', () => {
+    structured('-\tItem.\n\t- Nested.\n\n' + note);
+    const tabs = Array.from({ length: 33 }, (_, level) => '\t'.repeat(level >> 1) + '  '.repeat(level & 1) + '- Item.');
+    raw(tabs.join('\n') + '\n\n' + note);
+  });
+
+  it('counts lists inherited inside quotes', () => {
+    structured('> - Item.\n>   - Nested.\n\n' + note);
+    structured(ladder(31, '- ', 2, '> '));
+    raw(ladder(32, '- ', 2, '> '));
+  });
+
+  it('keeps lazy continuation and indented code from adding depth', () => {
+    structured('> - Item.\nlazy text\n>   - Nested.\n\n' + note);
+    structured('- Item.\n\n          - literal code\n\n' + note);
+  });
+
+  it('bounds text the cleanup produces, not only the original', () => {
+    // Each line is shallow until the comments between its markers are removed.
+    const split = Array.from({ length: 33 }, () => '- <!-- c -->').join('') + 'Item.';
+    expect(split.split('\n').length).toBe(1);
+    raw(split + '\n\n' + note);
+  });
 });
 
 it.each([
@@ -1045,7 +1110,11 @@ it.each([
   for (const output of [full, rationale]) {
     expect(fromMarkdown(output).children[0]).toMatchObject({
       type: 'paragraph',
-      children: [{ type: 'text', value: 'Use ' }, { type: 'inlineCode', value: code }, { type: 'text', value: '.' }],
+      children: [
+        { type: 'text', value: 'Use ' },
+        { type: 'inlineCode', value: code },
+        { type: 'text', value: '.' },
+      ],
     });
   }
 });

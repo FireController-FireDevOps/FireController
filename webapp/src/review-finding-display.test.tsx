@@ -8,6 +8,9 @@ import type { ReviewFinding } from './types';
 
 vi.mock('./review-provider-text', { spy: true });
 
+const providerURL = 'https://example.invalid/provider-notes';
+const operatorURL = 'https://example.invalid/operator-notes';
+
 const finding: ReviewFinding = {
   source_finding_id: 'synthetic-finding',
   title: 'Preserve original bytes',
@@ -41,7 +44,7 @@ function visibleWithDisclosure(html: string, expanded?: string): string {
   }
   return visible;
 }
-function renderFinding(value: ReviewFinding, repository = 'example/project'): string {
+function renderFinding(value: ReviewFinding, repository = 'example/project', originalSource?: object): string {
   const session = { project: { repository } } as Session;
   return renderToStaticMarkup(
     <WorkspaceContext.Provider
@@ -54,7 +57,7 @@ function renderFinding(value: ReviewFinding, repository = 'example/project'): st
         selectWorker: () => {},
       }}
     >
-      <CompactReviewFinding finding={value} />
+      <CompactReviewFinding finding={value} originalSource={originalSource} />
     </WorkspaceContext.Provider>,
   );
 }
@@ -75,6 +78,24 @@ describe('compact review finding', () => {
     );
   });
 
+  it.each([false, true])('keeps retained rationale and decision links passive for receiving view: %s', (receiving) => {
+    const value = {
+      ...finding,
+      detail: `Read [provider notes](${providerURL}) for the full explanation.`,
+      decision_reason: `See [operator notes](${operatorURL}).`,
+    };
+    const html = renderFinding(value, 'example/project', receiving ? { detail: value.detail } : undefined);
+    const detail = visibleWithDisclosure(html, 'Full finding detail');
+    expect(initial(html)).toContain('provider notes');
+    expect(initial(html)).not.toContain(`href="${providerURL}"`);
+    expect(detail).toContain('provider notes');
+    expect(html).not.toContain(`href="${providerURL}"`);
+    expect(initial(html)).toContain('operator notes');
+    expect(visibleWithDisclosure(html, 'Decision and fix details')).toContain('operator notes');
+    expect(html).not.toContain(`href="${operatorURL}"`);
+    expect(html).toContain(`href="https://github.com/example/project/commit/${'a'.repeat(40)}"`);
+  });
+
   it('keeps a literal compact decision out of the editorial parser', () => {
     vi.mocked(reviewProviderText)
       .mockReturnValueOnce({ rationale: '**Ordinary rationale.**', full: 'Ordinary rationale.' })
@@ -85,7 +106,7 @@ describe('compact review finding', () => {
     expect(initial(html)).not.toContain('<strong>Literal decision.</strong>');
   });
 
-  it('puts title, retained severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
+  it('puts title, display severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
     const html = renderFinding({ ...finding, severity: 'low' });
     expect(initial(html)).toContain('review-severity-low');
     expect(initial(html)).toContain('Minor');
@@ -132,11 +153,11 @@ describe('compact review finding', () => {
         revision: 1,
         state: 'active',
         disposition: 'accepted',
-        reason: 'Receiving change owns this fix.',
+        reason: `Receiving change owns this fix. See [operator notes](${operatorURL}).`,
         actor: 'receiver',
         decided_at: '2026-10-24T02:00:00Z',
         fix_sha: 'b'.repeat(40),
-        proof_note: 'Receiving proof.',
+        proof_note: `Receiving proof. See [provider notes](${providerURL}).`,
         fixed_at: '2026-10-24T03:00:00Z',
       },
     });
@@ -149,6 +170,11 @@ describe('compact review finding', () => {
     expect(html).toContain('Receiving change owns this fix.');
     expect(html).toContain('b'.repeat(40));
     expect(html).toContain('Receiving proof.');
+    expect(html).toContain('operator notes');
+    expect(html).toContain('provider notes');
+    expect(html).not.toContain(`href="${operatorURL}"`);
+    expect(html).not.toContain(`href="${providerURL}"`);
+    expect(html).toContain(`href="https://github.com/example/project/commit/${'b'.repeat(40)}"`);
     expect(html).toContain('dateTime="2026-10-24T02:00:00Z"');
     expect(html).toContain('Resolved: <time dateTime="2026-10-24T03:00:00Z"');
     expect(html).toContain('synthetic-route');
@@ -217,7 +243,6 @@ describe('compact review finding', () => {
   });
 });
 
-
 describe('retained run finding receiver', () => {
   it('displays retained source and receiver timestamps with Go-compatible offsets and spelling', () => {
     const session = { project: { repository: 'example/project' } } as Session;
@@ -241,25 +266,40 @@ describe('retained run finding receiver', () => {
     expect(html).not.toContain('Invalid Date');
   });
 
-  it.each([0, 37])('renders receiver %d without inventing a target', target => {
+  it.each([0, 37])('renders receiver %d without inventing a target', (target) => {
     const session = { project: { repository: 'example/project' } } as Session;
-    const value: ReviewFinding = { ...finding, disposition: 'routed', route: {
-      id: 'route', target_pull_number: target, revision: 1, state: 'active',
-      disposition: 'unadjudicated', reason: 'Keep this obligation', actor: '',
-      decided_at: '', fix_sha: '', proof_note: '', fixed_at: '',
-    }};
+    const value: ReviewFinding = {
+      ...finding,
+      disposition: 'routed',
+      route: {
+        id: 'route',
+        target_pull_number: target,
+        revision: 1,
+        state: 'active',
+        disposition: 'unadjudicated',
+        reason: 'Keep this obligation',
+        actor: '',
+        decided_at: '',
+        fix_sha: '',
+        proof_note: '',
+        fixed_at: '',
+      },
+    };
     const html = renderToStaticMarkup(
-      <WorkspaceContext.Provider value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}>
-        <FindingView finding={value} />
+      <WorkspaceContext.Provider
+        value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}
+      >
+        <CompactReviewFinding finding={value} />
       </WorkspaceContext.Provider>,
     );
     expect(html).toContain('Keep this obligation');
-    expect(html).toContain('Receiving obligation remains pending.');
+    expect(html).toContain('Unadjudicated');
+    expect(html).toContain('Active');
     expect(html).not.toContain('/pull/0');
-    if (target === 0) expect(html).toContain('Unassigned receiver');
+    if (target === 0) expect(html).toContain('Unassigned finding');
     else {
-      expect(html).toContain('href="https://github.com/example/project/pull/37"');
-      expect(html).toContain('PR #37');
+      expect(html).toMatch(/<a href="https:\/\/github\.com\/example\/project\/pull\/37"[^>]*>Receiving PR #37<\/a>/u);
+      expect(html).not.toContain('Unassigned finding');
     }
   });
 });
