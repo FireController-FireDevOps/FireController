@@ -86,6 +86,81 @@ func TestReviewBodyArchitectureRowsImport(t *testing.T) {
 	}
 }
 
+// FireController #223 (21 Dec 2026): the plain list under a heading the reader
+// did not know lost all three findings, with nothing holding the merge.
+func TestReviewBodyArchitectureBulletsImport(t *testing.T) {
+	body := readArchitectureFixture(t, "coderabbit-review-architecture-bullets-223.md")
+	result := HostedFindingInventory{Complete: true, Findings: []HostedFinding{}}
+	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	d.architecture(HostedReview{ID: 6330000223, Body: body})
+	if !result.Complete || len(result.Findings) != 3 {
+		t.Fatal(result.Reason, len(result.Findings))
+	}
+	for i, start := range []string{"Managed skill installation delegates", "The marketplace builder hands", "Account-plugin preparation transfers"} {
+		if f := result.Findings[i]; f.Kind != "architecture" || f.Severity != "low" || f.Path != "" || !strings.HasPrefix(f.Detail, start) {
+			t.Fatal(i, f)
+		}
+	}
+	// A list that cannot be read in full is refused, never shortened.
+	for name, edit := range map[string][2]string{
+		"count":            {"findings (3)", "findings (4)"},
+		"unknown severity": {"- **Minor** — The", "- **Notable** — The"},
+		"second line":      {"\n- **Minor** — The", "\nMore about it.\n- **Minor** — The"},
+		"quoted row":       {"\n- **Minor** — The", "\n> - **Minor** — The"},
+		"two lists":        {"### 💬 Code review", "### Architecture findings (1)\n\n- **Major** — Another."},
+	} {
+		edited := strings.Replace(body, edit[0], edit[1], 1)
+		if rows, ok := architectureRows(edited); edited == body || ok {
+			t.Error(name, len(rows))
+		}
+	}
+	// A comment between rows does not end the list.
+	if rows, ok := architectureRows(strings.Replace(body, "\n- **Minor** — The", "\n<!-- row -->\n- **Minor** — The", 1)); !ok || len(rows) != 3 {
+		t.Error("comment between rows", ok, len(rows))
+	}
+	// The same heading quoted in a finding's code is not a list.
+	quoted := "**Actionable comments posted (1)**\n\n```\n### 🏛️ Architecture findings (3)\n```\n"
+	if rows, ok := architectureRows(quoted); !ok || len(rows) != 0 {
+		t.Error("quoted heading", ok, len(rows))
+	}
+}
+
+// A visible row that states a severity and is in no finding holds the merge,
+// whatever its heading says, and rows that were read never hide another gap.
+func TestUnreadSeverityRowsHoldTheMerge(t *testing.T) {
+	base := readArchitectureFixture(t, "coderabbit-review-outside-only-162.md")
+	const outside = "### Outside the diff (2)"
+	rows := "- **Critical** — One breaks.\n- **Minor** — Two breaks.\n\n"
+	group := "#### New section\n\n<details>\n<summary>&nbsp;&nbsp;<sub><picture><img alt=\"New kind\" src=\"x.svg\" /></picture></sub> · 2</summary>\n\n<p>First unread.</p>\n<p>Second unread.</p>\n\n</details>\n\n"
+	for name, tc := range map[string]struct {
+		section string
+		found   int
+		held    bool
+	}{
+		"nothing added":          {"", 2, false},
+		"rows read":              {"### 🏛️ Architecture findings (2)\n\n" + rows, 4, false},
+		"heading without count":  {"### 🏛️ Architecture findings\n\n" + rows, 2, true},
+		"heading renamed":        {"### Design notes (2)\n\n" + rows, 2, true},
+		"no heading":             {rows, 2, true},
+		"inside a block":         {"<details>\n<summary>🏛️ Architecture findings (2)</summary>\n\n" + rows + "</details>\n\n", 2, true},
+		"numbered rows":          {"### Design\n\n" + strings.ReplaceAll(rows, "- **", "1. **"), 2, true},
+		"quoted rows":            {"> - **Critical** — One breaks.\n\n", 2, true},
+		"rows in code":           {"```\n" + rows + "```\n\n", 2, false},
+		"read, a group is not":   {"### 🏛️ Architecture findings (2)\n\n" + rows + group, 4, true},
+		"one read, a group left": {"### 🏛️ Architecture findings (1)\n\n- **Critical** — One breaks.\n\n" + group, 3, true},
+	} {
+		got := hostedReviewInventory(t, strings.Replace(base, outside, tc.section+outside, 1), "")
+		if len(got.Findings) != tc.found || hostedReviewHeld(got) != tc.held {
+			t.Errorf("%s: %d findings, held %v: %v", name, len(got.Findings), hostedReviewHeld(got), got.CoverageLimits)
+		}
+	}
+	// A finding's own list of severities is its text.
+	own := strings.Replace(base, "<div>Decode the diagnostic stream.", "\n- **Major** — the log line\n\n<div>Decode the diagnostic stream.", 1)
+	if got := hostedReviewInventory(t, own, ""); own == base || hostedReviewHeld(got) {
+		t.Error("a finding's own row held the merge", got.CoverageLimits)
+	}
+}
+
 // FireController #166 (12 Dec 2026): a review with three architecture rows
 // and no inline findings has no inline count line; its inline count is zero.
 func TestArchitectureOnlyReviewCountsNoInlineFindings(t *testing.T) {

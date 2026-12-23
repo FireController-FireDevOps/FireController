@@ -39,7 +39,7 @@ func (e *Engine) publishCompletionNotice(ctx context.Context, tx *sql.Tx, operat
 	if missing, err := hostedSettleable(ctx, tx, operation); err != nil {
 		return err
 	} else if missing {
-		body += "\nSome CodeRabbit findings may be missing from this result, so the PR's merge is held. Read them with review_hosted_unread_read and follow its next_action."
+		body += "\nSome CodeRabbit findings may be missing from this result, so the PR's merge is held. Decide any titled \"Layout not recognised\", which hold its raw text, like any other finding. Read the review with review_hosted_unread_read and follow its next_action."
 	}
 	scope := core.Scope{ProjectID: operation.ProjectID, PrincipalID: operation.ActorID, WorkerID: operation.WorkerID}
 	attention := inbox.Attention{PullNumber: operation.PullNumber, Lane: operation.Channel, Kind: inbox.AttentionEvidence, OperationID: operation.ID, EvidenceID: facts.ID}

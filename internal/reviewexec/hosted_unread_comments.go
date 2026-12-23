@@ -50,7 +50,7 @@ func WithHostedUnreadReader(reader HostedUnreadReader) EngineOption {
 	return func(e *Engine) { e.hostedUnreadReader = reader }
 }
 
-const hostedUnreadNextAction = "FireController could not read all of this CodeRabbit review. Read the comments below and record each finding it does not already hold by hand with review_subagent_record (CLI reviews subagent-record) on this head_sha, reviewer \"CodeRabbit (recorded by hand)\", scope \"Hosted round N couldn't read\", and adjudicate them as usual. Then release the hold with review_hosted_release, naming the recorded run in the reason, and report health_issue_report kind controller_fault with this operation_id as reference so the parser is fixed."
+const hostedUnreadNextAction = "FireController could not read all of this CodeRabbit review. Read the comments below and compare them with the imported findings. One titled \"Layout not recognised\" is held already, as raw text: decide it like any other. Record each finding that is not held by hand with review_subagent_record (CLI reviews subagent-record) on this head_sha, reviewer \"CodeRabbit (recorded by hand)\", scope \"Hosted round N couldn't read\", and adjudicate them as usual. Then release the hold with review_hosted_release, naming the recorded run in the reason, and report health_issue_report kind controller_fault with this operation_id as reference so the parser is fixed."
 
 func hostedUnreadUnavailable() error {
 	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete), or was imported with a warning that findings may be missing, has unread comments.", 409)

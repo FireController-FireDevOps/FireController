@@ -30,15 +30,20 @@ func attachRunDisplay(ctx context.Context, tx *sql.Tx, project, snapshot string,
 	return attachCurrentFindings(ctx, tx, project, snapshot, false, groups...)
 }
 
-// attachMissingFindings marks native Hosted runs whose import warned that
-// findings may be missing and that no agent has settled.
+// attachMissingFindings marks Hosted runs whose import warned that findings may
+// be missing and that no agent has settled: released, or for a review
+// FireController did not start, settled with a decision on every finding.
 func attachMissingFindings(ctx context.Context, tx *sql.Tx, project string, groups ...[]RunSummary) error {
 	for _, group := range groups {
 		for i := range group {
 			run := &group[i]
-			if run.Source != nativeSource || run.Channel != "hosted" || !slices.ContainsFunc(run.CoverageLimits, func(limit string) bool {
+			if run.Source != nativeSource && run.Source != externalHostedSource || run.Channel != "hosted" || !slices.ContainsFunc(run.CoverageLimits, func(limit string) bool {
 				return strings.Contains(limit, reviewprovider.HostedFindingsMissing)
 			}) {
+				continue
+			}
+			if run.Source == externalHostedSource {
+				run.MissingFindings = !run.Finalized
 				continue
 			}
 			// Such runs are rare, so one indexed read each is enough.

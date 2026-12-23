@@ -4,15 +4,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // CodeRabbit's Security Architecture Review (seen from 12 Dec 2026) reports
 // PR-level findings that have no file or line. A review body lists them as
-// "### Architecture review (N)" rows or as "#### Architecture Findings"
-// severity groups; a run that posts no review lists them in
-// the standing summary's architecture section and says so in its status line.
+// "### Architecture review (N)" rows, as "#### Architecture Findings" severity
+// groups or as a plain "### 🏛️ Architecture findings (N)" list; a run that
+// posts no review lists them in the standing summary's architecture section
+// and says so in its status line.
 // They are findings like any other: FireController imports them with kind
 // "architecture", no path and no lines, rather than dropping them (#170).
 
@@ -74,7 +76,104 @@ var groupedArchitectureCount = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + gro
 var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · [^<>]+(?:<em>[^<>]+</em>)?$`)
 var singletonArchitectureSummary = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([^<>]+)(?:<em>[^<>]+</em>)?</summary>$`)
 
+// bulletedArchitectureHeader heads the rows as a plain list, one per line
+// (FireController #223, 21 Dec 2026). The emoji may change.
+var bulletedArchitectureHeader = regexp.MustCompile(`^### (?:[^\w\s]+ )?Architecture findings \(([1-9][0-9]{0,2})\)$`)
+var bulletedArchitectureRow = regexp.MustCompile(`^- \*\*(Trivial|Minor|Major|Critical)\*\* — (\S.*)$`)
+
+// architectureRows reads every architecture finding a review body lists. ok is
+// false when a list cannot be read in full.
 func architectureRows(body string) ([]ArchitectureFinding, bool) {
+	bulleted, ok := bulletedArchitectureRows(body)
+	if !ok {
+		return nil, false
+	}
+	rows, ok := markedArchitectureRows(body)
+	if !ok {
+		return nil, false
+	}
+	return append(bulleted, rows...), true
+}
+
+// bulletedArchitectureRows reads the plain list, which ends at the next
+// heading or block. Any other line, or a count that disagrees, is unreadable.
+func bulletedArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
+	if !strings.Contains(body, " Architecture findings (") {
+		return nil, true
+	}
+	lines, sound := findingLines(body)
+	declared, listing := 0, false
+	for _, l := range lines {
+		if !l.hidden && l.quote == 0 {
+			if m := bulletedArchitectureHeader.FindStringSubmatch(l.text); m != nil {
+				if declared > 0 {
+					return nil, false
+				}
+				declared, _ = strconv.Atoi(m[1])
+				listing = true
+				continue
+			}
+		}
+		if !listing || l.text == "" {
+			continue
+		}
+		if l.hidden && !l.code && strings.TrimSpace(l.countText) == "" {
+			continue // A comment does not end the list.
+		}
+		if !l.hidden && l.quote == 0 && (strings.HasPrefix(l.text, "#") || strings.HasPrefix(l.text, "<details") || strings.HasPrefix(l.text, "**Actionable comments posted")) {
+			listing = false
+			continue
+		}
+		m := bulletedArchitectureRow.FindStringSubmatch(l.text)
+		if m == nil || l.hidden || l.quote != 0 || len(rows) >= 100 {
+			return nil, false
+		}
+		rows = append(rows, ArchitectureFinding{Severity: m[1], Text: strings.TrimSpace(m[2])})
+	}
+	return rows, declared == len(rows) && (sound || declared == 0)
+}
+
+// severityRow is a list row that opens with a bold severity.
+var severityRow = regexp.MustCompile(`^(?:[-*+]|[0-9]{1,3}[.)]|<li(?: [^<>]*)?>)\s*(?:\*\*|__|<strong>|<b>)[^\w<>*]{0,8}(?:Trivial|Minor|Major|Critical)\b`)
+
+// unreadSeverityRows counts the visible severity rows of a review that are in
+// no imported finding, whatever heading they stand under.
+func (d *findingDecoder) unreadSeverityRows(publication HostedPublication) int {
+	unread := 0
+	for _, batch := range publication.Batches {
+		lines, _ := findingLines(batch.Body)
+		for _, l := range lines {
+			text := strings.TrimSpace(l.countText)
+			if l.code || !severityRow.MatchString(text) {
+				continue
+			}
+			if m := bulletedArchitectureRow.FindStringSubmatch(text); m != nil && d.seen[architectureFingerprint(ArchitectureFinding{Severity: m[1], Text: strings.TrimSpace(m[2])})] {
+				continue
+			}
+			if !slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool { return f.ReviewID == batch.ID && findingStates(f, text) }) {
+				unread++
+			}
+		}
+	}
+	return unread
+}
+
+// findingStates reports whether a finding's own text, from its title on, holds
+// this line. What stands before the title can belong to a section above it.
+func findingStates(f HostedFinding, text string) bool {
+	title := rawPlain(f.Title)
+	// A title the text does not repeat marks no beginning.
+	titled := !strings.Contains(rawPlain(f.Detail), title)
+	for line := range strings.SplitSeq(f.Detail, "\n") {
+		titled = titled || strings.Contains(rawPlain(line), title)
+		if titled && strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func markedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 	if !strings.Contains(body, groupedArchitectureHeading) {
 		return listedArchitectureRows(body)
 	}

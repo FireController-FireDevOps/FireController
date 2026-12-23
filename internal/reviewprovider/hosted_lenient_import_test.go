@@ -48,7 +48,7 @@ func TestHostedLenientImportWarnsInsteadOfFailing(t *testing.T) {
 	if strict.Complete {
 		t.Fatal("strict decode accepted an unreadable root")
 	}
-	if !lenient.Complete || len(lenient.Findings) != 26 || len(lenient.CoverageLimits) == 0 || !strings.Contains(strings.Join(lenient.CoverageLimits, " "), "Check the PR on GitHub") {
+	if !lenient.Complete || len(lenient.Findings) != 27 || !strings.HasPrefix(lenient.Findings[26].Title, HostedLayoutUnrecognised) || len(lenient.CoverageLimits) == 0 || !strings.Contains(strings.Join(lenient.CoverageLimits, " "), "Check the PR on GitHub") {
 		t.Fatalf("lenient: complete=%v reason=%s/%s findings=%d limits=%q", lenient.Complete, lenient.Reason, lenient.Publication.Reason, len(lenient.Findings), lenient.CoverageLimits)
 	}
 

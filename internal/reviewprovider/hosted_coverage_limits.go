@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -169,7 +170,21 @@ func (d *findingDecoder) addCoverageLimit(limit string) {
 	}
 	if len(d.inventory.CoverageLimits) < 16 {
 		d.inventory.CoverageLimits = append(d.inventory.CoverageLimits, limit)
-	} else {
-		d.inventory.CoverageLimits[15] = hostedCoverageMore
+		return
+	}
+	// A warning that holds the merge is never the one left out.
+	replace := func(text string) {
+		for i, old := range slices.Backward(d.inventory.CoverageLimits) {
+			if old != hostedCoverageMore && !strings.HasSuffix(old, HostedFindingsMissing) {
+				d.inventory.CoverageLimits[i] = text
+				return
+			}
+		}
+	}
+	if !slices.Contains(d.inventory.CoverageLimits, hostedCoverageMore) {
+		replace(hostedCoverageMore)
+	}
+	if strings.HasSuffix(limit, HostedFindingsMissing) {
+		replace(limit)
 	}
 }
