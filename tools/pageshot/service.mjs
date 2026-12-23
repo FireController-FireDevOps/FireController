@@ -118,12 +118,20 @@ function answer(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
-async function read(request) {
+async function read(request, response) {
   const parts = [];
   let size = 0;
-  for await (const part of request) {
+  for await (const part of request.iterator({ destroyOnReturn: false })) {
     size += part.length;
-    if (size > 16 << 10) return null;
+    if (size > 16 << 10) {
+      // Returning from the default iterator destroys the underlying socket.
+      // Stop collecting bytes, close after the typed response, and never wait
+      // for the client to finish an oversized upload.
+      request.pause();
+      response.shouldKeepAlive = false;
+      response.setHeader('Connection', 'close');
+      return null;
+    }
     parts.push(part);
   }
   try {
@@ -147,7 +155,7 @@ const server = createServer(async (request, response) => {
   try {
     if (request.method === 'GET' && request.url === '/healthz') return answer(response, 200, { status: 'ok' });
     if (request.method !== 'POST' || request.url !== '/capture') return answer(response, 404, { error: 'not_found' });
-    const wanted = await read(request);
+    const wanted = await read(request, response);
     if (!wanted) return answer(response, 400, { error: 'invalid_request' });
     // FireController sends one at a time; this only guards against overlap.
     if (waiting >= 4) return answer(response, 429, { error: 'busy' });
