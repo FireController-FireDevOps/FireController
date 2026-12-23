@@ -8,6 +8,8 @@ Running Claude Code, Codex or other coding agents on a GitHub project? FireContr
 
 You host it yourself, and each project is tied to one GitHub repository.
 
+**[See the demo](https://demo.controller.firedevops.net)**: the real website on made-up data, with nothing to install or sign in to.
+
 ![The Delivery page: one column per agent with its current jobs, progress, next steps and blockers](docs/images/delivery.png)
 
 ## What it does for you
