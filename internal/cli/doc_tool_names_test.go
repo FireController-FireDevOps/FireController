@@ -123,6 +123,9 @@ func fcCommandArgs(span string) (args []string, command, malformed bool) {
 		}
 	}
 	for _, ch := range rest {
+		if ch == '#' && !started && quote == 0 {
+			break // a shell comment
+		}
 		switch {
 		case escaped:
 			word.WriteRune(ch)
@@ -345,7 +348,18 @@ func nativeDocumentedPathArgs(args []string) ([]string, bool) {
 	return native, true
 }
 
+// docHelpGrammar holds the general forms of the help command, which name no
+// real command.
+var docHelpGrammar = map[string]bool{
+	"COMMAND --help":           true,
+	"COMMAND OPERATION --help": true,
+	"help COMMAND OPERATION":   true,
+}
+
 func documentedCLIInvocation(args []string, routes map[string]bool) bool {
+	if docHelpGrammar[strings.Join(args, " ")] {
+		return true
+	}
 	call, parsed := parseInvocation(args)
 	if !parsed {
 		native, qualified := nativeDocumentedPathArgs(args)
@@ -372,7 +386,7 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	help := remaining[0] == "help" || (n > 0 && remaining[n-1] == "help") ||
 		(n < len(remaining) && (remaining[n] == "--help" || remaining[n] == "-h"))
 	if help {
-		return parsed && (call.helpOperation != "" || call.rounds != nil && call.rounds.operation == "help")
+		return parsed && (call.command == "help" || call.helpOperation != "" || call.rounds != nil && call.rounds.operation == "help")
 	}
 	if parsed {
 		return true
@@ -387,6 +401,15 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 		return false
 	}
 	path := strings.Join(remaining[:n], " ")
+	// "group list|read" names several operations of one group.
+	if n == len(remaining)-1 && strings.Contains(remaining[n], "|") {
+		for _, operation := range strings.Split(remaining[n], "|") {
+			if !routes[path+" "+operation] {
+				return false
+			}
+		}
+		return true
+	}
 	if n == len(remaining) {
 		if routes[path] {
 			return true
@@ -404,7 +427,7 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	}
 	for _, arg := range remaining[n:] {
 		if docTemplateArg.MatchString(arg) || strings.HasPrefix(arg, "[") ||
-			strings.Contains(arg, "|") || arg == "\\" || strings.Contains(arg, "$") {
+			strings.Contains(arg, "|") || arg == "\\" || arg == "..." || strings.Contains(arg, "$") {
 			return true
 		}
 	}
@@ -638,14 +661,14 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		{"fc workers help", true},
 		{"fc workers retire --help", true},
 		{"fc jobs read --help", true},
-		{"fc jobs read job-id --include-blockers", true},
+		{"fc jobs read job-id", true},
 		{"fc workers retire worker-id --key retained-key", true},
 		{"fc reviews rounds --help", true},
 		{"fc reviews rounds read --help", true},
 		{"fc help credentials retire", false},
-		{"fc help jobs read", false},
+		{"fc help jobs read", true},
 		{"fc workers retire help", false},
-		{"fc jobs help", false},
+		{"fc jobs help", true},
 	} {
 		args, command, malformed := fcCommandArgs(test.span)
 		_, parsed := parseInvocation(args)
@@ -664,7 +687,12 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		{"fc version --profiles-file=" + profilePath, false},
 		{"fc jobs", true},
 		{"fc jobs read", true},
-		{"fc jobs read JOB_ID --include-blockers", true},
+		{"fc jobs read JOB_ID", true},
+		{"fc jobs read JOB_ID # the whole job", true},
+		{"fc health list|read", true},
+		{"fc health list|typo", false},
+		{"fc COMMAND OPERATION --help", true},
+		{"fc OTHER OPERATION --help", false},
 		{"fc reviews rounds read --pr NUMBER --channel cli", true},
 		{"fc jobs typo", false},
 		{"fc credentials retire WORKER_ID --key KEY", false},
