@@ -32,6 +32,25 @@ func holdCIWatchReadPool(t *testing.T, f *attemptFixture) func() {
 	return release
 }
 
+// holdQuietCIWatchReadPool takes the only connection at a moment when nobody
+// waited for it, so every later wait it reports is the watch's own read. A read
+// that was running or starting meanwhile makes the count unclear: let it finish
+// and take the connection again.
+func holdQuietCIWatchReadPool(t *testing.T, f *attemptFixture) (release func(), waited func() bool) {
+	t.Helper()
+	waits := func() int64 { return f.store.DB().Stats().WaitCount }
+	for until := time.Now().Add(10 * time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		before := waits()
+		release = holdCIWatchReadPool(t, f)
+		if waits() == before {
+			return release, func() bool { return waits() != before }
+		}
+		release()
+	}
+	t.Fatal("the watch never left the read pool quiet")
+	return nil, nil
+}
+
 func TestCIWatchInitialReadContentionUsesOriginalWaitDeadline(t *testing.T) {
 	f, s, _, r, scope := ciWatchFixture(t)
 	before := lifecycleHintCounts(t, f)
@@ -92,7 +111,7 @@ func TestCIWatchNotifiedReadContentionReauthorizesAndCleansUp(t *testing.T) {
 			}
 			out := make(chan ciWatchReply, 1)
 			var release func()
-			var initialWaitCount int64
+			var waited func() bool
 			wait := 300
 			if phase == "zero_wait" {
 				wait = 0
@@ -101,18 +120,16 @@ func TestCIWatchNotifiedReadContentionReauthorizesAndCleansUp(t *testing.T) {
 			go func() { v, err := f.e.WatchCI(ctx, scope, []CIWatchTarget{target}, wait); out <- ciWatchReply{v, err} }()
 			if phase != "zero_wait" {
 				ciWatchRegistered(t, s, 1)
-				release = holdCIWatchReadPool(t, f)
-				// Exclude the holder's own acquisition from the baseline; only
-				// the watch's later read can establish contention for cancellation.
-				initialWaitCount = f.store.DB().Stats().WaitCount
+				release, waited = holdQuietCIWatchReadPool(t, f)
 				notifyCIWatchRead(s)
 			}
 			if phase == "caller_cancel" || phase == "lifetime_cancel" {
-				until := time.Now().Add(time.Second)
-				for f.store.DB().Stats().WaitCount == initialWaitCount && time.Now().Before(until) {
+				// The watch is notified, so its next read has to wait here. The
+				// limit only ends a broken run.
+				for until := time.Now().Add(10 * time.Second); !waited() && time.Now().Before(until); {
 					time.Sleep(time.Millisecond)
 				}
-				if f.store.DB().Stats().WaitCount == initialWaitCount {
+				if !waited() {
 					release()
 					t.Fatal("CI watch did not enter read contention before cancellation")
 				}
