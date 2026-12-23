@@ -23,7 +23,7 @@ Inbox messages are not searched, because they belong to their sender and recipie
 
 - Without `kind` it returns the best 5 of each kind, or `limit` of each, and no cursor. `counts` holds the total for each kind.
 - With `kind` it returns 20 at a time and a `cursor` while `has_more` is true, up to about the first 1,000 matches.
-- Each result has the record's `id`, `title`, a short plain `snippet`, the `field` it came from, `status` and `at`. A finding's `id` is its run and `finding` is its place in that run, counted from 0.
+- Each result has the record's `id`, `title`, a short plain `snippet`, the `field` it came from, `status` and `at`. A finding's `id` is its run and `finding` is its place in that run, counted from 0. An import can change that place, so match a finding by its `source_finding_id`, which stays the same.
 - `indexing: true` means the first pass over the records is still running, so matches may be missing.
 - `search_unavailable` (503) means the index has not opened yet. Try again in a minute.
 

@@ -23,7 +23,7 @@ The replay shares the host with the live controller, so it runs in its own `syst
 
 ## Recordings in CI
 
-[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/774cb950fb3c84388c0e92e8b96f75ca9c664a4a/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
+[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/0812564f8016cf416b2aa0d287988049c1748613/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
 
 A recording holds no review text. The recorder keeps CodeRabbit's own template lines, its markup, line numbers, and the phrases and marker names the reader looks for, and replaces every other word, commit, ID and name with a made-up one. The same word always gets the same replacement within a recording. `words.txt` lists every real word the recordings keep; `TestRecordedReviewsHoldNoReviewedText` fails on any other.
 
