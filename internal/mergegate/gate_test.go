@@ -29,6 +29,15 @@ type gateFixture struct {
 	statuses        map[string]Check
 	previousBase    bool
 	previousCIReads []bool
+	// sameContent answers SameMergeContent; contentReads counts the asks.
+	sameContent  bool
+	contentErr   error
+	contentReads int
+}
+
+func (f *gateFixture) SameMergeContent(context.Context, reviewprovider.CICandidate) (bool, error) {
+	f.contentReads++
+	return f.sameContent, f.contentErr
 }
 
 func newGateFixture() *gateFixture {
@@ -298,6 +307,43 @@ func TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured(t *testing.T) {
 	if p := githubStatusPayload(strict.repo.FullName, strict.statuses[staleMerge]); p.State != "pending" ||
 		!strings.Contains(p.Description, "previous base") || len(strict.ciReads) != 0 {
 		t.Fatalf("default gate accepted a previous base: %+v, CI reads %v", p, strict.ciReads)
+	}
+}
+
+// Without the switch, an older test merge counts only when its content is
+// provably what a merge on the live base would give (23 Dec 2026: #228 kept a
+// test merge on its old stack parent after it was retargeted onto main).
+func TestMergeGateAcceptsProvablyIdenticalPreviousBase(t *testing.T) {
+	staleMerge, staleBase, liveBase := gateSHA("6"), gateSHA("c"), gateSHA("7")
+	previous := func(candidate *reviewprovider.CICandidate) {
+		candidate.State, candidate.MergeState, candidate.Reason = "unproven", "unproven", "ci_merge_base_mismatch"
+		candidate.MergeSHA, candidate.MergeBaseParentSHA = "", ""
+		candidate.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{
+			PRBaseSHA: candidate.BaseSHA, LiveBaseSHA: liveBase, MergeSHA: staleMerge, MergeBaseParentSHA: staleBase,
+		}
+	}
+	same := newGateFixture()
+	same.pulls[0].MergeHint = staleMerge
+	same.changeCandidate, same.sameContent = previous, true
+	same.reconcile(t, &Reconciler{})
+	if same.statuses[staleMerge].Conclusion != "success" || !slices.Equal(same.previousCIReads, []bool{true}) || same.contentReads == 0 {
+		t.Fatalf("a provably identical older test merge did not pass: %+v, reads %v", same.statuses, same.previousCIReads)
+	}
+	for name, change := range map[string]func(*gateFixture){
+		"different content": func(*gateFixture) {},
+		"unreadable proof":  func(f *gateFixture) { f.sameContent, f.contentErr = true, errors.New("compare failed") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture()
+			f.pulls[0].MergeHint = staleMerge
+			f.changeCandidate = previous
+			change(f)
+			f.reconcile(t, &Reconciler{})
+			if p := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge]); p.State != "pending" ||
+				!strings.Contains(p.Description, "previous base") || len(f.ciReads) != 0 {
+				t.Fatalf("an unproven older test merge was accepted: %+v, CI reads %v", p, f.ciReads)
+			}
+		})
 	}
 }
 
@@ -591,3 +637,6 @@ func TestMergeGateReviewChangeRequestsPassOnlyForChangedHold(t *testing.T) {
 		t.Fatalf("the settled PR did not pass again: %q", got)
 	}
 }
+
+// The live gate reads through the GitHub adapter, so it must offer the proof.
+var _ mergeContentProver = (*reviewprovider.GitHub)(nil)
