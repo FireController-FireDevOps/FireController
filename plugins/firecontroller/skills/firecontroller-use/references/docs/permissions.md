@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/aca044b43fed9c4c23f1f33da01d817500b81c7d/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/20f3cfe33d17b5b47022d6ac750cd01984c0aef3/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 

@@ -19,7 +19,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.dispatch_seconds` | 60–14400 seconds | 1200 | instance, project | Dispatch phase budget of one review. |
 | `settings.review.git_fetch_seconds` | 10–1800 seconds | 60 | instance, project | Budget of one review workspace Git fetch. |
 | `settings.review.cli_slots` | 1–16 | 4 | instance | CLI reviews the instance runs at once across all logins. Per-login limits and allowance still apply. |
-| `settings.retention.capture_days` | 1–3650 days | 30 | instance | Age at which finished review captures are released. |
+| `settings.retention.capture_days` | 30–3650 days | 30 | instance | Age at which finished review captures are released. Backups refuse captures released sooner. |
 | `settings.retention.decision_days` | 1–3650 days | 7 | instance | Maximum last-seen age of selection decisions on reads and during write pruning. Writes also cap each project and channel at 256 records; old rows are not kept to meet that cap. |
 | `settings.health.disk_warn_percent` | 1–50 percent | 25 | instance | Free data-volume share below which health warns. |
 | `settings.health.disk_critical_percent` | 1–50 percent | 15 | instance | Free data-volume share below which health is critical. |
@@ -31,6 +31,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.pages.pictures` | `off`, `on` | `off` | instance | Lets agents take [pictures of FireController's own pages](page-pictures.md) they can already read. Mainly for working on those pages; needs the page picture service. |
 | `settings.inbox.reminder_first_seconds` | 300–604800 seconds | 3600 | instance, project | First reminder for an owned condition or pending inbox. The wake helper receives the project's cadence with each digest. |
 | `settings.inbox.reminder_second_seconds` | 300–604800 seconds | 14400 | instance, project | Spacing of later reminders. |
+| `settings.inbox.friction_review_days` | 0–90 days | 7 | instance, project | Days between [mistakes log](notes.md#mistakes-log) review reminders to the coordinator. 0 turns them off. |
 | `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
 | `settings.workers.launch_deadline_seconds` | 1–2592000 seconds | 600 | instance, project | Time from queuing a new launch to receipt. Existing deadlines stay fixed. |
 | `settings.review.paused` | `off`, `on` | `off` | project | Pauses all review execution for the project; running work settles. Store `execution`. |

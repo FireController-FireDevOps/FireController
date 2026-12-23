@@ -1,6 +1,6 @@
 # Restoring an old backup
 
-A release only inspects and restores a backup with its own database layout, and never upgrades one on the way ([why](backups.md)). A backup from before an upgrade that changed the layout therefore needs the release that wrote it. This guide finds that release, restores with it, then moves the copy forward. Work in a private directory on a machine other than the live server.
+A release only inspects and restores a backup with its own database layout, and never upgrades one on the way ([why](backups.md)). A backup from before an upgrade that changed the layout therefore needs the release that wrote it. This guide finds that release, restores with it, then moves the copy forward. Work in a private directory on a machine other than the live server. If the server itself is gone, start with [rebuilding after a lost server](rebuild-lost-server.md).
 
 ## 1. Find the release
 
@@ -28,8 +28,12 @@ The server keeps only the last few releases, under `operator-offsite-v1/releases
 
 ```sh
 git worktree add --detach ../fc-COMMIT COMMIT
-cd ../fc-COMMIT && go build -o /private/fcd-COMMIT ./cmd/fcd
+cd ../fc-COMMIT
+npm --prefix webapp ci --ignore-scripts --no-audit --no-fund && npm --prefix webapp run build
+go build -o /private/fcd-COMMIT ./cmd/fcd
 ```
+
+The two `npm` steps build the website. Skip them if you only need to restore: the rest of `fcd` works without it.
 
 ## 3. Restore
 
