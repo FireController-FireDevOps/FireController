@@ -43,6 +43,16 @@ export class BrowserActionMemory {
   get<T>(slot: string): RetainedAction<T> | undefined {
     return this.actions.get(slot) as RetainedAction<T> | undefined;
   }
+  // Only volatile local targets, keys and inputs; never a promise, transport
+  // error or credential.
+  recoveryEntries(): { slot: string; key: string; input: unknown; running: boolean }[] {
+    return [...this.actions.entries()].map(([slot, action]) => ({
+      slot,
+      key: action.key,
+      input: structuredClone(action.input),
+      running: action.running,
+    }));
+  }
   run<T, R>(
     slot: string,
     input: T,
@@ -84,6 +94,110 @@ export class BrowserActionMemory {
       );
     return retained.promise as Promise<R>;
   }
+}
+
+export type DetachedBrowserActionRecovery = {
+  project: { id: string; handle?: string };
+  instanceId: string;
+  actions: BrowserActionMemory;
+};
+
+// When access ends, pending or uncertain actions stay in this tab so they can
+// be retried with their original keys. The old connection and its
+// authorization are never kept.
+export function detachBrowserActions(session: DetachedBrowserActionRecovery): DetachedBrowserActionRecovery | null {
+  return session.actions.unresolved > 0
+    ? {
+        project: { id: session.project.id, handle: session.project.handle },
+        instanceId: session.instanceId,
+        actions: session.actions,
+      }
+    : null;
+}
+
+// A new connection adopts retained actions only for the same project and
+// service, and only with changes enabled.
+export function recoverBrowserActions(
+  recovery: DetachedBrowserActionRecovery | null,
+  projectID: string,
+  instanceID: string,
+  allowWrites: boolean,
+): BrowserActionMemory | undefined {
+  if (!recovery?.actions.unresolved) return undefined;
+  if (recovery.project.id !== projectID || recovery.instanceId !== instanceID)
+    throw new ApiError(
+      'action_recovery_binding',
+      'Connect to the original project and service to recover the pending actions, or discard them.',
+    );
+  if (!allowWrites)
+    throw new ApiError(
+      'action_recovery_permission',
+      'Connect with changes enabled to recover the pending actions, or discard them.',
+    );
+  return recovery.actions;
+}
+
+function useActionRevision(actions: BrowserActionMemory): void {
+  useSyncExternalStore(
+    useCallback((listener: () => void) => actions.subscribe(listener), [actions]),
+    () => actions.revision,
+    () => actions.revision,
+  );
+}
+
+export function ActionRecoveryDetails({
+  actions,
+  projectID,
+  instanceID,
+}: {
+  actions: BrowserActionMemory;
+  projectID: string;
+  instanceID: string;
+}) {
+  useActionRevision(actions);
+  if (!actions.unresolved) return null;
+  return (
+    <details>
+      <summary>Show what is waiting</summary>
+      <p>
+        Project: <code>{projectID}</code>. Service: <code>{instanceID}</code>.
+      </p>
+      {actions.recoveryEntries().map((entry) => (
+        <div key={entry.slot}>
+          <p>
+            Action: <code>{entry.slot}</code>; key: <code>{entry.key}</code>
+            {entry.running ? ' (still running)' : ' (result unknown)'}
+          </p>
+          <pre>{JSON.stringify(entry.input, null, 2)}</pre>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+export function DetachedActionNotice({
+  recovery,
+  discard,
+}: {
+  recovery: DetachedBrowserActionRecovery;
+  discard(): void;
+}) {
+  const actions = recovery.actions;
+  useActionRevision(actions);
+  if (!actions.unresolved) return null;
+  return (
+    <section className="notice" role="status" aria-label="Actions waiting after access ended">
+      <p>
+        Access ended, but {actions.unresolved} action{actions.unresolved === 1 ? ' is' : 's are'} still running or
+        {actions.unresolved === 1 ? ' has' : ' have'} an unknown result in this tab. Connect to the same project with
+        changes enabled, then retry from the original view. Nothing is sent automatically.
+      </p>
+      <ActionRecoveryDetails actions={actions} projectID={recovery.project.id} instanceID={recovery.instanceId} />
+      <button type="button" onClick={discard}>
+        Discard these actions
+      </button>
+    </section>
+  );
 }
 
 export function actionEndsAccess(error: unknown): boolean {
