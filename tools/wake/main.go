@@ -196,7 +196,7 @@ func oneShot(config *Config, check bool, name string) int {
 			}
 		}
 		for _, outage := range outageWatches(config, nil) {
-			chats, _, err := outage.lookup(context.Background())
+			chats, err := outage.lookup(context.Background())
 			if err != nil {
 				fmt.Printf("outage notice: %s\n", describe(err))
 				code = 1
