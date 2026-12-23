@@ -117,6 +117,10 @@ func main() {
 			watchChatRetirements(ctx, config, filepath.Join(home, ".local", "state", "fc-wake", "chat-retirements.json"))
 		}()
 	}
+	for _, outage := range outageWatches(config, cursors) {
+		wg.Add(1)
+		go func() { defer wg.Done(); outage.run(ctx) }()
+	}
 	log.Printf("watching %d local workers and %d host wake logins as host %s", len(config.Workers), len(config.hostWakeSources), config.Host)
 	wg.Wait()
 }
@@ -190,6 +194,16 @@ func oneShot(config *Config, check bool, name string) int {
 			}
 			if ready == 0 {
 				code = 1
+			}
+		}
+		for _, outage := range outageWatches(config, nil) {
+			chats, _, err := outage.lookup(context.Background())
+			if err != nil {
+				fmt.Printf("outage notice: %s\n", describe(err))
+				code = 1
+			}
+			for _, chat := range chats {
+				fmt.Printf("outage notice after %d minutes: %s %s %s\n", config.OutageMinutes, chat.Kind, chat.Host, chat.Target)
 			}
 		}
 	}

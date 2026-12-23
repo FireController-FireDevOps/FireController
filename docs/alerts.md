@@ -108,6 +108,6 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Coordinator | Once | Acknowledged | The coordinator tidies up the chat |
 | `wake-chat-missing` | A worker claimed its wake-ups for a chat that does not exist on that machine | Coordinator; operations if there is none, or if the coordinator itself can't be woken | Once per claim | Acknowledged | The coordinator gets the worker to claim again. Until then its wakes go to its last working chat |
 
-The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop.
+The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop. That alert is for people. Project coordinators can be [told by the wake helper](worker-wake.md#when-firecontroller-is-down).
 
 These also reach an inbox or wake a worker, but they are messages rather than alerts: messages between workers, [page questions](page-questions.md) to the coordinator, and jobs becoming ready for their assignee.

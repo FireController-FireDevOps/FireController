@@ -84,6 +84,17 @@ A chat that has never claimed its location is not woken. A worker used from seve
 - When the runtime says the claimed chat does not exist on this machine, as after a mistyped ID, the helper wakes the last chat that took a wake for that worker instead. That wake says the address is wrong and gives the ID to claim. The helper checks when it has a wake to deliver, not at the moment of the claim. The project's coordinator gets one `wake-chat-missing` notice per bad claim (`POST .../workers/{worker_id}/wake-location/missing`, write access). The claim itself is not changed.
 - Problems are reported to [instance health issues](instance-health.md) with the worker's own credential or the manager login that follows it (`PUT .../workers/{worker_id}/health-issues/{wake_failed|wake_stuck}`), one open issue per worker and kind, and also written to the helper's log (`journalctl --user -u fc-wake`).
 
+### When FireController is down
+
+FireController can't tell anybody that it is down, so the wake helper can. Set `outage_minutes` in the [helper's configuration](../tools/wake/README.md#configuration), for example to 10. It is off by default.
+
+- **When:** the helper asks the service's public `/readyz` once a minute. It counts a miss only when a site outside FireController answers, so a machine that is offline or has just woken from sleep reports no outage. After `outage_minutes` misses in a row, FireController counts as down. Two good answers in a row end the outage. A normal deploy takes seconds and stays below the limit.
+- **Who:** the worker with the `coordinator` [role](project-roles.md) in each project this machine's logins can see, when this machine can wake its chat. The helper saves those chats every five minutes while the service is up. Coordinators that share a chat are told once. Paused workers are left out.
+- **What:** one message when it is down and one when it is back, the second only to chats that got the first. The coordinator whose project runs FireController is asked to get it back. The others are asked to carry on without it and not to keep retrying. Both messages survive a helper restart without repeating.
+- **Quiet:** `quiet_hours` and the last known [quiet time](alerts.md#quiet-time) hold both messages. An outage that ends meanwhile is never mentioned.
+
+A routine in `routine_runs` gets its stored prompt instead of the message, so that prompt has to say what to do when FireController doesn't answer. Nobody is told while the helper's machine is off. People are alerted by the [outside monitor](alerts.md#lanes), which doesn't use the helper.
+
 ### Routine wake interval
 
 Each worker with a `routine` claim gets at least 15 minutes between automatic wakes by default. Messages and ready jobs that arrive during the hold join the next wake. The helper saves the time of each automatic routine attempt across restarts and retains the pending events on delivery failure. It waits the configured interval before retrying, with at least 30 seconds of backoff on failures.
