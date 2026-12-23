@@ -350,7 +350,7 @@ func (c *Client) ApplyMapImport(ctx context.Context, key, hash string, raw []byt
 		return MapImportReceipt{}, err
 	}
 	var v MapImportReceipt
-	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("map", "import"), nil, true, key, body, http.StatusOK, true, &v, 4<<10, decodeReviewResponse); err != nil {
+	if err = c.requestWithResponseBudgets(ctx, http.MethodPost, c.projectPath("map", "import"), nil, true, key, body, http.StatusOK, true, &v, 4<<10, 64<<10, decodeReviewResponse, nil, requestTimeout, false); err != nil {
 		var refusal *Error
 		if errors.As(err, &refusal) && !refusal.OutcomeUnknown && refusal.Status == http.StatusConflict && (refusal.Code == "import_preview_mismatch" || refusal.Code == "map_import_conflict") {
 			safe := *refusal

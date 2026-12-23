@@ -387,9 +387,23 @@ func apply(store *core.Store) http.HandlerFunc {
 				if err := core.AppendEvent(ctx, tx, scope, core.CoordinationImportedEvent, scope.ProjectID, receipt.Revision, eventCounts); err != nil {
 					return nil, err
 				}
-				// A pending item changes a recipient's snapshot, not their history
-				// of native sends. Invalidate each affected cursor once per batch.
+				// Imported pending messages and ownership change a recipient's
+				// current view, not their history of native sends or assignments.
+				// Invalidate each affected cursor once per batch.
 				pending := make(map[string]struct{})
+				for i, item := range batch.Jobs {
+					recipient := item.WorkerID
+					if !fresh[i] || recipient == "" || recipient == scope.WorkerID {
+						continue
+					}
+					if _, marked := pending[recipient]; marked {
+						continue
+					}
+					if err := core.AppendInboxResync(ctx, tx, scope, recipient, receipt.Revision); err != nil {
+						return nil, err
+					}
+					pending[recipient] = struct{}{}
+				}
 				for _, plan := range plans {
 					recipient := plan.item.RecipientWorkerID
 					if !plan.fresh || plan.item.AcknowledgedAt != "" {

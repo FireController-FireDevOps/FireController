@@ -23,9 +23,10 @@ func messageReplayCutoff() string {
 	return time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)
 }
 
-// AppendInboxResync invalidates pre-import cursors without representing
-// retained historical inbox items as live sends. The marker is never sent as
-// an event; it reuses the selected worker's existing snapshot recovery.
+// AppendInboxResync invalidates pre-import cursors for recipient inbox or
+// ownership changes without representing retained history as live sends or
+// assignments. The marker is never sent as an event; it reuses the selected
+// worker's existing snapshot recovery.
 func AppendInboxResync(ctx context.Context, tx *sql.Tx, scope Scope, recipient string, importRevision int64) error {
 	return AppendEvent(ctx, tx, scope, inboxResyncEvent, recipient, importRevision, struct {
 		Recipient string `json:"recipient_worker_id"`
@@ -381,9 +382,9 @@ func (s *Store) readMessageEventsAtCutoff(ctx context.Context, scope Scope, posi
 					}
 					page = EventPage{}
 					if includeAssignments {
-						return Fail("resync_required", "Pending inbox history was imported. On the first scoped inbox snapshot page, set assignment_after to the last processed assignment-aware event cursor. Resume from that page’s event_cursor with include_assignments=true.", 409)
+						return Fail("resync_required", "Coordination history was imported. On the first scoped inbox snapshot page, set assignment_after to the last processed assignment-aware event cursor. Save that page’s event_cursor, reconcile current worker-filtered jobs, then resume with include_assignments=true.", 409)
 					}
-					return Fail("resync_required", "Pending inbox history was imported; obtain a new scoped snapshot.", 409)
+					return Fail("resync_required", "Coordination history was imported; obtain a new scoped snapshot.", 409)
 				}
 				if isAssignmentEvent(event.Type) && boundary.PostCutover(event.Sequence) {
 					if !payload.Valid {
