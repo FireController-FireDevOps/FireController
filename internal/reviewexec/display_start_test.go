@@ -37,11 +37,14 @@ func TestHostedDisplayStartSurvivesCompletion(t *testing.T) {
 	if raw.Run.DisplayStartAt != "" || raw.Run.StartedAt != input.StartedAt || raw.Run.FinishedAt != input.FinishedAt {
 		t.Fatal("ordinary response changed the recorded source times", raw.Run)
 	}
-	read := func(route string, dst any) {
+	read := func(route string, dst any, header ...string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+attemptProject+"/reviews"+route, nil)
 		req.Header.Set("Authorization", "Bearer "+f.reader)
 		req.Header.Set("X-FC-Review-Start", "v1")
+		if len(header) == 2 {
+			req.Header.Set(header[0], header[1])
+		}
 		w := httptest.NewRecorder()
 		f.handler.ServeHTTP(w, req)
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), dst) != nil {
@@ -79,6 +82,19 @@ func TestHostedDisplayStartSurvivesCompletion(t *testing.T) {
 	var pull reviews.PullResponse
 	read("/pulls/2", &pull)
 	check(pull.Pull.RecentRuns)
+	// The website's list and an agent's opted-in list show the lines this
+	// round's exact comparison changed; an older client's list does not.
+	admissionSQL(t, f, `UPDATE review_pull_versions SET head_sha=?,base_sha=?,metadata_json='{"diff":{"files":3,"additions":1200,"deletions":340}}' WHERE project_id=? AND number=2`, attempt.Anchor.CandidateSHA, attempt.Anchor.BaseSHA, attemptProject)
+	for _, tc := range []struct {
+		route, optIn string
+		shown        bool
+	}{{"/pulls/2/runs?view=timeline", "", true}, {"/pulls/2/runs", "1", true}, {"/pulls/2/runs", "", false}} {
+		var response reviews.RunsResponse
+		read(tc.route, &response, "X-FC-Run-Lines", tc.optIn)
+		if len(response.Items) != 1 || (response.Items[0].Lines != nil) != tc.shown || tc.shown && *response.Items[0].Lines != (reviews.RunLines{Additions: 1200, Deletions: 340}) {
+			t.Fatal("wrong round line change", tc, response.Items)
+		}
+	}
 	// Another head cannot inherit the activity even if a retained diagnostic is corrupt.
 	admissionSQL(t, f, `UPDATE review_activity_evidence SET body_json=json_set(body_json,'$.head_sha',?) WHERE attempt_id=?`, strings.Repeat("f", 40), attempt.ID)
 	detail = reviews.RunDetailResponse{}
