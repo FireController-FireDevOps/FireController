@@ -354,11 +354,11 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke`, at `review-history-back-scroll` and `reload-head-position`.
 
-### The queue merge control follows GitHub state after reviews close
+### The queue merge control follows GitHub state, and auto-merge can be set early
 
-- **Rule.** A project writer can merge a clean queued PR or turn on GitHub auto-merge after its [review closes](review-workspace.md), and can turn auto-merge off at any time. While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
-- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026.
-- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
+- **Rule.** A project writer can merge a clean queued PR after its [review closes](review-workspace.md), and can turn GitHub auto-merge on or off at any time. Turning it on while reviews are open never merges the PR, and works only where GitHub requires the merge gate on its base branch; elsewhere the button stays off and says why on hover. When only the review check holds the PR, the merge label says "After reviews" instead of "Blocked". While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026; turning it on early and the "After reviews" label 24 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeTurnsAutoMergeOnWhileReviewsAreOpen`, `TestCIReviewCheckHoldsOnlyWhenEveryOtherRequiredCheckPassed`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
@@ -462,6 +462,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
 
+### One question sets a project up, and nothing changes until it is saved
+
+- **Rule.** Settings opens on ["How do you want to work?"](work-styles.md): Jobs and messages only, Simple PRs, Stacked PRs or Develop first, with how much review as a separate choice. It can suggest one from the repository, shows every setting it would change, crosses out what the project has now, and gives the lines for `AGENTS.md`. Agents ask the same question during setup. A project keeps its settings until someone saves.
+- **Origin.** The user, 23 Dec 2026 (approved the mockup: "it looks fantastic"). Setting reviews up on a new project, asking for a worker when automatic reviews turn on, and the number boxes for rounds were our additions.
+- **Pinned by.** `internal/workstyle/workstyle_test.go`; `webapp/src/work-style.test.tsx`.
+
 ### The website's pages stay plain
 
 - **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a menu, with one line per setting. Notes stay out of the navigation.
@@ -473,6 +479,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
 - **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
+
+### PR titles open our page, and only the GitHub link opens GitHub
+
+- **Rule.** A PR's title or number opens FireController's own page for it, [everywhere in the private workspace](browser-experience.md#pr-links). On a PR row, GitHub is the mark in the numbered rail, clear on striped rails and easy to tap on a phone. The row has no separate Review history link.
+- **Origin.** The user, 23 Dec 2026 (picked the icon in the rail, because it stays put and leaves the title alone).
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "opens our page from the title and GitHub only from the rail"; `review-hero.test.tsx`; `review-finding-display.test.tsx`. The tap area and the disc are CSS, checked at 390px and 1440px.
 
 ### Coordinators hear about an outage from the PC, once down and once back
 
@@ -491,6 +503,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
 - **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
 - **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+
+### A PR out of line in its stack messages its owner once
+
+- **Rule.** When an open PR isn't based on the PR just before it in its stack, its owner gets [one message](review-notifications.md#a-pr-out-of-line-in-its-stack), and no more while it stays out of line on the same base.
+- **Origin.** The user, 23 Dec 2026 ("broken stack should be a notification too"). Waiting for two checks in a row, so an ordinary restack stays quiet, was our choice.
+- **Pinned by.** `internal/reviews/stack_breaks_test.go`: `TestStackBreakMessagesOwnerOncePerBreak`, `TestFindStackBreaks`.
 
 ### The merge gate can pass a PR on GitHub's test merge against an earlier base
 

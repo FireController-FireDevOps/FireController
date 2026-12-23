@@ -54,6 +54,7 @@ it('shows each change with its job', () => {
   expect(html).toContain('Title &lt;job_one&gt;');
   expect(html).toContain('href="/projects/one/jobs/job_one"');
   expect(page([])).toContain('Nothing in the last 14 days.');
+  expect(page([{ ...change('job_one', new Date()), at_is_latest_possible_start: true }])).toContain('by ');
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -79,6 +80,8 @@ it('accepts exact newest-first changes but refuses invalid dates, order, scope o
   const older = change('job_two', new Date('2026-12-21T00:00:00Z'));
   const response = { project_id: 'project_one', days: 14, items: [newest, older] };
   await expect(readChanges(response)).resolves.toEqual(response);
+  const uncertain = { ...response, items: [{ ...newest, at_is_latest_possible_start: true }, older] };
+  await expect(readChanges(uncertain)).resolves.toEqual(uncertain);
   for (const invalid of [
     { ...response, project_id: 'other' },
     { ...response, days: 30 },

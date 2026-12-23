@@ -122,7 +122,7 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs changes":
 		out.Usage += " [--days N]"
 		out.Optional = []string{"--days N (1-30, default 14)"}
-		out.Semantics = []string{"The What changed page: the entries agents wrote with jobs update --what-changed, newest first."}
+		out.Semantics = []string{"The What changed page: the entries agents wrote with jobs update --what-changed, newest first. at_is_latest_possible_start=true means the change was written by at, not necessarily on that date."}
 		out.Documentation = "docs/job-summaries.md"
 	case "workers wake-location":
 		out.Usage += " [WORKER_ID]"

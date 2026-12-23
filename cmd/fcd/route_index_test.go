@@ -143,6 +143,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}/history"},
+				{Method: "GET", Path: "/api/v1/projects/{project_id}/work-style"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/presentation"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/requests"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery"},
@@ -173,6 +174,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{Method: "GET", Path: "/api/v1/projects"}, {Method: "POST", Path: "/api/v1/projects"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/vars/{key}"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/settings/{key}"},
+				{Method: "PUT", Path: "/api/v1/projects/{project_id}/work-style"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/presentation"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/scheduling"},
 			} {
@@ -235,5 +237,23 @@ func TestDaemonRouteIndex(t *testing.T) {
 	mux.ServeHTTP(w, r)
 	if w.Code != 401 {
 		t.Fatalf("revoked credential: %d", w.Code)
+	}
+	// Import routes stay out of the catalogue, but the daemon still installs
+	// them behind authentication (from #228's selected-import route check).
+	for _, route := range []struct{ method, path string }{
+		{"GET", "coordination/imports"},
+		{"POST", "coordination/imports/preview"},
+		{"POST", "coordination/imports/apply"},
+		{"POST", "map/import/preview"},
+		{"POST", "map/import"},
+		{"GET", "map/imports/source"},
+		{"GET", "map/imports/source/history"},
+		{"GET", "map/imports/source/history/1"},
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(route.method, "/api/v1/projects/index-project/"+route.path, nil))
+		if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+			t.Fatalf("import route not installed behind authentication: %s %s status=%d", route.method, route.path, w.Code)
+		}
 	}
 }

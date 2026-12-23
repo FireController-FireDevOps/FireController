@@ -1,3 +1,4 @@
+import { Link } from 'react-router';
 import { DetailGap } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
 import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
@@ -20,8 +21,18 @@ export const severityLabels = {
   unknown: 'Severity unknown',
 };
 
-/** The id of a finding on its review page, by its recorded place in the run, not the place it is shown in. */
-export const findingAnchor = (position: number) => `finding-${position}`;
+/** The id of a finding on its review page, from its source identity. An import can change its position. */
+export const findingSourceAnchor = (sourceID: string) =>
+  `finding-source-${Array.from(new TextEncoder().encode(sourceID), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+
+/** The finding a link points to, or that it is no longer in this run. */
+export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { id?: string; missing: boolean } {
+  if (hash.startsWith('#finding-source-')) {
+    const target = findings.find((finding) => `#${findingSourceAnchor(finding.source_finding_id)}` === hash);
+    return target ? { id: findingSourceAnchor(target.source_finding_id), missing: false } : { missing: true };
+  }
+  return { missing: false };
+}
 
 // Medium and low both show as Minor, so they share a rank.
 const severityRank = { high: 0, medium: 1, low: 1, info: 2, unknown: 3 };
@@ -63,7 +74,7 @@ export function CompactReviewFinding({
   id?: string;
 }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
-  const { session } = useWorkspace();
+  const { session, home } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);
@@ -126,12 +137,10 @@ export function CompactReviewFinding({
             <h5>
               {route.target_pull_number === 0 ? (
                 'Unassigned finding'
-              ) : repository ? (
-                <a href={`${repository}/pull/${route.target_pull_number}`} target="_blank" rel="noopener noreferrer">
-                  Receiving PR #{route.target_pull_number}
-                </a>
               ) : (
-                `Receiving PR #${route.target_pull_number}`
+                <Link to={`${home}/reviews/pulls/${route.target_pull_number}`}>
+                  Receiving PR #{route.target_pull_number}
+                </Link>
               )}
             </h5>
             <p>

@@ -120,15 +120,14 @@ function words(text: string): Word[] {
 
 export function searchTerms(query: string): SearchTerm[] {
   const terms: SearchTerm[] = [];
-  const add = (text: string, phrase: boolean) => {
-    const found = words(text).map((word) => word.text);
-    if (found.length) terms.push({ words: found, phrase });
-  };
   const sections = query.split('"');
   sections.forEach((section, index) => {
-    // An odd section is inside quotes, unless its closing quote is missing.
-    if (index % 2 === 1 && index < sections.length - 1) add(section, true);
-    else section.split(/\s+/u).forEach((word) => add(word, false));
+    const found = words(section).map((word) => word.text);
+    if (!found.length) return;
+    // Only a closed quoted section groups words into an ordered phrase.
+    // The same tokenizer as Go handles punctuation, emoji and all whitespace.
+    if (index % 2 === 1 && index < sections.length - 1) terms.push({ words: found, phrase: true });
+    else found.forEach((word) => terms.push({ words: [word], phrase: false }));
   });
   return terms;
 }
@@ -143,7 +142,7 @@ export function highlightParts(text: string, query: string): { text: string; mat
       0,
       ...terms.map((term) => {
         const last = term.words.length - 1;
-        const prefix = !term.phrase && [...term.words[last]].length > 1;
+        const prefix = !term.phrase && term.words.length === 1 && [...term.words[0]].length > 1;
         const matches = term.words.every((want, n) => {
           const got = found[i + n]?.text;
           return got !== undefined && (got === want || (prefix && n === last && got.startsWith(want)));

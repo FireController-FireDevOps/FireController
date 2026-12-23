@@ -590,4 +590,14 @@ func TestMergeGateReviewChangeRequestsPassOnlyForChangedHold(t *testing.T) {
 	if got := f.statuses[gateSHA("d")].Conclusion; got != "success" {
 		t.Fatalf("the settled PR did not pass again: %q", got)
 	}
+	// Adding a review to a finished PR, which may have auto-merge on, takes its
+	// pass away in the first pass after the wake.
+	f.readReview = func() ([]string, error) { return []string{"review_rounds_pending"}, nil }
+	changed(true, "a review was added to the approved PR")
+	f.reconcile(t, gate)
+	for _, sha := range []string{gateSHA("d"), gateSHA("a")} {
+		if got := f.statuses[sha].Conclusion; got == "success" {
+			t.Fatalf("%s still passes after a review was added", sha)
+		}
+	}
 }

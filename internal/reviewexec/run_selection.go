@@ -122,6 +122,7 @@ func (e *Engine) EnqueueRun(ctx context.Context, scope core.Scope, key string, i
 		return e.enqueueRunTx(ctx, tx, scope, input)
 	})
 	if err == nil {
+		e.wakeMergeGate()
 		select {
 		case e.runWake <- struct{}{}:
 		default:

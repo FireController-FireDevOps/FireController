@@ -33,6 +33,37 @@ func preparedMapJSON(t *testing.T, d client.MapImportDocument) []byte {
 	return b
 }
 
+func TestMapImportClientCollectedAtUTCYearParity(t *testing.T) {
+	for _, tc := range []struct {
+		stamp string
+		want  string
+	}{
+		{"0000-12-31T23:30:00-01:00", "0001-01-01T00:30:00Z"},
+		{"0000-12-31T23:00:00-01:00", ""}, // exact zero instant
+		{"0001-01-01T00:30:00+01:00", ""}, // UTC year zero
+		{"9999-12-31T23:30:00+01:00", "9999-12-31T22:30:00Z"},
+		{"9999-12-31T23:30:00-01:00", ""},  // UTC year 10000
+		{"10000-01-01T00:30:00+01:00", ""}, // invalid input year syntax
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			input := preparedMapDocument()
+			input.Source.CollectedAt = tc.stamp
+			raw := preparedMapJSON(t, input)
+			serverDoc, serverErr := projectmap.DecodeImportDocument(raw)
+			clientDoc, clientErr := client.DecodeMapImportDocument(raw)
+			if tc.want == "" {
+				if serverErr == nil || clientErr == nil {
+					t.Fatalf("invalid timestamp accepted: service=%v client=%v", serverErr, clientErr)
+				}
+				return
+			}
+			if serverErr != nil || clientErr != nil || serverDoc.Source.CollectedAt != tc.want || clientDoc.Source.CollectedAt != tc.want {
+				t.Fatalf("want %s: service=%s (%v), client=%s (%v)", tc.want, serverDoc.Source.CollectedAt, serverErr, clientDoc.Source.CollectedAt, clientErr)
+			}
+		})
+	}
+}
+
 func TestMapImportClientLocalStrictPreflightAndNormalization(t *testing.T) {
 	base := preparedMapJSON(t, preparedMapDocument())
 	var calls atomic.Int64

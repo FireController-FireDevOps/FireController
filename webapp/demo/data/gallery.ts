@@ -424,6 +424,7 @@ ci('CI waiting to start', 'pending', {
 });
 ci('CI running', 'pending', {
   ci_gate_state: 'pending',
+  ci_review_check: 'required',
   ci_error: 'ci_required_checks_pending',
   ci_timing: { started_at: ago(6), typical_seconds: 900 },
 });
@@ -495,6 +496,23 @@ merge('Auto-merge cannot be turned off', {
     auto_merge: { method: 'squash', enabled_by: 'robin-reads' },
   },
 });
+for (const [title, auto_merge] of [
+  ['Only reviews hold the merge', undefined],
+  ['Auto-merge on while reviews are open', { method: 'merge', enabled_by: 'robin-reads', enabled_at: ago(12) }],
+] as const)
+  add(title, () => ({
+    extra: {
+      ci_state: 'success',
+      observation: {
+        state: 'current',
+        checked_at: ago(2),
+        ci_checked_at: ago(2),
+        ci_gate_state: 'success',
+        ci_review_check: 'holding',
+      },
+      merge_status: { state: 'blocked', reason: 'github_blocked', auto_merge },
+    },
+  }));
 add('Parent PR changed', () => ({
   extra: {
     parent_pull_number: 101,

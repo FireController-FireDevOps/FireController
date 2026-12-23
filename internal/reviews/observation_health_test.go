@@ -18,7 +18,7 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 			t.Fatal(project, pulls)
 		}
 		return ObserverHealth{State: "running", StartedAt: "2026-10-23T00:00:00Z"}, map[int64]PullObservationHealth{
-			2: {State: "current", LastSuccessAt: "2026-10-23T00:01:00Z", CIGateState: "pending", CIRequiredChecks: 12, CIFailedChecks: 2,
+			2: {State: "current", LastSuccessAt: "2026-10-23T00:01:00Z", CIGateState: "pending", CIRequiredChecks: 12, CIFailedChecks: 2, CIReviewCheck: "holding",
 				CITiming: &CITiming{StartedAt: "2026-10-23T00:00:00Z", TypicalSeconds: 1200}},
 		}, nil
 	}
@@ -34,7 +34,8 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 		got := f.call("GET", base+"?include_observation=true"+view, f.readToken, "", nil)
 		// Strict older clients reject unknown fields: counts need their own opt-in.
 		if got.Code != 200 || !strings.Contains(got.Body.String(), `"last_success_at":"2026-10-23T00:01:00Z"`) ||
-			strings.Contains(got.Body.String(), `_checks"`) || strings.Contains(got.Body.String(), `"ci_timing"`) {
+			strings.Contains(got.Body.String(), `_checks"`) || strings.Contains(got.Body.String(), `"ci_timing"`) ||
+			strings.Contains(got.Body.String(), `"ci_review_check"`) {
 			t.Fatal(got.Code, got.Body.String())
 		}
 		counted := f.call("GET", base+"?include_observation=true&include_ci_counts=true"+view, f.readToken, "", nil)
@@ -46,7 +47,7 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 		timing.Header.Set("X-FC-CI-Timing", "v1")
 		response := httptest.NewRecorder()
 		f.mux.ServeHTTP(response, timing)
-		if response.Code != 200 || !strings.Contains(response.Body.String(), `"ci_timing":{"started_at":"2026-10-23T00:00:00Z","typical_seconds":1200}`) ||
+		if response.Code != 200 || !strings.Contains(response.Body.String(), `"ci_timing":{"started_at":"2026-10-23T00:00:00Z","typical_seconds":1200},"ci_review_check":"holding"`) ||
 			strings.Contains(response.Body.String(), `_checks"`) {
 			t.Fatal(response.Code, response.Body.String())
 		}

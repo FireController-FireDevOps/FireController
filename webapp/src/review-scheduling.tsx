@@ -12,9 +12,10 @@ import {
   type RefObject,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AuthorizingWorker } from './authorizing-worker';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { signalFor, useWorkspace } from './workspace';
-import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings, Worker } from './types';
+import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
 import type { ReviewPullSummary } from './types';
 import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
@@ -299,20 +300,7 @@ function ProjectSchedulingEditor({
   const [desired, setDesired] = useState(value.automatic_hosted);
   const [observedRevision, setObservedRevision] = useState(value.revision);
   const [savedDraft, setSavedDraft] = useState({ automatic: value.automatic_hosted, worker: '' });
-  const [cursor, setCursor] = useState('');
-  const [loaded, setLoaded] = useState<Worker[]>([]);
   const selected = session.worker && !session.worker.retired ? session.worker.id : '';
-  const workers = useQuery({
-    queryKey: [...key, 'scheduling-workers', cursor],
-    queryFn: ({ signal }) =>
-      session.api.workers({ limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
-    enabled: choose && !selected,
-    staleTime: 30_000,
-    retry: retryOverloaded,
-  });
-  const choices = [...loaded, ...(workers.data?.items ?? [])].filter(
-    (item, index, items) => !item.retired && items.findIndex((other) => other.id === item.id) === index,
-  );
   const action = useBrowserAction<{ worker: string; automatic: boolean; revision: number }, SchedulingReceipt>(
     'review-scheduling',
     (input, actionKey, signal) =>
@@ -367,46 +355,14 @@ function ProjectSchedulingEditor({
           Existing grants and review limits still apply.
         </p>
         {needsAuthorizer && !selected && (
-          <label>
-            Authorizing worker
-            <select
-              aria-label="Authorizing worker"
-              value={action.retained?.input.worker ?? worker}
-              disabled={action.locked}
-              required
-              onChange={(event) => setWorker(event.target.value)}
-            >
-              <option value="">Choose an active worker</option>
-              {choices.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <AuthorizingWorker
+            value={action.retained?.input.worker ?? worker}
+            change={setWorker}
+            disabled={action.locked}
+            load={choose}
+          />
         )}
         {needsAuthorizer && selected && <p>Authorizing worker: {session.worker?.name}</p>}
-        {needsAuthorizer && !selected && workers.isFetching && <small>Loading workers…</small>}
-        {needsAuthorizer && !selected && workers.error && (
-          <p role="alert">
-            Active workers could not be loaded.{' '}
-            <button type="button" onClick={() => void workers.refetch()}>
-              Retry workers
-            </button>
-          </p>
-        )}
-        {needsAuthorizer && !selected && workers.data?.has_more && (
-          <button
-            type="button"
-            disabled={workers.isFetching}
-            onClick={() => {
-              setLoaded(choices);
-              setCursor(workers.data?.cursor ?? '');
-            }}
-          >
-            Load more workers
-          </button>
-        )}
         <button
           type="submit"
           disabled={
@@ -902,11 +858,19 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
 export function githubMergeableNow(status: ReviewPullSummary['merge_status']): boolean {
   return status?.state === 'ready' || status?.reason === 'github_unstable' || status?.reason === 'github_has_hooks';
 }
-/** Merging and turning auto-merge on wait until the PR's review closes; turning it off never does. */
+/**
+ * Merging waits until the PR's review closes. Auto-merge can be turned on
+ * earlier where GitHub waits for FireController's review check, and off any time.
+ */
 export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
+const reviewsOpenNotRequired =
+  'GitHub isn’t known to require FireController’s review check on this PR’s base branch, so auto-merge could merge it before reviews finish.';
 
 type PullMergeControl = {
-  pull: Pick<ReviewPullSummary, 'number' | 'state' | 'is_draft' | 'head_sha' | 'base_ref' | 'merge_status'>;
+  pull: Pick<
+    ReviewPullSummary,
+    'number' | 'state' | 'is_draft' | 'head_sha' | 'base_ref' | 'merge_status' | 'observation'
+  >;
   reviewClosed: boolean;
 };
 
@@ -940,15 +904,19 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
   const reason =
     pull.is_draft && intent === 'enable'
       ? 'Draft PRs can’t auto-merge.'
-      : !reviewClosed && intent !== 'disable'
+      : !reviewClosed && intent === 'merge'
         ? reviewsOpenMergeHold
-        : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
-          ? 'The current PR head or base is unavailable.'
-          : unavailableReason;
+        : !reviewClosed && intent === 'enable' && !pull.observation?.ci_review_check
+          ? reviewsOpenNotRequired
+          : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
+            ? 'The current PR head or base is unavailable.'
+            : unavailableReason;
   const label = armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
   const helpID = useId();
   const help = {
-    enable: 'Let GitHub merge this PR when its requirements are met.',
+    enable: reviewClosed
+      ? 'Let GitHub merge this PR when its requirements are met.'
+      : 'Let GitHub merge this PR once reviews finish and its other requirements are met.',
     disable: 'Turn off GitHub auto-merge for this PR.',
     merge: 'Merge this PR on GitHub now.',
   }[intent];

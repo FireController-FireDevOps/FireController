@@ -160,6 +160,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
+| `GET /api/v1/projects/{project_id}/work-style` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/presence` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | client | read | |
@@ -304,6 +305,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
+| `PUT /api/v1/projects/{project_id}/work-style` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/pause` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/primary-job` | client | write | |
@@ -522,6 +524,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `wait_for_ci` | read | |
 | `wait_for_messages` | read | |
 | `wait_for_reviews` | read | |
+| `work_style_read` | read | |
+| `work_style_set` | manager | |
 | `worker_create` | write | |
 | `worker_pause_history` | read | |
 | `worker_pause_read` | read | |

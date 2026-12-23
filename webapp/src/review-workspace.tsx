@@ -29,7 +29,12 @@ import {
   useReviewWaitNow,
   type ReviewQueueDetails,
 } from './review-operation-wait';
-import { CompactReviewFinding, findingAnchor, findingsInReadingOrder } from './review-finding-display';
+import {
+  CompactReviewFinding,
+  findingSourceAnchor,
+  findingsInReadingOrder,
+  resolveFindingLink,
+} from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
 import {
@@ -665,7 +670,8 @@ export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): 
 /**
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
  * is known to be false, a PR GitHub could merge now shows **After reviews**
- * rather than Ready, because FireController's merge control is still off.
+ * rather than Ready, because FireController's merge control is still off. So
+ * does a PR GitHub blocks when only FireController's review check holds it.
  * While that fact is still loading, or failed to load, the pill says so
  * instead of showing the merge as Ready.
  */
@@ -704,10 +710,22 @@ export function ReviewMergeStatus({
   // Auto-merge renames the pill only; its width share stays the same.
   const autoMerge = status.auto_merge;
   const prefix = autoMerge ? 'Auto-merge' : 'Merge';
-  if (reviewClosed === false && mergeableNow)
+  const onlyReviewsHold =
+    status.reason === 'github_blocked' && pull.observation?.ci_review_check === 'holding' && !pull.parent_base_moved;
+  if (reviewClosed === false && (mergeableNow || onlyReviewsHold))
     return (
       <span
-        title={`${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`}
+        title={
+          mergeableNow
+            ? `${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`
+            : [
+                `${prefix}: After reviews`,
+                'Required CI passed. FireController’s review check holds the merge until reviews finish',
+                autoMerge && `${autoMergeSummary(autoMerge)}. GitHub merges this PR when its requirements pass`,
+              ]
+                .filter(Boolean)
+                .join('. ')
+        }
         data-tone="waiting"
         className="badge review-fact-pill review-mergeability review-fact-pending"
       >
@@ -829,16 +847,19 @@ export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | un
 }
 
 function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: boolean }) {
-  const { session } = useWorkspace();
+  const { session, home } = useWorkspace();
   const branch = pull.base_ref.trim();
   const parent = pull.parent_pull_number;
   const label = parent ? `Based on PR #${parent}` : branch ? `Based on ${branch}` : 'Base unknown';
   if (!label) return null;
   const className = `review-base-target${broken ? ' review-base-broken' : ''}`;
-  const href =
-    parent || branch
-      ? githubLink(session.project, parent ? `pull/${parent}` : `tree/${encodeURIComponent(branch)}`)
-      : undefined;
+  if (parent)
+    return (
+      <Link className={className} to={`${home}/reviews/pulls/${parent}`}>
+        {label}
+      </Link>
+    );
+  const href = branch ? githubLink(session.project, `tree/${encodeURIComponent(branch)}`) : undefined;
   return href ? (
     <a className={className} href={href} target="_blank" rel="noopener noreferrer">
       {label}
@@ -1080,6 +1101,7 @@ export function ReviewQueueRow({
   groupTitle,
   scheduling = true,
   awaitProgress = false,
+  ownPage = false,
   stackBreak,
 }: {
   pull: ReviewPullSummary;
@@ -1098,6 +1120,8 @@ export function ReviewQueueRow({
   /** Live views: the status badge waits for this PR's round progress, so a
    * closed PR never looks open while closure loads. */
   awaitProgress?: boolean;
+  /** The PR's own page: its title has nowhere further to go. */
+  ownPage?: boolean;
   stackBreak?: { before?: number };
 }) {
   const { session, home } = useWorkspace();
@@ -1170,7 +1194,10 @@ export function ReviewQueueRow({
         }
         number={pull.number}
         title={pull.title}
-        url={external}
+        wrapTitle={
+          ownPage ? undefined : (name) => <Link to={reviewLink(home, 'pulls', pull.number, snapshot)}>{name}</Link>
+        }
+        githubURL={external}
         className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
         priority={pull.priority === true}
         facts={
@@ -1189,7 +1216,7 @@ export function ReviewQueueRow({
                 {incoming} incoming routed {incoming === 1 ? 'finding' : 'findings'}
               </Link>
             )}
-            {footer === undefined ? <ReviewHistoryLink number={pull.number} snapshot={snapshot} /> : footer}
+            {footer}
           </div>
         }
       >
@@ -1943,6 +1970,7 @@ export function ReviewPullView() {
                   footer={queueLink}
                   anchor={false}
                   rail
+                  ownPage
                 />
               </ul>
             </div>
@@ -3913,12 +3941,13 @@ export function ReviewRunView() {
   });
   const value = query.data;
   const { hash } = useLocation();
-  const loaded = !!value;
+  const findingLink = value ? resolveFindingLink(hash, value.findings) : undefined;
+  const targetID = findingLink?.id;
   useEffect(() => {
-    // A search result links to one finding of the run.
-    const target = loaded && /^#finding-\d+$/u.test(hash) && document.getElementById(hash.slice(1));
+    // A stable source identity stays attached to its finding even if a retained import changes order.
+    const target = targetID && document.getElementById(targetID);
     if (target) scrollToReadingTarget(target);
-  }, [loaded, hash]);
+  }, [targetID, runId, value?.snapshot_id]);
   const start = value && reviewStart(value.run);
   const pull = useQuery({
     queryKey: reviewSnapshotKey(key, value?.snapshot_id ?? snapshot, 'pull', value?.pull_number ?? 'unknown'),
@@ -4018,10 +4047,19 @@ export function ReviewRunView() {
               <div className="section-heading">
                 <h3>Findings</h3>
               </div>
+              {findingLink?.missing && (
+                <p className="notice" role="status">
+                  This finding is no longer available in this review run.
+                </p>
+              )}
               {value.findings.length ? (
                 <ul>
-                  {findingsInReadingOrder(value.findings).map(({ finding, position }) => (
-                    <ReviewFindingView key={finding.source_finding_id} finding={finding} id={findingAnchor(position)} />
+                  {findingsInReadingOrder(value.findings).map(({ finding }) => (
+                    <ReviewFindingView
+                      key={finding.source_finding_id}
+                      finding={finding}
+                      id={findingSourceAnchor(finding.source_finding_id)}
+                    />
                   ))}
                 </ul>
               ) : (

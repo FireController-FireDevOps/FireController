@@ -18,7 +18,7 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 	dependent := createBlockedTestJob(t, a, base, "Dependent job", "")
 	progressOK(t, a.call("PATCH", base+"/"+done, a.admin, "complete", map[string]any{"expected_revision": 1, "status": "completed"}), 200)
 	questionTables := []string{
-		`DROP TABLE job_finish`, `DROP TABLE job_log`,
+		`DROP TABLE job_finish`, `DROP TABLE job_log`, `DROP TABLE job_change_entries`,
 		`DROP TABLE question_pushes`, `DROP TABLE user_devices`,
 		`DROP TABLE job_question_replies`, `DROP TABLE job_questions`,
 		`DROP TABLE project_users`, `DROP TABLE user_logins`, `DROP TABLE users`,
@@ -138,6 +138,7 @@ func TestJobFinishUpgradeDatesStoppedJobs(t *testing.T) {
 	exec(`UPDATE jobs SET created_at='2026-12-01T00:00:00Z',updated_at='2026-12-20T00:00:00Z'`)
 	exec(`INSERT OR REPLACE INTO job_wait_clocks(project_id,job_id,quiet_since_unix) VALUES(?,?,5),(?,?,5)`, project, parked, project, active)
 	exec(`DROP TABLE job_finish`)
+	exec(`DROP TABLE job_change_entries`)
 	exec(`DROP TABLE job_log`)
 	exec(`UPDATE metadata SET value='19' WHERE key='schema:jobs'`)
 	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {

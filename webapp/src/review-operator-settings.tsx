@@ -10,7 +10,7 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 
 const hostedDispatch = 'settings.review.hosted_dispatch';
 const cliDispatch = 'settings.review.cli_dispatch';
-const labels: Record<string, string> = {
+export const settingLabels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
   'settings.review.integration_branch': 'Integration branch',
   'settings.review.integration_report_workflow': 'Integration report workflow',
@@ -105,7 +105,9 @@ export function DispatchHoldNotice() {
             : `${label} dispatch on hold (${query.data?.scope}).`,
         )
         .join(' ')}{' '}
-      {session.api.browserCapabilities.allow_writes && <Link to={`${home}/settings`}>Review settings</Link>}
+      {session.api.browserCapabilities.allow_writes && (
+        <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
+      )}
     </p>
   );
 }
@@ -146,7 +148,7 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   const { session } = useWorkspace();
   const query = useReviewSetting(descriptor.key);
   const [open, setOpen] = useState(false);
-  const title = labels[descriptor.key] ?? descriptor.key;
+  const title = settingLabels[descriptor.key] ?? descriptor.key;
   const detail = query.data;
   const action = open ? 'Close' : editRefusal(descriptor, session.api.browserCapabilities) ? 'View' : 'Change';
   const conflict = collision(query.error);

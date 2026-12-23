@@ -565,6 +565,7 @@ export interface InboxItem {
   kind: string;
   question_state?: string;
   close_reason?: string;
+  historical_import?: boolean;
   origin_kind?: 'controller';
   id: string;
   conversation_id: string;
@@ -594,6 +595,7 @@ export interface Message {
   kind: string;
   question_state?: string;
   close_reason?: string;
+  historical_import?: boolean;
   origin_kind?: 'controller';
   id: string;
   conversation_id: string;
@@ -703,6 +705,55 @@ export interface PresentationRevision {
   state: Presentation;
 }
 
+export interface WorkStylePreset {
+  id: 'jobs'|'simple'|'stacked'|'develop';
+  name: string;
+  text: string;
+  rules: string;
+  values: Record<string, string>;
+}
+
+export interface WorkStyleAmount {
+  id: 'light'|'standard'|'thorough';
+  name: string;
+  text: string;
+  values: Record<string, string>;
+}
+
+export interface WorkStyleSuggestion {
+  style: 'jobs'|'simple'|'stacked'|'develop';
+  reason: string;
+}
+
+export interface WorkStyleCurrent {
+  style: 'jobs'|'simple'|'stacked'|'develop';
+  amount: 'light'|'standard'|'thorough';
+  values: Record<string, string>;
+}
+
+export interface WorkStyleView {
+  styles: WorkStylePreset[];
+  amounts: WorkStyleAmount[];
+  current: WorkStyleCurrent;
+  reviews: 'ready'|'available'|'unavailable';
+  main_branch: string;
+  branch: string;
+  suggested?: WorkStyleSuggestion;
+  default_rounds: string;
+  basis: string;
+}
+
+export interface WorkStyleChange {
+  key: string;
+  before: string;
+  after: string;
+}
+
+export interface WorkStyleReceipt {
+  style: 'jobs'|'simple'|'stacked'|'develop';
+  changed: WorkStyleChange[];
+}
+
 export interface ReviewAcceptedSeverity {
   major: number;
   minor: number;
@@ -810,6 +861,7 @@ export interface ReviewPullObservationHealth {
   ci_required_checks?: number;
   ci_failed_checks?: number;
   ci_timing?: ReviewCITiming;
+  ci_review_check?: 'required'|'holding';
   hosted_checked_at?: string;
   hosted_error?: string;
 }
@@ -1052,6 +1104,7 @@ export interface JobChange {
   title: string;
   body: string;
   at: string;
+  at_is_latest_possible_start?: boolean;
 }
 
 export interface JobChanges {
@@ -1071,6 +1124,7 @@ export interface SearchItem {
   kind: 'job'|'note'|'finding';
   id: string;
   finding?: number;
+  source_finding_id?: string;
   title: string;
   snippet: string;
   field: string;
@@ -1539,13 +1593,13 @@ export const apiShapes = {
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
   HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary' },
-  InboxItem: { kind: 's', question_state: '?s', close_reason: '?s', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention', forwarded_on_retirement: '?@RetirementForward' },
+  InboxItem: { kind: 's', question_state: '?s', close_reason: '?s', historical_import: '?b', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention', forwarded_on_retirement: '?@RetirementForward' },
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
   Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
-  JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
+  JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
   JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
@@ -1565,7 +1619,7 @@ export const apiShapes = {
   JobWorkstreamHistoryEntry: { revision: 'i', workstream_id: 's', workstream_title: 's', job_revision: 'i', actor_id: 's', created_at: 's' },
   JobWriter: { writer: 's', worker_id: '?s' },
   LatestCheckpoint: { job_id: 's', job_revision: 'i', checkpoint: '~@Checkpoint' },
-  Message: { kind: 's', question_state: '?s', close_reason: '?s', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
+  Message: { kind: 's', question_state: '?s', close_reason: '?s', historical_import: '?b', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
   MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
@@ -1636,7 +1690,7 @@ export const apiShapes = {
   ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i' },
   ReviewPull: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull: '@ReviewPullSummary' },
   ReviewPullDiff: { files: 'i', additions: 'i', deletions: 'i' },
-  ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', ci_timing: '?@ReviewCITiming', hosted_checked_at: '?s', hosted_error: '?s' },
+  ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', ci_timing: '?@ReviewCITiming', ci_review_check: '?s', hosted_checked_at: '?s', hosted_error: '?s' },
   ReviewPullStackWait: { channel: 's', pull_number: 'i', reason: 's' },
   ReviewPullSummary: { priority: '?b', priority_promoted: '?b', parent_pull_number: '?i', parent_base_moved: '?b', stack_waits: '?[]@ReviewPullStackWait', levelled_off: '?@ReviewLevelledOff', review_size: '?@ReviewSize', merge_status: '?@ReviewMergeStatus', observation: '?@ReviewPullObservationHealth', queue_position: '?i', diff: '?@ReviewPullDiff', is_draft: '?b', merged_at: '?s', closed_at: '?s', number: 'i', title: 's', state: 's', head_sha: 's', base_ref: 's', base_sha: 's', ci_state: 's', mergeability: 's', complete: 'b', run_count: 'i', run_counts: '@ReviewRunCounts', attempt_count: 'i', recent_runs: '[]@ReviewRunSummary', latest_attempts: '[]@ReviewAttemptSummary' },
   ReviewQueue: { observer: '?@ReviewObserverHealth', head_position: '?i', project_id: 's', configured: 'b', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewPullSummary', cursor: '?s', has_more: 'b' },
@@ -1660,8 +1714,15 @@ export const apiShapes = {
   ReviewSourceReviewState: { state: 's', reason: 's', observed_at: 's', pull_state: 's', draft: 'b', mergeable: 's', merge_state_status: 's', review_decision: '~s', total_threads: 'i', unresolved_current: 'i', unresolved_outdated: 'i' },
   ReviewSubmissionEvidence: { attempt_id: 's', head_sha: 's', trigger_id: 's', submitted_at: 's' },
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
-  SearchItem: { kind: 's', id: 's', finding: '?i', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
+  SearchItem: { kind: 's', id: 's', finding: '?i', source_finding_id: '?s', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
   SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
+  WorkStyleAmount: { id: 's', name: 's', text: 's', values: '{}s' },
+  WorkStyleChange: { key: 's', before: 's', after: 's' },
+  WorkStyleCurrent: { style: 's', amount: 's', values: '{}s' },
+  WorkStylePreset: { id: 's', name: 's', text: 's', rules: 's', values: '{}s' },
+  WorkStyleReceipt: { style: 's', changed: '[]@WorkStyleChange' },
+  WorkStyleSuggestion: { style: 's', reason: 's' },
+  WorkStyleView: { styles: '[]@WorkStylePreset', amounts: '[]@WorkStyleAmount', current: '@WorkStyleCurrent', reviews: 's', main_branch: 's', branch: 's', suggested: '?@WorkStyleSuggestion', default_rounds: 's', basis: 's' },
   Worker: { id: 's', project_id: 's', name: 's', retired: '?b' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
   WorkerPause: { worker_id: 's', revision: 'i', paused: 'b', reason: 's' },
@@ -1819,6 +1880,13 @@ export interface ApiShapeTypes {
   SearchCounts: SearchCounts;
   SearchItem: SearchItem;
   SearchResults: SearchResults;
+  WorkStyleAmount: WorkStyleAmount;
+  WorkStyleChange: WorkStyleChange;
+  WorkStyleCurrent: WorkStyleCurrent;
+  WorkStylePreset: WorkStylePreset;
+  WorkStyleReceipt: WorkStyleReceipt;
+  WorkStyleSuggestion: WorkStyleSuggestion;
+  WorkStyleView: WorkStyleView;
   Worker: Worker;
   WorkerContact: WorkerContact;
   WorkerPause: WorkerPause;

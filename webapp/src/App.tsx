@@ -32,7 +32,16 @@ import type { Session } from './workspace';
 import { canonicalProjectLocation, projectAddress, projectHome, projectMatches } from './project-address';
 import { validPublicAddress, validPublicGeneration } from './public-site-api';
 import { PublicSiteRouter, PublicProjectAddress } from './public-site';
-import { BrowserActionMemory, MessageComposer, RecipientActions } from './browser-actions';
+import {
+  ActionRecoveryDetails,
+  BrowserActionMemory,
+  DetachedActionNotice,
+  MessageComposer,
+  RecipientActions,
+  detachBrowserActions,
+  recoverBrowserActions,
+  type DetachedBrowserActionRecovery,
+} from './browser-actions';
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
@@ -224,6 +233,15 @@ function PrivateApp() {
   const queryClient = useQueryClient();
   const [session, setSession] = useState<Session | null>(null);
   const current = useRef<Session | null>(null);
+  // Actions whose result is unknown outlive a connection that lost access, so
+  // they can still be retried with their original keys after reconnecting.
+  const recovery = useRef<DetachedBrowserActionRecovery | null>(null);
+  const [detached, setDetached] = useState<DetachedBrowserActionRecovery | null>(null);
+  const discardDetached = useCallback(() => {
+    recovery.current = null;
+    setDetached(null);
+    notifyBrowserUpdateSafety();
+  }, []);
   const switching = useRef<{ api: Api; controller: AbortController; routeKey: string } | null>(null);
   const [switchBusy, setSwitchBusy] = useState(false);
   const disconnecting = useRef(false);
@@ -232,13 +250,35 @@ function PrivateApp() {
   useEffect(
     () =>
       guardBrowserUpdate(() =>
-        Boolean(current.current?.actions.unresolved || switching.current || disconnecting.current),
+        Boolean(
+          current.current?.actions.unresolved ||
+          recovery.current?.actions.unresolved ||
+          switching.current ||
+          disconnecting.current,
+        ),
       ),
     [],
   );
   useEffect(() => {
     notifyBrowserUpdateSafety();
   }, [switchBusy, disconnectBusy]);
+  useEffect(() => {
+    if (!detached) return;
+    const stop = detached.actions.subscribe(notifyBrowserUpdateSafety);
+    const guard = (event: BeforeUnloadEvent) => {
+      if (detached.actions.unresolved > 0) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', guard);
+    notifyBrowserUpdateSafety();
+    return () => {
+      stop();
+      window.removeEventListener('beforeunload', guard);
+      notifyBrowserUpdateSafety();
+    };
+  }, [detached]);
   const pending = useRef<{ api: Api; controller: AbortController; projectId: string; routeKey: string } | null>(null);
   const choosing = useRef<AbortController | null>(null);
   const saved = useRef<BrowserSessionBinding | null>(null);
@@ -257,7 +297,7 @@ function PrivateApp() {
   // end: 'tab' closes this tab's session, 'everywhere' signs the browser out
   // and 'none' leaves the cookie for other tabs and later adoption.
   const clear = useCallback(
-    (message = '', end: 'tab' | 'everywhere' | 'none' = 'tab', serverConfirmed = false) => {
+    (message = '', end: 'tab' | 'everywhere' | 'none' = 'tab', serverConfirmed = false, retainActions = false) => {
       choosing.current?.abort();
       choosing.current = null;
       switching.current?.controller.abort();
@@ -283,6 +323,13 @@ function PrivateApp() {
       pending.current?.api.close();
       pending.current = null;
       const old = current.current;
+      // Access ended without the person choosing to leave: keep this tab's
+      // unresolved actions, never the old connection or its authorization.
+      const retained = retainActions && old ? detachBrowserActions(old) : null;
+      if (retained) {
+        recovery.current = retained;
+        setDetached(retained);
+      }
       current.current = null;
       appearanceAcceptor.current = null;
       old?.controller.abort();
@@ -305,7 +352,7 @@ function PrivateApp() {
   // The data router asks before it unmounts this private workspace, including
   // Back navigation and transitions to the separate public application.
   const blocker = useBlocker(({ nextLocation }) => {
-    const live = current.current;
+    const live = current.current ?? recovery.current;
     return Boolean(
       live &&
       live.actions.unresolved > 0 &&
@@ -316,9 +363,10 @@ function PrivateApp() {
     if (blocker.state !== 'blocked') return;
     if (window.confirm(discardActionWarning)) {
       clear();
+      discardDetached();
       blocker.proceed();
     } else blocker.reset();
-  }, [blocker, clear]);
+  }, [blocker, clear, discardDetached]);
   useEffect(() => {
     if (current.current && !projectMatches(current.current.project, routeProject))
       clear('Connect to open this project.', 'none');
@@ -352,7 +400,9 @@ function PrivateApp() {
     [queryClient],
   );
   useEffect(() => {
-    if (current.current || pending.current) return;
+    // Retained actions need a deliberate connection with changes enabled, not
+    // an automatic restore of a possibly read-only session.
+    if (current.current || pending.current || recovery.current?.actions.unresolved) return;
     const binding =
       saved.current &&
       (saved.current.projectID === routeProject ||
@@ -486,6 +536,12 @@ function PrivateApp() {
           ...(project.handle ? { projectHandle: project.handle } : {}),
           selectedworkerID: worker?.id ?? '',
         };
+        const recovered = recoverBrowserActions(
+          recovery.current,
+          project.id,
+          api.instanceId!,
+          !restored && api.browserCapabilities.allow_writes,
+        );
         if (!saveBrowserSession(binding))
           throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
         saved.current = binding;
@@ -500,11 +556,12 @@ function PrivateApp() {
           presentationSnapshot,
           worker,
           binding,
-          actions: new BrowserActionMemory(),
+          actions: recovered ?? new BrowserActionMemory(),
           renewalAttemptAt: restored ? undefined : performance.now(),
         };
         pending.current = null;
         current.current = next;
+        discardDetached();
         appearanceAcceptor.current = createAppearanceAcceptor(
           project.id,
           () =>
@@ -524,7 +581,7 @@ function PrivateApp() {
       } catch (error) {
         api.close();
         if (pending.current === attempt) {
-          if (terminal(error)) clear(errorText(error));
+          if (terminal(error)) clear(errorText(error), 'tab', false, true);
           else {
             pending.current = null;
             setConnecting(false);
@@ -685,7 +742,12 @@ function PrivateApp() {
       queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
       const binding = { ...old.binding, selectedworkerID: worker?.id ?? '' };
       if (!saveBrowserSession(binding)) {
-        clear('The selected worker could not be retained. Enable session storage and connect again.');
+        clear(
+          'The selected worker could not be retained. Enable session storage and connect again.',
+          'tab',
+          false,
+          true,
+        );
         return;
       }
       saved.current = binding;
@@ -744,7 +806,7 @@ function PrivateApp() {
         const binding = renewedBrowserSessionBinding(live.binding, value);
         if (!binding) return;
         if (!saveBrowserSession(binding)) {
-          clear('The browser session could not be retained safely. Connect again.');
+          clear('The browser session could not be retained safely. Connect again.', 'tab', false, true);
           return;
         }
         // Keep the connection object and query identity stable. Persisting the
@@ -754,7 +816,7 @@ function PrivateApp() {
         setResumable(binding);
       },
       failure: (error) => {
-        if (active() && terminal(error)) clear(errorText(error));
+        if (active() && terminal(error)) clear(errorText(error), 'tab', false, true);
       },
     });
     renewal.current = owner;
@@ -814,7 +876,7 @@ function PrivateApp() {
       appearance: acceptAppearance,
       status: setMetadataStatus,
       failure: (error) => {
-        if (terminal(error)) clear(errorText(error));
+        if (terminal(error)) clear(errorText(error), 'tab', false, true);
       },
     });
     return () => attempt.cancel();
@@ -845,7 +907,7 @@ function PrivateApp() {
         (value) => acceptAppearance?.(value),
       );
       const failure = failures.find(terminal);
-      if (active() && failure) clear(errorText(failure));
+      if (active() && failure) clear(errorText(failure), 'tab', false, true);
     } finally {
       setRefreshingSession((previous) => (previous === live ? null : previous));
     }
@@ -966,6 +1028,14 @@ function PrivateApp() {
           {switchNotice}
         </p>
       )}
+      {!connected && detached && (
+        <DetachedActionNotice
+          recovery={detached}
+          discard={() => {
+            if (window.confirm(discardActionWarning)) discardDetached();
+          }}
+        />
+      )}
       {connected ? (
         switchBusy ? (
           <WorkspaceSkeleton />
@@ -977,7 +1047,7 @@ function PrivateApp() {
             reconnectProjectUpdates={reconnectProjectUpdates}
             selectWorker={selectWorker}
             fail={(error) => {
-              if (terminal(error)) clear(errorText(error));
+              if (terminal(error)) clear(errorText(error), 'tab', false, true);
             }}
           />
         )
@@ -1642,10 +1712,17 @@ export function Workspace({
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
-            <p className="notice" role="status">
-              {unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return
-              to the original worker and view to retry before reloading or disconnecting.
-            </p>
+            <section className="notice" role="status">
+              <p>
+                {unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection.
+                Return to the original worker and view to retry before reloading or disconnecting.
+              </p>
+              <ActionRecoveryDetails
+                actions={session.actions}
+                projectID={session.project.id}
+                instanceID={session.instanceId}
+              />
+            </section>
           )}
           {matchPath('/projects/:projectId/inbox', pathname) && <InboxHeading worker={inboxArea} />}
           <div className={inboxArea ? 'workspace-grid' : 'project-main'}>
@@ -2328,6 +2405,10 @@ function BlockingWorker({ id }: { id: string }) {
     </Link>
   );
 }
+function BlockingPull({ number }: { number?: number }) {
+  const { home } = useWorkspace();
+  return <Link to={`${home}/reviews/pulls/${number}`}>PR #{number}</Link>;
+}
 export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
   if (!blockers.length) return null;
   return (
@@ -2341,8 +2422,16 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
                 Job <BlockingJob id={blocker.job_id ?? ''} /> must complete
               </>
             )}
-            {blocker.kind === 'pr_merged' && <>PR #{blocker.pull_number} must merge</>}
-            {blocker.kind === 'ci' && <>Required CI for PR #{blocker.pull_number}</>}
+            {blocker.kind === 'pr_merged' && (
+              <>
+                <BlockingPull number={blocker.pull_number} /> must merge
+              </>
+            )}
+            {blocker.kind === 'ci' && (
+              <>
+                Required CI for <BlockingPull number={blocker.pull_number} />
+              </>
+            )}
             {blocker.kind === 'person' && (
               <>
                 Waiting for <BlockingWorker id={blocker.worker_id ?? ''} /> to answer
@@ -2632,6 +2721,15 @@ function ForwardedMessageNotice({
     </p>
   );
 }
+// An imported message's sender came from the import, not a signed-in send.
+export function HistoricalImportLabel({ message }: { message: Pick<InboxItem, 'historical_import'> }) {
+  if (!message.historical_import) return null;
+  return (
+    <span className="badge neutral" title="The sender was copied in by an import, not confirmed when it was sent.">
+      Imported history
+    </span>
+  );
+}
 function MessageKindLabel({ message }: { message: Pick<InboxItem, 'kind' | 'question_state'> }) {
   if (message.kind !== 'question') return <span>Report</span>;
   const state =
@@ -2674,6 +2772,7 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
       </Link>
       <div className="item-meta">
         <MessageKindLabel message={item} />
+        <HistoricalImportLabel message={item} />
         <span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span>
         {item.kind !== 'question' && item.acknowledged && <span>Acknowledged</span>}
       </div>
@@ -2739,6 +2838,7 @@ export function ConversationMessages({ id }: { id: string }) {
               </div>
               <p className="item-meta">
                 <MessageKindLabel message={message} />
+                <HistoricalImportLabel message={message} />
                 {message.close_reason && <span title="Reason closed as obsolete">{message.close_reason}</span>}
               </p>
               <ForwardedMessageNotice message={message} labels={labels} />

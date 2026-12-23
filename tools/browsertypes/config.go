@@ -31,6 +31,8 @@ const (
 	reviewState   = "'open'|'merged'|'closed'|'unknown'"
 	ciState       = "'unknown'|'pending'|'success'|'failure'|'not_required'"
 	severity      = "'info'|'low'|'medium'|'high'|'unknown'"
+	workStyle     = "'jobs'|'simple'|'stacked'|'develop'"
+	workAmount    = "'light'|'standard'|'thorough'"
 	messageOrigin = "'controller'"
 	computerState = "'ok'|'tight'|'worse'|'quiet'"
 	questionState = "'open'|'replied'|'answered'|'withdrawn'"
@@ -130,6 +132,15 @@ var roots = []root{
 	{TS: "PresentationSnapshot", Pkg: "internal/presentation", Go: "Snapshot"},
 	{TS: "PresentationRevision", Pkg: "internal/presentation", Go: "Revision"},
 
+	// Ways of working.
+	{TS: "WorkStylePreset", Pkg: "internal/workstylemodel", Go: "Style", Fields: map[string]string{"id": workStyle}},
+	{TS: "WorkStyleAmount", Pkg: "internal/workstylemodel", Go: "Amount", Fields: map[string]string{"id": workAmount}},
+	{TS: "WorkStyleSuggestion", Pkg: "internal/workstylemodel", Go: "Suggestion", Fields: map[string]string{"style": workStyle}},
+	{TS: "WorkStyleCurrent", Pkg: "internal/workstylemodel", Go: "Current", Fields: map[string]string{"style": workStyle, "amount": workAmount}},
+	{TS: "WorkStyleView", Pkg: "internal/workstylemodel", Go: "View", Fields: map[string]string{"reviews": "'ready'|'available'|'unavailable'"}},
+	{TS: "WorkStyleChange", Pkg: "internal/workstylemodel", Go: "Change"},
+	{TS: "WorkStyleReceipt", Pkg: "internal/workstylemodel", Go: "Receipt", Fields: map[string]string{"style": workStyle}},
+
 	// Reviews.
 	{TS: "ReviewAcceptedSeverity", Pkg: "internal/reviews", Go: "AcceptedSeverity"},
 	{TS: "ReviewRunSummary", Pkg: "internal/reviews", Go: "RunSummary", Fields: map[string]string{"channel": "ReviewChannel", "outcome": "ReviewOutcome"}},
@@ -140,8 +151,9 @@ var roots = []root{
 	{TS: "ReviewRunCounts", Pkg: "internal/reviews", Go: "ChannelRunCounts"},
 	{TS: "ReviewCITiming", Pkg: "internal/reviews", Go: "CITiming"},
 	{TS: "ReviewPullObservationHealth", Pkg: "internal/reviews", Go: "PullObservationHealth", Fields: map[string]string{
-		"state":         "'not_enrolled'|'unavailable'|'waiting'|'current'|'comparison_changed'|'overdue'|'retrying'",
-		"ci_gate_state": "?" + ciState,
+		"state":           "'not_enrolled'|'unavailable'|'waiting'|'current'|'comparison_changed'|'overdue'|'retrying'",
+		"ci_gate_state":   "?" + ciState,
+		"ci_review_check": "?'required'|'holding'",
 	}},
 	{TS: "ReviewObserverHealth", Pkg: "internal/reviews", Go: "ObserverHealth", Fields: map[string]string{"state": "'running'|'unavailable'|'unconfigured'"}},
 	{TS: "ReviewAutoMerge", Pkg: "internal/reviews", Go: "PullAutoMerge", Fields: map[string]string{"method": "'merge'|'squash'|'rebase'"}},

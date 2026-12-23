@@ -69,7 +69,7 @@ func TestSharedProjectBackupRetainsHandlesAndExactSummaryHistory(t *testing.T) {
 	if got := restoreRows(t, db, `SELECT count(*) FROM credentials WHERE revoked=0`)[0][0].(int64); got != 0 {
 		t.Fatal("restored access revived")
 	}
-	if len(restoreRows(t, db, `SELECT * FROM job_summary_history`)) != 4 || len(restoreRows(t, db, `SELECT * FROM project_handles`)) != 1 {
+	if len(restoreRows(t, db, `SELECT * FROM job_summary_history`)) != 4 || len(restoreRows(t, db, `SELECT * FROM job_change_entries`)) != 1 || len(restoreRows(t, db, `SELECT * FROM project_handles`)) != 1 {
 		t.Fatal("new records missing")
 	}
 	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) || !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
@@ -101,6 +101,10 @@ func TestSharedProjectBackupRefusesResealedSemanticAndPhysicalCorruption(t *test
 	cases := []struct{ name, sql string }{
 		{"missing-handle", `DELETE FROM project_handles`},
 		{"handle-blob", `PRAGMA ignore_check_constraints=ON;UPDATE project_handles SET handle=CAST(handle AS BLOB);PRAGMA ignore_check_constraints=OFF`},
+		{"missing-change-current", `DELETE FROM job_change_entries`},
+		{"wrong-change-body", `UPDATE job_change_entries SET body='Different text'`},
+		{"wrong-change-date", `UPDATE job_change_entries SET original_at='2025-01-01T00:00:00Z'`},
+		{"future-change-revision", `UPDATE job_change_entries SET last_revision=99`},
 		{"missing-summary-first", `DELETE FROM job_summary_history WHERE revision=1`},
 		{"missing-summary-latest", `DELETE FROM job_summary_history WHERE revision=4`},
 		{"missing-summary-current", `DELETE FROM job_summaries`},

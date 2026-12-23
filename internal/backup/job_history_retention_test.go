@@ -62,7 +62,7 @@ func TestJobHistoryGapsPassInspectAndInactiveRestore(t *testing.T) {
 	}
 	defer db.Close()
 	after := backupRows(t, db)
-	for _, table := range []string{"jobs", "job_history", "job_progress", "job_progress_history", "job_summaries", "job_summary_history", "notes", "note_revisions"} {
+	for _, table := range []string{"jobs", "job_history", "job_progress", "job_progress_history", "job_summaries", "job_summary_history", "job_change_entries", "notes", "note_revisions"} {
 		if before[table] != after[table] {
 			t.Fatalf("%s changed during restore", table)
 		}

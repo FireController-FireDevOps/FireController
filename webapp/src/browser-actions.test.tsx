@@ -2,7 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
-import { BrowserActionMemory, MessageComposer, RecipientActions, actionEndsAccess } from './browser-actions';
+import {
+  BrowserActionMemory,
+  DetachedActionNotice,
+  MessageComposer,
+  RecipientActions,
+  actionEndsAccess,
+  detachBrowserActions,
+  recoverBrowserActions,
+} from './browser-actions';
 import type { InboxItem, Message } from './types';
 
 const context = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
@@ -319,5 +327,77 @@ describe('explicit browser actions', () => {
       )
       .catch(() => {});
     expect(render(<RecipientActions item={{ ...item, seen: true }} />)).toContain('Retry exact seen');
+  });
+});
+
+describe('actions kept after access ends', () => {
+  it('keeps a possibly committed action past the old connection and adopts it only on a matching connection with changes enabled', async () => {
+    const actions = new BrowserActionMemory(() => 'retained_key');
+    const slot = JSON.stringify(['worker_one', 'send', 'new']);
+    const input = { worker: 'worker_one', recipient: 'worker_two', body: 'Original <literal>', replyTo: '' };
+    const old = new AbortController();
+    let reject!: (error: unknown) => void;
+    const pending = actions.run(
+      slot,
+      input,
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+      old.signal,
+    );
+    await Promise.resolve();
+    const recovery = detachBrowserActions({
+      project: { id: 'project_one', handle: 'one' },
+      instanceId: 'instance_one',
+      actions,
+    });
+    expect(recovery).not.toBeNull();
+    old.abort();
+    reject(new ApiError('cancelled', 'PRIVATE_OLD_TRANSPORT', 0, true));
+    await expect(pending).rejects.toMatchObject({ outcomeUnknown: true });
+    expect(recovery?.actions.get(slot)).toMatchObject({ key: 'retained_key', input, uncertain: true });
+    for (const [project, instance, allowed] of [
+      ['project_other', 'instance_one', true],
+      ['project_one', 'instance_other', true],
+      ['project_one', 'instance_one', false],
+    ] as const) {
+      expect(() => recoverBrowserActions(recovery, project, instance, allowed)).toThrow();
+      expect(recovery?.actions.unresolved).toBe(1);
+    }
+    const fresh = recoverBrowserActions(recovery, 'project_one', 'instance_one', true);
+    expect(fresh).toBe(actions);
+    const send = vi.fn(async (value: typeof input, key: string) => ({ value, key }));
+    await expect(
+      fresh?.run(slot, { ...input, body: 'Wrong new draft' }, send, new AbortController().signal),
+    ).resolves.toEqual({ value: input, key: 'retained_key' });
+    expect(actions.unresolved).toBe(0);
+  });
+
+  it('has nothing to keep when every action finished', () => {
+    const actions = new BrowserActionMemory();
+    expect(detachBrowserActions({ project: { id: 'project_one' }, instanceId: 'instance_one', actions })).toBeNull();
+    expect(recoverBrowserActions(null, 'project_one', 'instance_one', true)).toBeUndefined();
+  });
+
+  it('shows the kept action without the old connection error', async () => {
+    const actions = new BrowserActionMemory(() => 'retained_key');
+    await actions
+      .run(
+        'slot',
+        { body: 'Original <script>literal</script>' },
+        async () => {
+          throw new ApiError('connection_failed', 'PRIVATE_OLD_TRANSPORT', 0, true);
+        },
+        new AbortController().signal,
+      )
+      .catch(() => {});
+    const recovery = detachBrowserActions({ project: { id: 'project_one' }, instanceId: 'instance_one', actions })!;
+    const html = render(<DetachedActionNotice recovery={recovery} discard={vi.fn()} />);
+    expect(html).toContain('Access ended');
+    expect(html).toContain('retained_key');
+    expect(html).toContain('Original &lt;script&gt;literal&lt;/script&gt;');
+    expect(html).not.toMatch(/PRIVATE_OLD_TRANSPORT|<script>/);
+    expect(html).toContain('Nothing is sent automatically');
   });
 });

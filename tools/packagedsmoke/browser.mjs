@@ -238,7 +238,14 @@ try {
  const sessionAdoption = url => { try { const value = new URL(url); return value.origin === config.origin && /^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(value.pathname); } catch { return false; } };
  const unpublishedLocation = url => { try { const value = new URL(url); return value.origin === config.origin && value.pathname === '/api/v1/public/project-locations/' + handle && value.search === ''; } catch { return false; } };
   counters = () => ({session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, terminal_responses:terminalResponses, errors, forbidden_writes:forbiddenWrites, action_writes:actionWrites, external});
-  let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, injectedResponses = 0, injectedConsoleErrors = 0, noteArchiveReads = 0;
+  let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, inboxSnapshotReads = 0, injectedResponses = 0, injectedConsoleErrors = 0, noteArchiveReads = 0;
+  // Each stream request's resume cursor, to prove reconnects continue exactly
+  // where the last snapshot left off instead of skipping or replaying events.
+  const metadataCursors = [], inboxCursors = [];
+  const inboxSnapshotPath = prefix + '/inbox/' + encodeURIComponent(config.worker) + '/snapshot';
+  const snapshotCursor = path => page.waitForResponse(response =>
+    response.request().method() === 'GET' && new URL(response.url()).pathname === path && response.status() === 200)
+    .then(response => response.json()).then(value => value.event_cursor);
   let deliveryReads = 0, jobBriefReads = 0, jobArchiveReads = 0, reviewRunReads = 0;
   let reviewAttemptReads = 0, reviewPullReads = 0, reviewOperationReads = 0;
   let presenceReads = 0, presenceFinished = 0, presenceResponses = 0, presenceHTTPStatus = 0, presenceFailed = 0, presenceHeaderErrors = 0, contactHistoryReads = 0;
@@ -273,7 +280,7 @@ try {
     };
   }, {path:prefix+'/workers/presence'});
   let injectedRequest;
-  diagnostics = () => ({ presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, errors, external, ...presenceDiagnostics(), delivery_reads:deliveryReads, job_brief_reads:jobBriefReads, job_archive_reads:jobArchiveReads, contact_history_reads:contactHistoryReads });
+  diagnostics = () => ({ presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams, inbox_snapshot_reads:inboxSnapshotReads, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, errors, external, ...presenceDiagnostics(), delivery_reads:deliveryReads, job_brief_reads:jobBriefReads, job_archive_reads:jobArchiveReads, contact_history_reads:contactHistoryReads });
   page.on('pageerror', () => errors++);
   page.on('console', value => {
     if (value.type() !== 'error' || expectedMissingSessionRoute(value.location().url) || (sessionAdoption(value.location().url) && /status of 401 \(Unauthorized\)$/u.test(value.text())) || (controlledMessageFailure && value.location().url === config.origin + prefix + '/messages') || (unpublishedLocation(value.location().url) && /^Failed to load resource: the server responded with a status of 404 \(Not Found\)$/u.test(value.text()))) return;
@@ -305,6 +312,7 @@ try {
       }
       if (/\/(?:history|runs|attempts)(?:\/|$)/u.test(url.pathname.slice(prefix.length))) contactHistoryReads++;
       if (url.pathname === prefix + '/presentation') presentationReads++;
+      if (url.pathname === inboxSnapshotPath) inboxSnapshotReads++;
       if (url.pathname === prefix + '/notes' && url.searchParams.get('status') === 'all') noteArchiveReads++;
       if (url.pathname === prefix + '/delivery') deliveryReads++;
       if (url.pathname === prefix + '/reviews/pulls/32/runs') reviewRunReads++;
@@ -313,8 +321,14 @@ try {
       if (url.pathname.startsWith(prefix + '/reviews/operations')) reviewOperationReads++;
       if (url.pathname === prefix + '/jobs' && url.searchParams.get('status') === 'all') jobArchiveReads++;
       if (/\/jobs\/[^/]+$/u.test(url.pathname.slice(prefix.length))) jobBriefReads++;
-      if (url.pathname === prefix + '/project-events/stream') metadataStreams++;
-      if (url.pathname === prefix + '/message-events/stream') inboxStreams++;
+      if (url.pathname === prefix + '/project-events/stream') {
+        metadataStreams++;
+        metadataCursors.push(url.searchParams.get('cursor'));
+      }
+      if (url.pathname === prefix + '/message-events/stream') {
+        inboxStreams++;
+        inboxCursors.push(url.searchParams.get('cursor'));
+      }
       return;
     }
     if (url.pathname === prefix + '/browser-session' && request.method() === 'POST') {
@@ -1355,7 +1369,7 @@ try {
   }
   checkpoint = 'attempt-reason-detail';
   const reasonReadBoundary = {pull:reviewPullReads,attempts:reviewAttemptReads,runs:reviewRunReads};
-  const detailLink=headRow.getByRole('link',{name:'Review history for PR #32',exact:true});
+  const detailLink=headRow.getByRole('link',{name:/^#32 /u});
   const queueURL = page.url();
   const headJumpY = await page.evaluate(() => scrollY);
   await page.evaluate(() => window.scrollBy({top:-64, behavior:'instant'}));
@@ -1512,6 +1526,8 @@ try {
   // reach its 45-second idle limit and reopen before this phase. Leave those out.
   const idleInboxReopens = inboxStreams - 1;
   await page.route(queuePattern, holdReloadQueue);
+  const reloadMetadataCursor = snapshotCursor(prefix + '/presentation');
+  const reloadInboxCursor = snapshotCursor(inboxSnapshotPath);
   const reloadQueueResponsePromise = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/reviews/queue');
   try {
     try {
@@ -1611,6 +1627,13 @@ try {
   // Renewal replaces streams that opened before its cookie response. Capture
   // this reader phase before clock advancement and later writer sessions.
   const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:expectedInboxStreams};
+  // The fixture writes nothing from this reload until sign-out, so every
+  // stream opened since (including renewal replacements and idle reopens)
+  // must resume from the reload snapshots' exact cursors.
+  checkpoint = 'reload-stream-cursors';
+  const reloadCursors = [await reloadMetadataCursor, await reloadInboxCursor];
+  need(reloadCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
 
   beginPhase('renewal-activity');
   // Advance only Chromium's clock across client throttle admission. The real
@@ -1625,12 +1648,85 @@ try {
   await page.mouse.click(385, 895);
   await new Promise(resolve => setTimeout(resolve, 100));
   need(sessionRenewals === 1);
+  // The five-minute clock jump can itself retire a quiet stream. Establish the
+  // connected reader baseline after that jump and before admitted renewal.
+  await page.locator('.mast .connection-live').waitFor({state:'attached'});
+  await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
+  const beforeRenewal = {presentation:presentationReads, metadata:metadataStreams, inbox:inboxStreams, snapshots:inboxSnapshotReads};
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
+  const activityRenewalResponse = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === prefix + '/browser-session/renew');
   await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
   await expect.poll(() => sessionRenewals, {timeout:5000}).toBe(2);
+  need((await activityRenewalResponse).status() === 200);
+  await expect.poll(() => metadataStreams, {timeout:5000}).toBe(beforeRenewal.metadata + 1);
+  await expect.poll(() => inboxStreams, {timeout:5000}).toBe(beforeRenewal.inbox + 1);
+  await page.locator('.mast .connection-live').waitFor({state:'attached'});
+  await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
   await page.keyboard.press('Shift');
   await page.mouse.click(385, 895);
   await new Promise(resolve => setTimeout(resolve, 100));
   need(sessionRenewals === 2 && sessionPosts === 1);
+  checkpoint = 'renewal-stream-cursors';
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
+  need(metadataStreams === beforeRenewal.metadata + 1 && inboxStreams === beforeRenewal.inbox + 1);
+  need(presentationReads === beforeRenewal.presentation && inboxSnapshotReads === beforeRenewal.snapshots);
+  const renewalStreams = {renewed_metadata_streams:metadataStreams-beforeRenewal.metadata, renewed_inbox_streams:inboxStreams-beforeRenewal.inbox,
+    renewed_presentation_reads:presentationReads-beforeRenewal.presentation, renewed_inbox_snapshots:inboxSnapshotReads-beforeRenewal.snapshots};
+
+  // The durable public recovery record still supports a missing tab binding.
+  // Keep the cookie and recovery record, not an obsolete fixed expiry. Resume
+  // automatically renews today, so either stream may open before that renewal
+  // and be replaced once. There must still be exactly one fresh snapshot each.
+  beginPhase('renewal-recovery');
+  checkpoint = 'remove-tab-binding';
+  const previousRecoveryBinding = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
+  const beforeRecovery = {presentation:presentationReads, metadata:metadataStreams, inbox:inboxStreams,
+    snapshots:inboxSnapshotReads, adoptions:sessionAdoptions, posts:sessionPosts};
+  const recoveryURL = page.url();
+  const recoveredMetadataCursor = snapshotCursor(prefix + '/presentation');
+  const recoveredInboxCursor = snapshotCursor(inboxSnapshotPath);
+  const recoveryRenewalResponse = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === prefix + '/browser-session/renew');
+  await page.evaluate(key => sessionStorage.removeItem(key), bindingKey);
+  need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
+  await page.reload();
+  await page.getByRole('heading', {name:title, exact:true}).waitFor();
+  await expect(page).toHaveURL(recoveryURL);
+  await expect.poll(() => sessionRenewals, {timeout:5000}).toBe(3);
+  need((await recoveryRenewalResponse).status() === 200);
+  checkpoint = 'recovered-binding-authority';
+  const recoveryView = await page.evaluate(async ({prefix, sessionID, instance}) => {
+    const response = await fetch(prefix + '/browser-session', {headers:{'X-FC-Browser-Session':sessionID, 'X-FC-Instance':instance}, credentials:'same-origin', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(5000)});
+    return {status:response.status, view:response.status===200 ? await response.json() : null};
+  }, {prefix, sessionID, instance:config.instance});
+  need(recoveryView.status === 200 && recoveryView.view?.session_id === sessionID &&
+    recoveryView.view.instance_id === config.instance && recoveryView.view.project_id === config.project &&
+    recoveryView.view.allow_writes === false && recoveryView.view.can_edit_presentation === false);
+  const recoveryExpiry = Date.parse(recoveryView.view.expires_at);
+  need(Number.isFinite(recoveryExpiry) && recoveryExpiry >= Date.parse(previousRecoveryBinding.expiresAt) &&
+    recoveryExpiry > Date.now() && recoveryExpiry <= Date.now() + 86400000 + 300000);
+  await expect.poll(async () => JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey))?.expiresAt, {timeout:5000}).toBe(recoveryView.view.expires_at);
+  const recoveredBinding = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
+  need(recoveredBinding.sessionID === sessionID && recoveredBinding.instanceID === config.instance &&
+    recoveredBinding.projectID === config.project && recoveredBinding.projectHandle === handle &&
+    recoveredBinding.selectedworkerID === config.worker);
+  checkpoint = 'recovered-snapshot-streams';
+  await page.locator('.mast .connection-live').waitFor({state:'attached'});
+  await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
+  const recoveryCursors = [await recoveredMetadataCursor, await recoveredInboxCursor];
+  need(recoveryCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
+  await expect.poll(() => metadataStreams > beforeRecovery.metadata && inboxStreams > beforeRecovery.inbox, {timeout:5000}).toBe(true);
+  need(metadataCursors.slice(beforeRecovery.metadata).every(cursor => cursor === recoveryCursors[0]) &&
+    inboxCursors.slice(beforeRecovery.inbox).every(cursor => cursor === recoveryCursors[1]));
+  need(presentationReads === beforeRecovery.presentation + 1 && inboxSnapshotReads === beforeRecovery.snapshots + 1);
+  need(metadataStreams >= beforeRecovery.metadata + 1 && metadataStreams <= beforeRecovery.metadata + 2 &&
+    inboxStreams >= beforeRecovery.inbox + 1 && inboxStreams <= beforeRecovery.inbox + 2);
+  need(sessionPosts === beforeRecovery.posts && sessionAdoptions === beforeRecovery.adoptions && sessionRenewals === 3);
+  const renewalRecoveryProof = {...renewalStreams, renewal_cursors_preserved:true, recovery_snapshot_cursors:true,
+    recovered_presentation_reads:presentationReads-beforeRecovery.presentation,
+    recovered_inbox_snapshots:inboxSnapshotReads-beforeRecovery.snapshots,
+    recovered_metadata_streams:metadataStreams-beforeRecovery.metadata, recovered_inbox_streams:inboxStreams-beforeRecovery.inbox};
   const privateStorage = await page.evaluate(() => JSON.stringify({session:{...sessionStorage}, local:{...localStorage}}));
   need(!privateStorage.includes(token) && !privateStorage.includes(admin) && !privateStorage.includes('allow_writes') && !privateStorage.includes('can_edit_presentation'));
 
@@ -1783,7 +1879,7 @@ try {
   await page.reload();
   await page.getByRole('heading',{name:'Browser configured project',exact:true}).waitFor();
   need(new URL(page.url()).pathname===home+'/settings');
-  await expect.poll(() => sessionRenewals, {timeout:5000}).toBe(3);
+  await expect.poll(() => sessionRenewals, {timeout:5000}).toBe(4);
   await page.getByLabel('Project name',{exact:true}).waitFor();
   await page.getByLabel('Section',{exact:true}).selectOption({label:'Queue sorting'});
   await expect(page.getByText('Queue sorting is unavailable until review execution is configured.',{exact:true})).toBeVisible();
@@ -1860,7 +1956,7 @@ try {
   checkpoint = 'action-counters';
   // Sign-out clears the tab first; its session DELETE follows under the cookie lock.
   await expect.poll(() => sessionDeletes, {timeout:5000}).toBe(2);
-  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===3 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
+  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
 
   beginPhase('renewal-missing-cookie'); checkpoint = 'root-form';
   // Signout stays on the same friendly project, already selected for login.
@@ -1897,7 +1993,7 @@ try {
   const beforeRemoval=await authSnapshot('before-cookie-removal');
   need(beforeRemoval.path_matches && beforeRemoval.search_empty && beforeRemoval.hash_empty && beforeRemoval.binding_present && beforeRemoval.binding_project_matches && beforeRemoval.binding_instance_matches && beforeRemoval.binding_session_matches);
   need((await context.cookies()).some(value=>value.name==='fc-local-browser-'+expectedMissingSession));
-  need(sessionPosts === 3 && sessionRenewals === 3);
+  need(sessionPosts === 3 && sessionRenewals === 4);
   // Cookie deletion can itself release an in-flight authenticated read. Arm
   // its observer before removing authority, including across the following await.
   controlledAccessFailure=true;
@@ -1918,7 +2014,7 @@ try {
   checkpoint = 'storage';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   checkpoint = 'counters';
-  need(terminalResponses > 0 && sessionRenewals === 3 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0);
+  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0);
   await authSnapshot('cleanup-complete');
 
   beginPhase('progress-access-ended'); checkpoint = 'isolated-progress-refusal';
@@ -1939,7 +2035,7 @@ try {
   await expect.poll(() => sessionDeletes).toBe(4);
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
-  need(sessionPosts === 4 && sessionRenewals === 3 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
+  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
 
   beginPhase('cleanup'); operation = 'cleanup'; checkpoint = 'context-close'; publishProgress();
   await context.close();
@@ -1950,7 +2046,7 @@ try {
   recordTiming('cleanup', phaseStarted);
   publishProgress();
   need(!progressFailed);
-  console.log(JSON.stringify({state:'PASS', repeated_fallback_hash:repeatedFallbackHash, fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, missing_session_refusals:terminalResponses, progress_access_refusals:progressAccessFailures, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts}));
+  console.log(JSON.stringify({state:'PASS', repeated_fallback_hash:repeatedFallbackHash, fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, missing_session_refusals:terminalResponses, progress_access_refusals:progressAccessFailures, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts, ...renewalRecoveryProof}));
 } catch (error) {
   failureClass = classifyBrowserFailure(error);
   if (/Protocol error \(Network\.getResponseBody\): No data found for resource with given identifier/u.test(error?.message || '')) failureCause='browser_response_body_retired';

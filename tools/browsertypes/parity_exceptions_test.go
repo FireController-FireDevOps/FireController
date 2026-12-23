@@ -88,6 +88,13 @@ var agentTypes = map[string]string{
 	"SearchCounts":                  "SearchCounts",
 	"SearchItem":                    "SearchItem",
 	"SearchResults":                 "SearchResults",
+	"WorkStylePreset":               "internal/workstylemodel.Style",
+	"WorkStyleAmount":               "internal/workstylemodel.Amount",
+	"WorkStyleSuggestion":           "internal/workstylemodel.Suggestion",
+	"WorkStyleCurrent":              "internal/workstylemodel.Current",
+	"WorkStyleView":                 "internal/workstylemodel.View",
+	"WorkStyleChange":               "internal/workstylemodel.Change",
+	"WorkStyleReceipt":              "internal/workstylemodel.Receipt",
 	"ReviewSourceReviewState":       "ReviewSourceReviewStateSummary",
 	"ReviewSourceReadiness":         "ReviewSourceReadinessAssessment",
 	"ReviewSourceRetry":             "ReviewSourceRetry",
@@ -165,10 +172,11 @@ var handWrittenPairs = []struct{ name, pkg, goType, agent string }{
 
 // fieldExceptions are keyed "<side that lacks it> <website type>.<field>".
 var fieldExceptions = map[string]string{
-	"agents ReviewPullObservationHealth.ci_timing": "gap: PR row detail",
-	"agents ReviewPullSummary.queue_position":      "by design: page position; agents read the queue in order",
-	"agents ReviewQueue.head_position":             "by design: page position; agents read the queue in order",
-	"agents ReviewSourceRetry.timing_state":        "gap: sent to the website but unused; show it or drop it",
+	"agents ReviewPullObservationHealth.ci_timing":       "gap: PR row detail",
+	"agents ReviewPullObservationHealth.ci_review_check": "gap: PR row detail",
+	"agents ReviewPullSummary.queue_position":            "by design: page position; agents read the queue in order",
+	"agents ReviewQueue.head_position":                   "by design: page position; agents read the queue in order",
+	"agents ReviewSourceRetry.timing_state":              "gap: sent to the website but unused; show it or drop it",
 }
 
 var websiteOnlyRoutes = map[string]string{

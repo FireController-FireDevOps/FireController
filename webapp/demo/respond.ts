@@ -30,6 +30,7 @@ import {
   type DemoRun,
 } from './data/build';
 import settings from './data/settings.json';
+import workStyles from './data/work-style.json';
 import { myQuestions, questionsOn } from './data/questions';
 import { publicProject, publicSnapshot } from './data/public';
 import { projects, switcherProjects } from './data/world';
@@ -1124,6 +1125,7 @@ function searchAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
                 kind: 'finding',
                 id: run.id,
                 finding: index,
+                source_finding_id: finding.source_finding_id,
                 title: finding.title,
                 snippet: finding.detail,
                 field: 'detail',
@@ -1152,13 +1154,42 @@ function searchAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
   });
 }
 
+// The demo projects work develop first with the standard amount of review.
+const workStyleSettings: Record<string, string | undefined> = Object.fromEntries(
+  Object.entries(workStyles.styles.find(({ id }) => id === 'develop')!.values).filter(
+    ([key, value]) => value !== settings.find((item) => item.key === key)?.default,
+  ),
+);
+function workStyleAnswer(): DemoAnswer {
+  const values = Object.fromEntries(
+    ['develop', 'standard'].flatMap((id) =>
+      [...workStyles.styles, ...workStyles.amounts]
+        .filter((item) => item.id === id)
+        .flatMap(({ values }) => Object.entries(values)),
+    ),
+  );
+  return ok({
+    ...workStyles,
+    current: { style: 'develop', amount: 'standard', values },
+    reviews: 'ready',
+    main_branch: 'main',
+    branch: 'develop',
+    suggested: {
+      style: 'develop',
+      reason: "This repository has a develop branch with work that isn't in main yet.",
+    },
+    basis: '0'.repeat(64),
+  });
+}
+
 function settingAnswer(at: DemoProject, [selected, section]: string[], query: URLSearchParams): DemoAnswer {
   if (!selected) return ok({ settings });
   const descriptor = settings.find((item) => item.key === selected);
   if (!descriptor) return missing;
-  // One setting is set for the project and one for the whole instance, so each source shows.
-  const set = { 'settings.review.auto_restack': 'on', 'settings.review.summary_posts': 'on' }[selected];
-  const scope = set === undefined ? 'default' : selected.endsWith('auto_restack') ? 'project' : 'instance';
+  // Most set values are the project's own and one is the whole instance's, so each source shows.
+  const own = workStyleSettings[selected];
+  const set = own ?? (selected === 'settings.review.summary_posts' ? 'on' : undefined);
+  const scope = set === undefined ? 'default' : own ? 'project' : 'instance';
   if (section) {
     const items =
       scope === query.get('scope')
@@ -1233,6 +1264,8 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
       return reviewAnswer(at, rest, query);
     case 'search':
       return searchAnswer(at, query);
+    case 'work-style':
+      return workStyleAnswer();
     case 'settings':
       return settingAnswer(at, rest, query);
     case 'roles':

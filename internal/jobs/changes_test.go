@@ -124,6 +124,7 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	insert(secondJob, 1, "Note 00001", "other old body", original)
 	insert(secondJob, 2, "", "", corrected)
 	insert(secondJob, 3, "Note 00001", "other new body", newest)
+	upgradeChangeFixture(t, a, project)
 	read := func() []jobs.Change {
 		t.Helper()
 		tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
@@ -141,13 +142,13 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	if len(items) != count+1 {
 		t.Fatalf("got %d changes, want %d", len(items), count+1)
 	}
-	if got := items[0]; got.JobID != secondJob || got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest {
+	if got := items[0]; got.JobID != secondJob || got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest || got.AtIsLatestPossibleStart {
 		t.Fatalf("other job's cleared/re-added title: %+v", got)
 	}
-	if got := items[1]; got.JobID != firstJob || got.Title != "Note 00001" || got.Body != "corrected body" || got.At != original {
+	if got := items[1]; got.JobID != firstJob || got.Title != "Note 00001" || got.Body != "corrected body" || got.At != original || got.AtIsLatestPossibleStart {
 		t.Fatalf("correction must retain original date: %+v", got)
 	}
-	if got := items[len(items)-1]; got.JobID != firstJob || got.Title != "Note 20000" || got.Body != "original body" || got.At != original {
+	if got := items[len(items)-1]; got.JobID != firstJob || got.Title != "Note 20000" || got.Body != "original body" || got.At != original || got.AtIsLatestPossibleStart {
 		t.Fatalf("equal-time ordering changed: %+v", got)
 	}
 	// The public response remains bounded after reconstruction.
@@ -162,6 +163,7 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	// is a new note, not a correction at an index of withdrawn history.
 	insert(firstJob, count+4, "", "", newest)
 	insert(firstJob, count+5, "Note 20000", "newly authored", newest)
+	upgradeChangeFixture(t, a, project)
 	items = read()
 	if len(items) != 2 {
 		t.Fatalf("clear and re-add kept %d notes", len(items))
@@ -170,10 +172,72 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	for _, item := range items {
 		byJob[item.JobID] = item
 	}
-	if got := byJob[firstJob]; got.Title != "Note 20000" || got.Body != "newly authored" || got.At != newest {
+	if got := byJob[firstJob]; got.Title != "Note 20000" || got.Body != "newly authored" || got.At != newest || got.AtIsLatestPossibleStart {
 		t.Fatalf("re-added first job note: %+v", got)
 	}
-	if got := byJob[secondJob]; got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest {
+	if got := byJob[secondJob]; got.Title != "Note 00001" || got.Body != "other new body" || got.At != newest || got.AtIsLatestPossibleStart {
 		t.Fatalf("clearing first job changed other job: %+v", got)
+	}
+}
+
+func TestChangesRetainedRevisionGapCannotJoinClearedTitle(t *testing.T) {
+	a, project, _, worker, path := progressFixture(t)
+	job := strings.TrimPrefix(path, "/api/v1/projects/"+project+"/jobs/")
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.AddDate(0, 0, -40).Format(time.RFC3339Nano)
+	newlyWritten := now.Add(-time.Hour).Format(time.RFC3339Nano)
+	corrected := now.Format(time.RFC3339Nano)
+	// Retention can keep revision 1 and the latest 20 revisions while deleting
+	// a clear at revision 2. A formerly used title must not become an edit
+	// of the retained pre-gap note and inherit its old, out-of-window date.
+	for _, row := range []struct {
+		rev             int
+		title, body, at string
+	}{
+		{1, "Repeated title", "Before withdrawal", old},
+		{2, "", "", old},
+		{3, "Repeated title", "New note", newlyWritten},
+		{4, "Repeated title", "Corrected new note", corrected},
+	} {
+		if _, err := a.store.DB().Exec(`INSERT INTO job_summary_history
+			(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
+			VALUES(?,?,?,1,?,?,'synthetic-actor',?,?)`,
+			project, job, row.rev, row.title, row.body, worker, row.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.store.DB().Exec("DELETE FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=2", project, job); err != nil {
+		t.Fatal(err)
+	}
+	upgradeChangeFixture(t, a, project)
+	tx, err := a.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	items, err := jobs.ReadChanges(t.Context(), tx, project, now.AddDate(0, 0, -14))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].JobID != job || items[0].Title != "Repeated title" ||
+		items[0].Body != "Corrected new note" || items[0].At != newlyWritten || !items[0].AtIsLatestPossibleStart {
+		t.Fatalf("noncontiguous retained title was lost or incorrectly dated: %+v", items)
+	}
+}
+
+// Seed an actual v20 database shape, then invoke the actual exclusive upgrade.
+// This is test fixture setup only; runtime changes never reconstruct history.
+func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
+	t.Helper()
+	if _, err := a.store.DB().Exec(`DROP TABLE job_change_entries;
+	DELETE FROM job_summaries WHERE project_id=?;
+	INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
+	SELECT project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at
+	FROM job_summary_history h WHERE h.project_id=? AND h.revision=(SELECT max(x.revision) FROM job_summary_history x WHERE x.project_id=h.project_id AND x.job_id=h.job_id);
+	UPDATE metadata SET value='20' WHERE key='schema:jobs'`, project, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
 	}
 }
