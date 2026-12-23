@@ -17,6 +17,7 @@ const stdioProgressWriteBudget = time.Second
 type progressStdioWriter struct {
 	writer         io.Writer
 	progressWriter io.Writer
+	tryProgress    func([]byte) (int, error)
 	mu             sync.Mutex
 	poison         error
 }
@@ -32,6 +33,7 @@ func newProgressStdioWriter(stdout io.Writer) (*progressStdioWriter, func()) {
 				w.progressWriter = reopened
 				return w, func() { _ = reopened.Close() }
 			}
+			w.tryProgress = socketProgressSender(output)
 		}
 	}
 	return w, func() {}
@@ -60,6 +62,10 @@ func (w *progressStdioWriter) Write(data []byte) (int, error) {
 	if !isProgressFrame(data) {
 		return w.writer.Write(data)
 	}
+	if w.tryProgress != nil {
+		n, err := w.tryProgress(data)
+		return w.finishProgress(data, n, err)
+	}
 	progressWriter := w.progressWriter
 	if progressWriter == nil {
 		progressWriter = w.writer
@@ -81,6 +87,10 @@ func (w *progressStdioWriter) Write(data []byte) (int, error) {
 		w.poison = reset
 		return n, reset
 	}
+	return w.finishProgress(data, n, err)
+}
+
+func (w *progressStdioWriter) finishProgress(data []byte, n int, err error) (int, error) {
 	if n == len(data) && err == nil {
 		return n, nil
 	}
