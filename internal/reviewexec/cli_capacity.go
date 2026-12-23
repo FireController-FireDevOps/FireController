@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -202,6 +203,11 @@ func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, 
 		record, err := readCLIAllowanceRecord(ctx, q, o, a)
 		if err != nil {
 			if storedAllowanceUnavailable(err) || errors.Is(err, errAllowanceObservationAbsent) {
+				continue
+			}
+			if isWaitUnavailable(err) {
+				// One request's broken history must not stop every CLI review.
+				slog.WarnContext(ctx, "CLI allowance answer skipped", "project_id", a.ProjectID, "attempt_id", a.ID, "reason", "cli_wait_history_unavailable")
 				continue
 			}
 			return 0, time.Time{}, err
