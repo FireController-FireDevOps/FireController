@@ -15,15 +15,15 @@ const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messa
 const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged')),
- branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB)) BETWEEN 1 AND 200),
+ kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged','friction_review')),
+ branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB))<=200 AND (branch='')=(kind='friction_review')),
  pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),
  checks TEXT NOT NULL CHECK(length(CAST(checks AS BLOB))<=420),
  quiet INTEGER NOT NULL CHECK(quiet IN (0,1)),
  inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1)),
  PRIMARY KEY(project_id,message_id),
  FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
- CHECK((kind='branch_red' AND pull_number=0) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
+ CHECK((kind='branch_red' AND pull_number=0) OR (kind='friction_review' AND pull_number=0 AND checks='' AND quiet=1) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
 // A page question links an inbox question to the PR or job page it was asked
@@ -1334,7 +1334,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             12,
+	"inbox":                             13,
 	"inbox_attention":                   4,
 	"instance_health":                   9,
 	"job_progress_retention":            1,
@@ -1493,6 +1493,16 @@ var InboxBranchNoticesStep = []string{
 	InboxBranchNoticeTableSQL,
 	`INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_contact_notices`,
 	`DROP TABLE inbox_contact_notices`,
+	InboxBranchNoticeRedIndexSQL,
+}
+
+// InboxFrictionReviewStep upgrades inbox v12 to v13: branch notices also hold
+// the mistakes log reminder. Remove it after it is live.
+var InboxFrictionReviewStep = []string{
+	`ALTER TABLE inbox_branch_notices RENAME TO inbox_branch_notices_old`,
+	InboxBranchNoticeTableSQL,
+	`INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_branch_notices_old`,
+	`DROP TABLE inbox_branch_notices_old`,
 	InboxBranchNoticeRedIndexSQL,
 }
 

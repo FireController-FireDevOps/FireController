@@ -53,6 +53,7 @@ const (
 	RestoreProofDays = Prefix + "health.restore_proof_max_age_days"
 	ReminderFirst    = Prefix + "inbox.reminder_first_seconds"
 	ReminderSecond   = Prefix + "inbox.reminder_second_seconds"
+	FrictionDays     = Prefix + "inbox.friction_review_days"
 
 	// Settings kept in their own revisioned records. Running review work pins
 	// those records by revision, so the registry reads and writes them there.
@@ -175,6 +176,7 @@ var registry = []spec{
 	{key: RestoreProofDays, description: "Days before a missing weekly restore proof raises a health issue.", boundary: "next_health_check", def: "8", scopes: instanceScope, min: 1, max: 60, unit: "days"},
 	{key: ReminderFirst, description: "Seconds before an unanswered owned condition or pending inbox gets its first reminder.", boundary: "next_reminder_check", def: "3600", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
 	{key: ReminderSecond, description: "Seconds before the second and later reminders.", boundary: "next_reminder_check", def: "14400", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
+	{key: FrictionDays, description: "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "7", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "7200", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},

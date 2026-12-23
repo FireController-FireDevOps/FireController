@@ -334,6 +334,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception.
 - **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
 
+### B42 Agents log mistakes in one line and the coordinator reviews them
+
+- **Rule.** An agent logs a mistake, surprise or annoyance as one note with phase `friction` and carries on. FireController itself reminds the project coordinator to review the open entries, weekly by default and configurable, with an inbox message that wakes nobody. See the [mistakes log](notes.md#mistakes-log).
+- **Origin.** The user, 22 Dec 2026, as a four-week trial that ends if nothing useful comes in.
+- **Pinned by.** `TestFrictionReviewReminder`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
