@@ -131,7 +131,7 @@ func (f *fixture) grant(name string, permissions ...string) string {
 	f.t.Helper()
 	token := name + "-token-with-enough-length-0123456789"
 	sum := sha256.Sum256([]byte(token))
-	want[any](f, f.call("POST", f.path("credentials"), f.admin, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions}), 200)
+	want[any](f, f.call("POST", f.path("credentials"), f.admin, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions}), 200)
 	return token
 }
 
