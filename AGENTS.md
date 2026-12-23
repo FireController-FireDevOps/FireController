@@ -43,7 +43,7 @@ FireController coordinates AI workers through jobs, messages and code reviews, f
 ## Shipping
 
 - Work goes straight to `develop`: run `make test-changed`, then push. `make hooks` (once per clone) checks formatting on push; never skip it.
-- Before deploying, run the batch gate on the exact commit ([hosting](docs/hosting.md)).
+- Before deploying, run the batch gate on the exact commit ([development](docs/development.md)).
 - Database schema changes need an upgrade step for the live database ([how](docs/hosting.md#startup-schema-migrations)).
 - PRs into `main` are slices of `develop`: 60 to 80 files, never over 100. The `develop` into `main` draft PR stays last. Fix findings with new commits on the slice's branch; never rebase it ([stack rules](docs/development.md#stack-and-develop)).
 
