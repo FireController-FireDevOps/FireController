@@ -212,7 +212,7 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 
 func (c *Client) validInboxItem(item InboxItem, filter InboxFilter) bool {
 	validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
-	if filter.Attention && item.OriginKind == "controller" && item.SenderWorkerID == "" {
+	if filter.Attention && item.OriginKind == "controller" && item.SenderWorkerID == "" && !item.HistoricalImport {
 		validOrigin = true
 	}
 	return validOrigin && validID(item.ID) && validID(item.ConversationID) && item.RecipientWorkerID == c.identity.WorkerID &&
@@ -245,7 +245,7 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 	for _, item := range value.Items {
 		validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
 		if item.OriginKind == "controller" {
-			validOrigin = item.SenderWorkerID == "" && len(value.Items) == 1 && !value.HasMore &&
+			validOrigin = item.SenderWorkerID == "" && !item.HistoricalImport && len(value.Items) == 1 && !value.HasMore &&
 				item.ID == value.RootMessageID && item.ReplyToMessageID == ""
 		}
 		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
