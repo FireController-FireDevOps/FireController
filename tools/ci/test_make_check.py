@@ -70,6 +70,14 @@ class MakeGatePreviewTest(unittest.TestCase):
                 self.assertIn(f"\n{goal}:\n\t$(CHECK_MACHINE_LOCK) $(MAKE) {goal}-steps\n", makefile)
                 self.assertIn(" test ", self.preview("-n", goal))
 
+    def test_hosted_ci_runs_what_only_the_batch_gate_used_to(self):
+        self.assertIn("-run '^TestPackagedReviewArchiveSmoke$'", self.preview("-n", "browser-smoke-steps"))
+        core = "github.com/FireController-FireDevOps/FireController/internal/core"
+        backfill = "TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect"
+        self.assertIn(f"{core}) budget_tests='{backfill}'", self.preview("-n", "test-budgets-steps"))
+        # The race suite keeps its smaller run of the same test.
+        self.assertNotIn(backfill, self.preview("-n", "test-race"))
+
 DOCS_GO_STEP = "go test -count=1 -run ^TestDocumentedCommandsAndToolsExist$ ./internal/cli"
 BROWSER_TYPES_STEP = "go test -count=1 ./tools/browsertypes"
 BROWSER_SNAPSHOT_STEP = "npm --prefix webapp run snapshot --"
