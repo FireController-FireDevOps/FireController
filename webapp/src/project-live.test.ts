@@ -342,11 +342,11 @@ describe('live private project views', () => {
   it('refreshes unified current progress and invalidates only its explicit history on job changes', async () => {
     const f = fixture(),
       job = f.add(['job', 'job_one']),
-      history = f.add(['job-progress-history', 'job_one', ''], false),
-      openHistory = f.add(['job-progress-history', 'job_one', 'open']),
+      history = f.add(['job-log', 'job_one', ''], false),
+      openHistory = f.add(['job-log', 'job_one', 'open']),
       other = f.add(['job', 'job_two']),
       inbox = f.add(['inbox', '']),
-      old = f.add(['job-progress-history', 'job_one', ''], false, ['fc', 'old', 'instance', 'project', 'worker']);
+      old = f.add(['job-log', 'job_one', ''], false, ['fc', 'old', 'instance', 'project', 'worker']);
     try {
       await refreshProjectMetadata(
         f.client,
@@ -369,7 +369,7 @@ describe('live private project views', () => {
   it('refreshes default attached notes through active jobs without opening histories or worker inboxes', async () => {
     const f = fixture(),
       job = f.add(['job', 'job_one']),
-      history = f.add(['job-progress-history', 'job_one', ''], false),
+      history = f.add(['job-log', 'job_one', ''], false),
       inbox = f.add(['inbox', '']),
       other = f.add(['job', 'job_one'], true, ['fc', 'session', 'instance', 'foreign', 'worker']);
     try {

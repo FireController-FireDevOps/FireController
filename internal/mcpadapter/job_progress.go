@@ -12,7 +12,7 @@ import (
 
 func jobProgressTool(name string) bool {
 	switch name {
-	case "job_update", "job_progress_history", "job_checklist_read", "job_checklist_replace", "job_checklist_item_update", "job_checklist_history":
+	case "job_update", "job_log_read", "job_progress_history", "job_checklist_read", "job_checklist_replace", "job_checklist_item_update", "job_checklist_history":
 		return true
 	}
 	return false
@@ -122,7 +122,8 @@ func jobProgressDefinitions() []definition {
 	}
 	item := schema(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "text": text(1024), "done": map[string]any{"type": "boolean"}}, "id", "text", "done")
 	return []definition{
-		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed (title at most 240 UTF-8 bytes, body at most 2,000 UTF-8 bytes). Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
+		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed (title at most 240 UTF-8 bytes, body at most 2,000 UTF-8 bytes). When the work is done, set result with status completed; if the job needs_check, leave the status and ask a chat that didn't build it to record check in a later edit. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
+		{"job_log_read", "Read what happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and done_when, the result and any check, and when its agent went quiet. One page of exact history; job_read has the current state.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_progress_history", "Read one explicit current-progress archive page, newest first; no automatic continuation or source-archive fanout.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_checklist_read", "Read the current ordered checklist and current job revision; an empty initial checklist has revision zero.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_checklist_replace", "Replace the ordered checklist using explicit job/checklist revision guards and key; stable item IDs preserve identity across completion, reopen and reorder. Does not edit the brief.", schema(map[string]any{"job_id": id, "idempotency_key": key, "expected_job_revision": revision, "expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}, "items": map[string]any{"type": "array", "maxItems": 100, "items": item}}, "job_id", "idempotency_key", "expected_job_revision", "expected_revision", "items")},
@@ -153,9 +154,31 @@ func jobUpdateSchema() map[string]any {
 			"title": map[string]any{"type": "string", "maxLength": 240, "description": "At most 240 UTF-8 bytes (fewer characters when they use multiple bytes)."},
 			"body":  map[string]any{"type": "string", "maxLength": 2000, "description": "At most 2,000 UTF-8 bytes (fewer characters when they use multiple bytes)."},
 		}}
+	properties["done_when"] = doneWhenSchema()
+	properties["needs_check"] = needsCheckSchema()
+	properties["approved_work"] = approvedWorkSchema()
+	properties["check_off_reason"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 2000, "description": "With needs_check false: why this job no longer needs its check, such as being obsolete. It stays in the job's history."}
+	properties["result"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"delivered"},
+		"description": "What was delivered and how you checked it, once, at the end. Leave how_checked out if nobody checked; the job then says so.",
+		"properties":  map[string]any{"delivered": map[string]any{"type": "string", "minLength": 1, "maxLength": 4 << 10}, "how_checked": map[string]any{"type": "string", "maxLength": 2000}}}
+	properties["check"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"matches", "note"},
+		"description": "Only on a job that needs_check, in a separate edit after the result, and never by the chat that built it: whether the result matches done_when. In note, say which chat checked and what you compared. When both chats use one worker, the job shows that. true finishes the job; false sends the note to its assignee. Look at the real thing, and at earlier versions of done_when.",
+		"properties":  map[string]any{"matches": map[string]any{"type": "boolean"}, "note": map[string]any{"type": "string", "minLength": 1, "maxLength": 2000}}}
 	// Keep the root a plain typed object. Some hosts flatten an anyOf of
 	// required-field alternatives into permissive object unions, hiding every
 	// useful field. Runtime admission still requires at least one actual edit.
 	schema["minProperties"] = 4
 	return schema
+}
+
+func doneWhenSchema() map[string]any {
+	return map[string]any{"type": "string", "maxLength": 2000, "description": "What finished looks like, in use and not just merged, including any limits. Written once at the start; every change stays visible on the job."}
+}
+
+func approvedWorkSchema() map[string]any {
+	return map[string]any{"type": "string", "maxLength": 1000, "description": "What the user has said yes to on this job and isn't finished, in a line. While it is set, FireController alerts when nobody is working on the job, even if it is parked. Shorten it as parts finish and empty it when they are done. If the user says not now, that takes the approval back: empty it when you park the job, and write the reason in progress. A job can't finish while it is set."}
+}
+
+func needsCheckSchema() map[string]any {
+	return map[string]any{"type": "boolean", "description": "A chat that didn't build it must confirm the result matches done_when before the job can finish. For features, not small fixes. Switching it off needs check_off_reason."}
 }

@@ -203,7 +203,7 @@ func TestPublicationClientRequiresAdministratorWithoutPublicationEffects(t *test
 	f := publicationClientFixture(t)
 	token := "synthetic-publication-nonadmin-token-1234567890"
 	sum := sha256.Sum256([]byte(token))
-	f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, "", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": []string{"read", "write"}})
+	f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, "", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 	srv := httptest.NewServer(f.handler)
 	defer srv.Close()
 	c := f.newClient(t, token, f.sender, srv.URL)

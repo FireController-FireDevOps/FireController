@@ -78,7 +78,7 @@ func TestInboxSnapshotAndEventsToolsUseScopedCommittedReplay(t *testing.T) {
 	recipient := createWorker("Reviewer", "mcp-worker-reviewer")
 	projectToken := "synthetic-mcp-events-project-token-123456"
 	hash := sha256.Sum256([]byte(projectToken))
-	apiRequest(t, handler, http.MethodPost, "/api/v1/projects/"+projectID+"/credentials", adminToken, "mcp-project-grant", "", `{"token_sha256":"`+hex.EncodeToString(hash[:])+`","permissions":["read","write"]}`, http.StatusOK)
+	apiRequest(t, handler, http.MethodPost, "/api/v1/projects/"+projectID+"/credentials", adminToken, "mcp-project-grant", "", `{"token_sha256":"`+hex.EncodeToString(hash[:])+`","any_worker":true,"permissions":["read","write"]}`, http.StatusOK)
 
 	waitStarted := make(chan struct{}, 1)
 	waitCanceled := make(chan struct{}, 1)

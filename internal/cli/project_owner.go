@@ -62,9 +62,14 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 	positions := []string{}
 	values := map[string]string{}
 	var permissions []string
+	anyWorker := false
 	for i := 0; i < len(args); i++ {
 		if !strings.HasPrefix(args[i], "-") {
 			positions = append(positions, args[i])
+			continue
+		}
+		if args[i] == "--any-worker" && operation == "credentials grant" && !anyWorker {
+			anyWorker = true
 			continue
 		}
 		flag, value, assigned := strings.Cut(args[i], "=")
@@ -134,7 +139,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 	case "credentials grant":
 		allowed["--token-sha256"], allowed["--credential-file"], allowed["--permission"] = true, true, true
 		allowed["--connector-worker"] = true
-		in.grant = client.GrantProjectCredentialRequest{TokenSHA256: values["--token-sha256"], Permissions: permissions, ConnectorWorkerID: values["--connector-worker"]}
+		in.grant = client.GrantProjectCredentialRequest{TokenSHA256: values["--token-sha256"], Permissions: permissions, ConnectorWorkerID: values["--connector-worker"], AnyWorker: anyWorker}
 		if (in.credentialFile == "") == (in.grant.TokenSHA256 == "") {
 			return nil, false
 		}

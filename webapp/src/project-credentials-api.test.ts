@@ -62,6 +62,7 @@ describe('project credential access change', () => {
       ['read', 'write'],
       ['read', 'write', 'manage'],
       '',
+      '',
       'access_key',
     );
     expect(calls).toEqual([
@@ -71,6 +72,29 @@ describe('project credential access change', () => {
         body: { expected_permissions: ['read', 'write'], permissions: ['read', 'write', 'manage'] },
         key: 'access_key',
       },
+    ]);
+  });
+  it('sends who a read-only login acts as once it can write', async () => {
+    const api = await connected();
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return json({
+          id: 'credential_one',
+          project_id: project.id,
+          outcome: 'updated',
+          permissions: ['read', 'write'],
+        });
+      }),
+    );
+    for (const actsAs of ['worker_one', '*'])
+      await api.updateProjectCredentialPermissions('credential_one', ['read'], ['read', 'write'], actsAs, '', 'key');
+    const change = { expected_permissions: ['read'], permissions: ['read', 'write'] };
+    expect(bodies).toEqual([
+      { ...change, connector_worker_id: 'worker_one' },
+      { ...change, any_worker: true },
     ]);
   });
   it('reports a concurrent change as a refusal and never dispatches invalid or non-manager requests', async () => {
@@ -88,20 +112,20 @@ describe('project credential access change', () => {
       ),
     );
     await expect(
-      api.updateProjectCredentialPermissions('credential_one', ['read'], ['read', 'write'], '', 'key'),
+      api.updateProjectCredentialPermissions('credential_one', ['read'], ['read', 'write'], '', '', 'key'),
     ).rejects.toMatchObject({ code: 'credential_permissions_changed', outcomeUnknown: false });
     const none = vi.fn();
     vi.stubGlobal('fetch', none);
-    expect(() => api.updateProjectCredentialPermissions('credential_one', ['read'], ['admin'], '', 'key')).toThrow(
+    expect(() => api.updateProjectCredentialPermissions('credential_one', ['read'], ['admin'], '', '', 'key')).toThrow(
       expect.objectContaining({ code: 'invalid_request' }),
     );
-    expect(() => api.updateProjectCredentialPermissions('bad/path', ['read'], ['read'], '', 'key')).toThrow(
+    expect(() => api.updateProjectCredentialPermissions('bad/path', ['read'], ['read'], '', '', 'key')).toThrow(
       expect.objectContaining({ code: 'invalid_request' }),
     );
     const writer = await connected(false);
     vi.stubGlobal('fetch', none);
     await expect(
-      writer.updateProjectCredentialPermissions('credential_one', ['read'], ['manage'], '', 'key'),
+      writer.updateProjectCredentialPermissions('credential_one', ['read'], ['manage'], '', '', 'key'),
     ).rejects.toMatchObject({ code: 'not_permitted' });
     expect(none).not.toHaveBeenCalled();
   });

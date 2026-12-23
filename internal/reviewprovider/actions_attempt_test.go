@@ -694,6 +694,7 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
 		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
 		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
+		{"skipped with its long name expression", map[string]any{"conclusion": "skipped", "name": strings.Repeat("needs.x && ", 40)}, false},
 		// GitHub's reply for a job no machine took has null runner fields (23 Dec 2026).
 		{"never got a machine, runner null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}}, true},
 		{"skipped, runner null", map[string]any{"conclusion": "skipped", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}, "started_at": "2026-12-23T09:26:49Z", "completed_at": "2026-12-23T09:26:49Z"}, false},

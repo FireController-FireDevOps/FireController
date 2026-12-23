@@ -75,9 +75,9 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = append(out.Semantics, "Project writer; create one named worker. Does not change the acting worker, create credentials or start an agent.")
 		out.Documentation = "docs/local-api.md"
 	case "credentials grant":
-		out.Usage += " (--token-sha256 HASH | --credential-file PATH) (--permission read [--permission write] | --permission manage) [--connector-worker WORKER_ID] --key KEY"
+		out.Usage += " (--token-sha256 HASH | --credential-file PATH) (--permission read [--permission write] | --permission manage) [--connector-worker WORKER_ID | --any-worker] --key KEY"
 		out.Required = []string{"exactly one --token-sha256 (64 lowercase hex) or --credential-file (existing private absolute path)", "--permission (repeat for unique read/write/manage)", "--key KEY"}
-		out.Optional = []string{"--connector-worker WORKER_ID (select one active worker for an immutable connector binding)"}
+		out.Optional = []string{"--connector-worker WORKER_ID (the one worker this login acts as; needed for read and write)", "--any-worker (let a read and write login act as every worker instead)"}
 		out.Semantics = append(out.Semantics, "Project writer; create one distinct non-admin project credential grant. Only a SHA-256 digest is sent. An explicitly selected owner-private credential file is hashed locally; use a high-entropy token of 32-256 printable nonspace ASCII bytes after surrounding whitespace is trimmed. No raw token is accepted as an argument or printed. manage implies read/write. Manage also lets it give others access, and archive or delete this project. Existing credentials use update instead.")
 		out.Documentation = "docs/local-api.md"
 	case "credentials revoke":
@@ -89,7 +89,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " CREDENTIAL_ID --file PERMISSIONS_JSON --key KEY"
 		out.Required = []string{"CREDENTIAL_ID", "--file (owner-private absolute JSON path)", "--key KEY"}
 		out.FileExample = map[string]any{"expected_permissions": []string{"read", "write"}, "permissions": []string{"read", "write", "manage"}}
-		out.Semantics = append(out.Semantics, "Project writer; exact permission-set guard on one active non-admin credential's grant. Preserves credential, token, principal and worker binding. Changes no other project. manage implies read/write. Manage also lets it give others access, and archive or delete this project.")
+		out.Semantics = append(out.Semantics, "Project writer; exact permission-set guard on one active non-admin credential's grant. Preserves credential, token, principal and worker binding. Giving a read-only login read and write also needs \"connector_worker_id\" (the one worker it then acts as) or \"any_worker\": true in the file, unless it already names its workers. Changes no other project. manage implies read/write. Manage also lets it give others access, and archive or delete this project.")
 		out.Documentation = "docs/local-api.md"
 	default:
 		return operationHelpResponse{}, false

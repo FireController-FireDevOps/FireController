@@ -107,7 +107,7 @@ func (f *fixture) grant(t *testing.T, project, token string, write bool) string 
 	if write {
 		permissions = `["write","read"]`
 	}
-	value := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/credentials", f.admin, core.NewID("key"), "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","permissions":`+permissions+`}`), 200)
+	value := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/credentials", f.admin, core.NewID("key"), "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","any_worker":true,"permissions":`+permissions+`}`), 200)
 	return value["id"].(string)
 }
 func count(t *testing.T, store *core.Store, table string) int {

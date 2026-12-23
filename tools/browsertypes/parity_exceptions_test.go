@@ -19,12 +19,17 @@ var agentTypes = map[string]string{
 	"ProjectRole":                   "ProjectRole",
 	"JobSummary":                    "JobSummary",
 	"JobProgress":                   "Progress",
-	"JobProgressEntry":              "ProgressHistoryEntry",
 	"JobChecklistSummary":           "JobChecklistSummary",
 	"JobWriter":                     "JobWriter",
 	"JobQuestionReply":              "JobQuestionReply",
 	"JobQuestion":                   "JobQuestion",
 	"QuestionReceipt":               "JobQuestionReceipt",
+	"JobLogEntry":                   "JobLogEntry",
+	"JobWork":                       "JobWork",
+	"JobResult":                     "JobResult",
+	"JobCheck":                      "JobCheck",
+	"JobDoneWhenVersion":            "JobDoneWhenVersion",
+	"JobFinish":                     "JobFinish",
 	"Job":                           "Job",
 	"JobPublicSummary":              "JobShareableSummary",
 	"Checkpoint":                    "Checkpoint",
@@ -161,7 +166,6 @@ var fieldExceptions = map[string]string{
 }
 
 var websiteOnlyRoutes = map[string]string{
-	"GET ":                                                   "by design: website sign-in and its project header; agents use a profile and project_list",
 	"GET browser-session":                                    "by design: website sign-in and its project header; agents use a profile and project_list",
 	"DELETE browser-session":                                 "by design: website sign-in and its project header; agents use a profile and project_list",
 	"POST browser-session*":                                  "by design: website sign-in and its project header; agents use a profile and project_list",
@@ -188,6 +192,7 @@ var agentOnlyRoutes = map[string]string{
 	"GET outbox/{worker_id}":                          "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}/delivery":              "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}":                       "by design: the conversation page shows the message",
+	"GET jobs/{job_id}/progress/history":              "by design: the job's History shows the same updates",
 	"GET jobs/{job_id}/history":                       "gap: who wrote a job's instructions, and its earlier versions",
 	"GET jobs/{job_id}/history/{revision}":            "gap: who wrote a job's instructions, and its earlier versions",
 	"GET vars/{key}":                                  "gap: operator variables",
@@ -242,6 +247,8 @@ var oneSidedOperations = map[string]string{
 	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
 	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
 	"WatchCIWithFailedTests":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
+	"PreviewMapImport":        "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
+	"PreviewMapImportCompact": "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
 	"WatchCIWithFailedJobs":   "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
 }
 

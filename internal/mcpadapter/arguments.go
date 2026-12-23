@@ -368,11 +368,14 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 	switch name {
 	case "jobs_create":
 		var input struct {
-			Key    string `json:"idempotency_key"`
-			Title  string `json:"title"`
-			Brief  string `json:"brief,omitempty"`
-			Worker string `json:"worker_id,omitempty"`
-			Status string `json:"status,omitempty"`
+			Key      string `json:"idempotency_key"`
+			Title    string `json:"title"`
+			Brief    string `json:"brief,omitempty"`
+			Worker   string `json:"worker_id,omitempty"`
+			Status   string `json:"status,omitempty"`
+			Done     string `json:"done_when,omitempty"`
+			Check    bool   `json:"needs_check,omitempty"`
+			Approved string `json:"approved_work,omitempty"`
 		}
 		if strictjson.Decode(data, &input) != nil {
 			return args, invalidArguments()
@@ -386,7 +389,7 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
-		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status}
+		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status, DoneWhen: input.Done, NeedsCheck: input.Check, ApprovedWork: input.Approved}
 	case "inbox_send":
 		var input struct {
 			Key       string  `json:"idempotency_key"`
@@ -481,7 +484,7 @@ func toolDefinitions() []definition {
 		{"workers_list", "Read one compact active-worker page in the bound project. include_retired=true explicitly includes active and retired workers; reuse cursors only within that view.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean", "default": false}})},
 		{"jobs_list", "Read one compact job page with explicit optional worker/status filters.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": statusFilter})},
 		{"jobs_assigned", "List jobs assigned to the acting worker. Returns one compact page, defaulting to open (active, blocked, parked). Explicit status:all includes completed history; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": map[string]any{"type": "string", "enum": []string{"open", "active", "blocked", "parked", "completed", "all"}, "default": "open", "description": "Defaults to open; all explicitly includes completed jobs."}})},
-		{"job_read", "Read the working context for one job. Returns the full private brief and progress, remaining checklist, and exact-job pending-note previews. created_by and instructions_by (who last changed the brief) say whether that worker is the project's coordinator, another worker or unknown. No worker inbox. Continue pending job notes with note_list(job_id,all_workers:true,cursor); discover worker reminders separately with note_list().", schema(map[string]any{"job_id": id}, "job_id")},
+		{"job_read", "Read the working context for one job. Returns the full private brief and progress, remaining checklist, and exact-job pending-note previews. created_by and instructions_by (who last changed the brief) say whether that worker is the project's coordinator, another worker or unknown. finish holds done_when with its earlier versions, the result and any check. work says whether anyone is working on it, from FireController's own records. No worker inbox. Continue pending job notes with note_list(job_id,all_workers:true,cursor); discover worker reminders separately with note_list().", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_history", "Read one explicit bounded full-state history page for a job.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"outbox_list", "Read sent handoffs for the bound sender with recipients and current seen/acknowledged state. Defaults to pending; explicit unacknowledged:false includes handled history. Read-only, bounded; no recipient impersonation or receipt writes.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
 		{"inbox_list", "List pending inbox messages for a worker. The acting worker’s list starts with a summary of the whole pending inbox and counts open questions separately. historical_import:true marks a sender an administrator supplied in a coordination import, not a native authenticated send; its absence proves nothing. Worker reports clear on a full read by the recipient with write access. Answer open questions by replying or close them as obsolete with a reason. Controller notices carry attention (kind, pull_number, lane, operation_id, evidence_id): use those IDs, not the preview, which may be cut. Set unacknowledged:false for history. Never marks seen or acknowledged.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
@@ -490,7 +493,7 @@ func toolDefinitions() []definition {
 		{"inbox_thread", "Read one explicit conversation page. Worker reports on the page become seen for the acting recipient with write access. Questions stay open until answered or closed. historical_import:true marks a sender an administrator supplied in a coordination import, not a native authenticated send; its absence proves nothing.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
 		{"inbox_delivery_read", "Read current recipient seen/acknowledged state for one selected message in the bound project, without its body or another worker inbox. Never changes receipt state.", schema(map[string]any{"message_id": id}, "message_id")},
 		{"inbox_message_read", "Read one selected full message. Worker reports become seen for the acting recipient with write access. Questions stay open until answered or closed. Expand conversation context explicitly when needed.", schema(map[string]any{"message_id": id}, "message_id")},
-		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history. worker_notice in the receipt means the worker is paused or cannot be woken: consider another worker.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status}, "idempotency_key", "title")},
+		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history. worker_notice in the receipt means the worker is paused or cannot be woken: consider another worker.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status, "done_when": doneWhenSchema(), "needs_check": needsCheckSchema(), "approved_work": approvedWorkSchema()}, "idempotency_key", "title")},
 		{"inbox_send", "Send a report (default) or a question as the bound worker with an explicit key. Reply to the question or a later message in the conversation to answer it. Returns a compact receipt. recipient_worker_id takes a worker ID, role:NAME (the role's current holder, see project_roles_list), coordinator (the worker running the project, when you do not know who handles something) or job:JOB_ID (the job's current assignee); the receipt names the resolved worker. worker_notice in the receipt means the recipient is paused or cannot be woken.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": id, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id, "kind": map[string]any{"type": "string", "enum": []string{"report", "question"}, "default": "report"}}, "idempotency_key", "recipient_worker_id", "body")},
 		{"inbox_seen", "Mark a message seen as its bound recipient using the supplied key. A worker report clears from pending. A question stays open.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
 		{"inbox_ack_batch", "Acknowledge your messages by message_ids (1 to 500) or through_message_id in delivery order. Open questions are skipped and listed in the receipt. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},

@@ -97,7 +97,11 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	if json.Unmarshal([]byte(invoke("credentials", "grant", "--credential-file", credentialFile, "--permission", "read", "--key", "grant-reader")), &grant) != nil || grant.ID == "" {
 		t.Fatal(grant)
 	}
-	updateFile := file("permissions.json", client.UpdateProjectCredentialRequest{ExpectedPermissions: []string{"read"}, Permissions: []string{"read", "write"}})
+	unnamed := file("unnamed.json", client.UpdateProjectCredentialRequest{ExpectedPermissions: []string{"read"}, Permissions: []string{"read", "write"}})
+	if code, out, stderr := mutationInvoke(t, profiles, "owner", "credentials", "update", grant.ID, "--file", unnamed, "--key", "unnamed-update"); code == 0 || out != "" || !strings.Contains(stderr, "must say which worker it acts as") {
+		t.Fatalf("write without a worker: %d, %s, %s", code, out, stderr)
+	}
+	updateFile := file("permissions.json", client.UpdateProjectCredentialRequest{ExpectedPermissions: []string{"read"}, Permissions: []string{"read", "write"}, AnyWorker: true})
 	invoke("credentials", "update", grant.ID, "--file", updateFile, "--key", "update-reader")
 	staleCode, staleOut, staleErr := mutationInvoke(t, profiles, "owner", "credentials", "update", grant.ID, "--file", updateFile, "--key", "stale-update")
 	if staleCode != cli.ExitConflict || staleOut != "" || !strings.Contains(staleErr, "returned current_permissions") {

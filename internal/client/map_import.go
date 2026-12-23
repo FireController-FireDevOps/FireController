@@ -288,7 +288,7 @@ func (c *Client) previewMapImport(ctx context.Context, raw []byte, compact bool)
 	if compact {
 		var plan struct {
 			Ready         bool            `json:"ready"`
-			PreviewSHA256 string          `json:"preview_sha256"`
+			PreviewSHA256 string          `json:"preview_sha256,omitempty"`
 			Plan          []MapImportPlan `json:"plan"`
 			Conflicts     int64           `json:"conflicts"`
 		}

@@ -47,6 +47,9 @@ import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
+import { JobHistoryEntry } from './job-history';
+import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
+import { JobFinish } from './job-finish';
 import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import './job-list.css';
@@ -98,7 +101,6 @@ import type {
   JobBlocker,
   JobIdentity,
   JobProgress,
-  JobProgressEntry,
   Job,
   JobChecklistSummary,
   JobSummary,
@@ -1976,6 +1978,7 @@ function JobList({ filters }: { filters: JobFilters }) {
         signalFor(session, signal),
       ),
     staleTime: Infinity,
+    refetchInterval: workRefresh,
   });
   const labels = useQuery(cachedWorkerLabelsQuery(key)).data?.items;
   const questions = useProjectQuestions();
@@ -2081,7 +2084,10 @@ function JobRow({
           {job.progress_truncated && <span aria-label="Progress preview truncated">…</span>}
         </div>
       )}
-      <p className="question-meta">{worker || 'Nobody has it'}</p>
+      <ApprovedWork job={job} />
+      <p className="question-meta">
+        <JobWorkLine job={job} name={worker} />
+      </p>
     </li>
   );
 }
@@ -2167,6 +2173,7 @@ export function JobDetail() {
     queryKey: [...key, 'job', jobId],
     queryFn: ({ signal }) => session.api.job(jobId, signalFor(session, signal)),
     staleTime: Infinity,
+    refetchInterval: workRefresh,
   });
   const job = query.data;
   return (
@@ -2182,20 +2189,20 @@ export function JobDetail() {
               <p className="job-standing">
                 <JobStanding job={job} />
                 <span>
-                  {job.worker_id ? (
-                    <>
+                  <JobWorkLine
+                    job={job}
+                    name={
                       <Link to={`${home}/workers/${encodeURIComponent(job.worker_id)}`}>
                         <WorkerName id={job.worker_id} />
-                      </Link>{' '}
-                      has it
-                    </>
-                  ) : (
-                    'Nobody has it'
-                  )}
+                      </Link>
+                    }
+                  />
                 </span>
               </p>
+              <ApprovedWork job={job} />
             </div>
             <JobQuestions key={`questions-${jobId}`} job={job} />
+            <JobFinish job={job} />
             <AskAboutThis key={`ask-${jobId}`} page="job" pageId={jobId} />
             <ContextualNotes key={`notes-${jobId}`} jobId={jobId} initialPage={job.notes} />
             <JobSummaryPanel jobId={jobId} jobRevision={job.revision} />
@@ -2227,13 +2234,8 @@ export function JobDetail() {
                 (blocker) => !job.questions?.some((question) => question.blocker_id === blocker.id),
               )}
             />
-            <JobProgressPanel
-              key={jobId}
-              jobId={jobId}
-              jobRevision={job.revision}
-              progress={job.progress}
-              status={job.status}
-            />
+            <JobProgressPanel progress={job.progress} status={job.status} />
+            <JobHistoryPanel key={`history-${jobId}`} jobId={jobId} />
             <JobChecklistPanel
               key={`checklist-${jobId}`}
               jobId={jobId}
@@ -2469,97 +2471,57 @@ export function JobProgressContent({ progress, status }: { progress: JobProgress
     </div>
   );
 }
-function JobProgressPanel({
-  jobId,
-  jobRevision,
-  progress,
-  status,
-}: {
-  jobId: string;
-  jobRevision: number;
-  progress: JobProgress;
-  status: JobIdentity['status'];
-}) {
-  const [open, setOpen] = useState(false);
+function JobProgressPanel({ progress, status }: { progress: JobProgress; status: JobIdentity['status'] }) {
   return (
     <section className="panel panel-padded job-detail-panel" aria-label="Job progress">
       <h3>Progress</h3>
       <JobProgressContent progress={progress} status={status} />
-      <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        {open ? 'Close progress history' : 'Show progress history'}
-      </button>
-      {open && <JobProgressHistory jobId={jobId} jobRevision={jobRevision} />}
     </section>
   );
 }
-export function jobProgressHistoryQuery(session: Session, key: readonly string[], jobId: string, cursor = '') {
+/** Everything that happened on the job, newest first, read only when opened. */
+function JobHistoryPanel({ jobId }: { jobId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="panel panel-padded job-detail-panel" aria-label="Job history">
+      <h3>History</h3>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        {open ? 'Close history' : 'Show history'}
+      </button>
+      {open && <JobHistory jobId={jobId} />}
+    </section>
+  );
+}
+export function jobLogQuery(session: Session, key: readonly string[], jobId: string, cursor = '') {
   return {
-    queryKey: [...key, 'job-progress-history', jobId, cursor],
+    queryKey: [...key, 'job-log', jobId, cursor],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      session.api.jobProgressHistory(
-        jobId,
-        { limit: pageSize, ...(cursor ? { cursor } : {}) },
-        signalFor(session, signal),
-      ),
+      session.api.jobLog(jobId, { limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
     gcTime: 0,
     refetchOnMount: 'always' as const,
   };
 }
-function JobProgressHistory({ jobId, jobRevision }: { jobId: string; jobRevision: number }) {
+function JobHistory({ jobId }: { jobId: string }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging();
-  const history = jobProgressHistoryQuery(session, key, jobId, paging.cursor);
+  const history = jobLogQuery(session, key, jobId, paging.cursor);
   const query = useQuery({
     ...history,
     queryFn: ({ signal }) =>
       readJobPanel(jobPanelSignal(session, signal), (current) => history.queryFn({ signal: current }), fail),
   });
   return (
-    <div className="brief">
-      <h4>Progress history</h4>
+    <>
       <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
-        {query.data?.items.map((entry) => (
-          <JobProgressHistoryEntry key={entry.id} entry={entry} jobRevision={jobRevision} />
-        ))}
+        <ol className="question-replies job-history">
+          {query.data?.items.map((entry) => (
+            <JobHistoryEntry key={entry.id} entry={entry} />
+          ))}
+        </ol>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="progress history" busy={query.isFetching} />
-    </div>
-  );
-}
-function JobProgressHistoryEntry({ entry, jobRevision }: { entry: JobProgressEntry; jobRevision: number }) {
-  return (
-    <article className="brief">
-      <p className="item-meta">
-        <span>
-          Progress {entry.sequence}
-          <DetailGap />
-          Recorded against job revision {entry.job_revision}
-        </span>
-      </p>
-      {entry.job_revision > jobRevision && (
-        <p className="notice" role="status">
-          The job changed while its details were being read. Refresh visible data to align this view.
-        </p>
-      )}
-      <JobProgressContent progress={entry.progress} />
-      <dl className="metadata">
-        <div>
-          <dt>Recorded by</dt>
-          <dd>{entry.actor_id}</dd>
-        </div>
-        <div>
-          <dt>Worker</dt>
-          <dd>{entry.worker_id ? <WorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
-        </div>
-        <div>
-          <dt>Recorded</dt>
-          <dd>
-            <RelativeTime value={entry.created_at} />
-          </dd>
-        </div>
-      </dl>
-    </article>
+      <Pager paging={paging} page={query.data} label="history" busy={query.isFetching} />
+    </>
   );
 }
 function ChooseWorker() {
