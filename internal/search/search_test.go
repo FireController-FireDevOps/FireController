@@ -831,6 +831,9 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	_, err = tx.Exec("INSERT INTO words(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
 	f.must(err)
 	f.must(tx.Commit())
+	// Ranking this many rows can pass the time limit under the race detector,
+	// and that refusal would hide the one tested here.
+	f.index.limit = time.Minute
 	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
 		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
