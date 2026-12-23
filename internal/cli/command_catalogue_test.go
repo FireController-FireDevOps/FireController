@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,6 +57,30 @@ func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
 			}
 			out, diagnostic = bytes.Buffer{}, bytes.Buffer{}
 			RunContext(ctx, []string{group, "help"}, nil, &out, &diagnostic)
+		}
+	}
+}
+
+func TestSearchHelpPreservesLiteralPhraseQuotes(t *testing.T) {
+	for _, op := range []string{"all", "jobs", "notes", "findings"} {
+		var out, diagnostic bytes.Buffer
+		if code := RunContext(t.Context(), []string{"search", op, "--help"}, nil, &out, &diagnostic); code != 0 || diagnostic.Len() != 0 {
+			t.Fatalf("local search help unavailable: %s", diagnostic.String())
+		}
+		var help operationHelpResponse
+		if err := json.Unmarshal(out.Bytes(), &help); err != nil {
+			t.Fatal(err)
+		}
+		if help.Example != "fc search "+op+` '"restore backup"'` ||
+			!strings.Contains(strings.Join(help.Semantics, " "), "literal double quotes") {
+			t.Fatalf("phrase help lost shell quoting: %+v", help)
+		}
+		// POSIX outer single quotes group the argument but preserve its inner
+		// double quotes. Shell grouping quotes on their own disappear.
+		phrase, ok := parseSearch(op, []string{`"restore backup"`})
+		words, wordsOK := parseSearch(op, []string{"restore backup"})
+		if !ok || !wordsOK || phrase.Query != `"restore backup"` || words.Query != "restore backup" {
+			t.Fatal("search parser lost the distinct phrase syntax", phrase, words)
 		}
 	}
 }
