@@ -166,7 +166,6 @@ var fieldExceptions = map[string]string{
 }
 
 var websiteOnlyRoutes = map[string]string{
-	"GET ":                                                   "by design: website sign-in and its project header; agents use a profile and project_list",
 	"GET browser-session":                                    "by design: website sign-in and its project header; agents use a profile and project_list",
 	"DELETE browser-session":                                 "by design: website sign-in and its project header; agents use a profile and project_list",
 	"POST browser-session*":                                  "by design: website sign-in and its project header; agents use a profile and project_list",
@@ -248,6 +247,8 @@ var oneSidedOperations = map[string]string{
 	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
 	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
 	"WatchCIWithFailedTests":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
+	"PreviewMapImport":        "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
+	"PreviewMapImportCompact": "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
 	"WatchCIWithFailedJobs":   "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
 }
 
