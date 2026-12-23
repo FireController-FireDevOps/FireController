@@ -1,0 +1,94 @@
+package mcpadapter_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+)
+
+// Every argument the question tools advertise reaches the real service, and
+// the CLI asks the same way.
+func TestJobQuestionToolsReachTheService(t *testing.T) {
+	f := mutationFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	binding := localContext()
+	binding.ServerURL, binding.InstanceID, binding.ProjectID, binding.WorkerID = service.URL, f.store.InstanceID(), f.project, f.sender
+	path := profiles(t, map[string]profile.Context{"chosen": binding}, f.credential)
+	session := connect(t, adapter(t, path, "chosen"), "")
+	var job client.JobReceipt
+	decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": "setup", "title": "Job", "brief": "Brief", "status": "active"}), &job)
+
+	step := map[string]any{"job_id": job.ID, "idempotency_key": "step", "question": "Which colour?", "detail": "Both are ready.",
+		"options": []string{"Red", "Blue"}, "recommended": "Blue", "held_step": "Paint the door"}
+	whole := map[string]any{"job_id": job.ID, "idempotency_key": "whole", "question": "Carry on at all?", "whole_job": true}
+	settle := map[string]any{"job_id": job.ID, "question_id": "", "idempotency_key": "settle", "expected_revision": 1, "action": "withdraw", "text": "Found out."}
+	sent := map[string][]string{
+		"job_question_ask":    slices.Sorted(maps.Keys(mergedArguments(step, whole))),
+		"job_question_update": slices.Sorted(maps.Keys(settle)),
+	}
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if want, ok := sent[tool.Name]; ok {
+			if have := slices.Sorted(maps.Keys(tool.InputSchema.(map[string]any)["properties"].(map[string]any))); !slices.Equal(have, want) {
+				t.Fatalf("%s advertises %v, this test sends %v", tool.Name, have, want)
+			}
+			delete(sent, tool.Name)
+		}
+	}
+	if len(sent) != 0 {
+		t.Fatalf("tools not listed: %v", sent)
+	}
+
+	errorResult(t, call(t, session, "job_question_ask", step), "no_project_user")
+	const at = "2026-12-23T00:00:00Z"
+	for _, statement := range []string{
+		`INSERT INTO users(id,name,created_at,actor_id) VALUES('user_sam','Sam','` + at + `','principal_test')`,
+		`INSERT INTO project_users(project_id,user_id,set_at,actor_id) VALUES('` + f.project + `','user_sam','` + at + `','principal_test')`,
+	} {
+		if _, err := f.store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var first, second, settled client.JobQuestionReceipt
+	decodeResult(t, call(t, session, "job_question_ask", step), &first)
+	decodeResult(t, call(t, session, "job_question_ask", whole), &second)
+	settle["question_id"] = second.ID
+	decodeResult(t, call(t, session, "job_question_update", settle), &settled)
+	if first.State != "open" || second.State != "open" || settled.State != "withdrawn" || settled.Revision != 2 {
+		t.Fatalf("receipts: %+v %+v %+v", first, second, settled)
+	}
+	var out, stderr bytes.Buffer
+	code := cli.Run([]string{"--profiles-file", path, "--profile", "chosen", "jobs", "ask", job.ID, "--question", "Which handle?", "--held-step", "Fit the handle", "--key", "cli"}, nil, &out, &stderr)
+	var fromCLI client.JobQuestionReceipt
+	if code != cli.ExitSuccess || json.Unmarshal(out.Bytes(), &fromCLI) != nil || fromCLI.State != "open" {
+		t.Fatalf("CLI ask: %d %s %s", code, &out, &stderr)
+	}
+	var read client.Job
+	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": job.ID}), &read)
+	index := slices.IndexFunc(read.Questions, func(q client.JobQuestion) bool { return q.ID == first.ID })
+	if len(read.Questions) != 3 || index < 0 {
+		t.Fatalf("questions on the job: %+v", read.Questions)
+	}
+	if q := read.Questions[index]; q.Question != "Which colour?" || q.Detail != "Both are ready." || !slices.Equal(q.Options, []string{"Red", "Blue"}) || q.Recommended != "Blue" || q.HeldStep != "Paint the door" || q.UserName != "Sam" {
+		t.Fatalf("question lost what was asked: %+v", q)
+	}
+}
+
+func mergedArguments(sets ...map[string]any) map[string]any {
+	all := map[string]any{}
+	for _, set := range sets {
+		maps.Copy(all, set)
+	}
+	return all
+}
