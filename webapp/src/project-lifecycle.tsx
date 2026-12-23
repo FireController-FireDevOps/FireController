@@ -360,7 +360,8 @@ function AddCredentialForm() {
       <h4>Add an existing login or connector</h4>
       <p>
         Use a credential ID from the Access list of another project you manage. A connector also needs the workers it
-        may act as here (worker IDs, or * for all). Its token stays the same.
+        may act as here (worker IDs, or * for all). A login that names no worker needs * to write. Its token stays the
+        same.
       </p>
       <label>
         Credential ID <input value={credential} onChange={(event) => setCredential(event.target.value)} />
@@ -369,7 +370,7 @@ function AddCredentialForm() {
         <input type="checkbox" checked={write} onChange={(event) => setWrite(event.target.checked)} /> Can write
       </label>
       <label>
-        Connector workers <input value={workers} onChange={(event) => setWorkers(event.target.value)} />
+        Workers <input value={workers} onChange={(event) => setWorkers(event.target.value)} />
       </label>
       <button type="submit" disabled={action.busy || !credential.trim()}>
         {action.busy ? 'Adding…' : 'Add access'}

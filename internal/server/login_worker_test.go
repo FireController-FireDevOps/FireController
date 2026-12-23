@@ -116,3 +116,29 @@ func TestGivingAReaderWriteNeedsItsWorkerNamed(t *testing.T) {
 	change(shared, read, readWrite, asAny, 200)
 	require(t, request(f.handler, "GET", "/api/v1/projects/"+other+"/workers", "shared-reader-token", "", "", ""), 200)
 }
+
+// A login that names no worker acts as every worker wherever it can write, so
+// adding it to a project with write has to say so.
+func TestAddingALoginWithWriteNeedsEveryWorkerSaid(t *testing.T) {
+	f := setup(t)
+	from, to := f.project(t, "owner/one"), f.project(t, "owner/two")
+	worker := f.worker(t, to, "One")
+	add := func(token, body string, want int) map[string]any {
+		t.Helper()
+		id := f.grantWith(t, from, token, `"permissions":["read"]`)
+		return require(t, request(f.handler, "POST", "/api/v1/projects/"+to+"/credentials/"+id, f.admin, core.NewID("key"), "", body), want)
+	}
+	if code := errorCode(t, add("unsaid-login-token", `{"permissions":["read","write"]}`, http.StatusBadRequest)); code != "login_worker_required" {
+		t.Fatalf("adding write without a choice returned %q", code)
+	}
+	add("tied-login-token", `{"permissions":["read","write"],"worker_ids":["`+worker+`"]}`, http.StatusBadRequest)
+	add("reader-login-token", `{"permissions":["read"]}`, 200)
+	add("manager-login-token", `{"permissions":["manage"]}`, 200)
+	add("every-login-token", `{"permissions":["read","write"],"worker_ids":["*"]}`, 200)
+	require(t, request(f.handler, "POST", "/api/v1/projects/"+to+"/workers", "every-login-token", core.NewID("key"), worker, `{"name":"Three"}`), 200)
+	// It is still a personal login, so it keeps reading its first project.
+	if bound := count(t, f.store, "connector_credentials"); bound != 0 {
+		t.Fatalf("the login was tied to %d workers", bound)
+	}
+	require(t, request(f.handler, "GET", "/api/v1/projects/"+from+"/workers", "every-login-token", "", "", ""), 200)
+}
