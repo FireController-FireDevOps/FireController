@@ -47,7 +47,7 @@ func (c *Client) CreateJob(ctx context.Context, key string, request CreateJobReq
 	if request.Status == "" {
 		request.Status = "active"
 	}
-	if !utf8.ValidString(request.Title) || !utf8.ValidString(request.Brief) || request.Title == "" || len(request.Title) > 240 || len(request.Brief) > 32<<10 || request.WorkerID != "" && !validID(request.WorkerID) || !validStatus(request.Status) {
+	if !utf8.ValidString(request.Title) || !utf8.ValidString(request.Brief) || request.Title == "" || len(request.Title) > 240 || len(request.Brief) > 32<<10 || request.WorkerID != "" && !validID(request.WorkerID) || !validStatus(request.Status) || !validDoneWhen(request.DoneWhen) {
 		return JobReceipt{}, mutationValidation()
 	}
 	var result JobReceipt

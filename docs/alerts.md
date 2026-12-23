@@ -105,6 +105,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `worker_startup_missing` | A newly launched worker did not report in on time | Job: launcher, then creator; also the project page | Owner reminders | It reports in, or the job is parked or done | The launcher can start it again |
 | `job-unblocked` | A job's last wait cleared | Job: assignee | Once | Acknowledged | The assignee can continue |
 | `job-question` | The user answered a [question on a job](job-questions.md) | Job: assignee, or the next one when nobody has the job | Once per answer | Acknowledged | The assignee is waiting for it |
+| `job-check` | Another worker checked the result and it doesn't match ["Done when"](job-finish.md) yet | Job: assignee | Once per check | Acknowledged | The assignee has to fix what differs |
 | `roles-vacated` | A retired worker held project roles | Coordinator; operations if there is none, such as when the coordinator itself retired | Once | Acknowledged | The coordinator assigns the roles |
 | `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Coordinator | Once | Acknowledged | The coordinator tidies up the chat |
 | `wake-chat-missing` | A worker claimed its wake-ups for a chat that does not exist on that machine | Coordinator; operations if there is none, or if the coordinator itself can't be woken | Once per claim | Acknowledged | The coordinator gets the worker to claim again. Until then its wakes go to its last working chat |

@@ -38,6 +38,7 @@ import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
+import { JobFinish } from './job-finish';
 import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import './job-list.css';
@@ -2119,6 +2120,7 @@ export function JobDetail() {
               </p>
             </div>
             <JobQuestions key={`questions-${jobId}`} job={job} />
+            <JobFinish job={job} />
             <AskAboutThis key={`ask-${jobId}`} page="job" pageId={jobId} />
             <ContextualNotes key={`notes-${jobId}`} jobId={jobId} initialPage={job.notes} />
             <JobSummaryPanel jobId={jobId} jobRevision={job.revision} />

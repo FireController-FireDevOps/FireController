@@ -16,7 +16,8 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail":
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail",
+		"--done-when", "--needs-check", "--result", "--how-checked", "--check-matches", "--check-note":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
 		return operation == "checklist-set"
@@ -107,6 +108,9 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 		if titled {
 			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body}
 		}
+		if !parseJobFinish(values, &call.patch) {
+			return nil, false
+		}
 		progress := &client.ProgressPatch{}
 		for flag, dst := range map[string]**string{"--progress": &progress.Summary, "--next": &progress.Next} {
 			if v, ok := values[flag]; ok {
@@ -189,4 +193,41 @@ func readChecklistFile(path string) ([]byte, bool) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, (256<<10)+1))
 	return data, err == nil && len(data) <= 256<<10
+}
+
+// parseJobFinish reads what a job edit says about its end.
+func parseJobFinish(values map[string]string, patch *client.UpdateJobRequest) bool {
+	if v, ok := values["--done-when"]; ok {
+		patch.DoneWhen = &v
+	}
+	flag := func(name string) (*bool, bool) {
+		raw, ok := values[name]
+		if !ok {
+			return nil, true
+		}
+		value := raw == "true"
+		return &value, value || raw == "false"
+	}
+	needs, valid := flag("--needs-check")
+	if !valid {
+		return false
+	}
+	patch.NeedsCheck = needs
+	delivered, recorded := values["--result"]
+	checked, described := values["--how-checked"]
+	if described && !recorded {
+		return false
+	}
+	if recorded {
+		patch.Result = &client.JobResultInput{Delivered: delivered, HowChecked: checked}
+	}
+	matches, valid := flag("--check-matches")
+	note, noted := values["--check-note"]
+	if !valid || (matches != nil) != noted {
+		return false
+	}
+	if matches != nil {
+		patch.Check = &client.JobCheckInput{Matches: *matches, Note: note}
+	}
+	return true
 }

@@ -66,7 +66,8 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 	if p.ExpectedRevision < 1 || p.ExpectedRevision == math.MaxInt64 {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
-	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil {
+	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil &&
+		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {
@@ -92,6 +93,9 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		return p, mutationValidation()
 	}
 	if p.WhatChanged != nil && !validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) {
+		return p, mutationValidation()
+	}
+	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.Result != nil && !p.Result.valid() || p.Check != nil && !p.Check.valid() {
 		return p, mutationValidation()
 	}
 	if p.Status != nil && !validStatus(*p.Status) {
@@ -143,7 +147,7 @@ func nonnullJobPatch(data []byte) bool {
 		if strings.TrimSpace(string(raw)) == "null" {
 			return false
 		}
-		if name == "progress" || name == "add_blocker" || name == "clear_blocker" || name == "what_changed" {
+		if name == "progress" || name == "add_blocker" || name == "clear_blocker" || name == "what_changed" || name == "result" || name == "check" {
 			var nested map[string]json.RawMessage
 			if json.Unmarshal(raw, &nested) != nil || nested == nil {
 				return false
@@ -188,7 +192,7 @@ func validProgressPreview(text string, truncated bool) bool {
 }
 
 func (c *Client) validJobCurrent(v Job) bool {
-	if !validJobQuestions(v.ID, v.Questions) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
+	if !validJobQuestions(v.ID, v.Questions) || !validJobFinish(v.Finish) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
 		return false
 	}
 	check := v.Checklist

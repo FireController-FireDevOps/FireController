@@ -452,3 +452,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
 - **Origin.** The user, 5 Dec 2026 (the idea) and 22 Dec 2026 (approved building it). The time limit, who hears it and the wording were our choices.
 - **Pinned by.** `tools/wake/outage_test.go`.
+
+### A job can need another worker's check before it finishes
+
+- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a worker who didn't build it confirms that the result matches. Without it, a job finishes in one edit.
+- **Origin.** The user, 23 Dec 2026 (approved the optional check). Who counts as another worker, and that only another worker can switch it off, were our choices.
+- **Pinned by.** `internal/jobs/finish_test.go`: `TestJobResultAndDoneWhen`, `TestJobNeedsACheckByAnotherWorker`, `TestResultRecordedForTheAssigneeIsNotTheirsToCheck`; `webapp/src/job-finish.test.tsx`.

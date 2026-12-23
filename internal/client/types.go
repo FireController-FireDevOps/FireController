@@ -20,6 +20,10 @@ type CreateJobRequest struct {
 	Brief    string `json:"brief"`
 	WorkerID string `json:"worker_id"`
 	Status   string `json:"status"`
+	// DoneWhen says what finished means; NeedsCheck asks another worker to
+	// confirm it before the job can finish.
+	DoneWhen   string `json:"done_when,omitempty"`
+	NeedsCheck bool   `json:"needs_check,omitempty"`
 }
 
 type UpdateJobRequest struct {
@@ -33,6 +37,10 @@ type UpdateJobRequest struct {
 	ClearBlocker        *jobblocker.Clear `json:"clear_blocker,omitempty"`
 	QuietTimeoutSeconds *int              `json:"quiet_timeout_seconds,omitempty"`
 	WhatChanged         *WhatChanged      `json:"what_changed,omitempty"`
+	DoneWhen            *string           `json:"done_when,omitempty"`
+	NeedsCheck          *bool             `json:"needs_check,omitempty"`
+	Result              *JobResultInput   `json:"result,omitempty"`
+	Check               *JobCheckInput    `json:"check,omitempty"`
 }
 
 // WhatChanged is the job's shareable summary, written with a job edit.
@@ -134,6 +142,7 @@ type Job struct {
 	CreatedBy           *JobWriter          `json:"created_by,omitempty"`
 	InstructionsBy      *JobWriter          `json:"instructions_by,omitempty"`
 	Questions           []JobQuestion       `json:"questions,omitempty"`
+	Finish              *JobFinish          `json:"finish,omitempty"`
 }
 
 // JobWriter says who created a job or last changed its brief: the project's

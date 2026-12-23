@@ -116,6 +116,31 @@ const publishedOf = (at: DemoProject, job: DemoJob) => ({
   title: job.published ? job.title : '',
   body: job.published ?? '',
 });
+const finishOf = (at: DemoProject, job: DemoJob): NonNullable<Job['finish']> => {
+  const { doneWhen = [], needsCheck = false, result, check } = job.finish ?? {};
+  const versions = doneWhen.map(([when, text, by]) => ({ text, worker_id: workerRef(at, by), created_at: ago(when) }));
+  return {
+    done_when: versions[0]?.text ?? '',
+    needs_check: needsCheck,
+    ...(result && {
+      result: {
+        delivered: result.delivered,
+        how_checked: result.howChecked,
+        worker_id: workerRef(at, job.worker),
+        created_at: ago(result.at),
+      },
+    }),
+    ...(check && {
+      check: {
+        matches: check.matches,
+        note: check.note,
+        worker_id: workerRef(at, check.by),
+        created_at: ago(check.at),
+      },
+    }),
+    done_when_versions: versions,
+  };
+};
 function jobDetail(at: DemoProject, job: DemoJob): Job {
   const items = itemsOf(job);
   const notes = notesOf(at).filter((note) => note.job_id === jobID(at, job.key) && note.status === 'pending');
@@ -139,6 +164,7 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     notes: { items: notes.slice(0, 5), has_more: false },
     blockers: job.blockers ?? [],
     questions: questionsOn(jobID(at, job.key)),
+    finish: finishOf(at, job),
     quiet_timeout_seconds: 3600,
     ...(job.createdBy ? { created_by: job.createdBy } : {}),
     ...(job.instructionsBy ? { instructions_by: job.instructionsBy } : {}),

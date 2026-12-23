@@ -491,6 +491,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "2")
 		r.Header.Set("X-FC-Job-Questions", "1")
+		r.Header.Set("X-FC-Job-Finish", "1")
 	}
 	if method == http.MethodGet && wakeDigestPath(segments) {
 		r.Header.Set("X-FC-Wake-Branches", "1")

@@ -4083,7 +4083,10 @@ export class Api {
   private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
-    if (path.startsWith(this.projectRoute('jobs/'))) headers.set('X-FC-Job-Questions', '1');
+    if (path.startsWith(this.projectRoute('jobs/'))) {
+      headers.set('X-FC-Job-Questions', '1');
+      headers.set('X-FC-Job-Finish', '1');
+    }
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
     if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {
       headers.set('X-FC-Queue-Topology', 'v1');

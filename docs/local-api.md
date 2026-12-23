@@ -187,6 +187,8 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 
+[How a job finishes](job-finish.md) owns `done_when`, `needs_check`, `result` and `check` on job writes, and `finish` on job reads.
+
 ## Project search
 
 [Project search](search.md) owns `GET /search`: words in the project's jobs, notes and review findings, with ordinary project read access and no provider work.

@@ -23,7 +23,7 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check":
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -70,6 +70,19 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 		var note client.WhatChanged
 		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
 			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes and body of at most 2000, or both empty to clear.")
+		}
+	}
+	for name, requirement := range map[string]string{
+		"done_when":   "Use plain text of at most 2000 UTF-8 bytes.",
+		"needs_check": "Use true or false.",
+		"result":      "Use an object with delivered (at most 4096 bytes) and optional how_checked (at most 2000).",
+		"check":       "Use an object with matches (true or false) and a note of at most 2000 bytes.",
+	} {
+		if raw, present := fields[name]; present {
+			body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), name: raw})
+			if _, err := client.DecodeJobPatch(body); err != nil {
+				return jobUpdateDiagnostic(name, requirement)
+			}
 		}
 	}
 	if raw, present := fields["progress"]; present {
