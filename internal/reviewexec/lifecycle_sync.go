@@ -122,6 +122,7 @@ type lifecycleDue struct {
 	ciCommit                                           string
 	ciGateRef, ciGateState                             string
 	ciRequiredChecks, ciFailedChecks                   int64
+	ciReviewCheck                                      string
 	ciTiming                                           ciTimingWindow
 	// ciRequiredNames lists the required check contexts the current verdict
 	// was judged on, each followed by a NUL ("" when unknown; "\x00" for
@@ -687,6 +688,7 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 			due.ciCommit = target.due.ciCommit
 			due.ciGateRef, due.ciGateState = target.due.ciGateRef, target.due.ciGateState
 			due.ciRequiredChecks, due.ciFailedChecks = target.due.ciRequiredChecks, target.due.ciFailedChecks
+			due.ciReviewCheck = target.due.ciReviewCheck
 			due.ciTiming = target.due.ciTiming
 			if !due.ciTiming.FinishedAt.IsZero() {
 				s.rememberCITiming(ciTimingSample{due.ciTiming.Key, head, due.ciTiming.StartedAt, due.ciTiming.FinishedAt})

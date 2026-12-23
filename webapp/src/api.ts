@@ -1150,6 +1150,7 @@ function validObservationHealth(value: unknown): boolean {
     ) &&
     (value.ci_gate_state === undefined ||
       ['unknown', 'pending', 'success', 'failure', 'not_required'].includes(value.ci_gate_state)) &&
+    (value.ci_review_check === undefined || ['required', 'holding'].includes(value.ci_review_check)) &&
     (value.ci_failed_checks === undefined ||
       (value.ci_required_checks !== undefined && value.ci_failed_checks <= value.ci_required_checks)) &&
     (value.ci_timing === undefined ||

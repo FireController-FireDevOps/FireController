@@ -858,11 +858,19 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
 export function githubMergeableNow(status: ReviewPullSummary['merge_status']): boolean {
   return status?.state === 'ready' || status?.reason === 'github_unstable' || status?.reason === 'github_has_hooks';
 }
-/** Merging and turning auto-merge on wait until the PR's review closes; turning it off never does. */
+/**
+ * Merging waits until the PR's review closes. Auto-merge can be turned on
+ * earlier where GitHub waits for FireController's review check, and off any time.
+ */
 export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
+const reviewsOpenNotRequired =
+  'GitHub isn’t known to require FireController’s review check on this PR’s base branch, so auto-merge could merge it before reviews finish.';
 
 type PullMergeControl = {
-  pull: Pick<ReviewPullSummary, 'number' | 'state' | 'is_draft' | 'head_sha' | 'base_ref' | 'merge_status'>;
+  pull: Pick<
+    ReviewPullSummary,
+    'number' | 'state' | 'is_draft' | 'head_sha' | 'base_ref' | 'merge_status' | 'observation'
+  >;
   reviewClosed: boolean;
 };
 
@@ -896,15 +904,19 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
   const reason =
     pull.is_draft && intent === 'enable'
       ? 'Draft PRs can’t auto-merge.'
-      : !reviewClosed && intent !== 'disable'
+      : !reviewClosed && intent === 'merge'
         ? reviewsOpenMergeHold
-        : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
-          ? 'The current PR head or base is unavailable.'
-          : unavailableReason;
+        : !reviewClosed && intent === 'enable' && !pull.observation?.ci_review_check
+          ? reviewsOpenNotRequired
+          : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
+            ? 'The current PR head or base is unavailable.'
+            : unavailableReason;
   const label = armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
   const helpID = useId();
   const help = {
-    enable: 'Let GitHub merge this PR when its requirements are met.',
+    enable: reviewClosed
+      ? 'Let GitHub merge this PR when its requirements are met.'
+      : 'Let GitHub merge this PR once reviews finish and its other requirements are met.',
     disable: 'Turn off GitHub auto-merge for this PR.',
     merge: 'Merge this PR on GitHub now.',
   }[intent];

@@ -84,6 +84,7 @@ func TestRoutedFindingWakesMergeGate(t *testing.T) {
 			}
 		}
 	}
+	woken(true, "the fixture queued its reviews")
 	woken(false, "before any route")
 	route := routeCreate(t, f, id, "wake-route", routeRequest(0, 0, 4))
 	woken(true, "routed")
@@ -98,4 +99,9 @@ func TestRoutedFindingWakesMergeGate(t *testing.T) {
 		t.Fatal(string(raw), err)
 	}
 	woken(true, "work recorded on the PR")
+	rev := int64(0)
+	if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.writer, false), "wake-rounds", 4, "cli", RoundControlRequest{ExpectedRevision: &rev, Action: "close"}); err != nil {
+		t.Fatal(err)
+	}
+	woken(true, "review rounds changed")
 }

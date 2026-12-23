@@ -670,7 +670,8 @@ export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): 
 /**
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
  * is known to be false, a PR GitHub could merge now shows **After reviews**
- * rather than Ready, because FireController's merge control is still off.
+ * rather than Ready, because FireController's merge control is still off. So
+ * does a PR GitHub blocks when only FireController's review check holds it.
  * While that fact is still loading, or failed to load, the pill says so
  * instead of showing the merge as Ready.
  */
@@ -709,10 +710,22 @@ export function ReviewMergeStatus({
   // Auto-merge renames the pill only; its width share stays the same.
   const autoMerge = status.auto_merge;
   const prefix = autoMerge ? 'Auto-merge' : 'Merge';
-  if (reviewClosed === false && mergeableNow)
+  const onlyReviewsHold =
+    status.reason === 'github_blocked' && pull.observation?.ci_review_check === 'holding' && !pull.parent_base_moved;
+  if (reviewClosed === false && (mergeableNow || onlyReviewsHold))
     return (
       <span
-        title={`${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`}
+        title={
+          mergeableNow
+            ? `${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`
+            : [
+                `${prefix}: After reviews`,
+                'Required CI passed. FireController’s review check holds the merge until reviews finish',
+                autoMerge && `${autoMergeSummary(autoMerge)}. GitHub merges this PR when its requirements pass`,
+              ]
+                .filter(Boolean)
+                .join('. ')
+        }
         data-tone="waiting"
         className="badge review-fact-pill review-mergeability review-fact-pending"
       >

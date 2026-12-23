@@ -907,6 +907,25 @@ describe('truthful stored review presentation', () => {
     // Unknown because the progress read is pending or was refused, not a fact about the PR.
     expect(markup(<ReviewPullFacts pull={optional} reviewsMissing="loading" />)).toContain('>Merge: Loading</span>');
     expect(markup(<ReviewPullFacts pull={optional} reviewsMissing="failed" />)).toContain('>Merge: Didn’t load</span>');
+    // Only FireController's review check holds a PR that GitHub calls blocked.
+    const held = {
+      ...moved,
+      parent_base_moved: undefined,
+      observation: { ...observation, ci_review_check: 'holding' as const },
+      merge_status: { state: 'blocked' as const, reason: 'github_blocked' },
+    };
+    const label = (selected: ReviewPullSummary, reviewClosed = false) =>
+      />((?:Auto-m|M)erge: [^<]+)<\/span>/u.exec(
+        markup(<ReviewPullFacts pull={selected} reviewClosed={reviewClosed} />),
+      )?.[1];
+    expect(label(held)).toBe('Merge: After reviews');
+    const auto_merge = { method: 'merge' as const, enabled_by: 'fixture' };
+    expect(label({ ...held, merge_status: { ...held.merge_status, auto_merge } })).toBe('Auto-merge: After reviews');
+    // Anything else holding it keeps its own label.
+    expect(label({ ...held, observation: { ...observation, ci_review_check: 'required' } })).toBe('Merge: Blocked');
+    expect(label({ ...held, observation })).toBe('Merge: Blocked');
+    expect(label({ ...held, merge_status: { state: 'blocked', reason: 'github_dirty' } })).toBe('Merge: Conflicts');
+    expect(label(held, true)).toBe('Merge: Blocked');
     const closedLanes = { kind: 'closed' as const, text: 'Review closed', description: '' };
     expect(
       markup(<ReviewPullFacts pull={{ ...moved, parent_base_moved: undefined }} status={closedLanes} />),

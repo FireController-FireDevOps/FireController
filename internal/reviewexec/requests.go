@@ -285,6 +285,7 @@ func (e *Engine) Enqueue(ctx context.Context, scope core.Scope, key string, r Re
 		return receipt, err
 	})
 	if err == nil {
+		e.wakeMergeGate()
 		select {
 		case e.wake <- struct{}{}:
 		default:

@@ -166,10 +166,11 @@ var handWrittenPairs = []struct{ name, pkg, goType, agent string }{
 
 // fieldExceptions are keyed "<side that lacks it> <website type>.<field>".
 var fieldExceptions = map[string]string{
-	"agents ReviewPullObservationHealth.ci_timing": "gap: PR row detail",
-	"agents ReviewPullSummary.queue_position":      "by design: page position; agents read the queue in order",
-	"agents ReviewQueue.head_position":             "by design: page position; agents read the queue in order",
-	"agents ReviewSourceRetry.timing_state":        "gap: sent to the website but unused; show it or drop it",
+	"agents ReviewPullObservationHealth.ci_timing":       "gap: PR row detail",
+	"agents ReviewPullObservationHealth.ci_review_check": "gap: PR row detail",
+	"agents ReviewPullSummary.queue_position":            "by design: page position; agents read the queue in order",
+	"agents ReviewQueue.head_position":                   "by design: page position; agents read the queue in order",
+	"agents ReviewSourceRetry.timing_state":              "gap: sent to the website but unused; show it or drop it",
 }
 
 var websiteOnlyRoutes = map[string]string{
