@@ -222,7 +222,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["project_roles_list"], expected["project_role_set"], expected["project_role_history"] = true, true, true
 			expected["job_primary_read"], expected["job_primary_replace"], expected["job_primary_history"] = true, true, true
 			expected["job_summary_read"], expected["job_summary_set"] = true, true
-			expected["job_update"], expected["job_progress_history"], expected["job_checklist_read"], expected["job_checklist_replace"], expected["job_checklist_history"] = true, true, true, true, true
+			expected["job_log_read"], expected["job_update"], expected["job_progress_history"], expected["job_checklist_read"], expected["job_checklist_replace"], expected["job_checklist_history"] = true, true, true, true, true, true
 			expected["review_queue"], expected["review_pull"], expected["review_runs"], expected["review_run"], expected["review_attempts"] = true, true, true, true, true
 			expected["review_evidence_read"], expected["review_adjudication_read"], expected["review_finding_decide"], expected["review_finding_fix"], expected["review_finding_operational_fix"], expected["review_source_finalize"] = true, true, true, true, true, true
 			expected["review_finding_correct_fix"] = true

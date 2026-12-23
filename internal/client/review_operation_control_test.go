@@ -143,7 +143,7 @@ func TestReviewOperationControlActualWriterReadAndProjectIsolation(t *testing.T)
 	f, _ := executionFixture(t)
 	for token, permissions := range map[string][]string{"synthetic-writer": {"read", "write"}, "synthetic-reader": {"read"}} {
 		sum := sha256.Sum256([]byte(token))
-		f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+		f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions})
 	}
 	srv := httptest.NewServer(f.handler)
 	defer srv.Close()

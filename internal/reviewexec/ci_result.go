@@ -141,19 +141,11 @@ func jobsWithoutMachine(ctx context.Context, reader any, o reviewprovider.CIObse
 		if attempt.State != "complete" || attempt.RunAttempt != run.RunAttempt || attempt.Status != "completed" {
 			return nil, true // it moved since the inventory: a rerun started
 		}
-		missing := 0
-		for _, job := range attempt.Jobs {
-			switch {
-			case job.NoRunner:
-				names = append(names, job.Name)
-				missing++
-			case job.Conclusion != "success" && job.Conclusion != "skipped" && job.Conclusion != "neutral":
-				return nil, false
-			}
-		}
-		if missing == 0 {
+		missing := attempt.JobsWithoutMachine()
+		if len(missing) == 0 {
 			return nil, false
 		}
+		names = append(names, missing...)
 		wait = wait || now.Sub(run.UpdatedAt) < rerunGrace
 	}
 	slices.Sort(names)

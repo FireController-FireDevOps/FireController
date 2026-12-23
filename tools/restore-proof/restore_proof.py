@@ -185,14 +185,25 @@ def end_children(before):
         time.sleep(0.02)
 
 
+# False from just before a helper starts until everything it started is known to
+# be gone. A stop request can replace any exception, so main asks this instead.
+helpers_ended = True
+
+
 def fcd(fds, *args, timeout):
-    """Run one helper command. Nothing it started outlives this call."""
+    """Run one helper command. Nothing it started outlives this call, unless helpers_ended is False."""
+    global helpers_ended
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "cannot adopt the helper's processes")
     before = children()
     # Custody follows an active child if the proof process is terminated.
-    process = subprocess.Popen([f"/proc/self/fd/{fds[0]}", *args], stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, pass_fds=fds)
+    helpers_ended = False
+    try:
+        process = subprocess.Popen([f"/proc/self/fd/{fds[0]}", *args], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, pass_fds=fds)
+    except OSError:
+        helpers_ended = True  # it never started
+        raise
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except BaseException:
@@ -208,6 +219,7 @@ def fcd(fds, *args, timeout):
         try:
             end_children(before)
             process.wait()
+            helpers_ended = True
         finally:
             process.stdout.close()
             process.stderr.close()
@@ -452,7 +464,6 @@ def main(argv=None):
     retain_mirror_metadata(previous, mirror)
     report = {"state": "failed"}
     scratch = None
-    held = False
     try:
         for stop in STOP_SIGNALS:
             signal.signal(stop, interrupted)
@@ -504,8 +515,6 @@ def main(argv=None):
         report.update(state="succeeded", bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
         mirror["state"] = "succeeded"
     except Failure as failure:
-        # The next run removes scratch that had to stay.
-        held = isinstance(failure, HelperStillRunning)
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
     except subprocess.TimeoutExpired:
@@ -521,7 +530,11 @@ def main(argv=None):
         # Custody is released only after synchronous cleanup and final publication.
         for stop in STOP_SIGNALS:
             signal.signal(stop, signal.SIG_IGN)
-        if scratch is not None and not held:
+        if not helpers_ended:
+            # The next run removes scratch that had to stay.
+            mirror["state"], mirror["reason"] = "failed", HelperStillRunning().reason
+            report = {"state": "failed", "reason": mirror["reason"]}
+        elif scratch is not None:
             try:
                 clear_scratch(scratch)
             except Failure as failure:

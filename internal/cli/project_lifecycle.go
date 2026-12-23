@@ -362,7 +362,7 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 	case "credentials add":
 		out.Usage += " CREDENTIAL_ID --permission read [--permission write|manage] [--worker WORKER_ID|*]... [--project PROJECT_ID] --key KEY"
 		out.Required = []string{"CREDENTIAL_ID (from credentials list in a project you manage)", "--permission (repeat)", "--key KEY"}
-		out.Optional = []string{"--worker WORKER_ID or * (required for a connector: the workers it may act as here)", project}
+		out.Optional = []string{"--worker WORKER_ID or * (required for a connector: the workers it may act as here; a login that names no worker needs * for read and write)", project}
 		out.Semantics = append(out.Semantics, "Give an existing login or connector (including an OAuth app) access to this project, keeping its token. Allowed for your own credential or one in another project you manage. A browser sign-in picks up the new project after signing in again; a connector sees it on its next call.")
 	case "credentials label":
 		out.Usage += " CREDENTIAL_ID (--label TEXT | --clear) [--project PROJECT_ID] --key KEY"

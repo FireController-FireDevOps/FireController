@@ -35,7 +35,7 @@ import type {
   LatestCheckpoint,
   JobSummary,
   JobPublicSummary,
-  JobProgressEntry,
+  JobLogEntry,
   JobUpdate,
   JobChecklist,
   ChecklistHistoryEntry,
@@ -135,6 +135,7 @@ const serverErrorCodes = new Set([
   'invalid_revision',
   'invalid_status',
   'invalid_title',
+  'login_worker_required',
   'method_not_allowed',
   'not_found',
   'note_not_found',
@@ -763,9 +764,6 @@ function validJob(value: unknown, projectId: string): value is Job {
     (value.questions ?? []).every((question) => questionStates.has(question.state) && question.job_id === value.id)
   );
 }
-function validProgressEntry(value: unknown, project: string, job: string): value is JobProgressEntry {
-  return conforms(value, 'JobProgressEntry') && value.project_id === project && value.job_id === job;
-}
 function validCheckpoint(value: unknown, projectId: string, jobId: string): value is Checkpoint {
   return conforms(value, 'Checkpoint') && value.project_id === projectId && value.job_id === jobId;
 }
@@ -1020,7 +1018,9 @@ function validHealthIssueList(value: unknown): value is HealthIssueList {
   );
 }
 
-function assessmentJSON(raw: string): unknown {
+// Counts and revisions must arrive as whole numbers. Reads whose shape has a
+// decimal field pass allowDecimals, and conforms still checks every count.
+function assessmentJSON(raw: string, allowDecimals = false): unknown {
   const value: unknown = JSON.parse(raw);
   const tokens = raw.match(/"(?:\\.|[^"\\])*"|[{}\[\]:,]|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu) ?? [];
   let position = 0;
@@ -1055,7 +1055,7 @@ function assessmentJSON(raw: string): unknown {
         if (next !== ',') throw new Error('Invalid assessment JSON');
       }
     }
-    if (token === undefined || (/^-?\d/u.test(token) && /[.eE]/u.test(token)))
+    if (token === undefined || (!allowDecimals && /^-?\d/u.test(token) && /[.eE]/u.test(token)))
       throw new Error('Invalid assessment JSON');
   }
   visit(0);
@@ -1063,7 +1063,8 @@ function assessmentJSON(raw: string): unknown {
   return value;
 }
 function reviewDisplayJSON(raw: string): unknown {
-  const value = assessmentJSON(raw);
+  // levelled_off.average_score is a decimal.
+  const value = assessmentJSON(raw, true);
   const normalize = (pull: unknown) => {
     if (!record(pull)) return;
     for (const key of ['merged_at', 'closed_at']) {
@@ -2646,6 +2647,9 @@ export class Api {
     credentialId: string,
     expected: string[],
     permissions: string[],
+    // Who a read-only login acts as once it can write: a worker ID, '*' for
+    // every worker, or '' when the change needs no choice.
+    actsAs: string,
     actingWorker: string,
     key: string,
     signal?: AbortSignal,
@@ -2660,6 +2664,7 @@ export class Api {
       !id(credentialId) ||
       !level(expected) ||
       !level(permissions) ||
+      (actsAs !== '' && actsAs !== '*' && !id(actsAs)) ||
       (actingWorker !== '' && !id(actingWorker)) ||
       !mutationKey(key)
     )
@@ -2670,7 +2675,11 @@ export class Api {
         'PUT',
         actingWorker,
         key,
-        { expected_permissions: expected, permissions },
+        {
+          expected_permissions: expected,
+          permissions,
+          ...(actsAs === '*' ? { any_worker: true } : actsAs ? { connector_worker_id: actsAs } : {}),
+        },
         200,
         (value): value is { id: string; outcome: 'updated' | 'unchanged'; permissions: string[] } =>
           record(value) &&
@@ -3163,23 +3172,18 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned a job outside this binding.');
     return value;
   }
-  async jobProgressHistory(
-    jobId: string,
-    options: PageOptions = {},
-    signal?: AbortSignal,
-  ): Promise<Page<JobProgressEntry>> {
+  async jobLog(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobLogEntry>> {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
-      withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/progress/history`), pageOptions(options)),
+      withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/log`), pageOptions(options)),
       signal,
       undefined,
       maxBytes,
       assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid progress history.');
-    if (!value.items.every((item) => validProgressEntry(item, this.projectId, jobId)))
-      throw new ApiError('invalid_response', 'The service returned invalid progress history.');
-    return value as Page<JobProgressEntry>;
+    if (!validPage(value) || !value.items.every((item) => conforms(item, 'JobLogEntry')))
+      throw new ApiError('invalid_response', 'The service returned an invalid job history.');
+    return value as Page<JobLogEntry>;
   }
   async checkpointLatest(jobId: string, signal?: AbortSignal): Promise<LatestCheckpoint> {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
@@ -4125,7 +4129,12 @@ export class Api {
   private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
-    if (path.startsWith(this.projectRoute('jobs/'))) headers.set('X-FC-Job-Questions', '1');
+    if (path.startsWith(this.projectRoute('jobs/'))) {
+      headers.set('X-FC-Job-Questions', '1');
+      headers.set('X-FC-Job-Finish', '1');
+    }
+    if (path === this.projectRoute('jobs') || path.startsWith(this.projectRoute('jobs') + '?'))
+      headers.set('X-FC-Job-Finish', '1');
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
     if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {
       headers.set('X-FC-Queue-Topology', 'v1');

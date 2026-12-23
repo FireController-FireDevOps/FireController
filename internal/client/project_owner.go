@@ -97,6 +97,7 @@ type WorkerCreateReceipt struct {
 type GrantProjectCredentialRequest struct {
 	TokenSHA256       string   `json:"token_sha256"`
 	ConnectorWorkerID string   `json:"connector_worker_id,omitempty"`
+	AnyWorker         bool     `json:"any_worker,omitempty"`
 	Permissions       []string `json:"permissions"`
 }
 type ProjectCredentialReceipt struct {
@@ -168,7 +169,7 @@ func ValidateCreateWorker(r CreateWorkerRequest) error {
 	return nil
 }
 func ValidateGrantProjectCredential(r GrantProjectCredentialRequest) error {
-	if r.ConnectorWorkerID != "" && !validID(r.ConnectorWorkerID) || len(r.TokenSHA256) != 64 || !lowerHex(r.TokenSHA256) || r.Permissions == nil || len(r.Permissions) < 1 || len(r.Permissions) > 3 {
+	if r.ConnectorWorkerID != "" && (r.AnyWorker || !validID(r.ConnectorWorkerID)) || len(r.TokenSHA256) != 64 || !lowerHex(r.TokenSHA256) || r.Permissions == nil || len(r.Permissions) < 1 || len(r.Permissions) > 3 {
 		return mutationValidation()
 	}
 	seen := map[string]bool{}
@@ -362,6 +363,8 @@ func (c *Client) RevokeProjectCredential(ctx context.Context, key, id string) (P
 type UpdateProjectCredentialRequest struct {
 	ExpectedPermissions []string `json:"expected_permissions"`
 	Permissions         []string `json:"permissions"`
+	ConnectorWorkerID   string   `json:"connector_worker_id,omitempty"`
+	AnyWorker           bool     `json:"any_worker,omitempty"`
 }
 type ProjectCredentialUpdateReceipt struct {
 	ID          string   `json:"id"`
@@ -371,7 +374,7 @@ type ProjectCredentialUpdateReceipt struct {
 }
 
 func ValidateUpdateProjectCredential(id string, r UpdateProjectCredentialRequest) error {
-	if !validID(id) || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.ExpectedPermissions}) != nil || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.Permissions}) != nil {
+	if !validID(id) || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.ExpectedPermissions}) != nil || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.Permissions, ConnectorWorkerID: r.ConnectorWorkerID, AnyWorker: r.AnyWorker}) != nil {
 		return mutationValidation()
 	}
 	return nil

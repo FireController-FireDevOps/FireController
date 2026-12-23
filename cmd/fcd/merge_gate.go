@@ -56,7 +56,9 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			// top-level installation_id.
 			InstallationID int64  `json:"installation_id"`
 			Branch         string `json:"default_branch"`
-			NativeChecks   []struct {
+			// AcceptPreviousBase is optional; see mergegate.Project.
+			AcceptPreviousBase bool `json:"accept_previous_base"`
+			NativeChecks       []struct {
 				Context string `json:"context"`
 				AppID   int64  `json:"app_id"`
 			} `json:"native_checks"`
@@ -92,7 +94,7 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			return invalid()
 		}
 		ids[p.ID], repositories[repo] = true, true
-		project := mergegate.Project{ID: p.ID, Repository: p.Repository, RepositoryID: p.RepositoryID, Branch: p.Branch}
+		project := mergegate.Project{ID: p.ID, Repository: p.Repository, RepositoryID: p.RepositoryID, Branch: p.Branch, AcceptPreviousBase: p.AcceptPreviousBase}
 		contexts := map[string]bool{}
 		for _, check := range p.NativeChecks {
 			label := strings.ToLower(check.Context)
@@ -164,19 +166,28 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 		const fullEvery, sweepEvery = 3 * time.Minute, 30 * time.Second
 		var nextFull time.Time
 		for {
+			woken := false
 			select {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
+			case <-execution.MergeGateWake():
+				woken = true
 			}
-			full := !time.Now().Before(nextFull)
+			full := !woken && !time.Now().Before(nextFull)
 			for _, p := range config.projects {
 				if ctx.Err() != nil {
 					return
 				}
 				var err error
 				refresh := full
-				if !full {
+				if woken {
+					// A finding was routed or settled. Only a changed hold on a
+					// front PR is worth a full pass.
+					pass, cancel := context.WithTimeout(ctx, 10*time.Second)
+					refresh = p.gate.ReviewChanged(pass, execution)
+					cancel()
+				} else if !full {
 					pass, cancel := context.WithTimeout(ctx, time.Minute)
 					refresh, err = p.gate.Sweep(pass, execution, lookup, config.publisher, p.project)
 					cancel()
@@ -195,7 +206,10 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 			if full {
 				nextFull = time.Now().Add(fullEvery)
 			}
-			timer.Reset(sweepEvery)
+			// The timer keeps running after a wake, so wakes can't delay the sweep.
+			if !woken {
+				timer.Reset(sweepEvery)
+			}
 		}
 	}()
 	return done

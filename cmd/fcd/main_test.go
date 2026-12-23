@@ -362,6 +362,31 @@ func TestHTTPShutdownDrainsRequestsBeforeForcedClose(t *testing.T) {
 			t.Fatal("forced close did not cancel request")
 		}
 	})
+	// A browser opens spare connections it may never use. Go's own shutdown
+	// waits for them longer than our deadline, which made a clean stop fail.
+	t.Run("a connection that sends nothing", func(t *testing.T) {
+		srv := newHTTPServer(t.Context(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = srv.Serve(listener) }()
+		unused, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unused.Close()
+		// Connections are accepted in order, so this answer means the unused one is held.
+		response, err := http.Get("http://" + listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		started := time.Now()
+		if err := shutdownHTTPServer(srv, 5*time.Second); err != nil || time.Since(started) > 4*time.Second {
+			t.Fatal("the unused connection held up the stop", time.Since(started), err)
+		}
+	})
 }
 
 func TestHTTPShutdownDetachesLongReviewWaitsAndKeepsAcceptedWork(t *testing.T) {

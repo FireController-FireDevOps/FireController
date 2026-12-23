@@ -863,7 +863,7 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
 export function githubMergeableNow(status: ReviewPullSummary['merge_status']): boolean {
   return status?.state === 'ready' || status?.reason === 'github_unstable' || status?.reason === 'github_has_hooks';
 }
-/** The merge control stays off until the PR's review closes; the merge pill says so too. */
+/** Merging and turning auto-merge on wait until the PR's review closes; turning it off never does. */
 export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
 
 type PullMergeControl = {
@@ -901,7 +901,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
   const reason =
     pull.is_draft && intent === 'enable'
       ? 'Draft PRs can’t auto-merge.'
-      : !reviewClosed
+      : !reviewClosed && intent !== 'disable'
         ? reviewsOpenMergeHold
         : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
           ? 'The current PR head or base is unavailable.'

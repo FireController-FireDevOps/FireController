@@ -159,6 +159,14 @@ func validRouteEntryTarget(ctx context.Context, tx *sql.Tx, project string, orig
 
 // CreateRouteEntry records a new route entry, or retargets an existing one.
 func (e *Engine) CreateRouteEntry(ctx context.Context, scope core.Scope, key string, request RouteEntryRequest) (json.RawMessage, error) {
+	raw, err := e.createRouteEntry(ctx, scope, key, request)
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return raw, err
+}
+
+func (e *Engine) createRouteEntry(ctx context.Context, scope core.Scope, key string, request RouteEntryRequest) (json.RawMessage, error) {
 	if ctx == nil || e == nil || e.store == nil || !validRouteTarget(request.TargetPullNumber) || (request.TargetPullNumber == 0) != request.Unassigned || !safeText(request.Reason, 2048) || strings.TrimSpace(request.Reason) == "" {
 		return nil, invalid()
 	}
@@ -208,7 +216,7 @@ func (e *Engine) CreateRouteEntry(ctx context.Context, scope core.Scope, key str
 // mutateRouteEntry applies a receiving decision or fix to an entry. Callers
 // have already validated the request exactly as for a routed finding.
 func (e *Engine) mutateRouteEntry(ctx context.Context, scope core.Scope, key, id, kind string, expected int64, request any, change func(*RouteEntry, string) error) (json.RawMessage, error) {
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route_entry." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	raw, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route_entry." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		entry, err := readRouteEntry(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err
@@ -227,6 +235,10 @@ func (e *Engine) mutateRouteEntry(ctx context.Context, scope core.Scope, key, id
 		}
 		return Receipt{ID: id, State: kind, Revision: entry.Revision}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return raw, err
 }
 
 func (e *Engine) routeIsEntry(ctx context.Context, scope core.Scope, id string) (bool, error) {

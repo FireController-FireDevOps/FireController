@@ -581,7 +581,7 @@
       "project": "project_admin"
     },
     "description": "Seconds before an active job without a blocker is quiet.",
-    "default": "7200",
+    "default": "14400",
     "values": [],
     "scopes": [
       "instance",

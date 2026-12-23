@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import datetime
 import fcntl
+import http.server
 import io
 import json
 import os
@@ -13,9 +14,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
+import urllib.parse
 from unittest.mock import call, mock_open, patch
 
 
@@ -510,14 +513,14 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         output = io.StringIO()
         with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
               patch.object(restore_proof.signal, "signal"), redirect_stdout(output)):
-            status = restore_proof.main([
-                "--fcd-fd", "3", "--lease-fd", "4",
-                "--custody-acquired-at", "2026-12-07T00:00:00Z",
-                "--attempt-deadline-at", "2026-12-07T02:00:00Z",
-                "--config", str(self.config), "--work", str(self.work),
-                "--mirror", str(self.mirror), "--fetch-attempts", fetch_attempts,
-            ])
+            status = restore_proof.main(self.arguments(3, 4, fetch_attempts))
         return status, json.loads(output.getvalue())
+
+    def arguments(self, fcd_fd, lease_fd, fetch_attempts="1"):
+        return ["--fcd-fd", str(fcd_fd), "--lease-fd", str(lease_fd),
+                "--custody-acquired-at", "2026-12-07T00:00:00Z", "--attempt-deadline-at", "2026-12-07T02:00:00Z",
+                "--config", str(self.config), "--work", str(self.work),
+                "--mirror", str(self.mirror), "--fetch-attempts", fetch_attempts]
 
     def assert_cleanup_failure(self, status, report):
         self.assertEqual(status, 1)
@@ -645,13 +648,41 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assert_cleanup_failure(status, report)
         self.assertEqual(list(self.work.iterdir()), [])
 
-    def test_scratch_stays_while_the_helper_may_still_write(self):
-        with (patch.object(restore_proof, "fcd", side_effect=restore_proof.HelperStillRunning) as command,
-              patch.object(restore_proof, "clear_scratch") as clear):
-            status, report = self.run_proof()
-        self.assertEqual((status, report["reason"]), (1, "helper_still_running"))
-        command.assert_called_once()
-        clear.assert_not_called()
+    def test_scratch_stays_unless_every_helper_process_is_known_to_be_gone(self):
+        def still_running(_before):
+            raise restore_proof.HelperStillRunning
+
+        def still_running_with_a_stop_waiting(before):
+            os.kill(os.getpid(), signal.SIGTERM)  # blocked until fcd unblocks it
+            still_running(before)
+
+        def stop_before_the_processes_are_ended(how, signals):
+            if how == signal.SIG_BLOCK:
+                raise restore_proof.ProofInterrupted
+
+        cases = (("end_children", still_running), ("end_children", still_running_with_a_stop_waiting),
+                 ("end_children", PermissionError("synthetic")), ("pthread_sigmask", stop_before_the_processes_are_ended))
+        for name, effect in cases:
+            with self.subTest(effect=effect), open("/bin/true", "rb") as helper, open(self.config, "rb") as lease:
+                for stop in restore_proof.STOP_SIGNALS:
+                    self.addCleanup(signal.signal, stop, signal.getsignal(stop))
+                self.addCleanup(setattr, restore_proof, "helpers_ended", True)
+                target = restore_proof if name == "end_children" else restore_proof.signal
+                output = io.StringIO()
+                with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(output),
+                      patch.object(target, name, side_effect=effect), patch.object(restore_proof, "clear_scratch") as clear):
+                    status = restore_proof.main(self.arguments(helper.fileno(), lease.fileno()))
+                report = json.loads(output.getvalue())
+                self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "helper_still_running"))
+                self.assertEqual(json.loads(self.mirror.read_text())["reason"], "helper_still_running")
+                clear.assert_not_called()
+
+    def test_a_helper_that_never_started_leaves_nothing_behind(self):
+        with (open(self.config, "rb") as not_a_program, patch.object(restore_proof.signal, "signal"),
+              patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(io.StringIO()) as output):
+            restore_proof.main(self.arguments(not_a_program.fileno(), not_a_program.fileno()))
+        self.assertEqual(json.loads(output.getvalue())["reason"], "unexpected_error")
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_absent_fetch_destination_allows_bounded_retry(self):
         with (patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")) as command,
@@ -761,6 +792,167 @@ class RestoreProofHelperProcesses(unittest.TestCase):
                 self.assertRaisesRegex(restore_proof.Failure, "helper_still_running"):
             restore_proof.end_children({1})
         self.assertEqual({call.args[0] for call in kill.call_args_list}, {2})
+
+
+class HeldDownload(http.server.BaseHTTPRequestHandler):
+    """Just enough S3 for one backup whose archive download never finishes."""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        name = urllib.parse.unquote(path).removeprefix("/bucket/")
+        sizes = {key: len(body) for key, body in self.server.objects.items()} | {self.server.archive: ARCHIVE_BYTES}
+        if name in sizes:
+            self.send_response(200)
+            self.send_header("Content-Length", str(sizes[name]))
+            self.send_header("ETag", '"' + "0" * 32 + '"')
+            self.send_header("Last-Modified", "Mon, 07 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            if name != self.server.archive:
+                self.wfile.write(self.server.objects[name])
+                return
+            self.close_connection = True
+            try:
+                while not self.server.stopped.wait(0.02):
+                    self.wfile.write(bytes(4096))
+                    self.server.flowing.set()
+            except OSError:
+                self.server.dropped.set()
+            return
+        prefix = urllib.parse.parse_qs(query).get("prefix", [""])[0]
+        rows = "".join("<Contents><Key>%s</Key><Size>%d</Size><LastModified>2026-12-07T00:00:00.000Z</LastModified>"
+                       "<ETag>&quot;%s&quot;</ETag><StorageClass>STANDARD</StorageClass></Contents>" % (key, size, "0" * 32)
+                       for key, size in sorted(sizes.items()) if "prefix=" in query and key.startswith(prefix))
+        body = ("<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>" + rows + "</ListBucketResult>").encode()
+        self.send_response(200 if "prefix=" in query else 404)
+        self.send_header("Content-Type", "application/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+
+ARCHIVE_BYTES = 64 << 20
+
+
+@unittest.skipUnless(os.environ.get("FC_TEST_RCLONE") and os.environ.get("FC_TEST_FCD"),
+                     "make offsite-smoke runs this with the pinned rclone and a built fcd")
+class RestoreProofRealTransport(unittest.TestCase):
+    """The real helper and rclone, stopped while rclone is writing a download from a local server."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.rclone = Path(os.environ["FC_TEST_RCLONE"]).resolve()
+        backup = "backup_" + "b" * 32
+        receipt = json.dumps({"version": 1, "id": backup, "instance_id": INSTANCE, "snapshot_finished_at": "2026-12-07T00:00:00Z",
+                              "event_sequence": 1, "archive_sha256": "0" * 64, "archive_bytes": ARCHIVE_BYTES}).encode()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HeldDownload)
+        self.server.daemon_threads = True
+        prefix = "backups/" + INSTANCE + "/"
+        self.server.objects = {prefix + "latest.json": receipt, prefix + backup + "/receipt.json": receipt}
+        self.server.archive = prefix + backup + "/archive.tar.gz"
+        self.server.flowing, self.server.dropped, self.server.stopped = (threading.Event() for _ in range(3))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.stopped.set)
+        for name in ("source", "state"):
+            (self.root / name).mkdir(mode=0o700)
+        self.private("rclone.conf", "[store]\ntype = s3\nprovider = Other\naccess_key_id = fixture\nsecret_access_key = fixture\n"
+                     "endpoint = http://127.0.0.1:%d\nregion = us-east-1\nforce_path_style = true\n" % self.server.server_port)
+        self.private("offsite.json", json.dumps({
+            "version": 1, "source_root": str(self.root / "source"), "instance_id": INSTANCE, "state_dir": str(self.root / "state"),
+            "rclone_binary": str(self.rclone), "rclone_config": str(self.root / "rclone.conf"), "remote": "store:bucket/backups",
+            "keep": 1, "timeout": "5m", "max_bundle_bytes": 1 << 30}))
+        self.private("lease", "")
+
+    def private(self, name, text):
+        (self.root / name).write_text(text)
+        (self.root / name).chmod(0o600)
+
+    def transfers(self):
+        """This test's own rclone processes, found by their private configuration."""
+        found = []
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                arguments = (process / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if arguments[0] == os.fsencode(self.rclone) and os.fsencode(self.root / "rclone.conf") in arguments:
+                found.append(int(process.name))
+        return found
+
+    def downloaded(self):
+        return sum(path.stat().st_size for path in (self.root / "state").rglob("fetch.tar.gz*"))
+
+    def wait_until(self, ready):
+        deadline = time.monotonic() + 30
+        while not ready():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def test_rclone_has_stopped_writing_before_scratch_is_cleared(self):
+        real_fcd, real_clear = restore_proof.fcd, restore_proof.clear_scratch
+        for mode in ("timed out", "helper killed", "stop requested"):
+            with self.subTest(mode=mode):
+                self.server.flowing.clear()
+                self.server.dropped.clear()
+                seen = {"writing": False, "at clean-up": []}
+
+                def stop_while_writing(helper):
+                    if not self.wait_until(self.server.flowing.is_set):
+                        return
+                    before = self.downloaded()
+                    seen["writing"] = self.wait_until(lambda: self.downloaded() > before) and len(self.transfers()) == 1
+                    if mode == "helper killed":
+                        os.kill(helper(), signal.SIGKILL)
+                    elif mode == "stop requested":
+                        os.kill(os.getpid(), signal.SIGTERM)
+
+                def fcd(fds, *arguments, timeout):
+                    known = restore_proof.children()
+                    watcher = threading.Thread(target=stop_while_writing, daemon=True,
+                                               args=(lambda: next(iter(restore_proof.children() - known)),))
+                    watcher.start()
+                    try:
+                        return real_fcd(fds, *arguments, timeout=8 if mode == "timed out" else 60)
+                    finally:
+                        watcher.join()
+
+                def clear_scratch(path):
+                    seen["at clean-up"].append((self.transfers(), self.downloaded()))
+                    real_clear(path)
+
+                for stop in restore_proof.STOP_SIGNALS:
+                    self.addCleanup(signal.signal, stop, signal.getsignal(stop))
+                with (open(os.environ["FC_TEST_FCD"], "rb") as helper, open(self.root / "lease", "r+b") as lease,
+                      patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(io.StringIO()) as output,
+                      patch.object(restore_proof, "fcd", fcd), patch.object(restore_proof, "clear_scratch", clear_scratch)):
+                    status = restore_proof.main([
+                        "--fcd-fd", str(helper.fileno()), "--lease-fd", str(lease.fileno()),
+                        "--custody-acquired-at", "2026-12-07T00:00:00Z", "--attempt-deadline-at", "2026-12-07T02:00:00Z",
+                        "--config", str(self.root / "offsite.json"), "--work", str(self.root / "work"),
+                        "--mirror", str(self.root / "mirror.json"), "--fetch-attempts", "1"])
+                reason = "proof_interrupted" if mode == "stop requested" else "fetch_failed"
+                self.assertEqual((status, json.loads(output.getvalue())["reason"]), (1, reason))
+                self.assertTrue(seen["writing"], "rclone was not writing when it was stopped")
+                self.assertTrue(seen["at clean-up"])
+                self.assertEqual({tuple(running) for running, _ in seen["at clean-up"]}, {()}, "rclone was alive at clean-up")
+                self.assertTrue(self.server.dropped.wait(5), "the download stayed open")
+                self.assertEqual({size for _, size in seen["at clean-up"]}, {self.downloaded()}, "the download grew after clean-up")
+                self.assertEqual(list((self.root / "work").iterdir()), [])
 
 
 class RestoreProofExclusion(unittest.TestCase):

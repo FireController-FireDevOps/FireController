@@ -761,7 +761,26 @@ func validateLoopbackListener(listener net.Listener) bool {
 }
 
 func newHTTPServer(signalContext context.Context, handler http.Handler) *http.Server {
-	return &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(signalContext) }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	srv := &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(signalContext) }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	// Shutdown waits five seconds for a connection that never sent a request,
+	// such as a browser's spare one, which is our whole deadline. Close those a
+	// second into the stop: long enough for a request already on its way.
+	var unused sync.Map
+	srv.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			unused.Store(conn, nil)
+		} else {
+			unused.Delete(conn)
+		}
+	}
+	srv.RegisterOnShutdown(func() {
+		time.Sleep(time.Second)
+		unused.Range(func(conn, _ any) bool {
+			_ = conn.(net.Conn).Close()
+			return true
+		})
+	})
+	return srv
 }
 
 func shutdownHTTPServer(srv *http.Server, timeout time.Duration) error {

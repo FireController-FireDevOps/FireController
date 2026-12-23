@@ -148,7 +148,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 	seen := make(map[int64]githubActivityCheck, len(rows))
 	matched, active, unknown := false, false, false
 	for _, r := range rows {
-		if r.ID <= 0 || r.App.ID <= 0 || !validPlainText(r.Name, 255) || strings.TrimSpace(r.Name) == "" || !validIdentifierText(r.Status, 64) || !validSHA(r.HeadSHA) || strings.ToLower(r.HeadSHA) != r.HeadSHA {
+		if r.ID <= 0 || r.App.ID <= 0 || !validPlainText(boundedCheckName(r.Name), 255) || strings.TrimSpace(r.Name) == "" || !validIdentifierText(r.Status, 64) || !validSHA(r.HeadSHA) || strings.ToLower(r.HeadSHA) != r.HeadSHA {
 			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 		}
 		if prior, exists := seen[r.ID]; exists {

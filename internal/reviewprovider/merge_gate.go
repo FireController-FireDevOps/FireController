@@ -10,8 +10,9 @@ import (
 // ObserveMergeGateCI reads the explicitly configured native checks for an exact
 // top PR. Passing requires a verified test merge and uses the ordinary native
 // result selection for that exact comparison. The gate marker is filtered from
-// every result inventory.
-func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRef string, required []RequiredCheck, gateContext string) (out CIObservation, err error) {
+// every result inventory. With previousBase, GitHub's attributable test merge on
+// an earlier base stands in for the current one (see PreviousBaseMerge).
+func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRef string, required []RequiredCheck, gateContext string, previousBase bool) (out CIObservation, err error) {
 	if ctx == nil || !validRepositorySelector(target.Repository) || target.RepositoryID <= 0 || !validPullNumber(target.PullNumber) ||
 		!lowerCISHA(target.HeadSHA) || !lowerCISHA(target.BaseSHA) || !validRequiredBranch(target.BaseRef) ||
 		!validRequiredBranch(gateRef) || !validRequiredContext(gateContext) || !validMergeGateChecks(required, gateContext) {
@@ -38,6 +39,9 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 
 	commits := make(map[string]githubCIMerge, 2)
 	candidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
+	if previousBase {
+		candidate = PreviousBaseMerge(candidate)
+	}
 	out.Candidate, out.MergeState = &candidate, candidate.MergeState
 	if err != nil {
 		out.Reason = "ci_source_unavailable"
@@ -77,11 +81,30 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 	out.State, out.Reason = "unproven", "ci_observation_changed"
 	stage = "candidate_recheck"
 	final, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
+	if previousBase {
+		final = PreviousBaseMerge(final)
+	}
 	if err != nil || !sameCICandidate(candidate, final) {
 		return out, err
 	}
 	err = g.finishCIResultsWithReader(ctx, candidate, &out, &stage, read)
 	return out, err
+}
+
+// PreviousBaseMerge treats an attributable test merge on an earlier base as
+// verified. The provider only reports that mismatch when GitHub says the PR is
+// mergeable, the head is a parent of the merge and the PR stayed unchanged
+// across the reads. The mismatch record stays on the result. Any other
+// candidate is returned unchanged.
+func PreviousBaseMerge(c CICandidate) CICandidate {
+	m := c.MergeBaseMismatch
+	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || m == nil || c.MergeSHA != "" ||
+		!lowerCISHA(m.MergeSHA) || !lowerCISHA(m.MergeBaseParentSHA) {
+		return c
+	}
+	c.State, c.Reason, c.MergeState = "complete", "", "verified"
+	c.MergeSHA, c.MergeBaseParentSHA = m.MergeSHA, m.MergeBaseParentSHA
+	return c
 }
 
 func validMergeGateChecks(checks []RequiredCheck, gateContext string) bool {

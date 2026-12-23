@@ -110,7 +110,7 @@ async function readEverything(at: DemoProject): Promise<void> {
   )) {
     await keep(api.job(id), 'Job');
     await api.jobSummary(id);
-    await api.jobProgressHistory(id, pageOf);
+    await api.jobLog(id, pageOf);
     await api.checkpointLatest(id);
     await api.checkpoints(id, pageOf);
     await api.jobUpdates(id, pageOf);
