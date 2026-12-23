@@ -67,15 +67,9 @@ jobs:
             exit 1
           fi
           if [ "$EVENT_NAME" = pull_request ]; then
-            # Raw commit headers retain the parents even for a shallow checkout.
-            # Do not qualify results against a different PR head or base.
-            commit="$(git cat-file commit "$GITHUB_SHA")"
-            parents="$(awk '/^$/ {exit} /^parent / {print $2}' <<<"$commit")"
-            if ! [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] ||
-               [ "$parents" != "$(printf '%s\n%s' "$PR_BASE_SHA" "$PR_HEAD_SHA")" ]; then
-              echo 'The event merge commit does not match the recorded PR base and head; use a fresh PR event.' >&2
-              exit 1
-            fi
+            # Do not qualify results against a different PR head or base. An
+            # older test merge passes only as the provably same comparison.
+            bash tools/ci/check-event-merge.sh
           fi
           base=''
           website=--no-website

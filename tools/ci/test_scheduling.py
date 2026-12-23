@@ -73,7 +73,7 @@ def inventory(text):
         'container': 1, 'native-smoke': 2, 'validate': 1, 'publish': 1,
     }
     # Checkout declarations and result gates are tied to the immutable run.
-    assert 'event merge commit does not match the recorded PR base and head' in jobs['changes']
+    assert 'bash tools/ci/check-event-merge.sh' in jobs['changes']
     assert 'needs: [changes, static, linux, qualification, container, native-smoke]' in jobs['validate']
     assert 'run: bash tools/ci/validate-ci.sh' in jobs['validate']
     return result
@@ -167,7 +167,7 @@ class SchedulingTests(unittest.TestCase):
             inventory(changed)
         self.assertIn('PR_BASE_SHA', self.text)
         self.assertIn('PR_HEAD_SHA', self.text)
-        self.assertIn('git cat-file commit "$GITHUB_SHA"', self.text)
+        self.assertIn('bash tools/ci/check-event-merge.sh', self.text)
 
     def test_native_matrix_tracks_selected_os_and_race_is_full_by_default(self):
         self.assertIn("native_os || '[\"windows-latest\",\"macos-latest\"]'", self.text)
