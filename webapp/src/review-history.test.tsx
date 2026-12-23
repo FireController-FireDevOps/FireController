@@ -203,6 +203,24 @@ describe('per-PR inline retained review history', () => {
       'review-history-files',
     );
   });
+  it.each([
+    [0, 7, '+0 −7'],
+    [999, 1000, '+999 −1k'],
+    [1299, 12_999, '+1.2k −12k'],
+    [999_999, 1_250_000, '+999k −1.2M'],
+  ])('puts a short line change after the file count: +%i −%i', (additions, deletions, shown) => {
+    const value = { ...run('lines'), files: 33, lines: { additions, deletions } };
+    const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
+    expect(html).toMatch(
+      />33 files<\/span><span class="review-detail-gap">, <\/span><span class="review-history-lines"/u,
+    );
+    expect(html).toContain(`>${shown}</span>`);
+    expect(html).toContain(additions.toLocaleString('en-US'));
+    const { lines: _, ...unknown } = value;
+    expect(markup(<ReviewHistoryRow number={27} run={unknown} snapshot={snapshot} head="head" />)).not.toContain(
+      'review-history-lines',
+    );
+  });
   it('interleaves channels in supplied chronology and numbers each channel across a partial newest prefix', () => {
     const items = [
       run('last'),

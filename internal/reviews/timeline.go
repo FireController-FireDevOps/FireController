@@ -151,6 +151,9 @@ func serveTimelineRuns(w http.ResponseWriter, r *http.Request, store *core.Store
 			if err := attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, response.Items); err != nil {
 				return err
 			}
+			if err := attachRunLines(ctx, tx, scope.ProjectID, number, response.Items); err != nil {
+				return err
+			}
 		} else if err := attachCurrentFindings(ctx, tx, scope.ProjectID, meta.SnapshotID, true, response.Items); err != nil {
 			return err
 		}

@@ -149,6 +149,12 @@ type FindingView struct {
 	DisplaySeverity string `json:"display_severity,omitempty"`
 }
 
+// RunLines is how many lines the comparison a round reviewed adds and removes.
+type RunLines struct {
+	Additions int64 `json:"additions"`
+	Deletions int64 `json:"deletions"`
+}
+
 type RunSummary struct {
 	CurrentAccepted     *int64 `json:"current_accepted,omitempty"`
 	CurrentPendingFixes *int64 `json:"current_pending_fixes,omitempty"`
@@ -163,7 +169,9 @@ type RunSummary struct {
 	// could not read, until an agent settles it.
 	MissingFindings bool `json:"missing_findings,omitempty"`
 	// Files is the count the round's PR checkpoint comment states.
-	Files            *int64            `json:"files,omitempty"`
+	Files *int64 `json:"files,omitempty"`
+	// Lines is only on the browser timeline.
+	Lines            *RunLines         `json:"lines,omitempty"`
 	AcceptedSeverity *AcceptedSeverity `json:"accepted_severity,omitempty"`
 	Source           string            `json:"source"`
 	ID               string            `json:"id"`
