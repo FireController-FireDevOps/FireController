@@ -1,0 +1,815 @@
+from contextlib import redirect_stdout
+import datetime
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import mock_open, patch
+
+
+PROOF = Path(__file__).resolve().parent
+DEPLOY = PROOF.parent / "deploy"
+sys.path.insert(0, str(DEPLOY))
+import deploy_host
+import helper_generation as generation
+import restore_proof
+
+
+INSTANCE = "instance_" + "a" * 32
+INVOCATION_ID = "d" * 32
+OLD, NEW = "b" * 40, "c" * 40
+
+
+class UTCArgumentCompatibility(unittest.TestCase):
+    def test_accepts_rfc3339_z_and_equivalent_utc_offset(self):
+        zulu = restore_proof.utc_argument("2026-12-07T00:00:00Z")
+        offset = restore_proof.utc_argument("2026-12-07T00:00:00+00:00")
+        self.assertEqual(zulu, offset)
+        self.assertEqual(zulu.utcoffset(), datetime.timedelta())
+
+    def test_rejects_non_utc_and_malformed_values(self):
+        for value in ("2026-12-07T00:00:00+01:00", "not-an-instant"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(Exception, "expected a UTC instant"):
+                    restore_proof.utc_argument(value)
+
+# Observe actual contention before entering the blocking kernel operation.
+OBSERVE_WAIT = """
+import fcntl, os, pathlib, sys
+sys.path.insert(0, sys.argv.pop(1))
+marker = pathlib.Path(sys.argv.pop(1))
+import helper_generation
+if "TEST_CUSTODY_WAIT" in os.environ:
+    helper_generation.RESTORE_PROOF_WAIT_SECONDS = float(os.environ["TEST_CUSTODY_WAIT"])
+if "TEST_ACTIVE_BUDGET" in os.environ:
+    helper_generation.RESTORE_PROOF_ACTIVE_SECONDS = float(os.environ["TEST_ACTIVE_BUDGET"])
+original = fcntl.fcntl
+def observe(fd, command, region):
+    if command == helper_generation.F_OFD_SETLKW:
+        try:
+            return original(fd, helper_generation.F_OFD_SETLK, region)
+        except BlockingIOError:
+            marker.touch()
+    return original(fd, command, region)
+fcntl.fcntl = observe
+sys.exit(helper_generation.main())
+"""
+
+FAKE_FCD = """
+import json, os, pathlib, sqlite3, sys, time
+root = pathlib.Path(os.environ["TEST_ROOT"])
+command = sys.argv[1]
+
+def option(name):
+    return pathlib.Path(sys.argv[sys.argv.index(name) + 1])
+
+def checkpoint(name):
+    pending = root / (name + "-pending")
+    pending.write_text(SOURCE)
+    pending.replace(root / name)
+    while not (root / (name + "-continue")).exists():
+        time.sleep(0.01)
+
+if command == "backup-push-batch":
+    (root / "batch-scratch").write_text(str(list((root / "work").glob("run-*"))))
+    checkpoint("batch")
+elif command == "backup-fetch":
+    bundle = option("--destination") / "bundle"
+    bundle.mkdir(parents=True)
+    (bundle / "marker").write_text(SOURCE)
+    checkpoint("fetch")
+    print(json.dumps({"path": str(bundle), "source_instance_id": INSTANCE, "id": "bundle"}))
+elif command == "backup-inspect":
+    assert (option("--bundle") / "marker").read_text() == SOURCE
+    print(json.dumps({"id": "bundle", "state": "verified"}))
+elif command == "restore":
+    path = option("--data-dir")
+    path.mkdir()
+    with sqlite3.connect(path / "firecontroller.sqlite") as db:
+        db.executescript('''
+            CREATE TABLE jobs (id, title, status, updated_at);
+            INSERT INTO jobs VALUES ('one', 'proof', 'active', 1);
+            CREATE TABLE grants (id);
+            CREATE TABLE review_operations (id, state, updated_at);
+        ''')
+    print(json.dumps({"source_instance_id": INSTANCE, "bundle_id": "bundle"}))
+else:
+    raise AssertionError(command)
+"""
+
+
+class RestoreProofLocalIO(unittest.TestCase):
+    def test_mirror_syncs_metadata_and_parent_directory_in_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "mirror.json"
+            path.write_text(json.dumps({"state": "running"}))
+            events = []
+            real_fchmod, real_fsync, real_replace = os.fchmod, os.fsync, os.replace
+
+            def chmod(fd, mode):
+                self.assertEqual(mode, 0o600)
+                events.append("mode")
+                real_fchmod(fd, mode)
+
+            def chown(fd, uid, gid):
+                self.assertEqual((uid, gid), (os.getuid(), os.getuid()))
+                events.append("owner")
+
+            def sync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    self.assertEqual(os.fstat(fd).st_ino, path.parent.stat().st_ino)
+                    self.assertEqual(json.loads(path.read_text()), {"state": "succeeded"})
+                    events.append("directory_sync")
+                else:
+                    self.assertEqual(stat.S_IMODE(os.fstat(fd).st_mode), 0o600)
+                    self.assertEqual(json.loads(path.read_text()), {"state": "running"})
+                    events.append("file_sync")
+                real_fsync(fd)
+
+            def replace(source, destination):
+                events.append("replace")
+                real_replace(source, destination)
+
+            with (patch.object(restore_proof.os, "fchmod", side_effect=chmod),
+                  patch.object(restore_proof.os, "fchown", side_effect=chown),
+                  patch.object(restore_proof.os, "fsync", side_effect=sync),
+                  patch.object(restore_proof.os, "replace", side_effect=replace)):
+                restore_proof.write_mirror(path, os.getuid(), {"state": "succeeded"})
+
+            self.assertEqual(events, ["mode", "owner", "file_sync", "replace", "directory_sync"])
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_check_database_classifies_unreadable_integrity_and_representative_failures(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            missing = root / "missing.sqlite"
+            with self.assertRaisesRegex(restore_proof.Failure, "^restored_database_unreadable$"):
+                restore_proof.check_database(missing)
+            self.assertFalse(missing.exists())
+            corrupt = root / "corrupt.sqlite"
+            corrupt.write_bytes(b"not a database")
+            with self.assertRaisesRegex(restore_proof.Failure, "^integrity_check_failed$"):
+                restore_proof.check_database(corrupt)
+            self.assertEqual(corrupt.read_bytes(), b"not a database")
+            valid = root / "without-job-schema.sqlite"
+            db = sqlite3.connect(valid)
+            try:
+                db.execute("CREATE TABLE other (id INTEGER)")
+            finally:
+                db.close()
+            with self.assertRaisesRegex(restore_proof.Failure, "^representative_read_failed$"):
+                restore_proof.check_database(valid)
+
+    def test_check_database_accepts_valid_empty_jobs_without_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fresh.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id PRIMARY KEY, title, status, updated_at);
+                    CREATE TABLE grants (id);
+                    CREATE TABLE review_operations (id, state, updated_at);
+                    CREATE TABLE job_refs (job_id REFERENCES jobs(id));
+                """)
+            finally:
+                db.close()
+            original = path.read_bytes()
+            restore_proof.check_database(path)
+            self.assertEqual(path.read_bytes(), original)
+            # Empty jobs is allowed; a broken foreign-key reference still is not.
+            db = sqlite3.connect(path)
+            try:
+                db.execute("PRAGMA foreign_keys=OFF")
+                db.execute("INSERT INTO job_refs VALUES ('missing')")
+                db.commit()
+            finally:
+                db.close()
+            with self.assertRaisesRegex(restore_proof.Failure, "^foreign_key_check_failed$"):
+                restore_proof.check_database(path)
+
+    def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "local #1?"
+            directory.mkdir()
+            path = directory / "firecontroller.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id, title, status, updated_at);
+                    INSERT INTO jobs VALUES ('one', 'proof', 'active', 1);
+                    CREATE TABLE grants (id);
+                    CREATE TABLE review_operations (id, state, updated_at);
+                """)
+            finally:
+                db.close()
+            with patch.object(restore_proof.sqlite3, "connect", wraps=sqlite3.connect) as connect:
+                restore_proof.check_database(path)
+            connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
+
+
+class RestoreProofRetainedMetadata(unittest.TestCase):
+    def test_keeps_valid_current_instance_metadata(self):
+        for size in (0, 5, (1 << 63) - 1):
+            for timestamp, canonical in (
+                ("2026-12-06T23:59:59.999999999Z", "2026-12-06T23:59:59.999999999Z"),
+                ("2026-12-06T23:59:59.123450Z", "2026-12-06T23:59:59.12345Z"),
+                ("2026-12-07T00:00:00.0Z", "2026-12-07T00:00:00Z"),
+            ):
+                with self.subTest(size=size, timestamp=timestamp):
+                    mirror = {"instance_id": INSTANCE, "observed_at": "2026-12-07T00:00:00Z"}
+                    restore_proof.retain_mirror_metadata(
+                        {"instance_id": INSTANCE, "last_success_at": timestamp, "bundle_bytes": size}, mirror
+                    )
+                    self.assertEqual(mirror["last_success_at"], canonical)
+                    self.assertEqual(mirror["bundle_bytes"], size)
+
+    def test_drops_invalid_fields_independently(self):
+        stamp = "2026-12-07T00:00:00Z"
+        for timestamp in (None, 12, "0001-01-01T00:00:00Z", "2026-02-30T00:00:00Z",
+                          "2026-12-07T00:00:00+00:00", "0001-01-01T00:00:00.0Z",
+                          "2026-12-07T00:00:00.000000001Z"):
+            with self.subTest(timestamp=timestamp):
+                mirror = {"instance_id": INSTANCE, "observed_at": stamp}
+                restore_proof.retain_mirror_metadata(
+                    {"instance_id": INSTANCE, "last_success_at": timestamp, "bundle_bytes": 5}, mirror
+                )
+                self.assertNotIn("last_success_at", mirror)
+                self.assertEqual(mirror["bundle_bytes"], 5)
+        for size in (None, True, -1, 1 << 63, 4.0, "5"):
+            with self.subTest(size=size):
+                mirror = {"instance_id": INSTANCE, "observed_at": stamp}
+                restore_proof.retain_mirror_metadata(
+                    {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": size}, mirror
+                )
+                self.assertEqual(mirror["last_success_at"], stamp)
+                self.assertNotIn("bundle_bytes", mirror)
+
+    def test_ignores_other_instance_metadata(self):
+        stamp = "2026-12-07T00:00:00Z"
+        mirror = {"instance_id": INSTANCE, "observed_at": stamp}
+        restore_proof.retain_mirror_metadata(
+            {"instance_id": "instance_" + "b" * 32, "last_success_at": stamp, "bundle_bytes": 5}, mirror
+        )
+        self.assertEqual(mirror, {"instance_id": INSTANCE, "observed_at": stamp})
+
+    def test_backwards_clock_keeps_custody_and_valid_prior_success_ordered(self):
+        instance = INSTANCE
+        custody = "2026-12-07T00:00:00Z"
+        previous = {"instance_id": instance, "observed_at": "2026-12-07T00:01:00Z",
+                    "last_success_at": "2026-12-07T00:00:59.000000001Z"}
+        sampled = "2026-12-06T23:59:59Z"
+        floor = restore_proof.previous_success_floor(previous, instance)
+        running = restore_proof.ordered_observation(sampled, custody, floor)
+        self.assertEqual(running, previous["last_success_at"])
+        self.assertEqual(restore_proof.ordered_observation(sampled, running), running)
+        self.assertEqual(restore_proof.ordered_observation(sampled, custody), custody)
+        self.assertIsNone(restore_proof.previous_success_floor(previous, "different-instance"))
+        self.assertIsNone(restore_proof.previous_success_floor(
+            {**previous, "observed_at": custody}, instance
+        ))
+
+    def test_disk_check_uses_only_valid_retained_byte_count(self):
+        stamp = "2026-12-07T00:00:00Z"
+        for size, reason, fetches in ((5, "insufficient_disk", 0), ("unknown", "invalid_helper_output", 1)):
+            with self.subTest(size=size):
+                previous = {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": size}
+                output, mirrors = io.StringIO(), []
+                with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
+                      patch.object(restore_proof, "now", return_value=stamp),
+                      patch.object(restore_proof, "open", create=True,
+                                   return_value=io.StringIO(json.dumps({"instance_id": INSTANCE}))),
+                      patch.object(restore_proof, "read_mirror", return_value=previous),
+                      patch.object(restore_proof, "write_mirror",
+                                   side_effect=lambda path, uid, value: mirrors.append(value.copy())),
+                      patch.object(restore_proof, "clear_scratch"),
+                      patch.object(restore_proof, "sweep_abandoned_scratch"),
+                      patch.object(restore_proof.os, "makedirs"),
+                      patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
+                          (2, 2, 0, 0, 7, 0, 0, 0, 0, 0)
+                      )),
+                      patch.object(restore_proof.tempfile, "mkdtemp", return_value="/synthetic/scratch"),
+                      patch.object(restore_proof.signal, "signal"),
+                      patch.object(restore_proof, "fcd",
+                                   side_effect=restore_proof.Failure("invalid_helper_output")) as command,
+                      redirect_stdout(output)):
+                    status = restore_proof.main([
+                        "--fcd-fd", "3", "--lease-fd", "4", "--custody-acquired-at", stamp,
+                        "--attempt-deadline-at", "2026-12-07T02:00:00Z", "--config", "/synthetic/config",
+                        "--work", "/synthetic/work", "--mirror", "/synthetic/mirror", "--fetch-attempts", "1",
+                    ])
+                self.assertEqual(status, 1)
+                self.assertEqual(command.call_count, fetches)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {"state": "failed", "reason": reason, "free_bytes_before": 14})
+                self.assertEqual([mirror["state"] for mirror in mirrors], ["running", "failed"])
+                for mirror in mirrors:
+                    self.assertEqual(mirror["last_success_at"], stamp)
+                    self.assertEqual(mirror.get("bundle_bytes"), 5 if not fetches else None)
+
+
+class RestoreProofManagedScratchGuard(unittest.TestCase):
+    def test_fdinfo_requires_the_exact_inherited_write_lock(self):
+        fd = os.memfd_create("synthetic-proof-lease")
+        self.addCleanup(os.close, fd)
+        region = struct.pack("@hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 1, 0)
+        info = os.fstat(fd)
+        def read(descriptor):
+            return Path(f"/proc/self/fdinfo/{descriptor}").read_text()
+        self.assertFalse(restore_proof.has_backup_lease(read(fd), info))
+        fcntl.fcntl(fd, getattr(fcntl, "F_OFD_SETLK", 37), region)
+        locked = read(fd)
+        self.assertTrue(restore_proof.has_backup_lease(locked, info))
+        other = os.open(f"/proc/self/fd/{fd}", os.O_RDWR)
+        self.addCleanup(os.close, other)
+        self.assertFalse(restore_proof.has_backup_lease(read(other), info))
+        for malformed in (locked.replace(" WRITE ", " READ "), locked.replace(" 0 0", " 0 1"),
+                          locked.replace("OFDLCK", "POSIX"), locked + locked):
+            self.assertFalse(restore_proof.has_backup_lease(malformed, info))
+        self.assertFalse(restore_proof.has_backup_lease(
+            locked, SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino + 1)
+        ))
+
+    def test_installed_default_and_custom_root_bind_the_named_lease(self):
+        for base in ("/var/lib/firecontroller", "/srv/custom-controller"):
+            with self.subTest(base=base):
+                work = base + "/restore-proof-work"
+                script = base + "/operator-health-tools/restore_proof.py"
+                offsite = base + "/operator-offsite-v1"
+                unit = ("User=root\nUMask=0077\n"
+                        f"ExecStart=/usr/bin/python3 -I {offsite}/helper_generation.py restore-proof "
+                        f"--selector {offsite}/helper-generation.json --releases {offsite}/releases {script} "
+                        f"--config {offsite}/s3/offsite.json --work {work} "
+                        f"--mirror {base}/operator-health/restore-proof.json --mirror-uid 65532\n")
+                def info(ino, mode, uid=0, gid=0):
+                    return SimpleNamespace(st_dev=os.makedev(8, 1), st_ino=ino,
+                                           st_mode=mode, st_uid=uid, st_gid=gid)
+                root = info(1, stat.S_IFDIR | 0o700)
+                lease = info(2, stat.S_IFREG | 0o640, gid=65532)
+                stats = {9: root, 10: root, 12: info(3, stat.S_IFREG | 0o644), 14: lease, 15: lease}
+                for problem in ("none", "wrong-root-mode", "wrong-root-owner", "wrong-named-inode",
+                                "wrong-lease-mode", "wrong-unit", "missing-lock"):
+                    with self.subTest(problem=problem):
+                        altered = stats.copy()
+                        if problem == "wrong-root-mode":
+                            altered[10] = altered[9] = info(1, stat.S_IFDIR | 0o770)
+                        elif problem == "wrong-root-owner":
+                            altered[10] = altered[9] = info(1, stat.S_IFDIR | 0o700, uid=123)
+                        elif problem == "wrong-named-inode":
+                            altered[14] = info(4, stat.S_IFREG | 0o640)
+                        elif problem == "wrong-lease-mode":
+                            altered[14] = altered[15] = info(2, stat.S_IFREG | 0o660)
+                        unit_file = mock_open(read_data=unit.replace("--work " + work, "--work /other")
+                                              if problem == "wrong-unit" else unit)
+                        unit_file.return_value.fileno.return_value = 12
+                        fdinfo = mock_open(read_data="" if problem == "missing-lock"
+                                           else "lock: 1: OFDLCK ADVISORY WRITE -1 08:01:2 0 0\n")
+                        with (patch.object(restore_proof, "__file__", script),
+                              patch.object(restore_proof, "open_directory", side_effect=[10, 11, 13]),
+                              patch.object(restore_proof.os, "open", side_effect=[12, 14]),
+                              patch.object(restore_proof.os, "close"),
+                              patch.object(restore_proof.os, "fstat", side_effect=altered.__getitem__),
+                              patch.object(restore_proof.os, "fdopen", unit_file),
+                              patch.object(restore_proof, "open", fdinfo, create=True)):
+                            self.assertEqual(restore_proof.managed_scratch_custody(work, 9, 15), problem == "none")
+                with (patch.object(restore_proof, "__file__", script),
+                      patch.object(restore_proof, "open_directory") as opening):
+                    self.assertFalse(restore_proof.managed_scratch_custody("/other/restore-proof-work", 9, 15))
+                    opening.assert_not_called()
+
+    def test_managed_sweep_is_fd_relative_and_arbitrary_root_reports_leftovers(self):
+        for managed in (True, False):
+            with (
+                self.subTest(managed=managed),
+                patch.object(restore_proof, "open_directory", return_value=17),
+                patch.object(restore_proof, "managed_scratch_custody", return_value=managed),
+                patch.object(restore_proof.os, "listdir", return_value=["run-old", "operator-notes"]),
+                patch.object(restore_proof.os, "stat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR)),
+                patch.object(restore_proof.os, "close"),
+                patch.object(restore_proof.shutil, "rmtree") as remove,
+            ):
+                if managed:
+                    restore_proof.sweep_abandoned_scratch("/synthetic/work", 15)
+                    remove.assert_called_once_with("run-old", dir_fd=17)
+                else:
+                    with self.assertRaisesRegex(restore_proof.Failure, "^scratch_leftovers_unmanaged$"):
+                        restore_proof.sweep_abandoned_scratch("/synthetic/work", 15)
+                    remove.assert_not_called()
+
+    def test_symlinked_root_and_child_fail_without_removal(self):
+        with (patch.object(restore_proof.os, "open", side_effect=[17, OSError("symlink")]) as opened,
+              patch.object(restore_proof.os, "close"),
+              patch.object(restore_proof.shutil, "rmtree") as remove):
+            with self.assertRaisesRegex(restore_proof.Failure, "^scratch_cleanup_failed$"):
+                restore_proof.sweep_abandoned_scratch("/symlink", 15)
+            opened.assert_called_with("symlink", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=17)
+            remove.assert_not_called()
+        with (patch.object(restore_proof, "open_directory", return_value=17),
+              patch.object(restore_proof, "managed_scratch_custody", return_value=True),
+              patch.object(restore_proof.os, "listdir", return_value=["run-old", "run-link"]),
+              patch.object(restore_proof.os, "stat", side_effect=[
+                  SimpleNamespace(st_mode=stat.S_IFDIR), SimpleNamespace(st_mode=stat.S_IFLNK)]),
+              patch.object(restore_proof.os, "close"),
+              patch.object(restore_proof.shutil, "rmtree") as remove):
+            with self.assertRaisesRegex(restore_proof.Failure, "^scratch_cleanup_failed$"):
+                restore_proof.sweep_abandoned_scratch("/synthetic/work", 15)
+            remove.assert_not_called()
+
+
+class RestoreProofScratchCleanup(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.work = self.root / "work"
+        self.mirror = self.root / "mirror.json"
+        self.config = self.root / "offsite.json"
+        self.config.write_text(json.dumps({"instance_id": INSTANCE}))
+        self.previous = {"instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
+        self.mirror.write_text(json.dumps(self.previous))
+
+    def run_proof(self, install_handler=None):
+        output = io.StringIO()
+        with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
+              patch.object(restore_proof.signal, "signal", side_effect=install_handler), redirect_stdout(output)):
+            status = restore_proof.main([
+                "--fcd-fd", "3", "--lease-fd", "4",
+                "--custody-acquired-at", "2026-12-07T00:00:00Z",
+                "--attempt-deadline-at", "2026-12-07T02:00:00Z",
+                "--config", str(self.config), "--work", str(self.work),
+                "--mirror", str(self.mirror), "--fetch-attempts", "2",
+            ])
+        return status, json.loads(output.getvalue())
+
+    def test_second_sigterm_does_not_interrupt_cleanup_or_final_mirror(self):
+        handlers = {}
+        clear = restore_proof.clear_scratch
+
+        def install(sig, new_handler):
+            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
+            handlers[sig] = new_handler
+
+        def send(sig):
+            if callable(handlers[sig]):
+                handlers[sig](sig, None)
+
+        def interrupt_fetch(*_args, **_kwargs):
+            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
+            send(signal.SIGTERM)
+            self.fail("the first signal did not interrupt proof work")
+
+        def observe_cleanup(path):
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                self.assertEqual(handlers[sig], signal.SIG_IGN)
+                send(sig)
+            clear(path)
+
+        with (patch.object(restore_proof, "fcd", side_effect=interrupt_fetch),
+              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup)):
+            status, report = self.run_proof(install)
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_sigint_during_retry_sleep_publishes_failed_mirror_and_protects_cleanup(self):
+        handlers = {}
+        clear = restore_proof.clear_scratch
+        write = restore_proof.write_mirror
+
+        def install(sig, handler):
+            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
+            handlers[sig] = handler
+
+        def send(sig):
+            if callable(handlers[sig]):
+                handlers[sig](sig, None)
+
+        def failed_fetch(*_args, **_kwargs):
+            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
+            raise restore_proof.Failure("synthetic_fetch_failed")
+
+        def interrupt_sleep(_seconds):
+            send(signal.SIGINT)
+            self.fail("SIGINT did not interrupt retry sleep")
+
+        def repeated_signals():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                self.assertEqual(handlers[sig], signal.SIG_IGN)
+                send(sig)
+
+        def observe_cleanup(path):
+            if Path(path).name.startswith("run-"):
+                repeated_signals()
+            clear(path)
+
+        def observe_mirror(path, uid, body):
+            if body["state"] != "running":
+                repeated_signals()
+            write(path, uid, body)
+
+        with (patch.object(restore_proof, "fcd", side_effect=failed_fetch),
+              patch.object(restore_proof.time, "sleep", side_effect=interrupt_sleep),
+              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup),
+              patch.object(restore_proof, "write_mirror", side_effect=observe_mirror)):
+            status, report = self.run_proof(install)
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
+        self.assertEqual(mirror["completed_at"], mirror["observed_at"])
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def assert_cleanup_failure(self, status, report):
+        self.assertEqual(status, 1)
+        self.assertEqual((report["state"], report["reason"]), ("failed", "scratch_cleanup_failed"))
+        self.assertLessEqual(set(report), {"state", "reason", "free_bytes_before"})
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "scratch_cleanup_failed"))
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
+        self.assertEqual(mirror["completed_at"], mirror["observed_at"])
+        self.assertNotIn(str(self.root), self.mirror.read_text())
+
+    def test_non_object_previous_mirror_can_publish_running_then_failed(self):
+        write = restore_proof.write_mirror
+        for prior in ("[]", "null", '"scalar"'):
+            with self.subTest(prior=prior):
+                self.mirror.write_text(prior)
+                observations = []
+
+                def observe(path, uid, body):
+                    observations.append(body.copy())
+                    write(path, uid, body)
+
+                with (patch.object(restore_proof, "write_mirror", side_effect=observe),
+                      patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")),
+                      patch.object(restore_proof.time, "sleep")):
+                    status, report = self.run_proof()
+                self.assertEqual((status, report["state"]), (1, "failed"))
+                self.assertEqual([body["state"] for body in observations], ["running", "failed"])
+                final = json.loads(self.mirror.read_text())
+                self.assertEqual(final["reason"], "fetch_failed")
+                self.assertNotIn("last_success_at", final)
+                self.assertNotIn("bundle_bytes", final)
+                self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_invalid_helper_stdout_retries_after_cleanup_and_preserves_previous_result(self):
+        self.work.mkdir()
+        unrelated = self.work / "unrelated-sentinel"
+        unrelated.write_text("not owned by this run")
+        attempts = []
+
+        def synthetic_run(argv, **kwargs):
+            self.assertEqual(argv[1], "backup-fetch")
+            destination = Path(argv[-1])
+            self.assertFalse(destination.exists(), "retry kept earlier incomplete fetch")
+            destination.mkdir()
+            (destination / "partial").touch()
+            attempts.append(destination)
+            return subprocess.CompletedProcess(argv, 0, "{\n" if len(attempts) == 1 else "[]", "")
+
+        with (patch.object(restore_proof.subprocess, "run", side_effect=synthetic_run),
+              patch.object(restore_proof.time, "sleep") as sleep,
+              patch.object(restore_proof, "check_database") as database):
+            status, report = self.run_proof()
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "invalid_helper_output"))
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        sleep.assert_called_once()
+        database.assert_not_called()
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "invalid_helper_output"))
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
+        self.assertNotIn(str(self.root), self.mirror.read_text())
+        self.assertEqual(list(self.work.iterdir()), [unrelated])
+        self.assertEqual(unrelated.read_text(), "not owned by this run")
+
+    def test_final_cleanup_failure_never_publishes_success(self):
+        def synthetic_command(fds, command, *args, timeout):
+            if command == "backup-fetch":
+                bundle = Path(args[-1]) / "dummy"
+                bundle.mkdir(parents=True)
+                return {"path": str(bundle), "source_instance_id": INSTANCE, "id": "synthetic"}
+            if command == "backup-inspect":
+                return {"id": "synthetic", "state": "verified"}
+            self.assertEqual(command, "restore")
+            Path(args[3]).mkdir()
+            return {"source_instance_id": INSTANCE, "bundle_id": "synthetic"}
+
+        with (patch.object(restore_proof, "fcd", side_effect=synthetic_command),
+              patch.object(restore_proof, "check_database") as database,
+              patch.object(restore_proof.shutil, "rmtree", side_effect=PermissionError(str(self.root)))):
+            status, report = self.run_proof()
+        database.assert_called_once()
+        self.assert_cleanup_failure(status, report)
+        self.assertEqual(len(list(self.work.iterdir())), 1)
+
+    def test_failed_fetch_cleanup_with_retained_destination_stops_before_retry(self):
+        remove = shutil.rmtree
+
+        def failed_fetch(fds, command, *args, timeout):
+            self.assertEqual(command, "backup-fetch")
+            Path(args[-1]).mkdir()
+            raise restore_proof.Failure("synthetic_fetch_failed")
+
+        def interrupted_fetch_cleanup(path, *args, **kwargs):
+            if Path(path).name == "fetched":
+                raise FileNotFoundError(str(self.root / "omitted-child"))
+            return remove(path, *args, **kwargs)
+
+        with (patch.object(restore_proof, "fcd", side_effect=failed_fetch) as command,
+              patch.object(restore_proof.shutil, "rmtree", side_effect=interrupted_fetch_cleanup),
+              patch.object(restore_proof.time, "sleep") as sleep):
+            status, report = self.run_proof()
+        command.assert_called_once()
+        sleep.assert_not_called()
+        self.assert_cleanup_failure(status, report)
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_absent_fetch_destination_allows_bounded_retry(self):
+        with (patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")) as command,
+              patch.object(restore_proof.time, "sleep") as sleep):
+            status, report = self.run_proof()
+        self.assertEqual(status, 1)
+        self.assertEqual(report["reason"], "fetch_failed")
+        self.assertEqual(command.call_count, 2)
+        sleep.assert_called_once()
+        self.assertEqual(list(self.work.iterdir()), [])
+
+
+class RestoreProofExclusion(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.selector = self.root / "generation.json"
+        self.phase = self.root / "phase.lock"
+        self.phase.touch(mode=0o600)
+        self.releases = self.root / "releases"
+        self.work = self.root / "work"
+        self.mirror = self.root / "mirror.json"
+        self.config = self.root / "offsite.json"
+        self.config.write_text(json.dumps({"instance_id": INSTANCE}))
+        self.old = self.write_helper(OLD)
+        self.new = self.write_helper(NEW)
+        self.lease = generation.ensure_generation_lease(self.selector, self.phase)
+        generation.write_record(self.selector, self.old, access_from=self.phase)
+
+    def write_helper(self, source):
+        path = self.releases / source / "fcd"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"#!/usr/bin/python3\nSOURCE = {source!r}\nINSTANCE = {INSTANCE!r}\n" + FAKE_FCD)
+        path.chmod(0o555)
+        return {"source": source, "sha256": generation.sha256(path)}
+
+    def start(self, role, **fixture_environment):
+        marker = self.root / (role + "-waiting")
+        common = ["--selector", str(self.selector), "--releases", str(self.releases)]
+        if role == "batch":
+            template = [str(self.releases / OLD / "fcd"), "backup-push-batch", "--config", str(self.config)]
+            args = ["launch", "--role", "batch", *common, "--argv-b64", generation._encode_argv(template)]
+        else:
+            args = ["restore-proof", *common, str(PROOF / "restore_proof.py"),
+                    "--config", str(self.config), "--work", str(self.work),
+                    "--mirror", str(self.mirror), "--fetch-attempts", "1"]
+        process = subprocess.Popen(
+            [sys.executable, "-c", OBSERVE_WAIT, str(DEPLOY), str(marker), *args],
+            env={**os.environ, "TEST_ROOT": str(self.root), "FC_OFFSITE_BATCH_ACTIVE_TIMEOUT": "75m",
+                 "INVOCATION_ID": INVOCATION_ID, **fixture_environment},
+            start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(self.stop, process)
+        return process
+
+    def stop(self, process):
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.communicate(timeout=5)
+
+    def wait_for(self, filename, process):
+        path = self.root / filename
+        deadline = time.monotonic() + 5
+        while not path.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if process.poll() is not None:
+            self.fail(f"exited while waiting for {filename}: {process.communicate()}")
+        self.assertTrue(path.exists(), filename)
+        return path.read_text()
+
+    def finish(self, process):
+        stdout, stderr = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 0, (stdout, stderr))
+
+    def test_proof_waits_for_batch_before_allocating_scratch(self):
+        batch = self.start("batch")
+        self.wait_for("batch", batch)
+        proof = self.start("proof")
+        self.wait_for("proof-waiting", proof)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.mirror.exists())
+        before_release = datetime.datetime.now(datetime.timezone.utc)
+        (self.root / "batch-continue").touch()
+        self.finish(batch)
+        self.wait_for("fetch", proof)
+        running = json.loads(self.mirror.read_text())
+        self.assertEqual(running["version"], 2)
+        self.assertEqual(running["state"], "running")
+        self.assertEqual(running["attempt_id"], INVOCATION_ID)
+        self.assertNotIn("completed_at", running)
+        custody = datetime.datetime.fromisoformat(running["custody_acquired_at"].replace("Z", "+00:00"))
+        deadline = datetime.datetime.fromisoformat(running["attempt_deadline_at"].replace("Z", "+00:00"))
+        self.assertGreaterEqual(custody, before_release)
+        self.assertEqual(deadline - custody, datetime.timedelta(hours=2))
+        self.assertEqual(running["last_attempt_at"], running["custody_acquired_at"])
+        (self.root / "fetch-continue").touch()
+        self.finish(proof)
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual(result["state"], "succeeded")
+        for field in ("attempt_id", "custody_acquired_at", "attempt_deadline_at"):
+            self.assertEqual(result[field], running[field])
+        self.assertEqual(result["completed_at"], result["observed_at"])
+        self.assertEqual(result["last_success_at"], result["completed_at"])
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_custody_wait_expires_without_creating_an_attempt(self):
+        batch = self.start("batch")
+        self.wait_for("batch", batch)
+        proof = self.start("proof", TEST_CUSTODY_WAIT="0.1")
+        _, stderr = proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 1)
+        self.assertIn("timed out waiting for storage custody", stderr)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.mirror.exists())
+        (self.root / "batch-continue").touch()
+        self.finish(batch)
+
+    def test_active_budget_interrupts_an_unfinished_proof(self):
+        proof = self.start("proof", TEST_ACTIVE_BUDGET="2")
+        self.wait_for("fetch", proof)
+        proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 124)
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual((result["state"], result["reason"]), ("failed", "proof_interrupted"))
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_batch_waits_for_proof_but_deploy_can_switch_and_prune(self):
+        proof = self.start("proof")
+        self.assertEqual(self.wait_for("fetch", proof), OLD)
+        batch = self.start("batch")
+        self.wait_for("batch-waiting", batch)
+        self.assertFalse((self.root / "batch").exists())
+
+        with deploy_host.flock_wait(self.lease), deploy_host.flock_wait(self.phase):
+            generation.write_record(self.selector, self.new)
+            shutil.rmtree(self.releases / OLD)
+
+        # Inspection and inactive restore use the same executable after unlink.
+        (self.root / "fetch-continue").touch()
+        self.finish(proof)
+        self.assertEqual(json.loads(self.mirror.read_text())["state"], "succeeded")
+        self.assertEqual(self.wait_for("batch", batch), NEW)
+        self.assertEqual((self.root / "batch-scratch").read_text(), "[]")
+        with self.assertRaisesRegex(deploy_host.DeployError, "another host deploy holds"):
+            deploy_host.flock_wait(self.lease)
+        (self.root / "batch-continue").touch()
+        self.finish(batch)
+
+    def test_terminated_proof_cleans_scratch_before_releasing_batch(self):
+        previous = {"version": 1, "instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
+        self.mirror.write_text(json.dumps(previous))
+        proof = self.start("proof")
+        self.wait_for("fetch", proof)
+        batch = self.start("batch")
+        self.wait_for("batch-waiting", batch)
+
+        proof.terminate()
+        proof.communicate(timeout=5)
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["reason"], "proof_interrupted")
+        self.assertEqual(result["last_success_at"], previous["last_success_at"])
+        self.assertEqual(result["bundle_bytes"], previous["bundle_bytes"])
+        self.assertEqual(result["completed_at"], result["observed_at"])
+        self.wait_for("batch", batch)
+        self.assertEqual((self.root / "batch-scratch").read_text(), "[]")
+        (self.root / "batch-continue").touch()
+        self.finish(batch)
+
+
+if __name__ == "__main__":
+    unittest.main()
