@@ -16,6 +16,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -537,6 +538,12 @@ func readNotePage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core
 		} else {
 			query += ` AND worker_id=?`
 			args = append(args, filter.WorkerID)
+		}
+		// Open mistakes log entries wait for the coordinator, so they are not
+		// the worker's reminders unless asked for by phase.
+		if filter.Phase == "" && filter.Status == "pending" {
+			query += ` AND phase<>?`
+			args = append(args, inbox.NoteFriction)
 		}
 	}
 	for _, field := range []struct{ column, value string }{{"job_id", filter.JobID}, {"phase", filter.Phase}, {"kind", filter.Kind}, {"status", filter.Status}} {

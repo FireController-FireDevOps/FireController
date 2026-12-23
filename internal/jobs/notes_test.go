@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
@@ -469,6 +470,20 @@ func TestNotesFiltersAssignmentExpansionAndScopeIsolation(t *testing.T) {
 	}
 	if page := noteList(t, a, base+"?worker_id=worker-missing&include_assigned_jobs=true", token); len(page.Items) != 0 {
 		t.Fatal(page)
+	}
+	// Open mistakes log entries wait for the coordinator, not for their worker.
+	entry := noteCreate(t, a, base, token, w1, "friction", w1, "", inbox.NoteFriction, "The tool picked the wrong branch")
+	for path, want := range map[string]bool{
+		base: true, query: false, base + "?worker_id=" + w1: false, base + "?phase=" + inbox.NoteFriction: true,
+		query + "&phase=" + inbox.NoteFriction: true, query + "&status=all": true,
+	} {
+		listed := false
+		for _, item := range noteList(t, a, path, token).Items {
+			listed = listed || item.ID == entry.ID
+		}
+		if listed != want {
+			t.Fatalf("%s lists the mistakes log entry: %v, want %v", path, listed, want)
+		}
 	}
 	noteError(t, noteCall(a, "GET", base+"/"+direct.ID, otherToken, "", "", nil), 403, "forbidden")
 	noteError(t, noteCall(a, "GET", "/api/v1/projects/"+other+"/notes/"+direct.ID, otherToken, "", "", nil), 404, "note_not_found")
