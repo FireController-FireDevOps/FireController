@@ -1007,7 +1007,9 @@ function validHealthIssueList(value: unknown): value is HealthIssueList {
   );
 }
 
-function assessmentJSON(raw: string): unknown {
+// Counts and revisions must arrive as whole numbers. Reads whose shape has a
+// decimal field pass allowDecimals, and conforms still checks every count.
+function assessmentJSON(raw: string, allowDecimals = false): unknown {
   const value: unknown = JSON.parse(raw);
   const tokens = raw.match(/"(?:\\.|[^"\\])*"|[{}\[\]:,]|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu) ?? [];
   let position = 0;
@@ -1042,7 +1044,7 @@ function assessmentJSON(raw: string): unknown {
         if (next !== ',') throw new Error('Invalid assessment JSON');
       }
     }
-    if (token === undefined || (/^-?\d/u.test(token) && /[.eE]/u.test(token)))
+    if (token === undefined || (!allowDecimals && /^-?\d/u.test(token) && /[.eE]/u.test(token)))
       throw new Error('Invalid assessment JSON');
   }
   visit(0);
@@ -1050,7 +1052,8 @@ function assessmentJSON(raw: string): unknown {
   return value;
 }
 function reviewDisplayJSON(raw: string): unknown {
-  const value = assessmentJSON(raw);
+  // levelled_off.average_score is a decimal.
+  const value = assessmentJSON(raw, true);
   const normalize = (pull: unknown) => {
     if (!record(pull)) return;
     for (const key of ['merged_at', 'closed_at']) {
