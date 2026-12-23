@@ -58,6 +58,7 @@ it('keeps every other page from writing its own clock times', () => {
     );
   expect(found.sort()).toEqual([
     'changes-page.tsx', // day headings, no clock time
+    'changes-page.tsx', // the day an undated change happened by, no clock time
     'oauth.tsx', // hover text only, checked below
     'public-reviews.tsx', // hover text and its spoken label
   ]);

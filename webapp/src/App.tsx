@@ -1,4 +1,4 @@
-import { RelativeTime } from './relative-time';
+import { RelativeTime, exactTime } from './relative-time';
 import { JobTitle, WorkerName } from './record-names';
 import { DetailGap } from './detail-separator';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
@@ -2436,7 +2436,7 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
             {blocker.kind === 'command' && (
               <>
                 Asleep until command <code>{blocker.command_id}</code> on {blocker.host} ends,{' '}
-                <time dateTime={blocker.until} title={new Date(blocker.until ?? '').toLocaleString()}>
+                <time dateTime={blocker.until} title={exactTime(Date.parse(blocker.until ?? ''))}>
                   {relativeWhen(blocker.until ?? '')}
                 </time>{' '}
                 at the latest

@@ -317,13 +317,13 @@ function ReviewQueueTechnicalDetails({ value }: { value: ReviewSnapshot }) {
             Snapshot origin timestamp
           </dt>
           <dd>
-            <code>{value.observed_at}</code>
+            <RelativeTime value={value.observed_at} />
           </dd>
         </div>
         <div>
           <dt title="When this source observation was retained by FireController.">Saved locally</dt>
           <dd>
-            <code>{value.recorded_at}</code>
+            <RelativeTime value={value.recorded_at} />
           </dd>
         </div>
         <div>
