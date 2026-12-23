@@ -295,7 +295,9 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 	if !errors.As(failure, &stage) || !errors.As(stage.err, &gate) || (stage.stage != "source_resolution" && stage.stage != "source_refresh") {
 		return false, nil
 	}
-	_, err := e.advanceGuarded(ctx, a.ProjectID, a.ID, a.Revision, "held", sourceGateReason, "", nil, func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+	entered := false
+	guard := func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+		entered = true
 		if a.Revision != 1 || a.State != "preparing" || o.State != "preparing" || o.AttemptID != a.ID ||
 			a.Anchor != nil || a.Intent != "" || a.ExternalID != "" || o.Revision == math.MaxInt64 ||
 			(o.Channel != "hosted" && (o.Channel != "cli" || stage.stage != "source_resolution")) {
@@ -327,7 +329,25 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 			return waitUnavailable()
 		}
 		return nil
+	}
+	// A busy database writer refuses admission before the write starts.
+	// Retry only that, briefly; once the guard ran, the outcome stands.
+	local, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var err error
+	retryErr := retryRunSelectionLocal(local, func() error {
+		_, err = e.advanceGuarded(local, a.ProjectID, a.ID, a.Revision, "held", sourceGateReason, "", nil, guard)
+		if entered {
+			return nil
+		}
+		return err
 	})
+	if retryErr != nil && !entered {
+		err = retryErr
+	}
+	if err != nil && !entered && ctx.Err() != nil {
+		return false, &unusedSourceRetryShutdown{ctx.Err()}
+	}
 	if isWaitUnavailable(err) {
 		// Do not fall through to ordinary settlement: evidence may exist
 		// that requires the original preparation and its reservation.
@@ -335,6 +355,12 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 	}
 	return err == nil, err
 }
+
+// unusedSourceRetryShutdown is shutdown before the deferral write began; the
+// supervisor settles it as an ordinary stop, not a persistence failure.
+type unusedSourceRetryShutdown struct{ error }
+
+func (e *unusedSourceRetryShutdown) Unwrap() error { return e.error }
 
 func validateUnusedSourceGateFacts(ctx context.Context, tx EvidenceQuery, id string) error {
 	var occupied bool
