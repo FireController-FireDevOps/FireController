@@ -60,7 +60,7 @@ const (
 	InboxSenderUnacknowledgedIndexSQL = `CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE ` + InboxSenderUnacknowledgedWhere
 )
 
-const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit','computer_quiet')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
 
@@ -1037,6 +1037,7 @@ var baselineSchema = []string{
 	`CREATE TABLE history_collections(id TEXT NOT NULL PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),repository_id INTEGER NOT NULL,actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,reader_fingerprint TEXT NOT NULL,selection_json TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),reason TEXT NOT NULL,position_json TEXT NOT NULL,pass_number INTEGER NOT NULL CHECK(pass_number>0),page_count INTEGER NOT NULL CHECK(page_count>=0),record_count INTEGER NOT NULL CHECK(record_count>=0),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(project_id,id))`,
 	`CREATE TABLE history_collection_pages(id TEXT NOT NULL PRIMARY KEY,project_id TEXT NOT NULL,collection_id TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),pass_number INTEGER NOT NULL CHECK(pass_number>0),reader_fingerprint TEXT NOT NULL,pull_number INTEGER NOT NULL,resource TEXT NOT NULL,page_number INTEGER NOT NULL CHECK(page_number>0),record_count INTEGER NOT NULL CHECK(record_count>=0),body_sha256 TEXT NOT NULL,body_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,collection_id) REFERENCES history_collections(project_id,id),UNIQUE(project_id,collection_id,id),UNIQUE(collection_id,sequence),UNIQUE(collection_id,pass_number,page_number))`,
 	`CREATE TABLE history_collection_seen(project_id TEXT NOT NULL,collection_id TEXT NOT NULL,pass_number INTEGER NOT NULL CHECK(pass_number>0),record_id TEXT NOT NULL,page_id TEXT NOT NULL,PRIMARY KEY(collection_id,pass_number,record_id),FOREIGN KEY(project_id,collection_id,page_id) REFERENCES history_collection_pages(project_id,collection_id,id))`,
+	computersTable,
 	`CREATE TABLE instance_health_settings (id INTEGER PRIMARY KEY CHECK(id=1),operations_home_project_id TEXT NOT NULL REFERENCES projects(id),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	`CREATE TABLE instance_operators (project_id TEXT NOT NULL,worker_id TEXT NOT NULL,PRIMARY KEY(project_id,worker_id),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`,
 	`CREATE TABLE instance_boots (id TEXT PRIMARY KEY,instance_id TEXT NOT NULL,started_at TEXT NOT NULL,clean_shutdown INTEGER NOT NULL CHECK(clean_shutdown IN (0,1)),stopped_at TEXT NOT NULL)`,
@@ -1341,7 +1342,7 @@ var baselineDomainVersions = map[string]int{
 	"history_collection":                1,
 	"inbox":                             13,
 	"inbox_attention":                   4,
-	"instance_health":                   10,
+	"instance_health":                   11,
 	"job_progress_retention":            1,
 	"jobs":                              22,
 	"managed_backup_publications":       2,
@@ -1618,6 +1619,22 @@ var InstanceHealthChatLimitStep = []string{
 	`DROP TABLE instance_health_issues_v9`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+}
+
+// computersTable keeps the latest reading, state and recent events of each
+// computer a wake helper reports on. held stops new workers for it.
+const computersTable = `CREATE TABLE computers (project_id TEXT NOT NULL,host TEXT NOT NULL,held INTEGER NOT NULL CHECK(held IN (0,1)),record_json TEXT NOT NULL CHECK(length(CAST(record_json AS BLOB))<=131072),PRIMARY KEY(project_id,host))`
+
+// InstanceHealthComputersStep upgrades instance_health v10 to v11 with computer
+// health: its table and the quiet computer kind. Remove it after it is live.
+var InstanceHealthComputersStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v10`,
+	instanceHealthIssuesTable,
+	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v10`,
+	`DROP TABLE instance_health_issues_v10`,
+	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
+	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+	computersTable,
 }
 
 // InstanceHealthDeployWaitStep adds the host deployment custody wait kind.

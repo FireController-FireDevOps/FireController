@@ -89,6 +89,10 @@ A job can [wait for a long command](job-state.md#sleeping-while-a-command-runs) 
 
 `command_status` in the [helper's configuration](../tools/wake/README.md#configuration) says how to look a command up. Without it, the helper reports each wait as one it can't look up, so the worker isn't left asleep. A lookup that fails or takes over 30 seconds is tried again. If nothing is reported, the service wakes the worker at the wait's time limit.
 
+### Computer health
+
+The helper of a manager login also sends a small [reading of its computer's memory and disk](computer-health.md) to each project it follows, and passes FireController's requests on to the chats that are working there. It needs no setting.
+
 ### When FireController is down
 
 FireController can't tell anybody that it is down, so the wake helper can. Set `outage_minutes` in the [helper's configuration](../tools/wake/README.md#configuration), for example to 10. It is off by default.

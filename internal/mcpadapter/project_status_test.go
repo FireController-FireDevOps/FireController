@@ -14,7 +14,7 @@ func TestProjectStatusToolArguments(t *testing.T) {
 	if err != nil || got.projectStatus.days != 7 {
 		t.Fatalf("changes: %+v %v", got.projectStatus, err)
 	}
-	for _, name := range []string{"review_next_read", "health_stuck_work_list", "backup_health_read", "job_changes_list"} {
+	for _, name := range []string{"review_next_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list"} {
 		for _, empty := range []string{"", "{}"} {
 			if _, err := projectStatusArguments(name, []byte(empty)); err != nil {
 				t.Errorf("%s refused %q", name, empty)

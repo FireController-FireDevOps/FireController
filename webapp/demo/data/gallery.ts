@@ -559,6 +559,39 @@ const issue = (kind: string, severity: 'warning' | 'critical', detail: string, e
   last_reminder_at: ago(hours),
   ...extra,
 });
+type ComputerEventRow = [at: number, state: string, saw: string, did: string];
+const computer = (
+  name: string,
+  state: string,
+  free: number,
+  stall: number,
+  {
+    events = [],
+    groups = [],
+    steps_on = false,
+  }: { events?: ComputerEventRow[]; groups?: object[]; steps_on?: boolean } = {},
+) => ({
+  host: name.toLowerCase().replaceAll(' ', '-'),
+  name,
+  state,
+  since: ago(events[0]?.[0] ?? 2 * days),
+  seen_at: ago(state === 'quiet' ? 36 : state === 'off' ? 2 * days : 1),
+  steps_on,
+  reading: {
+    name,
+    memory_total_mb: 16384,
+    memory_free_mb: free,
+    stall_percent: stall,
+    disk_total_mb: 512000,
+    disk_free_mb: 201000,
+    users: [
+      { program: 'node', memory_mb: 5400, chat_kind: 'claude', chat_id: 'demo-chat' },
+      { program: 'postgres', memory_mb: 640 },
+    ],
+    groups,
+  },
+  events: events.map(([at, state, saw, did]) => ({ at: ago(at), state, saw, did })),
+});
 const fault = issue('controller_fault', 'warning', 'A review was imported twice.', { subject: 'reviews' });
 const issues = [
   issue('disk_low', 'critical', 'The data disk has 9% free.'),
@@ -572,6 +605,12 @@ const issues = [
     'critical',
     'CodeRabbit’s chat limit stopped the Hosted review of Demo #111 at 05:08 UTC. Every Hosted review on the CodeRabbit account demo waits until 05:27 UTC (19 minutes), then starts again by itself.',
     { subject: 'demo 2026-12-23T05:08:31Z' },
+  ),
+  issue(
+    'computer_quiet',
+    'critical',
+    'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
+    { subject: 'laptop' },
   ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
@@ -740,6 +779,51 @@ export const gallery: DemoProject = {
         },
       ],
       page: { has_more: false },
+    },
+    'health/computers': {
+      project_id: own.id,
+      items: [
+        computer('studio', 'tight', 1200, 14, {
+          groups: [{ name: 'agents.service', memory_mb: 6100, limit_mb: 6144, stall_percent: 22, limit_hits: 41 }],
+          events: [
+            [
+              4,
+              'tight',
+              'studio is getting tight. Stalled on memory 14% of the last minute, 1.2 GB of 16.0 GB memory free. The group agents.service is stalled 22%, using 6.0 GB of its 6.0 GB limit, which held it back 41 times since the last reading. Biggest user: node, 5.3 GB, worker Builder.',
+              'Nothing was done, because FireController only reports for now. It would have held back new workers there and asked 2 workers, if working, not to start anything heavy.',
+            ],
+            [
+              20 * hours,
+              'ok',
+              'studio has recovered, 6 minutes after it got tight. Stalled on memory 0% of the last minute, 9.1 GB of 16.0 GB memory free.',
+              'Nobody had been asked to do anything, so it recovered without FireController.',
+            ],
+          ],
+        }),
+        computer('WSL on laptop', 'quiet', 210, 61, {
+          events: [
+            [
+              30,
+              'quiet',
+              'WSL on laptop has gone quiet: no reading for 6 minutes. It was already very short of memory.',
+              'The user is alerted too. It may be frozen, switched off or offline, and chats there may not answer.',
+            ],
+          ],
+        }),
+        computer('build-box', 'worse', 420, 48, {
+          steps_on: true,
+          events: [
+            [
+              2,
+              'worse',
+              'build-box is getting worse. Stalled on memory 48% of the last minute, 420 MB of 16.0 GB memory free. Biggest user: node, 5.3 GB, worker Builder.',
+              'Worker Builder, if working, will be asked to finish up or stop what is using the most.',
+            ],
+          ],
+        }),
+        computer('workshop', 'ok', 9300, 0),
+        computer('spare', 'off', 12000, 0),
+      ],
     },
     'backup-health': {
       version: 1,

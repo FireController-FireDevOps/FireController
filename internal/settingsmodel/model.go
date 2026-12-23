@@ -30,6 +30,9 @@ const (
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
+	ComputerSteps        = Prefix + "workers.computer_steps"
+	ReportOnly           = "report"
+	Act                  = "act"
 
 	// Review provider writes and cadence.
 	SummaryPosts     = Prefix + "review.summary_posts"
@@ -177,6 +180,7 @@ var registry = []spec{
 	{key: FrictionDays, description: "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "7", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "14400", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: ComputerSteps, description: "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.", boundary: "next_computer_reading", def: ReportOnly, values: []string{ReportOnly, Act}, scopes: projectScope},
 	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewMode, description: "Review PRs one at a time in stack order (stacked) or each on its own (independent).", boundary: "before_review_selection", def: "independent", values: []string{"independent", "stacked"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewQueueSort, description: "Order the review queue automatically or keep the saved order.", boundary: "before_review_selection", def: "auto", values: []string{"auto", "manual"}, scopes: projectScope, store: StoreExecution, write: "project_write"},

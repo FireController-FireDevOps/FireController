@@ -619,6 +619,27 @@
     "unit": "seconds"
   },
   {
+    "key": "settings.workers.computer_steps",
+    "type": "enum",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.",
+    "default": "report",
+    "values": [
+      "report",
+      "act"
+    ],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_computer_reading",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
     "key": "settings.review.paused",
     "type": "enum",
     "read_authority": "project_read",

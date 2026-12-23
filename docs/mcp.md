@@ -58,6 +58,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `health_issues_list` | Optional `all` and `limit`; open [instance health](instance-health.md) issues, or recent issues of every state. `page` or `cursor` reads one page at a time. Read-only. |
 | `health_stuck_work_list` | No input; this project's [stuck work](instance-health.md#stuck-work), as in the website's banner. Any project reader. Read-only. |
 | `backup_health_read` | No input; the recorded [backup status](backups.md#website-status): local, offsite copies and last restore test. Read-only. |
+| `health_computers_list` | No input; the [computers](computer-health.md) this project's agents run on: state, latest reading, and what FireController recently saw and did. Any project reader. Read-only. |
 | `job_changes_list` | Optional `days` (1–30, default 14); the [What changed](job-summaries.md#what-changed) entries, newest first. Read-only. |
 | `health_issue_read` | `issue_id`; one instance health issue. Read-only. |
 | `health_issue_resolve` | `issue_id`, `note`, `idempotency_key`; closes an open issue by hand and supersedes its pending notices. |

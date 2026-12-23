@@ -16,7 +16,7 @@ type projectStatusCall struct {
 
 func projectStatusTool(name string) bool {
 	switch name {
-	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "job_changes_list":
+	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list":
 		return true
 	}
 	return false
@@ -77,6 +77,8 @@ func executeProjectStatusTool(ctx context.Context, c *client.Client, in *project
 		return c.StuckWork(ctx)
 	case "backup_health_read":
 		return c.BackupHealth(ctx)
+	case "health_computers_list":
+		return c.Computers(ctx)
 	default:
 		return c.JobChanges(ctx, in.days)
 	}
@@ -97,6 +99,7 @@ func projectStatusDefinitions() []definition {
 		}, "pull_numbers")},
 		{"health_stuck_work_list", "List this project's stuck work, as in the website's banner: a queued PR nobody is moving or with no review owner, a quiet job, a worker that never started or a stalled review. Any project reader may read it. Read-only.", object(map[string]any{})},
 		{"backup_health_read", "Read the recorded state of the local backup, each offsite copy and the last restore test, as in the website's footer. Starts no backup. Read-only.", object(map[string]any{})},
+		{"health_computers_list", "List the computers this project's agents run on, as on the website's Health page: state (ok, tight, worse, quiet, off), the latest memory, stall and disk reading, the biggest users, and what FireController recently saw and did or, while steps_on is false, would have done. Read-only.", object(map[string]any{})},
 		{"job_changes_list", "Read the What changed page: the entries agents wrote with job_update what_changed, newest first. at_is_latest_possible_start=true means by the at date, not necessarily on it. Optional days, 1-30 (default 14). Read-only.", object(map[string]any{
 			"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "default": 14},
 		})},

@@ -1,10 +1,13 @@
 package jobs_test
 
 import (
+	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
@@ -66,6 +69,22 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	decodeResponse(t, a.call("GET", base+"/workers/"+before.WorkerID+"/role-brief", writer, "", nil), &role)
 	if role.Body != req.RoleBrief || role.Revision != 1 {
 		t.Fatal(role)
+	}
+	// A computer that is short of memory gets no new worker until it recovers.
+	if _, err := a.store.DB().Exec(`INSERT INTO computers(project_id,host,held,record_json) VALUES(?,'devhost',1,'{}')`, project); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	waiting := httptest.NewRequestWithContext(short, "GET", base+"/wake/launches/next?host=DevHost", nil)
+	waiting.Header.Set("Authorization", "Bearer "+a.admin)
+	held := httptest.NewRecorder()
+	a.mux.ServeHTTP(held, waiting)
+	cancel()
+	if strings.Contains(held.Body.String(), before.LaunchID) {
+		t.Fatal("a launch was offered to a computer that is held")
+	}
+	if _, err := a.store.DB().Exec(`UPDATE computers SET held=0`); err != nil {
+		t.Fatal(err)
 	}
 	pending := a.call("GET", base+"/wake/launches/next?host=DevHost", a.admin, "", nil)
 	progressOK(t, pending, 200)

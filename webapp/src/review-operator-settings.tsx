@@ -37,6 +37,7 @@ export const settingLabels: Record<string, string> = {
   'settings.inbox.friction_review_days': 'Mistakes log review',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
+  'settings.workers.computer_steps': 'When a computer is tight',
   'settings.coordinator.feed': 'Coordinator feed',
   'settings.pages.pictures': 'Page pictures for agents',
   'settings.review.paused': 'Pause reviews',

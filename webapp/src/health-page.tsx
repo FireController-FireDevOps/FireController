@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueList, type HealthTriage } from './api';
 import { terminalBrowserSession } from './browser-session';
+import { ComputersPanel } from './computers';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import {
   FaultTriage,
@@ -475,6 +476,7 @@ export function HealthPage() {
           <p className="empty">Health issues are unavailable in this project.</p>
         )}
       </ReadState>
+      {!issueId && <ComputersPanel />}
     </>
   );
 }

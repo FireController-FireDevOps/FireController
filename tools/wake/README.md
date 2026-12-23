@@ -14,6 +14,8 @@ On a `message.sent` or `job.ready` event it waits for the burst to settle (`sett
 | `claude` | its host is this machine and the session is running | The session's messaging socket from `~/.claude/sessions/<pid>.json`, with its key file. Set `"crossSessionInbound": "accept"` in `~/.claude/settings.json` so sessions do not ask Deliver/Deny. |
 | `routine` | this machine holds the routine's token, or lists it in `routine_runs` | `POST /v1/claude_code/routines/{id}/fire`. Make the token at claude.ai/code/routines (routine, Edit, Trigger +, API, Generate token). When the session is replaced, re-pin the same routine; the id and token stay valid. |
 
+With a [manager login](../../docs/worker-wake.md#host-enrollment-without-a-worker-profile) it also sends [computer health](../../docs/computer-health.md) readings of the environment it runs in, on Linux only. It sends program names, sizes and chat IDs, never command lines or anything else from a process's environment. It never stops a program.
+
 ## Configuration
 
 `~/.config/firecontroller/wake/config.json` is optional and holds only local settings:
