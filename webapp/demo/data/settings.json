@@ -352,7 +352,7 @@
     "effect_boundary": "next_capture_prune",
     "instance_off_veto": false,
     "restart_required": false,
-    "minimum": 1,
+    "minimum": 30,
     "maximum": 3650,
     "unit": "days"
   },

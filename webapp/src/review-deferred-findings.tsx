@@ -94,7 +94,7 @@ export function useDeferredTotal(number?: number, enabled = true) {
 }
 
 // Deferred findings, shown as the Deferred status of the routed findings
-// list: valid findings decided as not worth fixing at all. They never block a PR.
+// list: real findings left for later. They never block a PR.
 function DeferredList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
   const paging = usePaging(JSON.stringify([key, 'deferred', number ?? 'all']));
@@ -130,9 +130,8 @@ function DeferredList({ number }: { number?: number }) {
   return (
     <>
       <p className="review-routed-empty">
-        Valid findings decided as not worth fixing at all. They never block a PR. Anything that still needs fixing is
-        routed instead. To revisit a native decision, change it to accepted in its review workflow. To revisit an
-        imported decision, update its source observation instead.
+        Real findings left for later. They never block a PR. To revisit a native decision, change it to accepted in its
+        review workflow. To revisit an imported decision, update its source observation instead.
       </p>
       {notice}
       {query.error ? (

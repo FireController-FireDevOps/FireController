@@ -105,6 +105,13 @@ func TestUnassignedRouteEntryStaysVisibleOnItsOrigin(t *testing.T) {
 	if err != nil || len(gaps) != 1 || gaps[0].Status != "deferred" {
 		t.Fatal(gaps, err)
 	}
+	// A rejected one is still known, but gives way to work that is still open.
+	routeDecision(t, f, entry.ID, "reject", 2, "rejected")
+	routeEntryCreate(t, f, "older-open", RouteEntryRequest{Unassigned: true, Title: "Still open", OriginPullNumber: 2, Reason: "Needs a fix"})
+	gaps, err = f.e.KnownRouteGaps(t.Context(), attemptProject, 2, 50)
+	if err != nil || len(gaps) != 2 || gaps[0].Title != "Still open" || gaps[1].Status != "decided not to fix" {
+		t.Fatal(gaps, err)
+	}
 	if _, err := f.e.CreateRouteEntry(t.Context(), f.scope(t, attemptProject, f.writer, false), "not-enrolled", RouteEntryRequest{Title: "x", TargetPullNumber: 9, Reason: "y"}); err == nil {
 		t.Fatal("entry aimed at a PR outside the queue")
 	}

@@ -14,8 +14,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-// DeferredFinding is one current finding decided as valid but not worth fixing
-// now: a source decision, a receiving PR's decision on a routed finding, or a
+// DeferredFinding is one current finding that is real but left for
+// later: a source decision, a receiving PR's decision on a routed finding, or a
 // deferred route entry (source route_entry, run_id and route_id its route ID).
 type DeferredFinding struct {
 	PullNumber       int64  `json:"pull_number"`

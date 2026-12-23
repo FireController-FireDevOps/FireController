@@ -3310,6 +3310,13 @@ function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
     </>
   );
 }
+/** 340, 1.2k, 12k, 1.2M: rounded down, so a count never shows as more than it is. */
+function shortCount(value: number): string {
+  if (value < 1000) return String(value);
+  const [scale, unit] = value < 1_000_000 ? [1000, 'k'] : [1_000_000, 'M'];
+  const scaled = value / scale;
+  return `${scaled < 10 ? Math.floor(scaled * 10) / 10 : Math.floor(scaled)}${unit}`;
+}
 export function ReviewHistoryRow({
   number,
   run,
@@ -3369,6 +3376,17 @@ export function ReviewHistoryRow({
                 <DetailGap />
                 <span className="review-history-files" title="File count retained for this exact review round">
                   {run.files} {run.files === 1 ? 'file' : 'files'}
+                </span>
+              </>
+            )}
+            {run.lines && (
+              <>
+                <DetailGap />
+                <span
+                  className="review-history-lines"
+                  title={`This round reviewed +${run.lines.additions.toLocaleString('en-US')} / −${run.lines.deletions.toLocaleString('en-US')} lines`}
+                >
+                  +{shortCount(run.lines.additions)} −{shortCount(run.lines.deletions)}
                 </span>
               </>
             )}

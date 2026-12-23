@@ -442,6 +442,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended").
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
 
+### Rejected, deferred and routed each mean one thing
+
+- **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
+- **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
+- **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
+
 ### One press holds every wake and phone alert, and loses none
 
 - **Rule.** [Quiet time](alerts.md#quiet-time) stops all agent wake-ups and phone alerts on the instance, critical ones included. It ends by itself. What was sent meanwhile is kept, and what still matters is delivered afterwards. Agents already working carry on.

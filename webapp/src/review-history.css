@@ -173,7 +173,8 @@
   font-weight: 650;
 }
 .review-history-duration,
-.review-history-files {
+.review-history-files,
+.review-history-lines {
   font-weight: 400;
   white-space: nowrap;
 }

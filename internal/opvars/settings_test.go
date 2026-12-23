@@ -206,6 +206,8 @@ func TestIntegerSettingsKeepTheirBoundsAndScopes(t *testing.T) {
 	for _, invalid := range []string{"0", "17", "04", "four"} {
 		set(settingsmodel.CLISlots, f.admin, "instance", invalid, 400)
 	}
+	// Backups refuse a capture released before 30 days.
+	set(settingsmodel.CaptureDays, f.admin, "instance", "29", 400)
 	set(settingsmodel.CLISlots, f.manager, "project", "2", 400)
 	set(settingsmodel.CLISlots, f.admin, "instance", "2", 200)
 	set(settingsmodel.PollOpenSeconds, f.manager, "project", "9", 400)

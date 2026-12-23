@@ -45,6 +45,13 @@ func TestDeferredFindingClosesAndIsListedUntilRedecided(t *testing.T) {
 	if list.Total != 0 || len(list.Items) != 0 {
 		t.Fatal("a re-decided finding stayed in the deferred list", list)
 	}
+
+	// Later CLI reviews are told about a rejected finding, but not a major one.
+	adjudicationDecide(t, f, evidence.ID, "reject-1", got.Revision+1, 1, "rejected")
+	gaps, err := f.e.KnownRouteGaps(t.Context(), attemptProject, 2, 50)
+	if err != nil || len(gaps) != 1 || gaps[0].Title != evidence.Capture.Review.Findings[1].Title || gaps[0].Status != "decided not to fix" {
+		t.Fatal(gaps, err)
+	}
 }
 
 // Retained imported decisions can be read without changing the local writer's

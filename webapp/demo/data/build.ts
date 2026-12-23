@@ -341,6 +341,10 @@ export function run(at: string, number: number, channel: ReviewRunSummary['chann
     finalized: !undecided,
     fixed: accepted - unfixed,
     coverage_limits: [],
+    // Only FireController's own Hosted and CLI rounds know the size they reviewed.
+    ...(source || (channel !== 'hosted' && channel !== 'cli')
+      ? {}
+      : { files: 12 + (number % 30), lines: { additions: 240 + minutesAgo, deletions: 61 + number } }),
     ...(undecided ? {} : { current_accepted: accepted, current_pending_fixes: unfixed, current_routed: routed }),
     ...summary,
     findings,

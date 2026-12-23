@@ -135,6 +135,7 @@ var roots = []root{
 	{TS: "ReviewAttemptSummary", Pkg: "internal/reviews", Go: "AttemptSummary", Fields: map[string]string{"channel": "ReviewChannel", "state": "ReviewAttemptState"}},
 	{TS: "ReviewAttemptItem", Pkg: "internal/reviews", Go: "AttemptHistoryItem", Fields: map[string]string{"channel": "ReviewChannel", "state": "ReviewAttemptState"}},
 	{TS: "ReviewPullDiff", Pkg: "internal/reviews", Go: "PullDiff"},
+	{TS: "ReviewRunLines", Pkg: "internal/reviews", Go: "RunLines"},
 	{TS: "ReviewRunCounts", Pkg: "internal/reviews", Go: "ChannelRunCounts"},
 	{TS: "ReviewCITiming", Pkg: "internal/reviews", Go: "CITiming"},
 	{TS: "ReviewPullObservationHealth", Pkg: "internal/reviews", Go: "PullObservationHealth", Fields: map[string]string{
