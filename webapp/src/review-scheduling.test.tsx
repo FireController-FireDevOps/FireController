@@ -8,6 +8,8 @@ import {
   ReviewSchedulingBar,
   ReviewPullSchedulingControl,
   ReviewPullScheduleBlock,
+  RoundSaveStatus,
+  agreedGrant,
   reviewSchedulingKey,
 } from './review-scheduling';
 import type { ReviewRoundProgress } from './review-progress';
@@ -357,4 +359,24 @@ describe('per-card Scheduling block', () => {
     expect(readonly).not.toContain('<summary aria-label="Close reviews" title=');
     expect(readonly).toContain('Reviews paused');
   });
+});
+
+it('keeps a slow, failed or not yet shown round save on the row', () => {
+  const status = (change: Partial<ComponentProps<typeof RoundSaveStatus>>) =>
+    renderToStaticMarkup(
+      <RoundSaveStatus name="Hosted" busy={false} error={undefined} saved={false} dropped={false} {...change} />,
+    );
+  expect(status({})).toBe('');
+  expect(status({ busy: true })).toContain('Saving…');
+  expect(status({ error: new Error('lost') })).toContain('role="alert"');
+  expect(status({ saved: true })).toContain('Round change saved.');
+  expect(status({ dropped: true })).toContain('Not saved');
+  expect(status({ dropped: true, busy: true })).toContain('Saving…');
+});
+
+it('keeps "at least" and "up to" from contradicting each other', () => {
+  expect(agreedGrant({ maximum: '1', minimum: '2', edited: 'minimum' })).toEqual({ maximum: '2', minimum: '2' });
+  expect(agreedGrant({ maximum: '1', minimum: '3', edited: 'maximum' })).toEqual({ maximum: '1', minimum: '1' });
+  expect(agreedGrant({ maximum: '15', minimum: '3', edited: 'maximum' })).toEqual({ maximum: '15', minimum: '3' });
+  expect(agreedGrant({ maximum: '', minimum: '3', edited: 'maximum' })).toEqual({ maximum: '', minimum: '3' });
 });
