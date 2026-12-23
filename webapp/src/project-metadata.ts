@@ -176,7 +176,7 @@ export async function refreshProjectMetadata(
       'checkpoint-latest',
       'checkpoints',
       'job-updates',
-      'job-progress-history',
+      'job-log',
       'inbox',
       'thread',
       'my-questions',
@@ -202,7 +202,7 @@ export async function refreshProjectMetadata(
         'job',
         'checkpoint-latest',
         'checkpoints',
-        'job-progress-history',
+        'job-log',
         'inbox',
         'thread',
       ])
@@ -222,7 +222,7 @@ export async function refreshProjectMetadata(
       // Captured revision labels must be compared with the new job revision.
       add('checklist-current', id);
       add('checkpoint-latest', id);
-      add('job-progress-history', id);
+      add('job-log', id);
       // Assigned-job note lists depend on the job's current worker.
       add('notes');
     } else if (type === 'job.summary_replaced') {
@@ -270,6 +270,7 @@ export async function refreshProjectMetadata(
     } else if (type === 'page_question.changed') {
       add('page-questions');
     } else if (type === 'job.question_changed') {
+      add('job-log');
       add('job', id);
       add('my-questions');
     } else if (type === 'project.question_user_changed') {

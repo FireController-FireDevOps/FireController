@@ -18,6 +18,8 @@ const text = (value: ReturnType<typeof job>) =>
 it('only says someone is working when FireController saw it move', () => {
   expect(text(job({ state: 'working' }))).toContain('is working on it');
   expect(text(job({ reason: 'quiet' }))).toContain('gone quiet');
+  expect(text(job({ reason: 'unreachable' }))).toContain('couldn’t reach');
+  expect(text(job({ reason: 'no_answer' }))).toContain('No answer from');
   expect(text(job({ reason: 'parked' }))).toContain('Nobody is working on it');
   expect(text(job({ reason: 'unassigned' }, ''))).toContain('Nobody has it');
   expect(text(job({ state: 'waiting' }))).toContain('last moved');

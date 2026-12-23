@@ -24,7 +24,8 @@ const (
 type jobWork struct {
 	State string `json:"state"`
 	// Reason says why nobody is working on it: parked, stopped, unassigned,
-	// worker_paused, worker_retired or quiet.
+	// worker_paused, worker_retired, quiet, or after FireController asked the
+	// worker about it, unreachable or no_answer.
 	Reason       string `json:"reason"`
 	ApprovedWork string `json:"approved_work"`
 	LastMovedAt  string `json:"last_moved_at"`
@@ -47,7 +48,9 @@ func readJobWork(ctx context.Context, tx *sql.Tx, project string, ids []string, 
 	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.status,coalesce(j.worker_id,''),coalesce(f.approved_work,''),`+jobblocker.QuietSinceSQL+`,
 		coalesce(nullif(c.quiet_timeout_seconds,0),?),`+jobblocker.LiveWaitSQL+`,`+jobblocker.StandingWaitSQL+`,
 		EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=j.project_id AND r.worker_id=j.worker_id),
-		EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=j.project_id AND p.worker_id=j.worker_id AND p.paused=1)
+		EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=j.project_id AND p.worker_id=j.worker_id AND p.paused=1),
+		coalesce((SELECT l.kind FROM job_log l WHERE l.project_id=j.project_id AND l.job_id=j.id AND l.worker_id=j.worker_id
+		 AND l.kind IN ('unreachable','no_answer') AND unixepoch(l.created_at)>=`+jobblocker.QuietSinceSQL+` ORDER BY l.sequence DESC LIMIT 1),'quiet')
 		FROM jobs j LEFT JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
 		LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id
 		WHERE j.project_id=? AND j.id IN (SELECT value FROM json_each(?)) AND j.status<>'completed'`, quietDefault, project, string(wanted))
@@ -57,11 +60,11 @@ func readJobWork(ctx context.Context, tx *sql.Tx, project string, ids []string, 
 	defer rows.Close()
 	found := map[string]*jobWork{}
 	for rows.Next() {
-		var id, status, worker string
+		var id, status, worker, silence string
 		var moved, timeout int64
 		var waits, standing, retired, paused bool
 		work := &jobWork{State: workNobody}
-		if err := rows.Scan(&id, &status, &worker, &work.ApprovedWork, &moved, &timeout, &waits, &standing, &retired, &paused); err != nil {
+		if err := rows.Scan(&id, &status, &worker, &work.ApprovedWork, &moved, &timeout, &waits, &standing, &retired, &paused, &silence); err != nil {
 			return nil, err
 		}
 		work.LastMovedAt = time.Unix(moved, 0).UTC().Format(time.RFC3339)
@@ -79,7 +82,7 @@ func readJobWork(ctx context.Context, tx *sql.Tx, project string, ids []string, 
 		case paused:
 			work.Reason = "worker_paused"
 		case now.Unix() >= moved+timeout:
-			work.Reason = "quiet"
+			work.Reason = silence
 		default:
 			work.State = workWorking
 		}

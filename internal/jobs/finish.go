@@ -9,6 +9,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/joblog"
 )
 
 // How a job finishes: what done means, what was delivered, how that was
@@ -24,14 +25,6 @@ const (
 
 	checkMatches = "matches"
 	checkDiffers = "differs"
-
-	logDoneWhen     = "done_when"
-	logCheckNeeded  = "check_needed"
-	logCheckDropped = "check_dropped"
-	logResult       = "result"
-	logCheckMatches = "check_matches"
-	logCheckDiffers = "check_differs"
-	logApproved     = "approved"
 )
 
 // jobFinishHeader asks for finish on a job read. Older clients refuse fields
@@ -85,8 +78,6 @@ type checkInput struct {
 }
 
 func (c *checkInput) passes() bool { return c != nil && c.Matches != nil && *c.Matches }
-
-type logEntry struct{ kind, body, detail string }
 
 func validateFinish(doneWhen, approvedWork *string, result *resultInput, check *checkInput) error {
 	if doneWhen != nil && !validCheckpointText(*doneWhen, maxDoneWhenBytes, false) {
@@ -147,16 +138,6 @@ func storeFinish(ctx context.Context, tx *sql.Tx, project, id string, f jobFinis
 	return err
 }
 
-func appendLog(ctx context.Context, tx *sql.Tx, scope core.Scope, j job, entries []logEntry) error {
-	for _, entry := range entries {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO job_log(project_id,job_id,job_revision,kind,actor_id,worker_id,body,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-			j.ProjectID, j.ID, j.Revision, entry.kind, scope.PrincipalID, scope.WorkerID, entry.body, entry.detail, j.UpdatedAt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // readJobFinish is the job read's view, with the "Done when" versions.
 func readJobFinish(ctx context.Context, tx *sql.Tx, project, id string) (*jobFinish, error) {
 	f, err := readFinish(ctx, tx, project, id)
@@ -166,7 +147,7 @@ func readJobFinish(ctx context.Context, tx *sql.Tx, project, id string) (*jobFin
 	f.Versions = []doneWhenVersion{}
 	rows, err := tx.QueryContext(ctx, `SELECT body,worker_id,created_at FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3
 		AND (sequence IN (SELECT sequence FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3 ORDER BY sequence DESC LIMIT ?4)
-		OR sequence=(SELECT min(sequence) FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3)) ORDER BY sequence DESC`, project, id, logDoneWhen, doneWhenVersionsShown)
+		OR sequence=(SELECT min(sequence) FROM job_log WHERE project_id=?1 AND job_id=?2 AND kind=?3)) ORDER BY sequence DESC`, project, id, joblog.DoneWhen, doneWhenVersionsShown)
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +178,8 @@ func (f jobFinish) requireOtherWorker(scope core.Scope, holder, action string) e
 // applyFinishEdit works out the job's new finish from one edit, and sets
 // next.Status when a check finishes the job. It is the only place that decides
 // whether a job that needs a check may complete.
-func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req editRequest, at string) (jobFinish, []logEntry, error) {
-	var entries []logEntry
+func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req editRequest, at string) (jobFinish, []joblog.Entry, error) {
+	var entries []joblog.Entry
 	if current.Status == "completed" && next.Status == "completed" && f.NeedsCheck && (req.DoneWhen != nil || req.NeedsCheck != nil || req.Result != nil || req.Check != nil) {
 		return f, nil, core.Fail("job_checked", "This job finished with a check. Reopen it before changing what was checked.", http.StatusConflict)
 	}
@@ -207,10 +188,10 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 	}
 	if req.DoneWhen != nil && *req.DoneWhen != f.DoneWhen {
 		f.DoneWhen = *req.DoneWhen
-		entries = append(entries, logEntry{kind: logDoneWhen, body: f.DoneWhen})
+		entries = append(entries, joblog.Entry{Kind: joblog.DoneWhen, Body: f.DoneWhen})
 	}
 	if req.NeedsCheck != nil && *req.NeedsCheck != f.NeedsCheck {
-		kind := logCheckNeeded
+		kind := joblog.CheckNeeded
 		if !*req.NeedsCheck {
 			holder := current.WorkerID
 			if f.Result != nil && f.holderID != "" {
@@ -219,10 +200,10 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 			if err := f.requireOtherWorker(scope, holder, "switch the check off"); err != nil {
 				return f, nil, err
 			}
-			kind = logCheckDropped
+			kind = joblog.CheckDropped
 		}
 		f.NeedsCheck = *req.NeedsCheck
-		entries = append(entries, logEntry{kind: kind})
+		entries = append(entries, joblog.Entry{Kind: kind})
 	}
 	if f.NeedsCheck && f.DoneWhen == "" {
 		return f, nil, core.Fail("done_when_required", "A job that needs a check has to say when it is done. Write done_when.", http.StatusConflict)
@@ -230,7 +211,7 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 	if req.Result != nil && (f.Result == nil || f.Result.Delivered != req.Result.Delivered || f.Result.HowChecked != req.Result.HowChecked) {
 		f.Result = &jobResult{Delivered: req.Result.Delivered, HowChecked: req.Result.HowChecked, WorkerID: scope.WorkerID, CreatedAt: at}
 		f.Check, f.holderID = nil, next.WorkerID
-		entries = append(entries, logEntry{kind: logResult, body: f.Result.Delivered, detail: f.Result.HowChecked})
+		entries = append(entries, joblog.Entry{Kind: joblog.Result, Body: f.Result.Delivered, Detail: f.Result.HowChecked})
 	}
 	if req.Check != nil {
 		switch {
@@ -243,11 +224,11 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 			return f, nil, err
 		}
 		f.Check = &jobCheck{Matches: req.Check.passes(), Note: req.Check.Note, WorkerID: scope.WorkerID, CreatedAt: at}
-		kind := logCheckDiffers
+		kind := joblog.CheckDiffers
 		if f.Check.Matches {
-			kind, next.Status = logCheckMatches, "completed"
+			kind, next.Status = joblog.CheckMatches, "completed"
 		}
-		entries = append(entries, logEntry{kind: kind, body: f.Check.Note})
+		entries = append(entries, joblog.Entry{Kind: kind, Body: f.Check.Note})
 	}
 	if current.Status != "completed" && next.Status == "completed" && f.NeedsCheck && !req.Check.passes() {
 		if f.Result == nil {
@@ -267,7 +248,7 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 	}
 	if approved != f.approvedWork {
 		f.approvedWork = approved
-		entries = append(entries, logEntry{kind: logApproved, body: approved})
+		entries = append(entries, joblog.Entry{Kind: joblog.Approved, Body: approved})
 	}
 	return f, entries, nil
 }

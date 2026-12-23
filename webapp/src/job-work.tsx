@@ -17,6 +17,10 @@ function who({ work, worker_id }: Working, name: ReactNode): ReactNode {
       return 'Nobody is working on it';
     case 'quiet':
       return <>{name} has it, but has gone quiet</>;
+    case 'unreachable':
+      return <>FireController couldn’t reach {name}</>;
+    case 'no_answer':
+      return <>No answer from {name}</>;
     case 'worker_paused':
       return <>{name} has it, but is paused</>;
     case 'worker_retired':

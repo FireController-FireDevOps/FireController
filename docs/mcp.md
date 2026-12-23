@@ -81,6 +81,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_summary_set` | Required job_id, expected_job_revision, expected_revision, title, body and idempotency_key; guarded summary replacement or explicit clear. |
 | `job_revision_read` | Required job_id and positive revision; one retained full-state snapshot including its original brief, with no paging/current context/provider work. Missing history returns not_found. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
+| `job_log_read` | Required job_id and optional limit/cursor; one page of [what happened on the job](job-history.md), newest first. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
 | `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check](job-finish.md) or [approved_work](job-state.md#approved-work) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
 | `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options and recommended. [Asks the user](job-questions.md) and returns a compact receipt. |

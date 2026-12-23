@@ -12,6 +12,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/joblog"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
@@ -253,6 +254,11 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 				detail += fmt.Sprintf(" Its assigned worker %s has not moved it. Check on that worker or reassign the job.", assignee)
 			}
 		}
+		if assignee != "" && !paused {
+			if err := recordQuiet(ctx, tx, now, target, assignee); err != nil {
+				return err
+			}
+		}
 		if assignee != "" && owner == assignee && !paused {
 			detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
 		}
@@ -307,4 +313,51 @@ func jobAssignee(ctx context.Context, tx *sql.Tx, project, job string) (string, 
 		return "", nil
 	}
 	return worker, err
+}
+
+// noAnswerAfter is how long an agent has to react to being asked about a job.
+const noAnswerAfter = 4 * time.Hour
+
+// recordQuiet puts what happened in the job's history, once each until the job
+// moves again: its agent was asked, could not be reached, or did not answer.
+// The job page and the user's inbox read it from there.
+func recordQuiet(ctx context.Context, tx *sql.Tx, now time.Time, target jobAttention, assignee string) error {
+	var revision int64
+	var asked, unreached, unanswered int64
+	if err := tx.QueryRowContext(ctx, `SELECT j.revision,
+		coalesce(max(CASE l.kind WHEN ? THEN unixepoch(l.created_at) END),0),
+		coalesce(max(CASE l.kind WHEN ? THEN 1 END),0),coalesce(max(CASE l.kind WHEN ? THEN 1 END),0)
+		FROM jobs j LEFT JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
+		LEFT JOIN job_log l ON l.project_id=j.project_id AND l.job_id=j.id AND l.worker_id=? AND unixepoch(l.created_at)>=`+jobblocker.QuietSinceSQL+`
+		WHERE j.project_id=? AND j.id=? GROUP BY j.revision`, joblog.Quiet, joblog.Unreachable, joblog.NoAnswer, assignee, target.project, target.job).
+		Scan(&revision, &asked, &unreached, &unanswered); err != nil {
+		return err
+	}
+	if unreached+unanswered > 0 {
+		return nil
+	}
+	reachable, err := core.WorkerReachable(ctx, tx, target.project, assignee)
+	if err != nil {
+		return err
+	}
+	if reachable {
+		var failed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_issues WHERE kind='wake_failed' AND state='open' AND subject=?)`,
+			target.project+"/"+assignee).Scan(&failed); err != nil {
+			return err
+		}
+		reachable = !failed
+	}
+	kind := ""
+	switch {
+	case !reachable:
+		kind = joblog.Unreachable
+	case asked == 0:
+		kind = joblog.Quiet
+	case !now.Before(time.Unix(asked, 0).Add(noAnswerAfter)):
+		kind = joblog.NoAnswer
+	default:
+		return nil
+	}
+	return joblog.Append(ctx, tx, joblog.Job{Project: target.project, ID: target.job, Revision: revision}, servicePrincipal, assignee, now.UTC().Format(time.RFC3339Nano), joblog.Entry{Kind: kind})
 }

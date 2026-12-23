@@ -3,10 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { Api } from './api';
-import { JobDetail, JobProgressContent, jobProgressHistoryQuery } from './App';
+import { JobDetail, JobProgressContent, jobLogQuery } from './App';
 import { contextualNotesQuery } from './contextual-notes';
 import { WorkspaceContext, type Session } from './workspace';
-import type { Job, JobProgressEntry, NoteSummary } from './types';
+import type { Job, JobLogEntry, NoteSummary } from './types';
 
 const project = {
   id: 'project_one',
@@ -56,16 +56,16 @@ const job: Job = {
   },
   notes: { items: [note], has_more: true, cursor: 'notes_next' },
 };
-const entry: JobProgressEntry = {
-  id: 'progress_one',
-  project_id: project.id,
-  job_id: job.id,
-  job_revision: 4,
-  sequence: 8,
-  actor_id: 'principal_one',
-  worker_id: 'worker_one',
-  progress,
+const entry: JobLogEntry = {
+  id: '1-8',
+  kind: 'update',
   created_at: at,
+  worker_id: 'worker_one',
+  user_name: '',
+  body: 'Half done',
+  detail: 'The other half',
+  evidence: [],
+  truncated: false,
 };
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
@@ -191,7 +191,7 @@ describe('unified default job context', () => {
           checkpointLatest: read,
           jobUpdates: read,
           jobChecklist: read,
-          jobProgressHistory: read,
+          jobLog: read,
         },
       } as unknown as Session;
       const router = createMemoryRouter([{ path: '/projects/project_one/jobs/:jobId', element: <JobDetail /> }], {
@@ -227,14 +227,14 @@ describe('unified default job context', () => {
         expect(html).toContain('1/2 completed');
         expect(html).toContain('Exact attached reminder');
         expect(html).not.toContain('role="alert"');
-        expect(html).toContain('Show progress history');
+        expect(html).toContain('Show history');
         expect(html).toContain('Show full checklist and history');
         expect(html).not.toMatch(/Latest checkpoint|Narrative updates|inbox_actor|worker_other/u);
         const domains = client
           .getQueryCache()
           .getAll()
           .map((q) => q.queryKey[key.length]);
-        for (const domain of ['checkpoint-latest', 'job-updates', 'checklist-current', 'job-progress-history', 'inbox'])
+        for (const domain of ['checkpoint-latest', 'job-updates', 'checklist-current', 'job-log', 'inbox'])
           expect(domains).not.toContain(domain);
         const notesQuery = client
           .getQueryCache()
@@ -257,39 +257,38 @@ describe('unified default job context', () => {
   });
 });
 
-describe('explicit unified progress history', () => {
+describe('job history, read only when opened', () => {
   it('retains the blocker label when rendering progress without a job status', () => {
-    const html = renderToStaticMarkup(<JobProgressContent progress={entry.progress} />);
+    const html = renderToStaticMarkup(<JobProgressContent progress={progress} />);
     expect(html).toContain('<strong>Blocker:</strong>');
-    expect(html).toContain(entry.progress.blocker);
+    expect(html).toContain(progress.blocker);
     expect(html).not.toContain('Parked reason');
   });
-  it('retains exact content through the bound history route and refuses foreign identities', async () => {
+  it('retains exact content through the bound history route and refuses a malformed page', async () => {
     const api = await connected();
     const page = { items: [entry], cursor: 'older', has_more: true };
     const fetch = vi.fn().mockResolvedValue(json(page));
     vi.stubGlobal('fetch', fetch);
-    expect(await api.jobProgressHistory(job.id, { limit: 1, cursor: 'selected' })).toEqual(page);
+    expect(await api.jobLog(job.id, { limit: 1, cursor: 'selected' })).toEqual(page);
     expect(String(fetch.mock.calls[0][0])).toBe(
-      'https://service.example/api/v1/projects/project_one/jobs/job_one/progress/history?limit=1&cursor=selected',
+      'https://service.example/api/v1/projects/project_one/jobs/job_one/log?limit=1&cursor=selected',
     );
     for (const value of [
-      { items: [{ ...entry, project_id: 'foreign' }], has_more: false },
-      { items: [{ ...entry, job_id: 'other' }], has_more: false },
+      { items: [{ ...entry, kind: 1 }], has_more: false },
       { items: [entry], has_more: true },
     ]) {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(value)));
-      await expect(api.jobProgressHistory(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
+      await expect(api.jobLog(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
     }
     api.close();
   });
   it('opens one cancellable scoped page only when its history query is subscribed', async () => {
     const read = vi.fn().mockResolvedValue({ items: [entry], has_more: false });
-    const session = { controller: new AbortController(), api: { jobProgressHistory: read } } as unknown as Session;
+    const session = { controller: new AbortController(), api: { jobLog: read } } as unknown as Session;
     const key = ['fc', 'selected_connection', 'instance_one', project.id, 'worker_one'];
-    const query = jobProgressHistoryQuery(session, key, job.id);
+    const query = jobLogQuery(session, key, job.id);
     expect(read).not.toHaveBeenCalled();
-    expect(query.queryKey).toEqual([...key, 'job-progress-history', job.id, '']);
+    expect(query.queryKey).toEqual([...key, 'job-log', job.id, '']);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const observer = new QueryObserver(client, query);
     const stop = observer.subscribe(() => {});

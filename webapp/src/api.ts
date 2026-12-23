@@ -35,7 +35,7 @@ import type {
   LatestCheckpoint,
   JobSummary,
   JobPublicSummary,
-  JobProgressEntry,
+  JobLogEntry,
   JobUpdate,
   JobChecklist,
   ChecklistHistoryEntry,
@@ -751,9 +751,6 @@ function validJob(value: unknown, projectId: string): value is Job {
     validNotePage(value.notes, 5, projectId, { job_id: value.id }) &&
     (value.questions ?? []).every((question) => questionStates.has(question.state) && question.job_id === value.id)
   );
-}
-function validProgressEntry(value: unknown, project: string, job: string): value is JobProgressEntry {
-  return conforms(value, 'JobProgressEntry') && value.project_id === project && value.job_id === job;
 }
 function validCheckpoint(value: unknown, projectId: string, jobId: string): value is Checkpoint {
   return conforms(value, 'Checkpoint') && value.project_id === projectId && value.job_id === jobId;
@@ -3129,23 +3126,18 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned a job outside this binding.');
     return value;
   }
-  async jobProgressHistory(
-    jobId: string,
-    options: PageOptions = {},
-    signal?: AbortSignal,
-  ): Promise<Page<JobProgressEntry>> {
+  async jobLog(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobLogEntry>> {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
-      withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/progress/history`), pageOptions(options)),
+      withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/log`), pageOptions(options)),
       signal,
       undefined,
       maxBytes,
       assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid progress history.');
-    if (!value.items.every((item) => validProgressEntry(item, this.projectId, jobId)))
-      throw new ApiError('invalid_response', 'The service returned invalid progress history.');
-    return value as Page<JobProgressEntry>;
+    if (!validPage(value) || !value.items.every((item) => conforms(item, 'JobLogEntry')))
+      throw new ApiError('invalid_response', 'The service returned an invalid job history.');
+    return value as Page<JobLogEntry>;
   }
   async checkpointLatest(jobId: string, signal?: AbortSignal): Promise<LatestCheckpoint> {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');

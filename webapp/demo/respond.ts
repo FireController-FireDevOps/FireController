@@ -2,6 +2,7 @@
 // in for the whole service: nothing here reaches a network, and nothing is kept.
 import type {
   Job,
+  JobLogEntry,
   JobSummary,
   Message,
   NoteSummary,
@@ -160,6 +161,39 @@ function workOf(job: DemoJob): NonNullable<Job['work']> | undefined {
     approved_work: job.approved ?? '',
     last_moved_at: ago(job.updated),
   };
+}
+function logOf(at: DemoProject, job: DemoJob): JobLogEntry[] {
+  const entry = (when: number, kind: string, extra: Partial<JobLogEntry> = {}) => ({
+    when,
+    kind,
+    worker_id: workerRef(at, job.worker),
+    user_name: '',
+    body: '',
+    detail: '',
+    evidence: [] as string[],
+    truncated: false,
+    ...extra,
+  });
+  const { doneWhen = [], result, check } = job.finish ?? {};
+  return [
+    entry(job.updated, 'update', { body: job.summary, detail: job.next ?? '', evidence: job.evidence ?? [] }),
+    ...(job.updates ?? []).map(([when, body]) => entry(when, 'update', { body })),
+    ...doneWhen.map(([when, body, by]) => entry(when, 'done_when', { body, worker_id: workerRef(at, by) })),
+    ...(result ? [entry(result.at, 'result', { body: result.delivered, detail: result.howChecked })] : []),
+    ...(check
+      ? [
+          entry(check.at, check.matches ? 'check_matches' : 'check_differs', {
+            body: check.note,
+            worker_id: workerRef(at, check.by),
+          }),
+        ]
+      : []),
+    ...(job.key === 'offline' ? [entry(22 * hours, 'quiet'), entry(18 * hours, 'no_answer')] : []),
+    ...(job.status === 'parked' ? [entry(job.updated, 'status', { body: 'parked' })] : []),
+    entry(job.created, 'created', { worker_id: '' }),
+  ]
+    .sort((a, b) => a.when - b.when)
+    .map(({ when, ...rest }, index) => ({ id: `demo-${index}`, created_at: ago(when), ...rest }));
 }
 function jobDetail(at: DemoProject, job: DemoJob): Job {
   const items = itemsOf(job);
@@ -369,24 +403,8 @@ function jobAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSea
           query,
         ),
       );
-    case 'progress/history':
-      return ok(
-        paged(
-          [
-            { progress: progressOf(job), when: job.updated },
-            { progress: { summary: 'Started.', next: '', evidence: [] }, when: job.created },
-          ].map(({ progress, when }, index) => ({
-            id: id('job_progress', `${selected}/${index}`),
-            ...own,
-            job_revision: 4 - index,
-            sequence: 2 - index,
-            ...by,
-            progress,
-            created_at: ago(when),
-          })),
-          query,
-        ),
-      );
+    case 'log':
+      return ok(paged(logOf(at, job), query));
     case 'checklist':
       return ok({ job_id: selected, job_revision: 4, revision: items.length ? 2 : 0, items });
     case 'checklist/history':

@@ -127,10 +127,17 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/worker-focus.md"
 	case "jobs help":
 		out.Usage = "<bound launcher> jobs help"
-		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
-		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
+		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
+		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs log is what happened on a job, newest first. jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
 		out.Example = "<bound launcher> jobs history --help"
 		out.Documentation = "docs/development.md"
+	case "jobs log":
+		out.Usage = "<bound launcher> jobs log JOB_ID [--limit N] [--cursor CURSOR]"
+		out.Required = []string{"JOB_ID"}
+		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR"}
+		out.Semantics = []string{"What happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and Done when, the result and any check, and when its agent went quiet. One page; use the returned cursor for older entries. No writes."}
+		out.Example = "<bound launcher> jobs log job_0123456789abcdef0123456789abcdef"
+		out.Documentation = "docs/job-history.md"
 	case "jobs history", "jobs progress-history":
 		out.Usage = "<bound launcher> " + operation + " JOB_ID [--limit N] [--cursor CURSOR]"
 		out.Required = []string{"JOB_ID"}

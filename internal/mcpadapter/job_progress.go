@@ -12,7 +12,7 @@ import (
 
 func jobProgressTool(name string) bool {
 	switch name {
-	case "job_update", "job_progress_history", "job_checklist_read", "job_checklist_replace", "job_checklist_item_update", "job_checklist_history":
+	case "job_update", "job_log_read", "job_progress_history", "job_checklist_read", "job_checklist_replace", "job_checklist_item_update", "job_checklist_history":
 		return true
 	}
 	return false
@@ -123,6 +123,7 @@ func jobProgressDefinitions() []definition {
 	item := schema(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "text": text(1024), "done": map[string]any{"type": "boolean"}}, "id", "text", "done")
 	return []definition{
 		{"job_update", "Edit selected job fields atomically. Supply job_id, expected_revision, idempotency_key, and at least one edit. Progress has summary, next and evidence. Add one typed blocker with add_blocker or clear one exact ID with clear_blocker. Use quiet_timeout_seconds=0 to reset the job's threshold. Once a change people will notice is live, describe it in what_changed. When the work is done, set result with status completed; if the job needs_check, leave the status and ask another worker to record check. Omit unchanged fields. Returns a receipt without automatic retry.", jobUpdateSchema()},
+		{"job_log_read", "Read what happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and done_when, the result and any check, and when its agent went quiet. One page of exact history; job_read has the current state.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_progress_history", "Read one explicit current-progress archive page, newest first; no automatic continuation or source-archive fanout.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_checklist_read", "Read the current ordered checklist and current job revision; an empty initial checklist has revision zero.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_checklist_replace", "Replace the ordered checklist using explicit job/checklist revision guards and key; stable item IDs preserve identity across completion, reopen and reorder. Does not edit the brief.", schema(map[string]any{"job_id": id, "idempotency_key": key, "expected_job_revision": revision, "expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}, "items": map[string]any{"type": "array", "maxItems": 100, "items": item}}, "job_id", "idempotency_key", "expected_job_revision", "expected_revision", "items")},

@@ -5,7 +5,7 @@ package client
 type JobWork struct {
 	State string `json:"state"`
 	// Reason says why nobody is working on it: parked, stopped, unassigned,
-	// worker_paused, worker_retired or quiet.
+	// worker_paused, worker_retired, quiet, unreachable or no_answer.
 	Reason       string `json:"reason"`
 	ApprovedWork string `json:"approved_work"`
 	LastMovedAt  string `json:"last_moved_at"`
@@ -19,6 +19,6 @@ func validJobWork(w *JobWork) bool {
 		return true
 	}
 	known := map[string]bool{"working": true, "waiting": true}[w.State] && w.Reason == "" ||
-		w.State == "nobody" && map[string]bool{"parked": true, "stopped": true, "unassigned": true, "worker_paused": true, "worker_retired": true, "quiet": true}[w.Reason]
+		w.State == "nobody" && map[string]bool{"parked": true, "stopped": true, "unassigned": true, "worker_paused": true, "worker_retired": true, "quiet": true, "unreachable": true, "no_answer": true}[w.Reason]
 	return known && validApprovedWork(w.ApprovedWork) && validJobProgressTime(w.LastMovedAt)
 }

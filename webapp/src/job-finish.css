@@ -36,3 +36,19 @@
 .job-finish .question-replies {
   margin: 12px 0 0;
 }
+.job-history {
+  margin: 16px 0 0;
+}
+.job-history > li > * {
+  margin: 0 0 6px;
+}
+.job-history .question-meta {
+  display: inline;
+}
+.job-history-detail > strong {
+  font-size: 0.87rem;
+}
+.job-history-detail > :last-child,
+.job-history-evidence {
+  margin: 0;
+}

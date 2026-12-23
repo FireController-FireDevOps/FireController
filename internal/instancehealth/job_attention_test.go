@@ -236,3 +236,56 @@ func TestApprovedWorkNobodyIsDoingReachesCoordinator(t *testing.T) {
 	send(http.MethodPatch, project+"/jobs/"+approved, 200, map[string]any{"expected_revision": 2, "approved_work": ""})
 	check(190*time.Minute, 0)
 }
+
+// The job's history says what became of a quiet agent, once each, and starts
+// over when the job moves.
+func TestQuietAgentIsRecordedInTheJobHistory(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	reachable := f.create(project+"/workers", map[string]any{"name": "Reachable"})
+	lost := f.create(project+"/workers", map[string]any{"name": "Lost"})
+	const token = "synthetic-quiet-history-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	create := func(worker string) string {
+		t.Helper()
+		var job client.JobReceipt
+		r := f.do(http.MethodPost, project+"/jobs", token, worker, map[string]any{"title": "Work", "worker_id": worker})
+		if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &job) != nil {
+			t.Fatal(r.Code, r.Body.String())
+		}
+		return job.ID
+	}
+	if r := f.do(http.MethodPut, project+"/workers/"+reachable+"/wake-location", token, reachable, map[string]any{"kind": "codex", "host": "fixture", "target": "01a1fb81-dc7a-7f33-bdee-00000000000a"}); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	asked, silent := create(reachable), create(lost)
+	start := time.Now().UTC()
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func(age time.Duration, wantAsked, wantSilent string) {
+		t.Helper()
+		now = start.Add(age)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for job, want := range map[string]string{asked: wantAsked, silent: wantSilent} {
+			var got string
+			if err := f.store.DB().QueryRow(`SELECT coalesce(group_concat(kind,' '),'') FROM (SELECT kind FROM job_log WHERE job_id=? ORDER BY sequence)`, job).Scan(&got); err != nil || got != want {
+				t.Fatalf("after %s the history says %q, want %q: %v", age, got, want, err)
+			}
+		}
+	}
+	check(119*time.Minute, "", "")
+	check(121*time.Minute, "quiet", "unreachable")
+	check(5*time.Hour, "quiet", "unreachable")
+	check(6*time.Hour+2*time.Minute, "quiet no_answer", "unreachable")
+	check(9*time.Hour, "quiet no_answer", "unreachable")
+	if _, err := f.store.DB().Exec(`INSERT OR REPLACE INTO job_wait_clocks(project_id,job_id,quiet_since_unix,quiet_timeout_seconds) VALUES(?,?,?,0)`, f.other, asked, start.Add(9*time.Hour+time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	check(12*time.Hour, "quiet no_answer quiet", "unreachable")
+}

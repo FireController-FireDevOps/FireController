@@ -464,3 +464,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Every unfinished job shows [whether anyone is working on it](job-state.md#who-is-working-on-it) and when it last moved, from FireController's own records. When the user has approved work on a job and nobody is doing it, the project coordinator is told and reminded, also when the job is parked or paused.
 - **Origin.** The user, 23 Dec 2026 (asked why approved work was not being done). Telling the coordinator, the two hours and the separate `approved_work` line were our choices.
 - **Pinned by.** `internal/jobs/finish_test.go`: `TestJobSaysWhetherAnyoneIsWorkingOnIt`; `internal/instancehealth/job_attention_test.go`: `TestApprovedWorkNobodyIsDoingReachesCoordinator`; `webapp/src/job-work.test.tsx`.
+
+### Everything that happens on a job is in one history
+
+- **Rule.** Updates, questions and answers, state, assignee, waits, "Done when", the result, the check, and an agent that went quiet, couldn't be reached or didn't answer are [one list on the job](job-history.md), newest first.
+- **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
+- **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.
