@@ -332,6 +332,46 @@ describe('SSE parser and message watch', () => {
 });
 
 describe('replacement of only the retired cookie transport', () => {
+  it.each([
+    {label: 'ordinary callback failure', failure: new Error('delivery failed')},
+    {label: 'typed callback refusal', failure: new ApiError('forbidden', 'delivery refused', 403)},
+    {label: 'transport-shaped callback failure', failure: new ApiError('resync_required', 'delivery failed', 409)},
+  ])('keeps $label terminal even after connection retirement', async ({failure}) => {
+    const owner = new AbortController(), first = new AbortController();
+    let rejectDelivery!: (error: Error) => void;
+    const delivery = new Promise<void>((_resolve, reject) => { rejectDelivery = reject; });
+    const cursors: string[] = [], statuses: string[] = [];
+    const source = makeSource({
+      openStream: async (_worker, cursor, _limit, signal) => {
+        cursors.push(cursor);
+        return cursors.length === 1
+          ? {...controlledStream(frame, first.signal, false), signal: first.signal}
+          : controlledStream('', signal, false);
+      },
+    });
+    const events = vi.fn(() => delivery), snap = vi.fn();
+    let terminal: unknown;
+    const watch = runMessageWatch(source, workerId, {}, callbacks({
+      snapshot: snap, events, status: value => statuses.push(value),
+    }), owner.signal).catch(error => { terminal = error; });
+    try {
+      await flushMicrotasks();
+      expect(events).toHaveBeenCalledTimes(1);
+      first.abort(new ApiError('stream_retired', 'old transport'));
+      rejectDelivery(failure);
+      await flushMicrotasks();
+      expect(cursors).toEqual(['snapshot_cursor']);
+      expect(events).toHaveBeenCalledTimes(1);
+      expect(snap).toHaveBeenCalledTimes(1);
+      expect(statuses.at(-1)).toBe('closed');
+      if (failure instanceof ApiError) expect(terminal).toBe(failure);
+      else expect(terminal).toMatchObject({code: 'callback_failed'});
+    } finally {
+      owner.abort();
+      await watch;
+    }
+  });
+
   it('reattaches from the processed cursor and ignores an old response refusal after retirement', async () => {
     const owner = new AbortController(), first = new AbortController(), second = new AbortController(), third = new AbortController();
     let resolveRefusal!: (error: ApiError) => void;

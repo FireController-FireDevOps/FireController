@@ -18,6 +18,7 @@ import (
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/coordimportmodel"
+	"github.com/benhook1013/FireController/internal/profile"
 )
 
 func coordinationBatch() client.CoordinationImportBatch {
@@ -57,6 +58,10 @@ func TestCoordinationImportClientBoundRequestsAndStrictReplies(t *testing.T) {
 		requests.Add(1)
 		if r.Header.Get("X-FC-Worker") != "worker-one" || r.Header.Get("X-FC-Instance") != "instance-one" || r.Header.Get("Authorization") != "Bearer "+testToken || r.URL.RawQuery != "" {
 			t.Error("request lost explicit binding")
+		}
+		if r.Method == "GET" && r.URL.Path == "/api/v1/projects/project-one" {
+			write(w, 200, client.ProjectSummary{ID: "project-one", Handle: "project-one", Name: "Project one", RepositoryID: 701, Repository: "owner/repo"})
+			return
 		}
 		if r.Method == "POST" {
 			if r.Header.Get("Content-Type") != "application/json" {
@@ -159,6 +164,59 @@ func TestCoordinationImportClientBoundRequestsAndStrictReplies(t *testing.T) {
 	unchanged.Revision = 0
 	set(unchanged)
 	_, err = c.ApplyCoordinationImport(t.Context(), "exact-key", p.PreviewSHA256, coordinationDocument(t))
+	checkError(t, err, "invalid_response")
+}
+
+func TestCoordinationImportClientHandlePreviewVerifiesCanonicalProject(t *testing.T) {
+	f := newMutationFixture(t, coordimport.EnsureSchema)
+	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	handle, err := f.store.ProjectHandle(t.Context(), f.project)
+	if err != nil || handle == f.project {
+		t.Fatal("fixture must provide a distinct stable handle", err)
+	}
+	var foreign atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/coordination/imports/preview") && foreign.Load() {
+			rec := httptest.NewRecorder()
+			f.handler.ServeHTTP(rec, r)
+			if rec.Code != 200 {
+				t.Errorf("unexpected native preview response: %d", rec.Code)
+				w.WriteHeader(rec.Code)
+				return
+			}
+			var preview client.CoordinationImportPreview
+			if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			preview.ProjectID = "foreign-project"
+			write(w, 200, preview)
+			return
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	c, err := client.New(t.Context(), profile.Binding{Context: profile.Context{
+		Profile: "handle-preview", ServerURL: srv.URL, InstanceID: f.store.InstanceID(), ProjectID: handle, WorkerID: f.sender,
+	}, CredentialFile: f.tokenFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	batch := coordinationBatch()
+	batch.RepositoryID = 1
+	batch.Jobs[0].WorkerID = f.sender
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := c.PreviewCoordinationImport(t.Context(), raw)
+	if err != nil || preview.ProjectID != f.project || c.Identity().ProjectID != handle {
+		t.Fatal("handle preview did not preserve binding and return canonical project", preview, err)
+	}
+	foreign.Store(true)
+	_, err = c.PreviewCoordinationImport(t.Context(), raw)
 	checkError(t, err, "invalid_response")
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -238,11 +239,23 @@ func TestMapImportClientStrictPreviewReceiptsAndBoundPaths(t *testing.T) {
 	if v, e := c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw); e != nil || v.Created != 1 {
 		t.Fatal(v, e)
 	}
+	response.Store(`{"source_key":"prepared-map","revision":1,"outcome":"imported","created":1,"updated":0,"unchanged":0}` + strings.Repeat(" ", 4<<10))
+	before = calls.Load()
+	_, err = c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != before+1 {
+		t.Fatal("oversized success receipt lost the 4 KiB bound", err)
+	}
 	response.Store(`{"error":{"code":"revision_conflict","message":"safe","details":{"current_revision":2}},"request_id":"request-one"}`)
 	status.Store(409)
 	_, err = c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
 	if !errors.As(err, &failure) || failure.OutcomeUnknown {
 		t.Fatal("known refusal marked uncertain", err)
+	}
+	response.Store(`{"error":{"code":"map_import_conflict","message":"safe"},"request_id":"request-one"}` + strings.Repeat(" ", 64<<10))
+	before = calls.Load()
+	_, err = c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != before+1 {
+		t.Fatal("oversized error receipt lost the bounded refusal budget", err)
 	}
 }
 
@@ -314,14 +327,32 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	projectmap.Register(mux, f.store)
-	s := httptest.NewServer(mux)
+	var conflictBytes atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/map/import") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, r)
+		if response.Code == http.StatusConflict {
+			conflictBytes.Store(int64(response.Body.Len()))
+		}
+		for name, values := range response.Header() {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		w.WriteHeader(response.Code)
+		_, _ = w.Write(response.Body.Bytes())
+	}))
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)
 	doc := preparedMapDocument()
 	doc.Entries = make([]client.MapImportItem, 100)
 	for i := range doc.Entries {
 		doc.Entries[i] = preparedMapDocument().Entries[0]
-		doc.Entries[i].SourceKey = strings.Repeat("a", i+1)
+		doc.Entries[i].SourceKey = fmt.Sprintf("key-%03d-%s", i, strings.Repeat("a", 120))
 	}
 	raw := preparedMapJSON(t, doc)
 	preview, err := c.PreviewMapImport(t.Context(), raw)
@@ -335,12 +366,33 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := doc.Entries[0].Entry
-	entry.Title = "Manual update"
-	if _, err = c.ReplaceProjectMapEntry(t.Context(), "manual-change", record.Mappings[0].EntryID, client.ReplaceProjectMapEntryRequest{ExpectedRevision: 1, Entry: entry}); err != nil {
-		t.Fatal(err)
+	// Preview explicit positive-revision updates before the intervening edits.
+	// The longest supported refusal details include revision_changed and the
+	// actual current revisions; all source keys use the maximum 128 bytes.
+	doc.Source.Snapshot = "new source version"
+	for i := range doc.Entries {
+		doc.Entries[i].ExpectedRevision = 1
+		doc.Entries[i].Entry.Title = "Approved update"
+	}
+	raw = preparedMapJSON(t, doc)
+	preview, err = c.PreviewMapImport(t.Context(), raw)
+	if err != nil || !preview.Ready {
+		t.Fatal(preview, err)
+	}
+	// Twenty details are retained, with has_more when another conflict exists.
+	for i := range 21 {
+		entry := doc.Entries[i].Entry
+		entry.Title = "Manual update"
+		if _, err = c.ReplaceProjectMapEntry(t.Context(), fmt.Sprintf("manual-change-%d", i), record.Mappings[i].EntryID, client.ReplaceProjectMapEntryRequest{ExpectedRevision: 1, Entry: entry}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, err = c.ApplyMapImport(t.Context(), "large-map-new-key", preview.PreviewSHA256, raw)
+	if n := conflictBytes.Load(); n <= 4<<10 || n > 64<<10 {
+		t.Fatalf("actual conflict response %d bytes did not exercise the separate budget", n)
+	} else {
+		t.Logf("actual HTTP 409 conflict response: %d bytes", n)
+	}
 	var failure *client.Error
 	if !errors.As(err, &failure) || failure.Code != "map_import_conflict" || failure.OutcomeUnknown || failure.Status != 409 || !strings.Contains(failure.Action, "Preview") {
 		t.Fatal("bounded known refusal lost", err)
