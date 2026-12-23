@@ -379,12 +379,10 @@ def require_develop_ci(source, a):
         spec.loader.exec_module(proof)
         candidates = out(["git", "--no-replace-objects", "-C", str(REPO), "rev-list", "--first-parent",
                           "--max-count=" + str(GREEN_LOOKBACK), source]).split()
-        # A run fails as a whole when GitHub had no free Mac; the exact proof
-        # accepts that case and no other failure.
         passed = {run.get("head_sha") for run in proof.github_reader()(
             f"repos/{proof.CANONICAL_REPOSITORY}/actions/workflows/{proof.CANONICAL_CI_WORKFLOW_ID}/runs"
             "?event=push&branch=develop&status=completed&per_page=100")["workflow_runs"]
-            if run.get("conclusion") in ("success", "failure")}
+            if run.get("conclusion") == "success"}
         chosen = newest_green([c for c in candidates if a.recover_crashloop or c in gated], passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         chosen = None
