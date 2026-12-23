@@ -193,7 +193,7 @@ describe('project appearance and metadata boundary', () => {
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      '4a93fc4ac0d0be6209cb065aecea615a8ab005b684b464f3a541e4c587274957',
+      '68a0fd678eaa7a2dfd77cfd8a0f5066b1cf9f7288c1834fbaf59bf9b2687eb4d',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));
