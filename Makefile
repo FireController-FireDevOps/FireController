@@ -31,7 +31,7 @@ ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUD
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: hooks pre-push-check check check-steps batch-gate check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
+.PHONY: hooks pre-push-check check check-steps batch-gate batch-gate-local check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
@@ -48,9 +48,14 @@ check:
 check-predeploy:
 	$(CHECK_MACHINE_LOCK) $(MAKE) check-predeploy-steps
 
-# The whole gate before a deploy. deploy.py needs its record of the exact commit.
+# The gate before a deploy: CI's full run of this exact commit on a claude/batch-test-*
+# branch. deploy.py needs its record of the commit.
 batch-gate:
 	python3 tools/ci/batch_gate.py
+
+# The same record from checks run here, for an urgent live fix that can't wait for CI.
+batch-gate-local:
+	python3 tools/ci/batch_gate.py --local
 
 check-predeploy-steps: workflow-check ci-selection-check browser-check fmt-check test-predeploy docs-check
 
