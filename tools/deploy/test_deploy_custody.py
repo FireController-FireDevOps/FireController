@@ -21,7 +21,7 @@ PACKAGE, ASSETS, IMAGE_BYTES = b"package", b"assets", b"image-stream"
 
 
 RUNNER = '''
-import os, sys
+import json, os, sys
 from pathlib import Path
 import deploy_host as h
 stage = Path(sys.argv[1])
@@ -35,6 +35,10 @@ h.HEALTH_HOST_FILES = (root / "health.url", root / "proof.json")
 h.WAIT_PROGRESS_SECONDS = .05
 h.WAIT_ALERT_SECONDS = .11
 h.BACKUP_CANCEL_GRACE_SECONDS = .20
+for name, value in json.loads(os.environ.get("FIXTURE_LIMITS", "{}")).items():
+    setattr(h, name, value)
+if "FIXTURE_UNKILLABLE" in os.environ:
+    h.subprocess.Popen.kill = lambda self: None
 h._ensure_helper_generation_lease = lambda *args: root / "helper.lease"
 h.image_references = lambda: {"localhost/firecontroller:" + sys.argv[3]: os.environ["FIXTURE_IMPORTED_DIGEST"]}
 h.kubectl_json = lambda *args: {"spec": {"template": {"metadata": {}, "spec": {"containers": [
@@ -81,7 +85,7 @@ for name in ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py
 '''
 
 IMPORTER = '''
-import os, sys, time
+import os, signal, sys, time
 from pathlib import Path
 root = Path(os.environ["FIXTURE_DEPLOY_ROOT"])
 if "label" in sys.argv:
@@ -96,7 +100,12 @@ if "import" in sys.argv:
         except FileNotFoundError:
             pass
     assert expected <= inherited
+    if (root / "ignore-term").exists():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    (root / "import-pid").write_text(str(os.getpid()))
     (root / "import-started").touch()
+    while (root / "hold-reading").exists():
+        time.sleep(.01)
     received = sys.stdin.buffer.read()
     (root / "import-received").write_bytes(received)
     while (root / "hold-import").exists():
@@ -147,10 +156,10 @@ class DeployCustody(unittest.TestCase):
         k3s.chmod(0o700)
         self.output = self.root / "stdout"
 
-    def launch(self, imported_digest=DIGEST, *, cancel_backups=True):
+    def launch(self, imported_digest=DIGEST, *, cancel_backups=True, image_bytes=len(IMAGE_BYTES), limits=None, **env):
         argv = ["--source", SOURCE, "--image", IMAGE, "--fcd-sha256", hashlib.sha256(b"fcd fixture").hexdigest(),
                 "--package-sha256", hashlib.sha256(PACKAGE).hexdigest(), "--package-bytes", str(len(PACKAGE)),
-                "--assets-bytes", str(len(ASSETS)), "--image-bytes", str(len(IMAGE_BYTES))]
+                "--assets-bytes", str(len(ASSETS)), "--image-bytes", str(image_bytes)]
         if not cancel_backups:
             settings = self.stage / "settings.json"
             settings.write_text('{"cancel_running_backups":false}')
@@ -160,13 +169,16 @@ class DeployCustody(unittest.TestCase):
                                      cwd=deploy_host.HERE, stdin=subprocess.PIPE, stdout=output, stderr=output,
                                      env={**os.environ, "FIXTURE_DEPLOY_ROOT": str(self.root),
                                           "FIXTURE_IMPORTED_DIGEST": imported_digest,
+                                          "FIXTURE_LIMITS": json.dumps(limits or {}), **env,
                                           "PATH": str(self.root) + os.pathsep + os.environ["PATH"]})
         self.addCleanup(self.stop, child)
         return child
 
     def stop(self, child):
-        (self.root / "hold-import").unlink(missing_ok=True)
-        child.stdin.close()
+        for name in ("hold-import", "hold-reading"):
+            (self.root / name).unlink(missing_ok=True)
+        with contextlib.suppress(BrokenPipeError):
+            child.stdin.close()
         try:
             child.wait(timeout=2)
         except subprocess.TimeoutExpired:
@@ -311,6 +323,97 @@ class DeployCustody(unittest.TestCase):
         hold.unlink()
         self.assert_finished(child, 1)
         self.assertFalse((self.root / "rollout").exists())
+
+    def test_stalled_package_upload_ends_and_releases_custody(self):
+        child = self.launch(limits={"RECEIPT_IDLE_SECONDS": .3})
+        self.event("deploy_upload_ready")
+        child.stdin.write(PACKAGE[:2])
+        child.stdin.flush()
+        self.assert_finished(child, 1)
+        self.assertIn("deploy upload stalled for 0.3 s", self.output.read_text())
+        self.assertFalse((self.root / "import-started").exists())
+
+    def test_stalled_image_or_marker_ends_the_import_then_releases_custody(self):
+        for sent in (IMAGE_BYTES[:2], IMAGE_BYTES):
+            with self.subTest(sent=sent):
+                (self.root / "import-pid").unlink(missing_ok=True)
+                child = self.launch(limits={"RECEIPT_IDLE_SECONDS": .3})
+                self.event("deploy_upload_ready")
+                child.stdin.write(PACKAGE + ASSETS + sent)
+                child.stdin.flush()
+                self.assert_finished(child, 1)
+                self.assertIn("deploy upload stalled for 0.3 s", self.output.read_text())
+                self.assert_importer_gone()
+                self.assertFalse((self.root / "rollout").exists())
+
+    def test_trickling_upload_ends_at_the_overall_limit(self):
+        child = self.launch(limits={"RECEIPT_SECONDS": .5})
+        self.event("deploy_upload_ready")
+        with contextlib.suppress(BrokenPipeError):
+            for byte in (PACKAGE + ASSETS + IMAGE_BYTES)[:-1] * 4:
+                child.stdin.write(bytes([byte]))
+                child.stdin.flush()
+                time.sleep(.1)
+                if child.poll() is not None:
+                    break
+        self.assert_finished(child, 1)
+        self.assertIn("deploy upload took longer than 0.5 s", self.output.read_text())
+
+    def test_importer_that_stops_reading_and_ignores_term_is_killed_before_release(self):
+        for name in ("hold-reading", "ignore-term"):
+            (self.root / name).touch()
+        size = 1 << 20  # more than a pipe holds
+        child = self.launch(image_bytes=size, limits={"RECEIPT_IDLE_SECONDS": .3, "IMPORT_STOP_SECONDS": [.2, .6, 5]})
+        self.event("deploy_upload_ready")
+        child.stdin.write(PACKAGE + ASSETS)
+        with contextlib.suppress(BrokenPipeError):
+            child.stdin.write(bytes(size))
+            child.stdin.flush()
+        self.assert_finished(child, 1)
+        self.assertIn("host image import stalled for 0.3 s", self.output.read_text())
+        self.assert_importer_gone()
+
+    def test_import_that_never_finishes_is_stopped_with_custody_held(self):
+        for name in ("hold-import", "ignore-term"):
+            (self.root / name).touch()
+        child = self.launch(limits={"IMPORT_FINISH_SECONDS": .2, "IMPORT_STOP_SECONDS": [.1, 1, 5]})
+        self.event("deploy_upload_ready")
+        child.stdin.write(PACKAGE + ASSETS + IMAGE_BYTES + b"\n")
+        child.stdin.close()
+        self.until((self.root / "import-received").exists)
+        time.sleep(.5)  # past the finish limit, while TERM is being ignored
+        self.assert_locked(self.locks)
+        self.assertTrue((self.stage / "bulk").exists())
+        self.assert_finished(child, 1)
+        self.assertIn("host image import did not finish within 0.2 s", self.output.read_text())
+        self.assert_importer_gone()
+
+    def test_import_that_cannot_be_killed_keeps_its_files_and_every_lock(self):
+        for name in ("hold-import", "ignore-term"):
+            (self.root / name).touch()
+        child = self.launch(limits={"IMPORT_FINISH_SECONDS": .2, "IMPORT_STOP_SECONDS": [.1, .1, .1]}, FIXTURE_UNKILLABLE="1")
+        self.event("deploy_upload_ready")
+        child.stdin.write(PACKAGE + ASSETS + IMAGE_BYTES + b"\n")
+        child.stdin.close()
+        self.assertEqual(child.wait(timeout=4), 1, self.output.read_text())
+        self.assertIn("host image import could not be stopped", self.output.read_text())
+        self.assertNotIn("partial_image_cleanup_unavailable", self.output.read_text())
+        self.assertTrue((self.stage / "bulk").exists())
+        self.assert_locked(self.locks)
+        (self.root / "hold-import").unlink()
+        self.until(self.locks_free)
+
+    def locks_free(self):
+        for path in self.locks:
+            with path.open("r+") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+        return True
+
+    def assert_importer_gone(self):
+        self.assertFalse(Path("/proc", (self.root / "import-pid").read_text()).exists())
 
     def test_imported_digest_mismatch_prevents_rollout(self):
         child = self.launch("sha256:" + "e" * 64)
