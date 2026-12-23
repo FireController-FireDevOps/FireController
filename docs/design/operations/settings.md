@@ -1,6 +1,6 @@
 # Which settings can an operator change?
 
-This reference separates supported configuration surfaces from unavailable donor design. See [operator settings](../../settings.md) for the current release boundary.
+Use [operator settings](../../settings.md) for the supported configuration surfaces.
 
 ## Invariants
 
@@ -8,17 +8,9 @@ This reference separates supported configuration surfaces from unavailable donor
 - Retained configuration and historical evidence do not grant a new permission or prove that a corresponding mutation is supported.
 - Review requirements, execution configuration, scheduling and the authority to start a provider operation are separate concerns; a configuration change grants no review credit or merge authority.
 
-## Reference inventory counts
+## Per-PR and worker records
 
-The earlier inventory measured a different feature set. Its registry counts are not a count of the controls available in this checkout. The sections below distinguish operator-facing records, host configuration and fixed behavior.
-
-## Settings registry
-
-A generic typed settings registry and its client, HTTP and browser write surfaces are not included. Use the current [operator settings](../../settings.md) guide rather than a generic settings operation.
-
-## Per-PR, worker and role records
-
-Use [review execution](../../review-execution.md) for the configured capability and queue, [review round controls](../../review-round-controls.md) for per-PR budgets, [project presentation](../../project-presentation.md) for presentation, [worker pause](../../worker-pause.md) and [worker wake](../../worker-wake.md) for worker records. This checkout has no dedicated per-PR scheduling pause, queue-priority edit, follow/mute preference mutation or role-management control. Retained metadata is not authorization to change it.
+Use [review execution](../../review-execution.md) for the configured capability and queue, [review round controls](../../review-round-controls.md) for per-PR budgets, [project presentation](../../project-presentation.md) for presentation, [worker pause](../../worker-pause.md) and [worker wake](../../worker-wake.md) for worker records. Retained metadata is not authorization to change it.
 
 ## Startup and host
 

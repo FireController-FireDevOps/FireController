@@ -1820,9 +1820,24 @@ class LocalClientRefresh(unittest.TestCase):
             bundle.addfile(member, io.BytesIO(payload))
         archive.with_name(archive.name + ".sha256").write_text("fixture\n")
 
-        with patch.object(deploy, "install_fctl"), patch.object(deploy, "repin_launchers", return_value=[]), \
-                patch.object(deploy, "skill_scopes", return_value=[]), patch.object(deploy, "prune_releases", return_value=0):
-            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, {"clients": {"root": str(self.root)}}))
+        unreferenced = self.release("d" * 40, 500)
+        custom_pinned = self.release("e" * 40, 900)
+        default_pinned = self.release("f" * 40, 1000)
+        custom = self.home / "custom-launchers"
+        custom.mkdir()
+        custom_launcher = custom / "run-agent"
+        custom_text = "exec %s/bin/fcmcp\n" % custom_pinned
+        custom_launcher.write_text(custom_text)
+        default_launcher = self.home / ".local/bin/run-default"
+        default_launcher.parent.mkdir(parents=True)
+        default_launcher.write_text("exec %s/bin/fc\n" % default_pinned)
+        settings = {"clients": {"root": str(self.root), "keep": 1, "launcher_dirs": [str(custom)]}}
+        with patch.object(Path, "home", return_value=self.home), patch.object(deploy, "install_fctl"), \
+                patch.object(deploy, "skill_scopes", return_value=[]):
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, settings))
+        self.assertTrue(custom_pinned.exists() and default_pinned.exists())
+        self.assertFalse(unreferenced.exists())
+        self.assertEqual(custom_launcher.read_text(), custom_text)
         self.assertEqual(current.readlink(), Path(NEW))
         self.assertEqual((self.root / NEW / "client").read_bytes(), payload)
         self.assertFalse(any(self.root.glob("." + NEW + ".*")))

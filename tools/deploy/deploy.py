@@ -871,8 +871,9 @@ def _refresh_local_clients(source, clients, root, current, archive):
     try:
         install_fctl(current, Path.home() / ".local/bin")
         step = "repin launchers"
-        repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
-            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
+        launcher_dirs = [Path(d).expanduser() for d in clients.get(
+            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])]
+        repinned = repin_launchers(root, launcher_dirs)
         if repinned:
             print("launchers moved to current:", ", ".join(repinned), flush=True)
         step = "install skills"
@@ -892,7 +893,7 @@ def _refresh_local_clients(source, clients, root, current, archive):
         if skipped:
             raise ValueError("skills not installed for " + ", ".join(skipped))
         step = "prune old releases"
-        removed = prune_releases(root, current, int(clients.get("keep", 3)))
+        removed = prune_releases(root, current, int(clients.get("keep", 3)), launcher_dirs)
         if removed:
             print("pruned %d old client releases" % removed, flush=True)
         step = "report local restart guidance"
@@ -1154,11 +1155,12 @@ def repin_launchers(root, directories):
     return changed
 
 
-def prune_releases(root, current, keep):
-    """Keep `current` plus the newest releases up to `keep`; remove the rest."""
+def prune_releases(root, current, keep, launcher_dirs=()):
+    """Keep `current`, recent releases, and references in default or configured launcher directories."""
     active = current.resolve().name
     referenced = set()
-    for directory in (Path.home() / ".local/bin", Path.home() / ".config/firecontroller"):
+    defaults = (Path.home() / ".local/bin", Path.home() / ".config/firecontroller")
+    for directory in dict.fromkeys((*defaults, *launcher_dirs)):
         if directory.is_dir():
             for path in directory.rglob("*"):
                 if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384:
