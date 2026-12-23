@@ -333,7 +333,15 @@ func TestAutomaticFaultStopRetriesUntilScheduleEnds(t *testing.T) {
 			}
 		})
 	}
-	// Normal stops keep their own waits and owners.
+	// Normal stops keep their own waits and owners. A review that ran out of
+	// time alerts at once and is not repeated on the same commit.
+	for reason, alerts := range map[string]bool{"pull_draft": false, CLITimeLimitReason: true} {
+		automaticStopIsNotRetried(t, reason, alerts)
+	}
+}
+
+func automaticStopIsNotRetried(t *testing.T, reason string, alerts bool) {
+	t.Helper()
 	f := schedulingFixtureWithQueue(t, []int64{2})
 	schedulingCLIEnable(t, f, 0, true)
 	now := time.Now()
@@ -341,7 +349,20 @@ func TestAutomaticFaultStopRetriesUntilScheduleEnds(t *testing.T) {
 	schedulingCLIGenerate(t, f, true)
 	selectionNext(t, f, &refreshTestReader{})
 	o := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
-	holdAutomaticCLISource(t, f, o, "pull_draft")
-	now = now.Add(time.Hour)
-	schedulingCLIGenerate(t, f, false)
+	if alerts {
+		a := f.start(t, attemptProject, Receipt{ID: o.ID})
+		if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "failed", reason, ""); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		holdAutomaticCLISource(t, f, o, reason)
+	}
+	for range 3 {
+		now = now.Add(time.Hour)
+		schedulingCLIGenerate(t, f, false)
+	}
+	var faulty bool
+	if err := f.store.DB().QueryRow(`SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND `+FaultStopSQL("o")+`)`, o.ID).Scan(&faulty); err != nil || faulty != alerts {
+		t.Fatal("wrong alert for a stop that is not retried", reason, faulty, err)
+	}
 }

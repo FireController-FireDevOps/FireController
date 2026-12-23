@@ -32,6 +32,10 @@ var normalStopReasons = []string{
 	cliDraftWait, "cli_partial_settled", "target_merged", "target_closed", "target_superseded",
 }
 
+// CLITimeLimitReason marks a CLI review stopped because it was still running
+// when its time (settings.review.dispatch_seconds) ran out.
+const CLITimeLimitReason = "cli_time_limit"
+
 // FaultStopSQL matches a held or failed operation, aliased o, whose stop is
 // not a normal wait. A reply-pending hold whose wait chain ended without a
 // replacement is an owned condition instead (BlockedPulls), not a fault. A
@@ -72,8 +76,10 @@ func faultStateSQL(o string) string {
 // this a stop like that left the lane on "Tried this commit" until someone
 // noticed (21 Dec 2026: a deploy cut off FireController #225's CLI review).
 // An unread Hosted review keeps its lane hold (fc-hosted-unread-import-hold).
+// A review that ran out of time would most likely do so again, at the cost of
+// another allowance, so it alerts and waits for a new commit or a request.
 func faultRetryableSQL(o string) string {
-	return `(` + faultStateSQL(o) + ` AND NOT (` + unusedRetrySQL(o, o+".reason") + `) AND ` + o + `.reason<>'` + hostedChatGateHold + `'
+	return `(` + faultStateSQL(o) + ` AND NOT (` + unusedRetrySQL(o, o+".reason") + `) AND ` + o + `.reason NOT IN ('` + hostedChatGateHold + `','` + CLITimeLimitReason + `')
  AND NOT (` + hostedUnreadUndecidedFor(o) + `))`
 }
 
