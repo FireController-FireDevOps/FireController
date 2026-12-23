@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/coordimport"
 	"github.com/benhook1013/FireController/internal/coordimportmodel"
 )
 
@@ -225,6 +227,105 @@ func TestCoordinationImportClientAcceptsBoundedEscapedMappings(t *testing.T) {
 	result, err := c.ApplyCoordinationImport(t.Context(), "exact-key", strings.Repeat("b", 64), document)
 	if err != nil || len(result.Mappings) != 25 || result.Mappings[24] != receipt.Mappings[24] {
 		t.Fatal("valid largest escaped source mappings refused", err)
+	}
+}
+
+// Exercise the actual server's default HTML-escaped JSON receipt and its
+// persisted same-key replay, rather than a guessed response fixture.
+func TestCoordinationImportClientMaximumEscapedMixedReceiptReplay(t *testing.T) {
+	f := newMutationFixture(t, coordimport.EnsureSchema)
+	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	c := f.newClient(t, f.admin, f.sender, srv.URL)
+
+	batch := coordinationBatch()
+	batch.RepositoryID = 1
+	prototype := batch.Jobs[0]
+	prototype.WorkerID = f.sender
+	batch.Jobs = make([]coordimportmodel.PreparedJob, 25)
+	for i := range batch.Jobs {
+		batch.Jobs[i] = prototype
+		batch.Jobs[i].SourceKey = strings.Repeat("<", 197) + strconv.Itoa(100+i)
+	}
+	for i := 0; i < 100; i++ {
+		batch.Messages = append(batch.Messages, coordimportmodel.PreparedMessage{
+			SourceKey:      strings.Repeat("&", 197) + strconv.Itoa(100+i),
+			SenderWorkerID: f.sender, RecipientWorkerID: f.recipient,
+			Body: "Retained message", CreatedAt: "2024-01-02T03:04:05Z",
+		})
+	}
+	document, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.PreviewCoordinationImport(t.Context(), document)
+	if err != nil {
+		t.Fatal("valid maximum mixed preview refused", err)
+	}
+	const key = "maximum-escaped-mixed"
+	first, err := c.ApplyCoordinationImport(t.Context(), key, p.PreviewSHA256, document)
+	if err != nil {
+		// A failed client read must not be mistaken for a refused mutation.
+		state, stateErr := c.CoordinationImportState(t.Context())
+		t.Fatalf("valid maximum mixed receipt refused: %v; state %+v, %v", err, state, stateErr)
+	}
+	raw, err := json.Marshal(first)
+	if err != nil || len(raw) <= 64<<10 || len(raw)+1 > 256<<10 {
+		t.Fatalf("receipt did not cross the old cap within the new bound: %d bytes, %v", len(raw)+1, err)
+	}
+	t.Logf("actual encoded receipt: %d bytes including newline", len(raw)+1)
+	if first.Revision != 1 || first.Outcome != "imported" || first.Counts != p.Counts || len(first.Mappings) != 25 || len(first.MessageMappings) != 100 {
+		t.Fatal("invalid maximum receipt")
+	}
+	events := f.eventCount(t)
+	replay, err := c.ApplyCoordinationImport(t.Context(), key, p.PreviewSHA256, document)
+	if err != nil || !reflect.DeepEqual(first, replay) || f.eventCount(t) != events {
+		t.Fatal("same-key replay did not return the exact receipt without new events", err)
+	}
+	state, err := c.CoordinationImportState(t.Context())
+	if err != nil || state.Revision != 1 {
+		t.Fatal("receipt replay advanced import revision", state, err)
+	}
+}
+
+func TestCoordinationImportClientOversizedReceiptStillUnknown(t *testing.T) {
+	var calls atomic.Int64
+	receipt := coordinationReceipt()
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/coordination/imports/apply") || r.Header.Get("Idempotency-Key") != "exact-key" {
+			t.Error("apply route or retry key changed")
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if calls.Add(1) == 1 {
+			// Valid JSON shape plus legal trailing whitespace still exceeds the
+			// endpoint's transport budget and cannot be accepted.
+			_, _ = w.Write(append(append([]byte{}, encoded...), strings.Repeat(" ", 256<<10)...))
+		} else {
+			_, _ = w.Write(encoded)
+		}
+	}))
+	defer s.Close()
+	c := newClient(t, s)
+	document := coordinationDocument(t)
+	preview := strings.Repeat("b", 64)
+	_, err = c.ApplyCoordinationImport(t.Context(), "exact-key", preview, document)
+	var failure *client.Error
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != 1 {
+		t.Fatal("oversized successful response must be single-shot unknown", err)
+	}
+	replay, err := c.ApplyCoordinationImport(t.Context(), "exact-key", preview, document)
+	if err != nil || !reflect.DeepEqual(replay, receipt) || calls.Load() != 2 {
+		t.Fatal("explicit same-key recovery failed", err)
 	}
 }
 

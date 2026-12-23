@@ -137,9 +137,18 @@ func TestPrivateTextFileBoundsAndFileTypes(t *testing.T) {
 			}
 		}
 	}
-	// An empty file must not consume budget while the remaining inline fields
-	// exactly fill the combined limit.
+	// Inline-only control exactly fills the combined limit.
 	code, _, err := run([]string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--progress", strings.Repeat("p", 8<<10), "--next", strings.Repeat("n", 8<<10)}, nil)
+	if code != cli.ExitConfig {
+		t.Fatalf("valid inline combined budget refused: %d %s", code, err)
+	}
+	// The empty file must reserve no bytes during preflight. The inline next
+	// and eight evidence references exactly fill the combined 16 KiB budget.
+	emptyArgs := []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "k", "--progress-file", privateTextFixture(t, ""), "--next", strings.Repeat("n", 8<<10)}
+	for i := 0; i < 8; i++ {
+		emptyArgs = append(emptyArgs, "--evidence", fmt.Sprintf("%d%s", i, strings.Repeat("e", 1023)))
+	}
+	code, _, err = run(emptyArgs, nil)
 	if code != cli.ExitConfig {
 		t.Fatalf("valid empty file falsely consumed combined budget: %d %s", code, err)
 	}

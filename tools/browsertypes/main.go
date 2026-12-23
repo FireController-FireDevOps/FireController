@@ -205,8 +205,50 @@ func (g *generator) declare(r root) error {
 
 // structFields follows encoding/json: untagged embedded structs promote their
 // fields, shallower fields win, "-" and unexported fields are skipped.
+type fieldCandidate struct {
+	field
+	depth  int
+	tagged bool
+}
+
+// Select the shallowest candidates for each JSON name. At the same depth,
+// a single explicitly tagged field wins; otherwise an ambiguity is omitted,
+// as encoding/json does. Collect before selection so a nested collision
+// cannot hide another candidate at an equal or shallower depth.
 func (g *generator) structFields(st *ast.StructType, sc scope, owner string) ([]field, error) {
-	var promoted, direct []field
+	candidates, err := g.fieldCandidates(st, sc, owner, 0)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string][]fieldCandidate{}
+	var order []string
+	for _, candidate := range candidates {
+		if _, ok := byName[candidate.name]; !ok {
+			order = append(order, candidate.name)
+		}
+		byName[candidate.name] = append(byName[candidate.name], candidate)
+	}
+	var fields []field
+	for _, name := range order {
+		var best fieldCandidate
+		count := 0
+		for _, candidate := range byName[name] {
+			if count == 0 || candidate.depth < best.depth ||
+				(candidate.depth == best.depth && candidate.tagged && !best.tagged) {
+				best, count = candidate, 1
+			} else if candidate.depth == best.depth && candidate.tagged == best.tagged {
+				count++
+			}
+		}
+		if count == 1 {
+			fields = append(fields, best.field)
+		}
+	}
+	return fields, nil
+}
+
+func (g *generator) fieldCandidates(st *ast.StructType, sc scope, owner string, depth int) ([]fieldCandidate, error) {
+	var promoted, direct []fieldCandidate
 	for _, f := range st.Fields.List {
 		name, opts, skip := jsonTag(f)
 		if skip {
@@ -221,7 +263,7 @@ func (g *generator) structFields(st *ast.StructType, sc scope, owner string) ([]
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", owner, err)
 			}
-			fields, err := g.structFields(inner, innerScope, owner)
+			fields, err := g.fieldCandidates(inner, innerScope, owner, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -240,6 +282,7 @@ func (g *generator) structFields(st *ast.StructType, sc scope, owner string) ([]
 		if !ast.IsExported(goName) {
 			continue
 		}
+		tagged := name != ""
 		if name == "" {
 			name = goName
 		}
@@ -253,21 +296,12 @@ func (g *generator) structFields(st *ast.StructType, sc scope, owner string) ([]
 		omit := opts["omitempty"] || opts["omitzero"]
 		// omitempty never omits a non-pointer struct.
 		optional := omit && (pointer || t.kind != "ref" && t.kind != "object" || opts["omitzero"])
-		direct = append(direct, field{name: name, t: t, optional: optional, nullable: pointer && !omit})
+		direct = append(direct, fieldCandidate{
+			field: field{name: name, t: t, optional: optional, nullable: pointer && !omit},
+			depth: depth, tagged: tagged,
+		})
 	}
-	var fields []field
-	index := map[string]int{}
-	for _, list := range [][]field{promoted, direct} {
-		for _, f := range list {
-			if i, ok := index[f.name]; ok {
-				fields[i] = f
-				continue
-			}
-			index[f.name] = len(fields)
-			fields = append(fields, f)
-		}
-	}
-	return fields, nil
+	return append(promoted, direct...), nil
 }
 
 func (g *generator) embeddedStruct(expr ast.Expr, sc scope) (*ast.StructType, scope, error) {

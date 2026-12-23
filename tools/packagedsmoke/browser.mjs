@@ -278,7 +278,12 @@ try {
   };
   let sessionPosts = 0, sessionDeletes = 0, sessionRenewals = 0, forbiddenWrites = 0, actionWrites = 0, errors = 0, external = 0;
   let explicitActions = false, controlledMessageFailure = false;
-  let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, injectedResponses = 0, injectedConsoleErrors = 0;
+  let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, inboxSnapshotReads = 0, injectedResponses = 0, injectedConsoleErrors = 0;
+  const metadataCursors = [], inboxCursors = [];
+  const inboxSnapshotPath = prefix + '/inbox/' + encodeURIComponent(config.worker) + '/snapshot';
+  const snapshotCursor = path => page.waitForResponse(response =>
+    response.request().method() === 'GET' && new URL(response.url()).pathname === path && response.status() === 200)
+    .then(response => response.json()).then(value => value.event_cursor);
   let injectedRequest;
   diagnostics = () => ({ last_fixture_status:lastFixtureStatus, presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, errors, external, session_posts:sessionPosts, session_deletes:sessionDeletes, action_writes:actionWrites });
   page.on('pageerror', () => errors++);
@@ -301,8 +306,15 @@ try {
     if (url.origin !== config.origin) { external++; return; }
     if (request.method() === 'GET') {
       if (url.pathname === prefix + '/presentation') presentationReads++;
-      if (url.pathname === prefix + '/project-events/stream') metadataStreams++;
-      if (url.pathname === prefix + '/message-events/stream') inboxStreams++;
+      if (url.pathname === inboxSnapshotPath) inboxSnapshotReads++;
+      if (url.pathname === prefix + '/project-events/stream') {
+        metadataStreams++;
+        metadataCursors.push(url.searchParams.get('cursor'));
+      }
+      if (url.pathname === prefix + '/message-events/stream') {
+        inboxStreams++;
+        inboxCursors.push(url.searchParams.get('cursor'));
+      }
       return;
     }
     if (url.pathname === prefix + '/browser-session' && request.method() === 'POST') sessionPosts++;
@@ -603,6 +615,8 @@ try {
 
   checkpoint = 'none';
   phase = 'reload';
+  const reloadMetadataCursor = snapshotCursor(prefix + '/presentation');
+  const reloadInboxCursor = snapshotCursor(inboxSnapshotPath);
   await page.reload();
   await page.getByRole('heading', {name:title, exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === selectedBinding);
@@ -612,7 +626,15 @@ try {
   await page.getByText('Live inbox connected', {exact:true}).waitFor();
   need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams === 3 && presentationReads === 4 && inboxStreams === 2);
 
+  await expect(page.getByRole('status').filter({hasText:/^Project updates /})).toHaveCount(0);
+  const reloadCursors = [await reloadMetadataCursor, await reloadInboxCursor];
+  need(reloadCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
+  need(inboxSnapshotReads === 2);
   const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams};
+  const beforeRenewal = {presentation:presentationReads, metadata:metadataStreams, inbox:inboxStreams, snapshots:inboxSnapshotReads};
+  // The fixture performs no writes between this fully connected reload and
+  // renewal. Its snapshot cursors are therefore the exact processed positions.
   // Real installed cookie renewal: advance only the local activity clock, not
   // the server's signed absolute expiry or any of the browser request timers.
   checkpoint = 'renew-absolute-expiry';
@@ -627,18 +649,42 @@ try {
   const renewedView = await renewed.json();
   need(renewedView.session_id === sessionID && renewedView.expires_at === JSON.parse(selectedBinding).expiresAt);
   await expect.poll(() => sessionRenewals).toBe(1);
-  await expect.poll(() => metadataStreams).toBeGreaterThan(3);
-  await expect.poll(() => inboxStreams).toBeGreaterThan(2);
+  await expect.poll(() => metadataStreams).toBe(beforeRenewal.metadata + 1);
+  await expect.poll(() => inboxStreams).toBe(beforeRenewal.inbox + 1);
   await page.getByText('Live inbox connected', {exact:true}).waitFor();
+  await expect(page.getByRole('status').filter({hasText:/^Project updates /})).toHaveCount(0);
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
+  need(metadataStreams === beforeRenewal.metadata + 1 && inboxStreams === beforeRenewal.inbox + 1);
+  need(presentationReads === beforeRenewal.presentation && inboxSnapshotReads === beforeRenewal.snapshots);
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === selectedBinding);
 
   checkpoint = 'recover-tab-metadata';
+  const beforeRecovery = {presentation:presentationReads, metadata:metadataStreams, inbox:inboxStreams, snapshots:inboxSnapshotReads};
   await page.evaluate(key => sessionStorage.removeItem(key), bindingKey);
+  const recoveredMetadataCursor = snapshotCursor(prefix + '/presentation');
+  const recoveredInboxCursor = snapshotCursor(inboxSnapshotPath);
   await page.reload();
   await page.getByRole('heading', {name:title, exact:true}).waitFor();
   await page.getByText('Live inbox connected', {exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === selectedBinding);
+  await expect(page.getByRole('status').filter({hasText:/^Project updates /})).toHaveCount(0);
+  await expect.poll(() => metadataStreams).toBe(beforeRecovery.metadata + 1);
+  await expect.poll(() => inboxStreams).toBe(beforeRecovery.inbox + 1);
+  const recoveryCursors = [await recoveredMetadataCursor, await recoveredInboxCursor];
+  need(recoveryCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
+  need(metadataCursors.at(-1) === recoveryCursors[0] && inboxCursors.at(-1) === recoveryCursors[1]);
+  need(presentationReads === beforeRecovery.presentation + 1 && inboxSnapshotReads === beforeRecovery.snapshots + 1);
+  need(metadataStreams === beforeRecovery.metadata + 1 && inboxStreams === beforeRecovery.inbox + 1);
   need(sessionPosts === 1 && sessionRenewals === 1);
+  const renewalRecoveryProof = {
+    renewal_cursors_preserved: true, recovery_snapshot_cursors: true,
+    renewed_metadata_streams: beforeRecovery.metadata - beforeRenewal.metadata,
+    renewed_inbox_streams: beforeRecovery.inbox - beforeRenewal.inbox,
+    recovered_presentation_reads: presentationReads - beforeRecovery.presentation,
+    recovered_inbox_snapshots: inboxSnapshotReads - beforeRecovery.snapshots,
+    recovered_metadata_streams: metadataStreams - beforeRecovery.metadata,
+    recovered_inbox_streams: inboxStreams - beforeRecovery.inbox,
+  };
 
   phase = 'disconnect';
   checkpoint = 'readonly-settings';
@@ -822,7 +868,7 @@ try {
   await browser.close(); browser = undefined;
   checkpoint = 'close-server';
   await server.close(); server = undefined;
-  console.log(JSON.stringify({state:'PASS', fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts}));
+  console.log(JSON.stringify({state:'PASS', fixture_writes:fixtureWrites, session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, action_writes:actionWrites, metadata_reconnect:true, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, ...metadataCounts, ...renewalRecoveryProof}));
 } catch (error) {
   // Only fixed categories leave this process; raw exception text may contain credentials.
   const failure_kind = classifyBrowserFailure(error);
