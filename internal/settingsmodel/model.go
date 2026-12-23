@@ -90,6 +90,10 @@ const (
 	storagePrefix = Prefix + ":"
 )
 
+// InstanceAdministrator is the write authority of a setting that only an
+// instance administrator may change.
+const InstanceAdministrator = "instance_admin"
+
 type Descriptor struct {
 	Key               string            `json:"key"`
 	Type              string            `json:"type"`
@@ -196,8 +200,11 @@ func (s spec) descriptor() Descriptor {
 	write := map[string]string{}
 	for _, scope := range s.scopes {
 		switch {
+		case s.key == OperationsHome:
+			// It decides which project's managers may change the rest.
+			write[scope] = InstanceAdministrator
 		case scope == "instance":
-			write[scope] = "instance_admin"
+			write[scope] = "operations_manager"
 		case s.write != "":
 			write[scope] = s.write
 		default:

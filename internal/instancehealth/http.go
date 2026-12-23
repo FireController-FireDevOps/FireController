@@ -58,7 +58,7 @@ type resolveRequest struct {
 
 // Register mounts project-bound routes. Reads and resolves are for instance
 // administrators and, in the operations home project, its operator workers
-// and project managers. Settings writes need an instance administrator.
+// and project managers. Settings are written through the settings routes.
 func Register(mux apiroutes.Registrar, store *core.Store, monitor *Monitor) {
 	base := "/api/v1/projects/{project_id}/health"
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/issues", listIssues(store))

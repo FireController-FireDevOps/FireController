@@ -51,6 +51,30 @@ func (scope Scope) RequireInstanceAdministration() Scope {
 	return scope
 }
 
+// RequireSiteSettings pins the right to change site-wide settings: an instance
+// administrator from any project, or a manager of the operations home project
+// acting in it. It is rechecked like RequireInstanceAdministration.
+func (scope Scope) RequireSiteSettings() Scope {
+	scope.admin = true
+	scope.siteSettings = true
+	return scope
+}
+
+func checkSiteSettings(ctx context.Context, q querier, scope Scope, admin bool) error {
+	if scope.sessionProject == "" && admin {
+		return nil
+	}
+	var home bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_settings WHERE id=1 AND operations_home_project_id=?)`, scope.ProjectID).Scan(&home)
+	if err != nil {
+		return storageError(err)
+	}
+	if !home || scope.sessionProject != "" {
+		return Fail("forbidden", "Changing a site-wide setting requires a manager of the operations home project, acting in that project, or an instance administrator.", 403)
+	}
+	return nil // The caller still checks that the credential manages the project.
+}
+
 // CheckProjectAdministrator rechecks a retained background actor before work.
 // Background records retain principal/project identity rather than a secret.
 // Foreground operations must additionally use authenticated scoped Store calls.
@@ -220,6 +244,11 @@ func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permi
 	}
 	if scope.instanceAdmin && (!credential.admin || scope.sessionProject != "") {
 		return Fail("forbidden", "Instance administrator permission is required.", 403)
+	}
+	if scope.siteSettings {
+		if err := checkSiteSettings(ctx, q, scope, credential.admin); err != nil {
+			return err
+		}
 	}
 	if credential.connector {
 		if scope.sessionProject != "" && !scope.picture {

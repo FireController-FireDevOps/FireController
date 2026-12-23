@@ -192,7 +192,11 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
 // write authority the descriptor names; undefined means it can.
 export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
   if (!descriptor.scopes.includes('project'))
-    return `Instance-wide: an instance administrator changes it with fc settings set ${descriptor.key}.`;
+    return `Instance-wide: ${
+      descriptor.write_authority?.instance === 'operations_manager'
+        ? 'a manager of the operations home project'
+        : 'an instance administrator'
+    } changes it with fc settings set ${descriptor.key}.`;
   if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";
   if (
     (descriptor.write_authority?.project ?? 'project_admin') !== 'project_write' &&

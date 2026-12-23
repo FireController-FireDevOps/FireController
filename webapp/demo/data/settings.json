@@ -4,7 +4,7 @@
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Automatically restack stacked review PRs.",
@@ -64,7 +64,7 @@
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Admit new CLI provider processes.",
@@ -88,7 +88,7 @@
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Admit new Hosted allowance queries and review posts.",
@@ -112,7 +112,7 @@
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Post review summaries to GitHub. Hold keeps finished summaries queued until released.",
@@ -136,7 +136,7 @@
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Reapply a PR's own base branch when GitHub's recorded base commit is stale. Hold leaves the PR held for its owner.",
@@ -160,7 +160,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds between metadata polls of an open PR. With signed webhooks the poll is a fallback of at least 600 seconds.",
@@ -183,7 +183,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds between CI polls of an open PR. With signed webhooks the poll is a fallback of at least 900 seconds.",
@@ -206,7 +206,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Seconds between idle review planning passes. State changes still wake planning at once.",
     "default": "15",
@@ -227,7 +227,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds a CLI review may spend preparing its source before it is retried.",
@@ -250,7 +250,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds a Hosted review may spend preparing its source before it is retried.",
@@ -273,7 +273,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds one review may run once it is dispatched. A CLI review still running then is stopped. A Hosted dispatch gets at most 1200.",
@@ -296,7 +296,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds one review workspace Git fetch may take.",
@@ -319,7 +319,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Most CLI reviews the instance runs at once, across all logins.",
     "default": "4",
@@ -340,7 +340,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Days a finished review capture is kept before it is released.",
     "default": "30",
@@ -361,7 +361,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Days review selection decisions are kept. The newest 256 per project and channel are always kept.",
     "default": "7",
@@ -382,7 +382,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Free data-volume percent below which health warns.",
     "default": "25",
@@ -403,7 +403,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Free data-volume percent below which health is critical.",
     "default": "15",
@@ -424,7 +424,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Memory use, as a percent of the controller's limit, that warns after three checks.",
     "default": "85",
@@ -445,7 +445,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Seconds before queued review work with no progress is reported as stuck.",
     "default": "7200",
@@ -466,7 +466,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Seconds before a running Hosted review with no progress is reported as stuck.",
     "default": "3600",
@@ -487,7 +487,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Days before a missing weekly restore proof raises a health issue.",
     "default": "8",
@@ -508,7 +508,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds before an unanswered owned condition or pending inbox gets its first reminder.",
@@ -531,7 +531,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds before the second and later reminders.",
@@ -554,7 +554,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.",
@@ -577,7 +577,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds before an active job without a blocker is quiet.",
@@ -600,7 +600,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin",
+      "instance": "operations_manager",
       "project": "project_admin"
     },
     "description": "Seconds for a spawned worker to claim its wake and send its startup receipt.",
@@ -910,7 +910,7 @@
     "type": "text",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Workers in the operations home project who receive instance health issues, comma separated (at most 16).",
     "default": "",
@@ -951,7 +951,7 @@
     "type": "enum",
     "read_authority": "project_read",
     "write_authority": {
-      "instance": "instance_admin"
+      "instance": "operations_manager"
     },
     "description": "Let agents take pictures of FireController's own pages they can already read. Mainly for working on those pages; needs the page picture service.",
     "default": "off",

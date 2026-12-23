@@ -301,7 +301,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/publication` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
@@ -514,8 +514,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `setting_history` | read | |
 | `setting_list` | read | |
 | `setting_read` | read | |
-| `setting_reset` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
-| `setting_set` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `setting_reset` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
+| `setting_set` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `tracking_batch` | write | |
 | `tracking_history` | read | |
 | `tracking_revision_read` | read | |

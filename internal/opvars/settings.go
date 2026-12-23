@@ -149,7 +149,11 @@ func setSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 			return
 		}
 		if body.Scope == opvarsmodel.ScopeInstance {
-			scope, err = apiroutes.PinInstanceAdmin(r, scope, permissions.InstanceSetting)
+			pin := apiroutes.PinSiteSettings
+			if desc.WriteAuthority[body.Scope] == settingsmodel.InstanceAdministrator {
+				pin = apiroutes.PinInstanceAdmin
+			}
+			scope, err = pin(r, scope, permissions.InstanceSetting)
 			if err != nil {
 				core.WriteError(w, err)
 				return
