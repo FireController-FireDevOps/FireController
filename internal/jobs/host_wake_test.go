@@ -149,6 +149,11 @@ func TestHostWakeAttention(t *testing.T) {
 	}
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "resume-host", pauseRequest(1, false, "")), 200)
 	check("BenDesktop", generation, 200)
+	// Resuming makes the worker's active job ready again.
+	resumed := feed(p, manager, "BenDesktop", paused.NextCursor, 10, 200)
+	if len(resumed.Items) != 1 || resumed.Items[0].WorkerID != scout || resumed.Items[0].EventType != "job.ready" {
+		t.Fatalf("resumed page %+v", resumed)
+	}
 	progressOK(t, a.callWorker("POST", base+"/messages/"+oldScout+"/ack", manager, scout, "ack-old", struct{}{}), 200)
 	if cleared := backlog(manager, "BenDesktop", 200); len(cleared.Items) != 0 {
 		t.Fatalf("acknowledged message still in backlog: %+v", cleared)
@@ -166,7 +171,7 @@ func TestHostWakeAttention(t *testing.T) {
 	if quiet := backlog(manager, "BenDesktop", 200); len(quiet.Items) != 0 {
 		t.Fatalf("quiet-only inbox woke the host on restart: %+v", quiet)
 	}
-	if quiet := feed(p, manager, "BenDesktop", paused.NextCursor, 10, 200); len(quiet.Items) != 0 {
+	if quiet := feed(p, manager, "BenDesktop", resumed.NextCursor, 10, 200); len(quiet.Items) != 0 {
 		t.Fatalf("quiet notice reached host arrivals: %+v", quiet)
 	}
 	msg("discard-on-clear", scout)

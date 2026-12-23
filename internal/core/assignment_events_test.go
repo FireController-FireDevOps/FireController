@@ -188,7 +188,9 @@ func TestPauseEventsOnlyReachReadersThatSelectThem(t *testing.T) {
 	if page, err := s.MessageEvents(t.Context(), scope, cursor, 10, 0, true, true); err != nil || len(page.Items) != 0 {
 		t.Fatal("an older helper received pause events", page, err)
 	}
-	ctx := WithWakePause(t.Context(), http.Header{WakePauseHeader: {"1"}})
+	header := http.Header{}
+	header.Set(WakePauseHeader, "1")
+	ctx := WithWakePause(t.Context(), header)
 	page, err := s.MessageEvents(ctx, scope, cursor, 10, 0, true, true)
 	if err != nil || len(page.Items) != 2 || page.Items[0].Type != WorkerPauseRequestedEvent || page.Items[1].Type != WorkerResumedEvent ||
 		!strings.Contains(string(page.Items[0].Payload), `"sender_worker_id":"dispatcher"`) {
