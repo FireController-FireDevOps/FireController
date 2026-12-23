@@ -4,7 +4,7 @@ import "strings"
 
 var selectedOperationHelp = map[string]string{
 	"jobs create":         "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
-	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL]",
+	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL --expect-summary-revision N]",
 	"inbox send":          "--to WORKER_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
 	"inbox list":          "[--worker ID] [--attention] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
 	"inbox snapshot":      "[--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
@@ -83,7 +83,7 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 	}
 	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
 	if operation == "jobs update" {
-		out.Semantics = append(out.Semantics, "What changed requires both --what-changed and --what-changed-detail; explicit empty values clear the current entry.")
+		out.Semantics = append(out.Semantics, "What changed requires both --what-changed and --what-changed-detail plus --expect-summary-revision for a new write; omit the revision only for exact recovery of a historical request. Explicit empty values clear the current entry.")
 	}
 	if strings.Contains(args, "-file PATH") {
 		out.Semantics = append(out.Semantics, "File and inline forms are mutually exclusive; bounded owner-private regular UTF-8 files preserve their exact bytes. No path or content is echoed on admission failure.")
