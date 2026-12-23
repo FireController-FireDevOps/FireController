@@ -232,6 +232,7 @@ export interface JobWork {
   state: string;
   reason: string;
   approved_work: string;
+  approved_by: string;
   last_moved_at: string;
 }
 
@@ -246,6 +247,7 @@ export interface JobCheck {
   matches: boolean;
   note: string;
   worker_id: string;
+  same_worker: boolean;
   created_at: string;
 }
 
@@ -260,6 +262,7 @@ export interface JobFinish {
   needs_check: boolean;
   result?: JobResult;
   check?: JobCheck;
+  check_off_reason: string;
   done_when_versions: JobDoneWhenVersion[];
 }
 
@@ -1487,11 +1490,11 @@ export const apiShapes = {
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
-  JobCheck: { matches: 'b', note: 's', worker_id: 's', created_at: 's' },
+  JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
   JobDoneWhenVersion: { text: 's', worker_id: 's', created_at: 's' },
-  JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', done_when_versions: '[]@JobDoneWhenVersion' },
+  JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', check_off_reason: 's', done_when_versions: '[]@JobDoneWhenVersion' },
   JobLogEntry: { id: 's', kind: 's', created_at: 's', worker_id: 's', user_name: 's', body: 's', detail: 's', evidence: '[]s', truncated: 'b' },
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
@@ -1500,7 +1503,7 @@ export const apiShapes = {
   JobResult: { delivered: 's', how_checked: 's', worker_id: 's', created_at: 's' },
   JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b', work: '?@JobWork' },
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
-  JobWork: { state: 's', reason: 's', approved_work: 's', last_moved_at: 's' },
+  JobWork: { state: 's', reason: 's', approved_work: 's', approved_by: 's', last_moved_at: 's' },
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
   JobWorkstreamHistoryEntry: { revision: 'i', workstream_id: 's', workstream_title: 's', job_revision: 'i', actor_id: 's', created_at: 's' },
   JobWriter: { writer: 's', worker_id: '?s' },

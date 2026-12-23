@@ -43,7 +43,7 @@ it('shows where a needed check stands', () => {
   expect(differs).toContain('doesn’t match “Done when” yet');
   expect(differs).toContain('A part is missing');
   expect(text('completed', { needs_check: true, result, check: { ...check, matches: true } })).toContain(
-    'Checked by Someone : it matches “Done when”',
+    'Checked by Someone: it matches “Done when”',
   );
   expect(text('completed', { needs_check: true, result, check: { ...check, same_worker: true } })).toContain(
     'the same agent name that built it',
