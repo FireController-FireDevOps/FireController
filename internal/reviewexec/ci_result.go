@@ -1,8 +1,10 @@
 package reviewexec
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -83,6 +85,79 @@ func settledHeadCI(o reviewprovider.CIObservation, integration bool) headCIResul
 		return headCIResult{State: "success"}
 	}
 	return headCIResult{}
+}
+
+// rerunGrace is how long a run that only lacked a machine has to be rerun, by a
+// person or a workflow, before its message goes out.
+const rerunGrace = 10 * time.Minute
+
+type actionsRunReader interface {
+	ActionsRunAttempt(context.Context, reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error)
+}
+
+// jobsWithoutMachine names the jobs GitHub never gave a machine when they are
+// the only reason a settled head failed, so nothing in it was tested and found
+// wrong. wait asks the caller to hold the message: the run is being rerun or
+// still may be. Any other failed job, and any doubt, is an ordinary failure.
+// A Mac job without a machine was announced as "CI failed" on #45 half a
+// minute before its rerun (23 Dec 2026).
+func jobsWithoutMachine(ctx context.Context, reader any, o reviewprovider.CIObservation, integration bool, now time.Time) (names []string, wait bool) {
+	attempts, ok := reader.(actionsRunReader)
+	if !ok || o.Actions == nil {
+		return nil, false
+	}
+	var failed []reviewprovider.ActionsHeadRun
+	if integration {
+		for _, run := range latestHeadRuns(o.Actions.Runs) {
+			if !headRunPassed(run) {
+				failed = append(failed, run)
+			}
+		}
+	} else {
+		for _, check := range o.Assessment.Checks {
+			if check.State != "failed" || strings.EqualFold(check.Context, reviewprovider.MergeGateContext) {
+				continue
+			}
+			i := slices.IndexFunc(o.Actions.Runs, func(run reviewprovider.ActionsHeadRun) bool { return check.RunID > 0 && run.ID == check.RunID })
+			if i < 0 {
+				return nil, false
+			}
+			if !slices.ContainsFunc(failed, func(run reviewprovider.ActionsHeadRun) bool { return run.ID == check.RunID }) {
+				failed = append(failed, o.Actions.Runs[i])
+			}
+		}
+	}
+	// A run canceled as a whole ends "cancelled" and says nothing about machines.
+	if len(failed) == 0 || slices.ContainsFunc(failed, func(run reviewprovider.ActionsHeadRun) bool {
+		return run.Status != "completed" || run.Conclusion != "failure"
+	}) {
+		return nil, false
+	}
+	for _, run := range failed {
+		attempt, err := attempts.ActionsRunAttempt(ctx, run)
+		if err != nil {
+			return nil, false
+		}
+		if attempt.State != "complete" || attempt.RunAttempt != run.RunAttempt || attempt.Status != "completed" {
+			return nil, true // it moved since the inventory: a rerun started
+		}
+		missing := 0
+		for _, job := range attempt.Jobs {
+			switch {
+			case job.NoRunner:
+				names = append(names, job.Name)
+				missing++
+			case job.Conclusion != "success" && job.Conclusion != "skipped" && job.Conclusion != "neutral":
+				return nil, false
+			}
+		}
+		if missing == 0 {
+			return nil, false
+		}
+		wait = wait || now.Sub(run.UpdatedAt) < rerunGrace
+	}
+	slices.Sort(names)
+	return slices.Compact(names), wait
 }
 
 // rerunsWithoutChange reports whether each failed run is a first attempt that

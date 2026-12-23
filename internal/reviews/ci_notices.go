@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -22,12 +23,17 @@ type CIResult struct {
 	// Unchanged: the failure came from a new run on a head whose same
 	// workflow had already passed, so no code changed in between.
 	Unchanged bool
+	// NoMachine names the jobs GitHub never gave a machine, when they are the
+	// only reason CI did not pass.
+	NoMachine []string
 	// Answered lists workers whose open CI wait returns this result itself,
 	// Waiting those whose open wait does not.
 	Answered, Waiting []string
 }
 
-// The results a head can announce, each at most once.
+// The results a head can announce, each at most once. A run that only lacked a
+// machine shares the kind of a failure without a code change: a later real
+// failure or pass is still announced.
 const (
 	ciPassed          = "success"
 	ciFailed          = "failure"
@@ -65,6 +71,8 @@ func dueCINotice(ctx context.Context, tx *sql.Tx, project string, number int64, 
 	passedBase, passed := announced[ciPassed]
 	_, failedUnchanged := announced[ciFailedUnchanged]
 	switch {
+	case result.State == ciFailed && len(result.NoMachine) > 0:
+		kind = ciFailedUnchanged
 	case result.State == ciPassed && passed && failedUnchanged:
 		kind = ciPassedAgain
 	case result.State == ciPassed:
@@ -139,6 +147,13 @@ func sendCINotice(ctx context.Context, tx *sql.Tx, scope core.Scope, n ciNotice,
 	link := fmt.Sprintf("\nhttps://github.com/%s/pull/%d", repository, n.number)
 	key := fmt.Sprintf("pr-ci:%s:%d:%s:%s", repository, n.number, n.head, n.kind)
 	body := ""
+	if n.kind == ciFailedUnchanged && len(n.result.NoMachine) > 0 {
+		// Someone has to rerun it, so unlike the other this one wakes.
+		names := strings.Join(n.result.NoMachine[:min(len(n.result.NoMachine), 5)], ", ")
+		body = "CI did not finish on " + at + ". No job failed, but GitHub had no free machine for " + names + ". It has to be rerun. Another message follows with the result." + link
+		_, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
+		return err
+	}
 	switch n.kind {
 	case ciPassed:
 		body = "CI passed on " + at + "." + mergeStateSentence(n.mergeAs) + link
@@ -200,12 +215,14 @@ func RememberCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker st
 		return err
 	}
 	var missed ciNotice
+	passed := false
 	var latest time.Time
 	for rows.Next() {
 		var kind, base, sent string
 		if err = rows.Scan(&kind, &base, &sent); err != nil {
 			break
 		}
+		passed = passed || kind == ciPassed
 		if at, parseErr := time.Parse(time.RFC3339Nano, sent); parseErr == nil && !at.Before(started) && !at.Before(latest) {
 			latest = at
 			missed = ciNotice{number: number, head: head, base: base, baseRef: body[3].(string), kind: kind, mergeAs: metadataMergeState(body[12], "open")}
@@ -213,6 +230,9 @@ func RememberCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker st
 	}
 	if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
 		return err
+	}
+	if missed.kind == ciFailedUnchanged && !passed {
+		missed.result.NoMachine = []string{"one of its jobs"} // names are not kept
 	}
 	if missed.kind != "" {
 		if err = sendCINotice(ctx, tx, scope, missed, worker); err != nil || missed.kind == ciPassed || missed.kind == ciFailed {

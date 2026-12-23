@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,8 @@ type ActionsJob struct {
 	StartedAt       time.Time `json:"started_at"`
 	CompletedAt     time.Time `json:"completed_at"`
 	StackComparison string    `json:"stack_comparison,omitempty"`
+	// NoRunner: GitHub canceled the job before any machine took it.
+	NoRunner bool `json:"-"`
 }
 
 // ActionsAttempt proves a current attempt inventory, not successful required CI.
@@ -87,6 +90,7 @@ type githubActionsJob struct {
 	Conclusion  *string         `json:"conclusion,required"`
 	StartedAt   *string         `json:"started_at,required"`
 	CompletedAt *string         `json:"completed_at,required"`
+	RunnerID    int64           `json:"runner_id"`
 	Steps       json.RawMessage `json:"-"`
 }
 
@@ -187,6 +191,11 @@ func validActionsRun(r githubActionsRun, repository, head string, suite int64) b
 // https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
 func (g *GitHub) CurrentActionsAttempt(ctx context.Context, repository, head string, suiteID int64) (ActionsAttempt, error) {
 	return g.currentActionsAttempt(ctx, repository, head, suiteID, nil)
+}
+
+// ActionsRunAttempt reads the current attempt of one run from a head inventory.
+func (g *GitHub) ActionsRunAttempt(ctx context.Context, run ActionsHeadRun) (ActionsAttempt, error) {
+	return g.currentActionsAttempt(ctx, run.Repository, run.HeadSHA, run.CheckSuiteID, &run)
 }
 
 // A same-observation complete head inventory can supply discovery identity only.
@@ -417,6 +426,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
+	job.NoRunner = conclusion == "cancelled" && raw.RunnerID == 0 && string(bytes.TrimSpace(raw.Steps)) == "[]"
 	if diagnostic {
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false
