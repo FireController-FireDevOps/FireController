@@ -44,6 +44,25 @@ export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { i
   return { missing: false };
 }
 
+// A late or reappearing finding can be scrolled to once for the current
+// navigation, but a new review observation is not a new reader intent.
+export function scrollFindingNavigation(
+  state: { navigation: string; scrolled: boolean },
+  navigation: string,
+  id: string | undefined,
+  lookup: (id: string) => Pick<HTMLElement, 'scrollIntoView'> | null,
+): void {
+  if (state.navigation !== navigation) {
+    state.navigation = navigation;
+    state.scrolled = false;
+  }
+  if (state.scrolled || !id) return;
+  const target = lookup(id);
+  if (!target?.scrollIntoView) return;
+  state.scrolled = true;
+  target.scrollIntoView();
+}
+
 export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();

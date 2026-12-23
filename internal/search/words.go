@@ -303,16 +303,30 @@ func snippetFor(text string, terms []term) (string, int) {
 	}
 	const span = snippetRunes * 3 / 4
 	best, most := 0, 0
-	for i, first := range places {
-		held := map[int]bool{}
-		for _, p := range places[i:] {
-			if p.runeStart-first.runeStart > span {
-				break
+	// Count distinct term identities in the same inclusive rune window.
+	// Both ends move only forward; removing a place leaves any other
+	// occurrence of that term in the window counted. Duplicate query
+	// terms have separate identities, just as in the original scan.
+	counts := make([]int, len(terms))
+	held, right := 0, 0
+	for _, first := range places {
+		for right < len(places) && places[right].runeStart-first.runeStart <= span {
+			term := places[right].term
+			if counts[term] == 0 {
+				held++
 			}
-			held[p.term] = true
+			counts[term]++
+			right++
 		}
-		if len(held) > most {
-			best, most = first.start, len(held)
+		if held > most {
+			best, most = first.start, held
+			if most == len(terms) {
+				break // The first maximum already holds every query term.
+			}
+		}
+		counts[first.term]--
+		if counts[first.term] == 0 {
+			held--
 		}
 	}
 	start := best
