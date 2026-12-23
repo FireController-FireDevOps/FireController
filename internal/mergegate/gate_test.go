@@ -27,6 +27,8 @@ type gateFixture struct {
 	readReview      func() ([]string, error)
 	ciReads         []int64
 	statuses        map[string]Check
+	previousBase    bool
+	previousCIReads []bool
 }
 
 func newGateFixture() *gateFixture {
@@ -81,12 +83,16 @@ func (f *gateFixture) PullCICandidate(_ context.Context, _ string, _, number int
 	return candidate, nil
 }
 
-func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovider.CITarget, branch string, checks []reviewprovider.RequiredCheck, marker string) (reviewprovider.CIObservation, error) {
+func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovider.CITarget, branch string, checks []reviewprovider.RequiredCheck, marker string, previousBase bool) (reviewprovider.CIObservation, error) {
 	f.ciReads = append(f.ciReads, target.PullNumber)
+	f.previousCIReads = append(f.previousCIReads, previousBase)
 	if branch != "main" || len(checks) != 1 || checks[0].Context != "Test" || marker != CheckName {
 		return reviewprovider.CIObservation{}, errors.New("incorrect native check authority")
 	}
 	candidate, _ := f.PullCICandidate(ctx, "", 0, target.PullNumber, target.HeadSHA)
+	if previousBase {
+		candidate = reviewprovider.PreviousBaseMerge(candidate)
+	}
 	state := "satisfied"
 	if f.badCI == target.PullNumber {
 		state = "failed"
@@ -109,7 +115,7 @@ func (f *gateFixture) Publish(_ context.Context, _ string, check Check) error {
 func (f *gateFixture) reconcile(t *testing.T, r *Reconciler) {
 	t.Helper()
 	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
-		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}, AcceptPreviousBase: f.previousBase}
 	if err := r.Reconcile(t.Context(), f, func(string) Source { return f }, f, config); err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +243,61 @@ func TestMergeGatePublishesAcrossBaseAdvance(t *testing.T) {
 	f.reconcile(t, gate)
 	if f.statuses[currentMerge].Conclusion != "success" || len(f.ciReads) != 2 {
 		t.Fatalf("current test merge with cached PR base did not pass: %+v, CI reads %v", f.statuses, f.ciReads)
+	}
+}
+
+func TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured(t *testing.T) {
+	staleMerge, staleBase, liveBase := gateSHA("6"), gateSHA("c"), gateSHA("7")
+	previous := func(candidate *reviewprovider.CICandidate) {
+		candidate.State, candidate.MergeState, candidate.Reason = "unproven", "unproven", "ci_merge_base_mismatch"
+		candidate.MergeSHA, candidate.MergeBaseParentSHA = "", ""
+		candidate.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{
+			PRBaseSHA: candidate.BaseSHA, LiveBaseSHA: liveBase, MergeSHA: staleMerge, MergeBaseParentSHA: staleBase,
+		}
+	}
+	f := newGateFixture()
+	f.pulls[0].MergeHint = staleMerge
+	f.previousBase, f.changeCandidate = true, previous
+	f.changeCI = func(observation *reviewprovider.CIObservation) {
+		if observation.Target.BaseSHA != staleBase {
+			t.Fatalf("native CI target base = %s, want the test merge's own base", observation.Target.BaseSHA)
+		}
+	}
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	if f.statuses[staleMerge].Conclusion != "success" || f.statuses[gateSHA("a")].Conclusion != "success" ||
+		!slices.Equal(f.previousCIReads, []bool{true}) {
+		t.Fatalf("unchanged PR on a previous-base test merge did not pass: %+v, reads %v", f.statuses, f.previousCIReads)
+	}
+
+	// Reviews and CI still hold it exactly as on a current base.
+	for name, change := range map[string]func(*gateFixture){
+		"review": func(f *gateFixture) { f.badReview = 1 },
+		"ci":     func(f *gateFixture) { f.badCI = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			held := newGateFixture()
+			held.pulls[0].MergeHint = staleMerge
+			held.previousBase, held.changeCandidate = true, previous
+			change(held)
+			held.reconcile(t, &Reconciler{})
+			if c := held.statuses[staleMerge].Conclusion; c == "success" || held.statuses[staleMerge].ExternalID == "" {
+				t.Fatalf("held PR published %q on its previous-base test merge", c)
+			}
+			if _, ok := held.statuses[gateSHA("a")]; ok {
+				t.Fatal("held PR got a head status")
+			}
+		})
+	}
+
+	// Without the switch, the same PR keeps the strict hold and gets no CI read.
+	strict := newGateFixture()
+	strict.pulls[0].MergeHint = staleMerge
+	strict.changeCandidate = previous
+	strict.reconcile(t, &Reconciler{})
+	if p := githubStatusPayload(strict.repo.FullName, strict.statuses[staleMerge]); p.State != "pending" ||
+		!strings.Contains(p.Description, "previous base") || len(strict.ciReads) != 0 {
+		t.Fatalf("default gate accepted a previous base: %+v, CI reads %v", p, strict.ciReads)
 	}
 }
 

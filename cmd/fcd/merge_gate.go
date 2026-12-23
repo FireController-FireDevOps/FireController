@@ -56,7 +56,9 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			// top-level installation_id.
 			InstallationID int64  `json:"installation_id"`
 			Branch         string `json:"default_branch"`
-			NativeChecks   []struct {
+			// AcceptPreviousBase is optional; see mergegate.Project.
+			AcceptPreviousBase bool `json:"accept_previous_base"`
+			NativeChecks       []struct {
 				Context string `json:"context"`
 				AppID   int64  `json:"app_id"`
 			} `json:"native_checks"`
@@ -92,7 +94,7 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			return invalid()
 		}
 		ids[p.ID], repositories[repo] = true, true
-		project := mergegate.Project{ID: p.ID, Repository: p.Repository, RepositoryID: p.RepositoryID, Branch: p.Branch}
+		project := mergegate.Project{ID: p.ID, Repository: p.Repository, RepositoryID: p.RepositoryID, Branch: p.Branch, AcceptPreviousBase: p.AcceptPreviousBase}
 		contexts := map[string]bool{}
 		for _, check := range p.NativeChecks {
 			label := strings.ToLower(check.Context)

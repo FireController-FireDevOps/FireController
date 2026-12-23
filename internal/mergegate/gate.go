@@ -24,7 +24,7 @@ type Source interface {
 	Repository(context.Context, int64) (reviewprovider.Repository, error)
 	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
 	PullCICandidate(context.Context, string, int64, int64, string) (reviewprovider.CICandidate, error)
-	ObserveMergeGateCI(context.Context, reviewprovider.CITarget, string, []reviewprovider.RequiredCheck, string) (reviewprovider.CIObservation, error)
+	ObserveMergeGateCI(context.Context, reviewprovider.CITarget, string, []reviewprovider.RequiredCheck, string, bool) (reviewprovider.CIObservation, error)
 }
 
 type Publisher interface {
@@ -37,6 +37,10 @@ type Project struct {
 	RepositoryID int64
 	Branch       string
 	NativeChecks []reviewprovider.RequiredCheck
+	// AcceptPreviousBase lets an unchanged PR pass on GitHub's test merge
+	// against an earlier base when GitHub has not regenerated it. Set it only
+	// where the branch rule does not require PRs to be up to date.
+	AcceptPreviousBase bool
 }
 
 // Reconciler is owned by one sequential worker. Ledger tracks positive writes
@@ -102,8 +106,9 @@ func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprov
 		ConfigRevision int64
 		PolicyRevision int64
 		Checks         []reviewprovider.RequiredCheck
+		PreviousBase   bool
 		Pull           reviewprovider.MergeGatePull
-	}{project.ConfigurationRevision, project.PolicyRevision, cfg.NativeChecks, pull})
+	}{project.ConfigurationRevision, project.PolicyRevision, cfg.NativeChecks, cfg.AcceptPreviousBase, pull})
 	if err != nil {
 		return ""
 	}
@@ -132,6 +137,15 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	// GitHub can cache a PR's base SHA even after regenerating its test merge.
 	// The candidate verifies the real base with independent branch reads.
 	target.BaseSHA = candidate.MergeBaseParentSHA
+	previousBase := false
+	if mismatch := candidate.MergeBaseMismatch; config.AcceptPreviousBase && matches && candidate.State == "unproven" &&
+		candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil {
+		// GitHub still offers its test merge on an earlier base and says the
+		// PR has no conflicts. Judge that exact merge instead of waiting for
+		// a regeneration that only a push reliably triggers.
+		candidate = reviewprovider.PreviousBaseMerge(candidate)
+		target.BaseSHA, previousBase = candidate.MergeBaseParentSHA, true
+	}
 	if !matches || !exactMerge(candidate, target) {
 		// Only the provider's stable PR and commit-object reads can attribute
 		// a previous-base test merge. They do not authorize CI credit.
@@ -155,7 +169,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	if d.hold.message != "" {
 		return d
 	}
-	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName)
+	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName, previousBase)
 	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
 		d.hold = unproven
