@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
@@ -49,20 +50,15 @@ const results = (value: Partial<SearchResults> = {}): SearchResults => ({
 });
 const page = (path: string) =>
   renderToStaticMarkup(
-    <MemoryRouter initialEntries={[path]}>
-      <WorkspaceContext.Provider
-        value={
-          {
-            session: { project: { id: 'project_one' } },
-            key: [],
-            home: '/projects/project_one',
-            fail: vi.fn(),
-          } as never
-        }
-      >
-        <SearchPage />
-      </WorkspaceContext.Provider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <WorkspaceContext.Provider
+          value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
+        >
+          <SearchPage />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 
 describe('search page', () => {
@@ -145,28 +141,39 @@ describe('search words', () => {
   });
 
   it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
-    expect(marked('café closes', 'cafe')).toEqual(['café']);
-    expect(marked('cafe closes', 'café')).toEqual(['cafe']);
-    expect(marked('café closes', 'cafe')).toEqual(['café']);
-    expect(marked('Study étude', 'étude')).toEqual(['étude']);
-    expect(marked('e étude é', 'é')).toEqual(['e', 'é']);
-    expect(marked('ΟΣΑ', 'ΟΣ')).toEqual(['ΟΣΑ']);
-    expect(marked('ΟΣ', 'ος')).toEqual(['ΟΣ']);
-    expect(marked('ộ', 'o')).toEqual([]);
-    expect(marked('ộ', 'o')).toEqual(['ộ']);
-    const text = 'Start café, ΟΣΑ and étude.';
-    expect(highlightParts(text, 'cafe ΟΣ etude').map(part => part.text).join('')).toBe(text);
+    expect(marked('caf\u00e9 closes', 'cafe')).toEqual(['caf\u00e9']);
+    expect(marked('cafe closes', 'caf\u00e9')).toEqual(['cafe']);
+    expect(marked('cafe\u0301 closes', 'cafe')).toEqual(['cafe\u0301']);
+    expect(marked('Study e\u0301tude', '\u00e9tude')).toEqual(['e\u0301tude']);
+    expect(marked('e \u00e9tude e\u0301', 'e\u0301')).toEqual(['e', 'e\u0301']);
+    expect(marked('\u039f\u03a3\u0391', '\u039f\u03a3')).toEqual(['\u039f\u03a3\u0391']);
+    expect(marked('\u039f\u03a3', '\u03bf\u03c2')).toEqual(['\u039f\u03a3']);
+    expect(marked('\u1ed9', 'o')).toEqual([]);
+    expect(marked('o\u0323\u0302', 'o')).toEqual(['o\u0323\u0302']);
+    const text = 'Start caf\u00e9, \u039f\u03a3\u0391 and e\u0301tude.';
+    expect(highlightParts(text, 'cafe \u039f\u03a3 etude').map(part => part.text).join('')).toBe(text);
   });
 
   it('uses the unicode61 aliases for Greek letters, micro sign and Angstrom sign', () => {
-    const pairs = [['µ', 'μ'], ['ϐ', 'β'], ['ϑ', 'θ'], ['ϕ', 'φ'], ['ϖ', 'π'], ['ϰ', 'κ'], ['ϱ', 'ρ'], ['ϵ', 'ε'], ['ι', 'ι'], ['Å', 'a']];
+    const pairs = [
+      ['\u00b5', '\u03bc'],
+      ['\u03d0', '\u03b2'],
+      ['\u03d1', '\u03b8'],
+      ['\u03d5', '\u03c6'],
+      ['\u03d6', '\u03c0'],
+      ['\u03f0', '\u03ba'],
+      ['\u03f1', '\u03c1'],
+      ['\u03f5', '\u03b5'],
+      ['\u1fbe', '\u03b9'],
+      ['\u212b', 'a'],
+    ];
     for (const [source, folded] of pairs) {
       expect(searchTerms(source)).toEqual([{ words: [folded], phrase: false }]);
       expect(marked(source, folded)).toEqual([source]);
       expect(marked(folded, source)).toEqual([folded]);
     }
-    expect(marked('µs μs', 'μs')).toEqual(['µs', 'μs']);
-    expect(marked('Ångström', 'angstrom')).toEqual(['Ångström']);
+    expect(marked('\u00b5s \u03bcs', '\u03bcs')).toEqual(['\u00b5s', '\u03bcs']);
+    expect(marked('\u212bngstr\u00f6m', 'angstrom')).toEqual(['\u212bngstr\u00f6m']);
   });
 
   it('preserves the case of letters whose newer lowercase mappings unicode61 lacks', () => {

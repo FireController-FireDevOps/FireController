@@ -342,7 +342,7 @@ var (
 // a leading copy of the title.
 func plainText(text, title string) string {
 	text = strings.TrimSpace(markupTags.ReplaceAllString(markupLinks.ReplaceAllString(text, "$1"), ""))
-	title = strings.TrimSpace(markupTags.ReplaceAllString(strings.TrimSuffix(title, "…"), ""))
+	title = strings.TrimSpace(markupTags.ReplaceAllString(title, ""))
 	if rest, ok := strings.CutPrefix(text, title); ok && title != "" {
 		next, _ := utf8.DecodeRuneInString(rest)
 		if rest == "" || unicode.IsSpace(next) {

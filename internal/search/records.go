@@ -87,9 +87,9 @@ func jobDocument(id, title, brief, worker string) doc {
 	return doc{owner: id, title: title, body: brief, ids: id + " " + worker}
 }
 
-func noteDocument(id, body, job, worker, phase string) doc {
-	title, rest := noteTitle(body)
-	return doc{owner: id, title: title, body: rest, ids: joinText(id, job, worker, phase)}
+func noteDocument(id, body, job, worker, phase string) (doc, bool) {
+	title, rest, shortened := noteTitle(body)
+	return doc{owner: id, title: title, body: rest, ids: joinText(id, job, worker, phase)}, shortened
 }
 
 func (f finding) document(run string) doc {
@@ -115,7 +115,8 @@ func load(ctx context.Context, tx *sql.Tx, r ref) (version sourceVersion, docs [
 	case sourceNote:
 		var body, job, worker, phase string
 		err = tx.QueryRowContext(ctx, `SELECT revision,body,coalesce(job_id,''),coalesce(worker_id,''),phase FROM notes WHERE project_id=? AND id=?`, r.project, r.key).Scan(&version.revision, &body, &job, &worker, &phase)
-		return version, []doc{noteDocument(r.key, body, job, worker, phase)}, err
+		document, _ := noteDocument(r.key, body, job, worker, phase)
+		return version, []doc{document}, err
 	case sourceRun:
 		// A run with no findings is recorded too, so it is not read again.
 		err = tx.QueryRowContext(ctx, `SELECT m.version_revision FROM review_current_runs c JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.id=?`, r.project, r.key).Scan(&version.revision)
@@ -158,13 +159,13 @@ func joinText(parts ...string) string {
 }
 
 // noteTitle uses a note's first line as its title, since notes have none.
-func noteTitle(body string) (title, rest string) {
+func noteTitle(body string) (title, rest string, shortened bool) {
 	title, rest, _ = strings.Cut(strings.TrimSpace(body), "\n")
 	title = strings.TrimSpace(strings.TrimLeft(title, "# "))
 	if short := cutText(title, 160); short != title {
-		return short, body
+		return short, body, true
 	}
-	return title, strings.TrimSpace(rest)
+	return title, strings.TrimSpace(rest), false
 }
 
 func cutText(text string, runes int) string {
@@ -204,6 +205,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 	item := Item{Kind: h.kind, ID: h.owner}
 	var parts []part
 	var currentDoc doc
+	var shortenedTitle bool
 	var err error
 	revision := h.revision
 	switch h.kind {
@@ -233,7 +235,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		var body, phase string
 		err = tx.QueryRowContext(ctx, `SELECT body,status,coalesce(job_id,''),coalesce(worker_id,''),phase,revision,updated_at FROM notes WHERE project_id=? AND id=?`, project, h.owner).
 			Scan(&body, &item.Status, &item.JobID, &item.WorkerID, &phase, &revision, &item.At)
-		currentDoc = noteDocument(h.owner, body, item.JobID, item.WorkerID, phase)
+		currentDoc, shortenedTitle = noteDocument(h.owner, body, item.JobID, item.WorkerID, phase)
 		item.Title = currentDoc.title
 		parts = append(parts, part{"note", currentDoc.body, ""})
 	case "finding":
@@ -258,8 +260,14 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		}
 	}
 	best, most := parts[0], 0
+	snippetTitle := item.Title
+	// Only the synthetic ellipsis on a shortened note title can be removed
+	// when matching its duplicate prefix in the full retained note body.
+	if shortenedTitle {
+		snippetTitle = strings.TrimSuffix(snippetTitle, "…")
+	}
 	for _, p := range parts {
-		snippet, matched := snippetFor(plainText(p.text, item.Title), terms)
+		snippet, matched := snippetFor(plainText(p.text, snippetTitle), terms)
 		if matched > most || item.Snippet == "" && most == 0 {
 			best, most, item.Snippet = p, matched, snippet
 		}

@@ -781,3 +781,57 @@ func TestIndexRefusesUnsafeFiles(t *testing.T) {
 		t.Fatal("removed shared index")
 	}
 }
+
+func TestSearchRetainsRankedAlternatesForCurrentOwner(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "First job", "Kept platypus brief "+strings.Repeat("noise ", 250))
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "platypus platypus platypus platypus"}})
+	other := f.job("one", "Second job", "Other platypus brief")
+	f.note("one", "Platypus note")
+	f.must(f.index.follow(t.Context()))
+	var counts Counts
+	terms, _ := parseQuery("platypus")
+	hits, err := f.index.find(t.Context(), "project_one", match(terms), "job", 0, 1, &counts)
+	f.must(err)
+	if len(hits) != 2 || hits[0].owner != job || hits[0].source != sourceProgress || hits[1].owner != job || hits[1].source != sourceJob || counts != (Counts{Job: 2, Note: 1}) {
+		t.Fatalf("expected matching progress to outrank the brief, preserving alternate: %+v %+v", hits, counts)
+	}
+	before := f.search("one", "platypus", "&kind=job&limit=1")
+	if len(before.Items) != 1 || before.Items[0].ID != job || before.Items[0].Field != "progress" || !before.HasMore || before.Cursor == "" {
+		t.Fatalf("owner rank or pagination changed: %+v", before)
+	}
+	_, err = f.store.DB().Exec("DELETE FROM job_progress_history WHERE project_id=? AND job_id=?", "project_one", job)
+	f.must(err)
+	// No event or compare: both documents are still indexed, but the best
+	// document's authoritative progress row has been pruned.
+	after := f.search("one", "platypus", "&kind=job&limit=1")
+	if len(after.Items) != 1 || after.Items[0].ID != job || after.Items[0].Field != "brief" || !strings.Contains(after.Items[0].Snippet, "platypus") || after.Counts != before.Counts || after.Cursor != before.Cursor || !after.HasMore {
+		t.Fatalf("alternate brief or owner cursor/count was lost: %+v", after)
+	}
+	next := f.search("one", "platypus", "&kind=job&limit=1&cursor="+url.QueryEscape(after.Cursor))
+	if len(next.Items) != 1 || next.Items[0].ID != other || next.HasMore || next.Counts != after.Counts {
+		t.Fatalf("alternate candidates consumed an owner page: %+v", next)
+	}
+}
+
+func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *testing.T) {
+	f := newFixture(t)
+	// A stale index can retain many matching documents for one owner even
+	// when the authoritative history has shrunk. Populate only synthetic
+	// index metadata; no main-store writes or text can be returned from it.
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	const series = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) "
+	_, err = tx.Exec(series+"INSERT INTO sources(id,project,source,key,revision,title_hash) SELECT i,'project_one','progress',CAST(i AS TEXT),0,'' FROM n", maxCandidates+1)
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO docs(id,source_id,project,kind,owner,part) SELECT id,id,project,'job','synthetic-job',0 FROM sources")
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO words(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
+	f.must(err)
+	f.must(tx.Commit())
+	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
+		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
+	}
+}

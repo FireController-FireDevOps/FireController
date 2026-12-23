@@ -645,7 +645,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Required = []string{"MESSAGE_ID"}
 		out.Semantics = []string{"Reads one current recipient receipt (seen/acknowledged) under the bound project, without the message body or a different worker’s inbox. No writes or provider work.", "Discover outgoing handoffs with inbox sent; use --all there to include already handled history."}
 		out.Example = "<bound launcher> inbox delivery msg_0123456789abcdef0123456789abcdef"
-		out.Documentation = "docs/message-events.md"
+		out.Documentation = "skills/firecontroller-use/references/coordination.md"
 	case "inbox read":
 		out.Usage = "<bound launcher> inbox read MESSAGE_ID"
 		out.Required = []string{"MESSAGE_ID"}
