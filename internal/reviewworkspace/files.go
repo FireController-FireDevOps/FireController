@@ -37,7 +37,7 @@ func (m *Manager) ChangedFiles(ctx context.Context, w Workspace) ([]string, erro
 		return nil, err
 	}
 	var output bytes.Buffer
-	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
 	paths, err := parseChangedPaths(output.Bytes())
@@ -149,7 +149,7 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 // --numstat), honouring the comparison's own attributes but no textconv.
 func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (map[string]bool, error) {
 	var output bytes.Buffer
-	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
 	data := output.Bytes()
@@ -182,7 +182,7 @@ func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (m
 // The caller first validates every raw path under this same total deadline.
 func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([]string, error) {
 	var output bytes.Buffer
-	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--find-renames=50%", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--find-renames=50%", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
 	logical, err := parseChangedPaths(output.Bytes())

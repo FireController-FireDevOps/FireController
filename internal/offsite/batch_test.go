@@ -840,3 +840,82 @@ func TestBatchWorkspaceOwnerSurvivesProviderReorder(t *testing.T) {
 		})
 	}
 }
+
+
+func TestWindowsLiteralPath(t *testing.T) {
+	for _, path := range []string{`C:\fc\batch-other\work`, `C:\backup data\ready.old`, `C:/fc/batch-other/work`} {
+		if !windowsLiteralPath(path) {
+			t.Fatalf("canonical Windows path refused: %q", path)
+		}
+	}
+	for _, path := range []string{`C:\fc\folder.\work`, `C:/fc/folder /work`, `C:\fc\folder `} {
+		if windowsLiteralPath(path) {
+			t.Fatalf("nonliteral Windows spelling accepted: %q", path)
+		}
+	}
+}
+
+func TestBatchDanglingSourceWithTrailingSeparator(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(root, "removed-volume")
+	workspace := filepath.Join(root, "workspace")
+	link := filepath.Join(root, "source")
+	sep := string(filepath.Separator)
+	if err := os.Symlink(missing+sep, link); err != nil {
+		t.Skipf("cannot create source symlink: %v", err)
+	}
+	if sourcePathOverlaps(link, workspace) {
+		t.Fatal("a dangling directory source with a trailing separator is disjoint")
+	}
+	if !sourcePathOverlaps(link, filepath.Join(missing, "workspace")) {
+		t.Fatal("a workspace inside the dangling directory source was admitted")
+	}
+
+	aliased := filepath.Join(root, "ambiguous")
+	if err := os.Symlink(missing+sep+".."+sep+"elsewhere"+sep, aliased); err != nil {
+		t.Fatal(err)
+	}
+	if !sourcePathOverlaps(aliased, workspace) {
+		t.Fatal("unresolved traversal did not fail closed")
+	}
+}
+
+func TestBatchDanglingSourceWithLeadingCurrentDirectory(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "source")
+	sep := string(filepath.Separator)
+	if err := os.Symlink("."+sep+"."+sep+"removed-volume"+sep, link); err != nil {
+		t.Skipf("cannot create source symlink: %v", err)
+	}
+	if sourcePathOverlaps(link, filepath.Join(root, "workspace")) {
+		t.Fatal("a disjoint dangling relative source was refused")
+	}
+	if !sourcePathOverlaps(link, filepath.Join(root, "removed-volume", "workspace")) {
+		t.Fatal("a workspace inside the dangling relative source was admitted")
+	}
+}
+
+// A path that later writes go through must not cross a dangling link: only
+// the configured source may, and only one.
+func TestBatchMutationPathThroughDanglingLinkFailsClosed(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "state")
+	if err := os.Symlink(filepath.Join(root, "removed-volume"), link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if !pathsOverlap(filepath.Join(link, "batch"), filepath.Join(root, "elsewhere")) {
+		t.Fatal("a mutation path through a dangling link was proven disjoint")
+	}
+	if !sourcePathOverlaps(filepath.Join(root, "source"), filepath.Join(link, "batch")) {
+		t.Fatal("a source beside a dangling state link was proven disjoint")
+	}
+}

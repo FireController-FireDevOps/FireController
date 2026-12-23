@@ -58,7 +58,19 @@ func failure(code string) error {
 }
 
 func absolute(path string) bool {
-	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsAny(path, "\x00\r\n")
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsAny(path, "\x00\r\n") &&
+		(runtime.GOOS != "windows" || windowsLiteralPath(path))
+}
+
+// Refuse Win32-normalized names instead of relying on a lexical comparison
+// to establish isolation between paths whose components do not exist yet.
+func windowsLiteralPath(path string) bool {
+	for _, component := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidFetchTarget checks only argument shape, without configuration, filesystem
@@ -118,7 +130,7 @@ func loadConfig(path string) (Config, error) {
 		return c, failure("offsite_configuration_invalid")
 	}
 	// Resolve existing parent aliases, including macOS's /var -> /private/var.
-	if pathsOverlap(c.SourceRoot, c.StateDir) {
+	if sourcePathOverlaps(c.SourceRoot, c.StateDir) {
 		return c, failure("offsite_configuration_invalid")
 	}
 	return c, nil
