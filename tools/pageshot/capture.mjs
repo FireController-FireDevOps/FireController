@@ -53,27 +53,33 @@ async function installFont(context) {
 // until nothing on screen says it is loading and the layout stopped moving.
 // The sign-in form also flashes up while the site picks up the cookie, so it
 // only counts once the server refused the cookie or the form stayed.
-async function settle(page, budget, refused) {
+// Standalone function passed into the page; full capture begins at document
+// y=0, whereas viewport capture uses the current viewport coordinates.
+export function captureLoadingState({ full, maxFullHeight }) {
+  const root = document.documentElement;
+  const visible = (node) => {
+    const box = node.getBoundingClientRect();
+    const offset = full ? scrollY : 0;
+    const boundary = full ? Math.min(root.scrollHeight, maxFullHeight) : innerHeight;
+    return box.width > 0 && box.height > 0 && box.top + offset < boundary && box.bottom + offset > 0;
+  };
+  const waiting = [
+    ...document.querySelectorAll(
+      '.page-skeleton, .public-project-skeleton, .review-round-placeholder, [aria-busy="true"]',
+    ),
+  ].some(visible);
+  const signedIn = Boolean(document.querySelector('nav.navigation'));
+  const signInForm = Boolean(document.querySelector('#project-credential'));
+  return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
+}
+
+async function settle(page, budget, refused, full) {
   const deadline = Date.now() + budget;
   let previous = '';
   let still = 0;
   let formSince = 0;
   while (Date.now() < deadline) {
-    const now = await page.evaluate(() => {
-      const visible = (node) => {
-        const box = node.getBoundingClientRect();
-        return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0;
-      };
-      const waiting = [
-        ...document.querySelectorAll(
-          '.page-skeleton, .public-project-skeleton, .review-round-placeholder, [aria-busy="true"]',
-        ),
-      ].some(visible);
-      const signedIn = Boolean(document.querySelector('nav.navigation'));
-      const signInForm = Boolean(document.querySelector('#project-credential'));
-      const root = document.documentElement;
-      return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
-    });
+    const now = await page.evaluate(captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
     formSince = now.signInForm ? formSince || Date.now() : 0;
     if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
     still = now.signedIn && !now.waiting && now.shape === previous ? still + 1 : 0;
@@ -120,8 +126,40 @@ export function observeFailures(page, origin) {
   };
 }
 
+// Chromium may follow a redirect without re-entering Playwright's request
+// route handler. Refuse captured foreign content (even a transient navigation
+// or foreign HTTP response), but this is not a network-level egress control.
+export function observeCaptureOrigin(page, origin) {
+  let escaped = false;
+  const sameOrigin = (value) => {
+    try {
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) && url.origin === origin && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  };
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame() && !sameOrigin(frame.url())) escaped = true;
+  });
+  page.on('response', (response) => {
+    // Data/blob resources do not represent cross-origin HTTP egress.
+    try {
+      const url = new URL(response.url());
+      if (['http:', 'https:'].includes(url.protocol) && !sameOrigin(response.url())) escaped = true;
+    } catch {
+      escaped = true;
+    }
+  });
+  return (responseURL = page.url()) => {
+    if (escaped || !sameOrigin(page.url()) || !sameOrigin(responseURL))
+      stop('The page left its configured origin. No picture was taken.');
+  };
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
-// carries over to the next one. Requests to any other site are refused.
+// carries over. Browser routing blocks direct foreign requests; redirects may
+// bypass that routing. The installed service also requires network isolation.
 export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, settleBudget = 25000 }) {
   const context = await browser.newContext({
     ...SIZES[size],
@@ -147,23 +185,29 @@ export async function capture(browser, { origin, target, size, full = false, coo
     await installFont(context);
     const page = await context.newPage();
     const failures = observeFailures(page, origin);
+    const requireOrigin = observeCaptureOrigin(page, origin);
     const response = await page
       .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
       .catch(() => null);
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    const state = await settle(page, settleBudget, failures.refused);
+    requireOrigin(response.url());
+    const state = await settle(page, settleBudget, failures.refused, full);
+    requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const height = await page.evaluate(() => document.documentElement.scrollHeight);
     const { viewport } = SIZES[size];
+    requireOrigin();
     const image = await page.screenshot(
       full
         ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } }
         : {},
     );
+    const text = await page.evaluate(() => document.body.innerText);
+    requireOrigin();
     return {
       image,
-      text: await page.evaluate(() => document.body.innerText),
+      text,
       page: new URL(page.url()).pathname,
       state,
       page_height: height,

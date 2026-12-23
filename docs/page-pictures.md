@@ -29,7 +29,7 @@ The setting is startup-only; restart with the flag omitted to disable it.
 
 | Setting | Value |
 | --- | --- |
-| `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. The browser opens nothing else. |
+| `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. Pictures of other origins are refused. Browser routing blocks direct foreign requests, but redirects can bypass that routing; use the network isolation below for the service. |
 | `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network. |
 | `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
@@ -39,7 +39,11 @@ While the startup option is off, hosted connections don't list the tool, any cal
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](../examples/page-pictures.kubernetes.yaml) holds the container, its service and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Apply the file in FireController's namespace, then connect FireController to it with the next deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. `disable` disconnects it again, and an ordinary deploy keeps what is there. Enabling the connection also enables pictures at startup.
+[page-pictures.kubernetes.yaml](../examples/page-pictures.kubernetes.yaml) holds the container, its service and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file.
+
+This example requires the browser and controller to stay on the same node. Removing the default route intentionally prevents replies to remote-node pod addresses. Before applying the example, pin the authoritative controller Deployment to its persistent node using the node's `kubernetes.io/hostname` label and replace `REPLACE_CONTROLLER_NODE_HOSTNAME` in the browser Deployment with that same label value. The controller pods must have `app: firecontroller` in the same namespace, as already required by the network rule. Required pod affinity also prevents scheduling the browser without a matching controller pod on that node. Do not rely on pod affinity alone: Kubernetes does not evict an already scheduled browser when the controller moves. For a controller relocation, disable page pictures first and requalify both placements before enabling them again. Off-node routing is not supported by this isolation setup; do not restore the default route to make it work.
+
+Apply the file in FireController's namespace and verify both ready pods are on the pinned node before enabling the connection, then connect FireController to it with the next deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. `disable` disconnects it again, and an ordinary deploy keeps what is there. Enabling the connection also enables pictures at startup.
 
 There the browser opens pages on `http://127.0.0.1`, which leads straight to FireController inside the cluster. That way the network rule can allow FireController and nothing else, with no public address and no DNS.
 
@@ -49,6 +53,6 @@ Going back to a FireController version from before page pictures needs `--page-p
 
 ## Running the service safely
 
-The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController. The browser itself also refuses every other address.
+The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController. The browser also blocks direct foreign requests and refuses captured foreign content; this is not a substitute for network-level isolation of HTTP redirects.
 
 For the length of one picture it receives a sign-in that can read one project, so treat it as part of FireController: don't share it with anything else, and keep the link between them on a private network.
