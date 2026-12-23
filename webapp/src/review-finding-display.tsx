@@ -11,28 +11,22 @@ function label(value: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function FindingMarkdown({
-  children,
-  literal,
-  className,
-}: {
-  children: string;
-  literal?: true;
-  className?: string;
-}) {
+function FindingMarkdown({ children, literal, className }: { children: string; literal?: true; className?: string }) {
   if (literal || reviewMarkdownNeedsLiteral(children)) {
-    return <pre className={className} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{children}</pre>;
+    return (
+      <pre className={className} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {children}
+      </pre>
+    );
   }
-  return <EditorialMarkdown passiveLinks headingBase={4} className={className}>{children}</EditorialMarkdown>;
+  return (
+    <EditorialMarkdown compact passiveLinks className={className}>
+      {children}
+    </EditorialMarkdown>
+  );
 }
 
-export function CompactReviewFinding({
-  finding,
-  originalSource,
-}: {
-  finding: ReviewFinding;
-  originalSource?: object;
-}) {
+export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
@@ -88,7 +82,9 @@ export function CompactReviewFinding({
       )}
       <details className="review-finding-disclosure review-finding-technical">
         <summary>{decisionLabel} and fix details</summary>
-        <FindingMarkdown>{finding.decision_reason || 'No decision reason recorded.'}</FindingMarkdown>
+        <FindingMarkdown>
+          {finding.decision_reason || 'No decision reason recorded.'}
+        </FindingMarkdown>
         <dl>
           <div>
             <dt>Decision actor</dt>

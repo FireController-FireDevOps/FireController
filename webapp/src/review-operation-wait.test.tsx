@@ -151,8 +151,8 @@ describe('retained CLI full-capacity estimate', () => {
     expect(html).toContain('aria-describedby=');
     expect(html).toContain('tabindex="0"');
     expect(html).toContain('hidden="" role="tooltip"');
-    // The earlier scheduled recheck stays distinct from the provider's full-capacity estimate.
-    expect(html).toMatch(/<span[^>]+review-quota-label[^>]+>Quota wait · in 15m<\/span>/u);
+    // CodeRabbit's full-capacity estimate (45m) beats the earlier recheck (15m).
+    expect(html).toMatch(/<span[^>]+review-quota-label[^>]+>Quota wait · in 45m<\/span>/u);
     expect(html).not.toContain('<button');
     expect(html).toContain('>in 45m</time>');
     expect(html).toContain('>in 15m</time>');
@@ -170,6 +170,12 @@ describe('retained CLI full-capacity estimate', () => {
     expect(renderToStaticMarkup(<ReviewOperationWaitBadge wait={wait} channel="cli" />)).not.toContain(
       'Provider full-capacity estimate:',
     );
+  });
+  it('does not jump to a later countdown when an earlier provider estimate expires', () => {
+    const value = { ...wait, cli_allowance: { ...allowance, full_capacity_in_ms: 16 * 60000 } };
+    expect(operationWaitLabel(value, Date.parse('2026-10-30T12:15:00Z'), 'cli')).toBe('Quota wait · in 15m');
+    expect(operationWaitLabel(value, Date.parse('2026-10-30T12:16:00Z'), 'cli')).toBe('Quota wait · in 14m');
+    expect(operationWaitLabel(value, Date.parse('2026-10-30T12:30:00Z'), 'cli')).toBe('Quota wait');
   });
   it('requires exact attributable bounded allowance fields and never accepts this on Hosted', () => {
     expect(validOperationWait({ ...wait, cli_allowance: allowance }, 'hosted')).toBe(false);

@@ -46,6 +46,7 @@ workflow-check:
 # that hands them an unresolved temporary path fails here, not only on a developer machine.
 ci-selection-check:
 	python3 -m unittest discover -s tools/ci -p 'test_*.py'
+	umask 022 && python3 -m unittest discover -s tools/release -p 'test_package_clients.py'
 	umask 022 && python3 -c 'import os, subprocess, sys, tempfile; d = tempfile.TemporaryDirectory(); link = os.path.join(d.name, "tmp"); os.symlink(d.name, link); code = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/deploy", "-p", "test_*.py"], env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)'
 
 fmt-check:
@@ -81,6 +82,7 @@ vet:
 
 docs-check:
 	npm run docs:check
+	$(GO) test -count=1 -run '^TestDocumentedCommandsAndToolsExist$$' ./internal/cli
 
 browser-check:
 	npm --prefix webapp run check

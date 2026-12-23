@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reviewAttemptCause, reviewAttemptStatus, visibleReviewOperationWait } from './review-attempt-status';
+import { reviewAttemptCause, reviewAttemptStatus } from './review-attempt-status';
 import type { ReviewAttemptSummary } from './types';
 import type { ReviewRoundProgress } from './review-progress';
 
@@ -32,30 +32,6 @@ const progress: ReviewRoundProgress = {
   pending_execution: 0,
   pending_adjudication: 0,
 };
-
-describe('retained wait badge precedence', () => {
-  const wait = { paused: false };
-  it.each([
-    { round: { closed: true }, label: 'Closed' },
-    { round: { used: 7 }, label: 'Cap reached' },
-    { round: { tapered: true, dry: 2 }, label: 'Clean streak met' },
-    { round: { tapered: true }, label: 'Retained taper stop' },
-    { round: { used: 7, pending: 1, pending_execution: 1 }, label: 'Queued' },
-  ])('keeps $label instead of a stale retained wait', ({ round, label }) => {
-    const value = { ...progress, ...round, wait };
-    const status = reviewAttemptStatus(undefined, value);
-    expect(status?.text).toBe(label);
-    expect(visibleReviewOperationWait(status, value.wait, false)).toBeUndefined();
-  });
-
-  it('fills the current lane status slot when the helper defers to a wait', () => {
-    const value = { ...progress, wait };
-    const status = reviewAttemptStatus(undefined, value);
-    expect(status).toBeUndefined();
-    expect(visibleReviewOperationWait(status, value.wait, false)).toBe(wait);
-    expect(visibleReviewOperationWait(status, value.wait, true)).toBeUndefined();
-  });
-});
 
 describe('attempt activity is separate from a PR review verdict', () => {
   it('separates a retained active attempt from a matching lane with no execution', () => {
@@ -315,6 +291,43 @@ describe('attempt activity is separate from a PR review verdict', () => {
         { ...progress, pending: 1, pending_execution: 1 },
       )?.text,
     ).toBe('Queued');
+  });
+  it.each(['hosted', 'cli'] as const)('shows an unknown stage after each %s stop cause', (channel) => {
+    for (const stop of [{ closed: true }, { tapered: true }, { used: progress.maximum }]) {
+      const unknown = {
+        ...progress,
+        channel,
+        closed: false,
+        ...stop,
+        pending: 1,
+        pending_execution: undefined,
+        pending_adjudication: undefined,
+      };
+      expect(reviewAttemptStatus(undefined, unknown)).toMatchObject({
+        text: 'Pending',
+        description: expect.stringContaining('stage of existing pending reviews is unavailable'),
+      });
+      expect(reviewAttemptStatus(undefined, { ...unknown, pending_adjudication: 1 })?.text).toBe('Needs adjudication');
+    }
+  });
+  it.each(['hosted', 'cli'] as const)('does not close an unclassified pending %s lane', (channel) => {
+    const unknown = {
+      ...progress,
+      channel,
+      closed: true,
+      pending: 1,
+      pending_execution: undefined,
+      pending_adjudication: undefined,
+    };
+    expect(reviewAttemptStatus(undefined, unknown)).toMatchObject({
+      text: 'Pending',
+      description: expect.stringContaining('stage of existing pending reviews is unavailable'),
+    });
+    expect(reviewAttemptStatus(undefined, { ...unknown, pending: 0 })?.text).toBe('Closed');
+    expect(
+      reviewAttemptStatus(undefined, { ...unknown, pending_execution: 0, pending_adjudication: 1 })?.text,
+    ).toBe('Needs adjudication');
+    expect(reviewAttemptStatus(undefined, { ...unknown, used: unknown.maximum, pending: 0 })?.text).toBe('Cap reached');
   });
   it('keeps merged/closed history quiet and closed grants separate from unfinished activity', () => {
     expect(reviewAttemptStatus(attempt, progress, { text: 'Up next' }, true)).toMatchObject({

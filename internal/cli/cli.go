@@ -435,7 +435,8 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 	return context.WithTimeout(ctx, timeout)
 }
 
-func parseInvocation(args []string) (invocation, bool) {
+// splitInvocationOptions extracts global options using the real invocation grammar.
+func splitInvocationOptions(args []string) (invocation, []string, bool) {
 	var call invocation
 	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -476,26 +477,31 @@ func parseInvocation(args []string) (invocation, bool) {
 		if !assigned {
 			i++
 			if i >= len(args) || strings.HasPrefix(args[i], "--") {
-				return call, false
+				return call, nil, false
 			}
 			value = args[i]
 		}
 		if value == "" {
-			return call, false
+			return call, nil, false
 		}
 		if flag == "--profile" {
 			if call.hasProfile {
-				return call, false
+				return call, nil, false
 			}
 			call.profile, call.hasProfile = value, true
 		} else {
 			if call.hasProfilesFile {
-				return call, false
+				return call, nil, false
 			}
 			call.profilesFile, call.hasProfilesFile = value, true
 		}
 	}
-	if len(remaining) == 0 {
+	return call, remaining, true
+}
+
+func parseInvocation(args []string) (invocation, bool) {
+	call, remaining, valid := splitInvocationOptions(args)
+	if !valid || len(remaining) == 0 {
 		return call, false
 	}
 	call.command = remaining[0]
