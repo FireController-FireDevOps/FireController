@@ -22,6 +22,11 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	imports, err := importedMessagesInstalled(r.Context(), h.store.DB())
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	var value message
 	var forwarded retirementForward
 	var controllerRootValid bool
@@ -29,7 +34,7 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 	err = h.store.DB().QueryRowContext(r.Context(), `SELECT m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),m.body,m.created_at,m.origin_kind,
 		CASE WHEN m.origin_kind='controller' THEN EXISTS (
 			SELECT 1 FROM inbox_conversations c WHERE c.project_id=m.project_id AND c.id=m.conversation_id AND c.root_message_id=m.id
-		) ELSE 1 END,`+forwardingProjection+`,`+messageKindProjection+`,m.outbox_state=1
+		) ELSE 1 END,`+forwardingProjection+`,`+messageKindProjection(imports)+`,m.outbox_state=1
 		FROM inbox_messages m`+latestForwardingJoin+` WHERE m.project_id=? AND m.id=?`+originSQL(r.Context(), "m."), scope.ProjectID, r.PathValue("message_id")).Scan(append(append(fields, value.scanFields()...), &value.unseen)...)
 	if err != nil {
 		core.WriteError(w, selectedMessageReadError(err))
@@ -82,10 +87,15 @@ func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	imports, err := importedMessagesInstalled(r.Context(), h.store.DB())
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	var value messageDelivery
 	var seen, acknowledged sql.NullBool
 	fields := []any{&value.ID, &value.SenderWorkerID, &value.RecipientWorkerID, &seen, &acknowledged, &value.OriginKind}
-	err = h.store.DB().QueryRowContext(r.Context(), `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,m.origin_kind,`+messageKindProjection+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id WHERE m.project_id=? AND m.id=?`+originSQL(r.Context(), "m."), scope.ProjectID, r.PathValue("message_id")).Scan(append(fields, value.scanFields()...)...)
+	err = h.store.DB().QueryRowContext(r.Context(), `SELECT m.id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,s.seen,s.acknowledged,m.origin_kind,`+messageKindProjection(imports)+` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id WHERE m.project_id=? AND m.id=?`+originSQL(r.Context(), "m."), scope.ProjectID, r.PathValue("message_id")).Scan(append(fields, value.scanFields()...)...)
 	if err != nil {
 		core.WriteError(w, selectedMessageReadError(err))
 		return
