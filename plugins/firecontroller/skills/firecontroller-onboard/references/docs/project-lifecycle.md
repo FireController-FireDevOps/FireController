@@ -42,6 +42,8 @@ A browser sign-in fixes its project list when it signs in, so it sees a newly ad
 
 `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` with `{expected_permissions, permissions}` replaces a grant's permissions in this project and keeps its token, worker binding and other projects' grants. `manage` implies `read` and `write`, so the three levels are read, read and write, and manage. `expected_permissions` is the set the caller last saw; if the grant changed since, the server refuses with `409 credential_permissions_changed` and the current set. [Local API](local-api.md) owns the wire details.
 
+Giving a read-only login write also asks who it acts as: one worker, or every worker. A login that also reaches other projects can only take every worker; for one worker, make the agent its own login. A login tied to one worker can no longer sign in to the website. Logins that already name their workers keep them.
+
 The Access panel's **Change access** control on each row sends this request with the row's listed permissions as `expected_permissions`, and refreshes the list after a change or a `credential_permissions_changed` refusal. Your own row has no such control, so a manager cannot lower their own access from the browser and lose these panels; use `fc credentials update` from another manager for that.
 
 ## Labels

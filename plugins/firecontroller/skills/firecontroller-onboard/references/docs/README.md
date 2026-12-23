@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -60,6 +60,8 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
 - [Page questions](page-questions.md): "Ask about this" on PR and job pages, answered by the project coordinator through the inbox.
 - [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
+- [How a job finishes](job-finish.md): "Done when", the result, and the optional check by another worker.
+- [A job's history](job-history.md): everything that happened on a job, newest first, in one list.
 - [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
 - [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.

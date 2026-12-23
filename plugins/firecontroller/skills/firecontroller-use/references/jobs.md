@@ -2,11 +2,21 @@
 
 Read when creating, substantially rewriting or cleaning up a job. Routine updates use the current fields and local help without reopening this guide.
 
+## The example to follow
+
+"Done when people can export from Safari and Firefox on the live site. Safari works. Next: fix the Firefox download in PR 42. Jo said not to email customers yet."
+
+That is enough for a stranger to finish it. A normal two-hour job is about four short notes: start, two updates and the result.
+
 ## Give each fact one home
 
 - **Title:** the outcome in a short, understandable phrase.
-- **Brief:** scope, constraints and completion criteria. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and the user's authority explicitly.
-- **Progress summary:** current position, not a cumulative log of commands, reviews or test runs.
+- **Done when (`done_when`):** what finished looks like, in use and not just merged, including any limits. Write it once, at the start. Every change stays visible, so change it only when what was agreed changed.
+- **Needs a check (`needs_check`), optional:** switch it on for a feature with several parts, or when "done" was got wrong before. Leave it off for small fixes. A chat that didn't build it then compares the real thing with "Done when", and its earlier versions, and says in the note which chat checked. Never check what your own chat built, even though FireController allows it when chats share a worker. If the check no longer makes sense, switch it off with `check_off_reason`.
+- **Approved work (`approved_work`):** what the user said yes to that isn't finished, in a line. Write it when you won't do it straight away, and always before parking a job with approved parts left. Shorten it as parts finish, and empty it before you finish the job. If the user says not now, that takes the approval back: empty it when you park the job, and write their reason in progress. Don't put your own ideas there.
+- **Brief:** scope and constraints. Quote what the user asked for in their own words and say who said it. Don't replace it with your own design; keep that separate and say it is yours. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and the user's authority explicitly.
+- **Progress summary:** where it's up to, in a line or two, not a cumulative log of commands, reviews or test runs. Include what already failed and choices you made alone. FireController keeps the [history](docs/job-history.md).
+- **Result (`result`):** once, at the end: what was delivered and how you checked it. If nobody checked, leave `how_checked` out rather than guess.
 - **Next:** the immediate useful action, or the action after a named dependency/resumption. Refer to an existing checklist step instead of copying the plan.
 - **Typed blocker:** a dependency that prevents the job from proceeding. Leave the list empty when nothing blocks the job. Add or clear a blocker by its structured fields rather than repeating the whole progress report.
 - **Evidence:** pointers to native findings, changes, tests or documents supporting the record. Keep exact technical recovery information with the work that needs it.
@@ -54,4 +64,4 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. For a checklist item ID that starts with `-`, put the flags before `--` and pass both IDs after it: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
 
-Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Complete a job when its outcome is achieved and record useful evidence and any actual unproven boundary. A worker's optional primary focus and pause remain separate from job status.
+Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Complete a job when "Done when" is met, with its result and anything not proven. A worker's optional primary focus and pause remain separate from job status.

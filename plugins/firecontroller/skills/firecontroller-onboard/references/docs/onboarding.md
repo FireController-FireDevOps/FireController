@@ -6,7 +6,7 @@
 
 The project must be a repository that already exists on GitHub, because FireController checks it there. A public one needs no GitHub login. For a private one, start `fcd` with `--github-token-file PATH`, a private file holding a GitHub token that can read it.
 
-With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
+With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
 
 ```sh
 umask 077
@@ -100,7 +100,7 @@ These steps are optional and separate from registration. Each owner document has
 
   Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
 
-- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
+- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 

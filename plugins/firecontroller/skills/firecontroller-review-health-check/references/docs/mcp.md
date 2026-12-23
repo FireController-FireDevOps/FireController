@@ -81,8 +81,9 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_summary_set` | Required job_id, expected_job_revision, expected_revision, title, body and idempotency_key; guarded summary replacement or explicit clear. |
 | `job_revision_read` | Required job_id and positive revision; one retained full-state snapshot including its original brief, with no paging/current context/provider work. Missing history returns not_found. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
+| `job_log_read` | Required job_id and optional limit/cursor; one page of [what happened on the job](job-history.md), newest first. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
-| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds or what_changed field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
+| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check](job-finish.md) or [approved_work](job-state.md#approved-work) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
 | `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options and recommended. [Asks the user](job-questions.md) and returns a compact receipt. |
 | `job_question_update` | Required job_id, question_id, expected_revision, idempotency_key and action (accept, follow_up or withdraw); text for the last two. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
@@ -188,7 +189,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_checkpoint_read` | Required publication_id; compact stored publication state, without provider work. |
 | `review_checkpoint_recover` | Required idempotency_key/publication_id/expected_revision; optional retry_unposted (default false) and wait_seconds (0–900/default 2). Observation-only recovery by default; uncertain posts are never blindly repeated. |
 | `review_source_readiness` | Required pull_number; compact retained observations evaluated with current local policy, without provider work or merge authorization. |
-| `jobs_create` | Required idempotency_key/title; optional brief/worker_id/status; compact job receipt. |
+| `jobs_create` | Required idempotency_key/title; optional brief/worker_id/status/done_when/needs_check/approved_work; compact job receipt. |
 | `worker_pause_replace` | Required idempotency_key/expected_revision/paused/reason; guarded pause for optional same-project worker_id (defaults to the acting worker), with empty reason required for resume. |
 | `job_primary_replace` | Required idempotency_key/expected_revision/job_id; guarded focus replacement; optional same-project worker_id defaults to the acting worker, and empty job ID clears. |
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |
@@ -246,7 +247,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `worker_rename` | Project writer: rename a worker. Required worker_id, expected_name (its current name), name and idempotency_key. |
 | `worker_retirement_read` | Required worker_id. The [retirement preview](worker-retirement.md) shows counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward. |
 | `worker_retire` | Project writer. Required worker_id and idempotency_key. Retire after atomic job and note checks, forwarding pending messages to the acting worker or project coordinator. |
-| `project_credential_grant` | Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. Explicit key; no other-project or instance authority. |
+| `project_credential_grant` | Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. A login with read and write needs `connector_worker_id`, the one worker it acts as, or `any_worker:true` to act as every worker. Explicit key; no other-project or instance authority. |
 | `project_list` | Projects your credential can read; the instance administrator sees all. Archived projects are hidden unless include_archived. |
 | `project_create` | Project manager: register a GitHub repository as a new project with your own credential, which becomes its manager. Optional worker_name creates the first worker. See [project lifecycle](project-lifecycle.md). |
 | `project_repository_set` | Project manager: record the repository's new `OWNER/NAME` after a [transfer or rename](project-lifecycle.md#repository-transfer-or-rename). |
@@ -255,12 +256,12 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `project_delete` | Project manager: permanently delete a project after a full database snapshot; confirm_handle must equal its handle. |
 | `project_credentials_list` | Project manager: active credential grants with kind, permissions, connector workers, OAuth app and shared projects. |
 | `project_watched_branches_read` | Read the branches whose head CI the instance health monitor watches, with their revision. |
-| `project_credential_add` | Project manager: give an existing login or connector access to this project, keeping its token; a connector needs worker_ids. |
+| `project_credential_add` | Project manager: give an existing login or connector access to this project, keeping its token; a connector needs worker_ids; a personal login given read and write needs `["*"]`, since it acts as every worker. |
 | `project_credential_label` | Project manager: set or clear a display label on a login or connector with access here, so it can be told apart. Shared across projects; grants nothing. |
 | `worker_restore` | Project writer: undo a worker retirement if its name is free. |
 | `worker_wake_location_clear` | Project writer: remove a worker's wake claim. |
 | `project_credential_revoke` | Project manager: revoke a known credential's access to this project only. Preserves its other-project grants; no token or acting identity change. Explicit key, original ID retained after unknown outcome. |
-| `project_credential_update` | Project manager: replace one existing non-admin credential's permissions in this project under an exact expected_permissions guard. Preserves credential, principal, token and worker binding; changes no other project. manage implies read/write. No hidden role or identity switching. |
+| `project_credential_update` | Project manager: replace one existing non-admin credential's permissions in this project under an exact expected_permissions guard. Preserves credential, principal, token and worker binding; changes no other project. manage implies read/write. Giving a read-only login read and write needs `connector_worker_id`, the one worker it then acts as, or `any_worker:true`, unless it already names its workers. No hidden role or identity switching. |
 
 Review queue/run/attempt lists default to five entries; other limits use the API default when omitted and accept explicit values from 1 to 100. Reads never advance seen/ack state, change a job or write a checkpoint. Assigned jobs do not claim to contain primary-job or full resume context. Snapshot and event cursors have different scopes. Event reads retain no cursor and never automatically poll or resubscribe; an explicitly requested bounded wait can return an empty `timed_out` page. The finite snapshot/event operations are separate from the explicit quiet wait; none establishes idle-agent wakeup. Invalid, unknown, duplicate, exactly mis-cased, null or oversized tool fields fail before service work. When the declared input schema rejects the arguments, the `invalid_arguments` result names the failing field and the schema reason in `details`, so the caller can correct it without guessing. Profile selectors cannot be supplied as tool arguments.
 

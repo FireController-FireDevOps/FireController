@@ -4,7 +4,7 @@
 
 An agent calls the `page_picture` tool with a kind of page, an ID when the page shows one item, and `desktop` or `phone`. It gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed.
 
-To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/tools/pageshot/README.md).
+To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/pageshot/README.md).
 
 ## What an agent can see
 
@@ -39,11 +39,11 @@ While the setting is off, hosted connections don't list the tool, any call is to
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/examples/page-pictures.kubernetes.yaml) holds the container, its service and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Apply the file in FireController's namespace, then connect FireController to it with the next deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. `disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
+[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/examples/page-pictures.kubernetes.yaml) holds the container, its service and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Apply the file in FireController's namespace, then connect FireController to it with the next deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. `disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
 
 There the browser opens pages on `http://127.0.0.1`, which leads straight to FireController inside the cluster. That way the network rule can allow FireController and nothing else, with no public address and no DNS.
 
-A network rule alone is not enough: it covers only IPv4 between containers. So a first step, [only-firecontroller.sh](https://github.com/FireController-FireDevOps/FireController/blob/a4cb362b54e9725845f331bb22ff3d70ecf7bde7/tools/pageshot/only-firecontroller.sh), removes every route out of the container network except the one to FireController, and turns IPv6 off before the browser starts, and the browser has no right to undo that. What remains is the other containers' addresses and the server's address on that network. The rule blocks these except for ping and, on the server, ports 30000 to 32767. The server itself can also connect in, which the health checks need.
+A network rule alone is not enough: it covers only IPv4 between containers. So a first step, [only-firecontroller.sh](https://github.com/FireController-FireDevOps/FireController/blob/7e8ff340ccfe389ee734f86f2520bead02f27778/tools/pageshot/only-firecontroller.sh), removes every route out of the container network except the one to FireController, and turns IPv6 off before the browser starts, and the browser has no right to undo that. What remains is the other containers' addresses and the server's address on that network. The rule blocks these except for ping and, on the server, ports 30000 to 32767. The server itself can also connect in, which the health checks need.
 
 Going back to a FireController version from before page pictures needs `--page-picture-mode disable` in the same deploy, because the older version refuses the options and does not start.
 
