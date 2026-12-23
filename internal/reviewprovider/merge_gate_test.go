@@ -105,14 +105,14 @@ func TestObserveMergeGateCIDiscardsOwnContextOnBothReads(t *testing.T) {
 						rows = f.checks(candidateMerge, 1)
 					}
 					check := ciCheckFixture(1071)
-					check["name"], check["head_sha"], check["check_suite"] = strings.ToUpper(testMergeGateContext, false), candidateMerge, map[string]any{"id": 41}
+					check["name"], check["head_sha"], check["check_suite"] = strings.ToUpper(testMergeGateContext), candidateMerge, map[string]any{"id": 41}
 					rows = append(rows, check)
 					_ = json.NewEncoder(w).Encode(ciEnvelope(rows, len(rows)))
 				case mergePath + "/statuses":
 					// The gate may be publishing on the same SHA while CI is observed.
 					call := statusCalls.Add(1)
 					status := ciStatusFixture(91 + call)
-					status["context"] = strings.ToUpper(testMergeGateContext, false)
+					status["context"] = strings.ToUpper(testMergeGateContext)
 					if call > 1 {
 						status["state"] = "failure"
 					}
@@ -142,7 +142,7 @@ func TestObserveMergeGateCIRejectsEmptyOrRecursiveRequirementsBeforeHTTP(t *test
 	f := newCIObservationFixture(t, "merge")
 	for _, checks := range [][]RequiredCheck{
 		nil,
-		{{Context: strings.ToUpper(testMergeGateContext, false), AppID: 10}},
+		{{Context: strings.ToUpper(testMergeGateContext), AppID: 10}},
 		{{Context: "build", AppID: 10}, {Context: "build", AppID: 11}},
 	} {
 		_, err := f.g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", checks, testMergeGateContext, false)
