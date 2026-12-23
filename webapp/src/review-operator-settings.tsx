@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import { ApiError, validSettingValue } from './api';
 import type { BrowserCapabilities, SettingDescriptor, SettingDetail, SettingScope } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
+import { NumberField } from './number-field';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
 const hostedDispatch = 'settings.review.hosted_dispatch';
@@ -259,40 +260,43 @@ function SettingControls({
         {refusal && <p className="field-note">{refusal}</p>}
         {canEdit && (
           <div className="recipient-actions">
-            <label>
-              This project
-              {detail.descriptor.type === 'integer' ? (
-                <input
-                  aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
-                  type="number"
-                  min={detail.descriptor.minimum}
-                  max={detail.descriptor.maximum}
-                  value={proposed.value}
-                  disabled={action.locked}
-                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-                />
-              ) : detail.descriptor.type === 'text' ? (
-                <input
-                  aria-label={`${title} project value`}
-                  type="text"
-                  maxLength={2048}
-                  value={proposed.value}
-                  disabled={action.locked}
-                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-                />
-              ) : (
-                <select
-                  aria-label={`${title} project value`}
-                  value={proposed.value}
-                  disabled={action.locked}
-                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-                >
-                  {detail.descriptor.values.map((value) => (
-                    <option key={value}>{value}</option>
-                  ))}
-                </select>
-              )}
-            </label>
+            {detail.descriptor.type === 'integer' ? (
+              <NumberField
+                label="This project"
+                aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
+                min={detail.descriptor.minimum}
+                max={detail.descriptor.maximum}
+                value={proposed.value}
+                disabled={action.locked}
+                onChange={(value) => setDraft({ value, revision: detail.project.revision })}
+                shown={open}
+              />
+            ) : (
+              <label>
+                This project
+                {detail.descriptor.type === 'text' ? (
+                  <input
+                    aria-label={`${title} project value`}
+                    type="text"
+                    maxLength={2048}
+                    value={proposed.value}
+                    disabled={action.locked}
+                    onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                  />
+                ) : (
+                  <select
+                    aria-label={`${title} project value`}
+                    value={proposed.value}
+                    disabled={action.locked}
+                    onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                  >
+                    {detail.descriptor.values.map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                )}
+              </label>
+            )}
             <button
               type="button"
               disabled={

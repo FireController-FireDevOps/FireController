@@ -3,12 +3,119 @@
 export type SearchTerm = { words: string[]; phrase: boolean };
 type Word = { text: string; start: number; end: number };
 
+// Same default unicode61 Latin accent fold as internal/search/words.go.
+// Do not apply broad NFD normalization: multi-accent precomposed forms can
+// remain distinct in SQLite's default remove_diacritics=1 mode.
+const latinFoldGroups = [
+  'aÀÁÂÃÄÅàáâãäåĀāĂăĄąǍǎȀȁȂȃȦȧḀḁẠạẢả',
+  'bḂḃḄḅḆḇ',
+  'cÇçĆćĈĉĊċČč',
+  'dĎďḊḋḌḍḎḏḐḑḒḓ',
+  'eÈÉÊËèéêëĒēĔĕĖėĘęĚěȄȅȆȇȨȩḘḙḚḛẸẹẺẻẼẽ',
+  'fḞḟ',
+  'gĜĝĞğĠġĢģǦǧǴǵḠḡ',
+  'hĤĥȞȟḢḣḤḥḦḧḨḩḪḫẖ',
+  'iÌÍÎÏìíîïĨĩĪīĬĭĮįİǏǐȈȉȊȋḬḭỈỉỊị',
+  'jĴĵǰ',
+  'kĶķǨǩḰḱḲḳḴḵ',
+  'lĹĺĻļĽľḶḷḺḻḼḽ',
+  'mḾḿṀṁṂṃ',
+  'nÑñŃńŅņŇňǸǹṄṅṆṇṈṉṊṋ',
+  'oÒÓÔÕÖòóôõöŌōŎŏŐőƠơǑǒǪǫȌȍȎȏȮȯỌọỎỏ',
+  'pṔṕṖṗ',
+  'rŔŕŖŗŘřȐȑȒȓṘṙṚṛṞṟ',
+  'sŚśŜŝŞşŠšſȘșṠṡṢṣẛ',
+  'tŢţŤťȚțṪṫṬṭṮṯṰṱẗ',
+  'uÙÚÛÜùúûüŨũŪūŬŭŮůŰűŲųƯưǓǔȔȕȖȗṲṳṴṵṶṷỤụỦủ',
+  'vṼṽṾṿ',
+  'wŴŵẀẁẂẃẄẅẆẇẈẉẘ',
+  'xẊẋẌẍ',
+  'yÝýÿŶŷŸȲȳẎẏẙỲỳỴỵỶỷỸỹ',
+  'zŹźŻżŽžẐẑẒẓẔẕ',
+];
+const latinFold = new Map<string, string>();
+for (const group of latinFoldGroups) {
+  const [target, ...letters] = [...group];
+  for (const letter of letters) latinFold.set(letter, target);
+}
+// Unicode 6.1 case mappings differ from modern JavaScript lowercasing.
+// Exact aliases and identity ranges (first, last, stride) match the Go table
+// verified against SQLite's pinned unicode61 vocabulary.
+const unicode61CaseOverrides = new Map<string, string>([
+  ['µ', 'μ'],
+  ['ς', 'σ'],
+  ['ϐ', 'β'],
+  ['ϑ', 'θ'],
+  ['ϕ', 'φ'],
+  ['ϖ', 'π'],
+  ['ϰ', 'κ'],
+  ['ϱ', 'ρ'],
+  ['ϵ', 'ε'],
+  ['ι', 'ι'],
+  ['Å', 'a'],
+]);
+for (const [first, last, stride] of [
+  [0x37f, 0x37f, 1],
+  [0x528, 0x52e, 2],
+  [0x1c89, 0x1c89, 1],
+  [0x1c90, 0x1cba, 1],
+  [0x1cbd, 0x1cbf, 1],
+  [0x2c2f, 0x2c2f, 1],
+  [0xa698, 0xa69a, 2],
+  [0xa796, 0xa79e, 2],
+  [0xa7ab, 0xa7ae, 1],
+  [0xa7b0, 0xa7b4, 1],
+  [0xa7b6, 0xa7c4, 2],
+  [0xa7c5, 0xa7c7, 1],
+  [0xa7c9, 0xa7cb, 2],
+  [0xa7cc, 0xa7dc, 2],
+  [0xa7f5, 0xa7f5, 1],
+  [0x104b0, 0x104d3, 1],
+  [0x10570, 0x1057a, 1],
+  [0x1057c, 0x1058a, 1],
+  [0x1058c, 0x10592, 1],
+  [0x10594, 0x10595, 1],
+  [0x10c80, 0x10cb2, 1],
+  [0x10d50, 0x10d65, 1],
+  [0x118a0, 0x118bf, 1],
+  [0x16e40, 0x16e5f, 1],
+  [0x16ea0, 0x16eb8, 1],
+  [0x1e900, 0x1e921, 1],
+]) {
+  for (let code = first; code <= last; code += stride) {
+    const character = String.fromCodePoint(code);
+    unicode61CaseOverrides.set(character, character);
+  }
+}
+const diacritic = /[\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b\u0323-\u0328\u032d\u032e\u0330\u0331]/u;
+const token = /[\p{L}\p{N}\p{Co}]/u;
+const cherokee = /\p{Script=Cherokee}/u;
+
 function words(text: string): Word[] {
-  return [...text.matchAll(/[\p{L}\p{N}\p{M}\p{Co}]+/gu)].map((match) => ({
-    text: match[0].toLowerCase(),
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
+  const result: Word[] = [];
+  let at = 0,
+    start = -1,
+    folded = '';
+  const finish = () => {
+    if (start < 0) return;
+    result.push({ text: folded, start, end: at });
+    start = -1;
+    folded = '';
+  };
+  for (const character of text) {
+    if (token.test(character)) {
+      if (start < 0) start = at;
+      // Lowercase one code point at a time (not contextual final sigma).
+      // Cherokee case was added after Unicode 6.1; preserve it as SQLite does.
+      folded +=
+        latinFold.get(character) ??
+        unicode61CaseOverrides.get(character) ??
+        (cherokee.test(character) ? character : character.toLowerCase());
+    } else if (!diacritic.test(character)) finish();
+    at += character.length;
+  }
+  finish();
+  return result;
 }
 
 export function searchTerms(query: string): SearchTerm[] {
@@ -30,8 +137,7 @@ export function searchTerms(query: string): SearchTerm[] {
 export function highlightParts(text: string, query: string): { text: string; match: boolean }[] {
   const terms = searchTerms(query);
   const found = words(text);
-  const parts: { text: string; match: boolean }[] = [];
-  let at = 0;
+  const ranges: { start: number; end: number }[] = [];
   for (let i = 0; i < found.length; i++) {
     const length = Math.max(
       0,
@@ -46,11 +152,20 @@ export function highlightParts(text: string, query: string): { text: string; mat
       }),
     );
     if (!length) continue;
+    const start = found[i].start;
     const end = found[i + length - 1].end;
-    if (found[i].start > at) parts.push({ text: text.slice(at, found[i].start), match: false });
-    parts.push({ text: text.slice(found[i].start, end), match: true });
-    at = end;
-    i += length - 1;
+    const previous = ranges[ranges.length - 1];
+    // A later phrase can start inside an earlier one and extend its match.
+    // Inspect every word, then join only overlapping ranges.
+    if (previous && start < previous.end) previous.end = Math.max(previous.end, end);
+    else ranges.push({ start, end });
+  }
+  const parts: { text: string; match: boolean }[] = [];
+  let at = 0;
+  for (const range of ranges) {
+    if (range.start > at) parts.push({ text: text.slice(at, range.start), match: false });
+    parts.push({ text: text.slice(range.start, range.end), match: true });
+    at = range.end;
   }
   if (at < text.length) parts.push({ text: text.slice(at), match: false });
   return parts;

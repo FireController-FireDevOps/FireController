@@ -144,7 +144,16 @@ func executeMapImport(ctx, parent context.Context, c *client.Client, m *mapImpor
 	var err error
 	switch m.operation {
 	case "import-preview":
-		value, err = c.PreviewMapImport(ctx, m.document)
+		var preview client.MapImportPreview
+		if preview, err = c.PreviewMapImportCompact(ctx, m.document); err == nil {
+			// Never echo the selected document back in a local preview.
+			value = struct {
+				Ready         bool                   `json:"ready"`
+				PreviewSHA256 string                 `json:"preview_sha256,omitempty"`
+				Plan          []client.MapImportPlan `json:"plan"`
+				Conflicts     int64                  `json:"conflicts"`
+			}{preview.Ready, preview.PreviewSHA256, preview.Plan, preview.Conflicts}
+		}
 	case "import-apply":
 		value, err = c.ApplyMapImport(ctx, m.key, m.preview, m.document)
 	case "import-read":

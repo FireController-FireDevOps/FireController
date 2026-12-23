@@ -171,6 +171,9 @@ describe('live private project views', () => {
       summary = f.add(['job-summary', 'job_one']),
       delivery = f.add(['delivery', '', '']),
       brief = f.add(['job', 'job_one']),
+      changes = f.add(['changes']),
+      search = f.add(['search', 'backup', '', '']),
+      otherChanges = f.add(['changes'], true, ['fc', 'session', 'instance', 'other', 'worker']),
       other = f.add(['job-summary', 'job_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
     try {
       await refreshProjectMetadata(
@@ -182,6 +185,9 @@ describe('live private project views', () => {
       expect(summary.reads()).toBe(1);
       expect(delivery.reads()).toBe(1);
       expect(brief.reads()).toBe(0);
+      expect(changes.reads()).toBe(1);
+      expect(search.reads()).toBe(0);
+      expect(otherChanges.reads()).toBe(0);
       expect(other.reads()).toBe(0);
     } finally {
       f.close();

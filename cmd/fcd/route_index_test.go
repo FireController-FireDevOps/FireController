@@ -138,6 +138,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 			for _, route := range []apiroutes.Route{
 				{Method: "GET", Path: "/api/v1"}, {Method: "GET", Path: "/api/v1/instance"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/jobs"}, {Method: "POST", Path: "/api/v1/projects/{project_id}/jobs"},
+				{Method: "GET", Path: "/api/v1/projects/{project_id}/search"}, {Method: "GET", Path: "/api/v1/projects/{project_id}/changes"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/vars"}, {Method: "GET", Path: "/api/v1/projects/{project_id}/vars/{key}/history"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}"},
@@ -188,6 +189,10 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{"GET", "/api/v1/", token, "", 404},
 				{"GET", "/api/v1/unknown", token, "", 404},
 				{"GET", "/api/v1/projects/index-project/jobs", token, "", 200},
+				{"GET", "/api/v1/projects/index-project/search?q=absent", token, "", 503}, // index worker is not started in this fixture
+				{"GET", "/api/v1/projects/index-project/changes", token, "", 200},
+				{"GET", "/api/v1/projects/index-project/search?q=absent", "", "", 401},
+				{"GET", "/api/v1/projects/index-project/changes", "", "", 401},
 				{"POST", "/api/v1/projects/index-project/jobs", token, "", 403},
 				{"GET", "/api/v1/projects", token, "", 200}, // lists only its own projects
 				{"GET", "/api/v1/projects/index-project/browser-session", "", "", 401},

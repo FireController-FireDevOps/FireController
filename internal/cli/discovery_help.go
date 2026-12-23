@@ -295,6 +295,9 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 	case "import state", "import preview", "import apply", "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply", "map import-preview", "map import-apply":
 		out.Documentation = "docs/legacy-adoption.md"
 		semantics = "Privileged prepared import/transfer, not routine worker mutation. Preview validates without applying; apply retains source provenance and requires the exact preview fingerprint and explicit key. No provider acquisition or automatic review request. Preserve the exact file, fingerprint, key and binding after uncertain output."
+		if operation == "import apply" {
+			semantics += " Import is not an automatic Remote MCP or Codex wake. Plan an explicit destination-worker handoff for non-completed assignments or unacknowledged messages; after the confirmed or recovered receipt, recipients read their current inbox and assigned jobs using their own bindings."
+		}
 		if operation != "import state" {
 			args = "--file ABSOLUTE_PRIVATE_JSON_PATH"
 			if strings.HasSuffix(operation, "apply") {

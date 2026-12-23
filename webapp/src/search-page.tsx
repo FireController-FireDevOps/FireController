@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -23,6 +23,28 @@ const maxBytes = 200;
 
 function searchPath(query: string, kind?: SearchKind): string {
   return `?${new URLSearchParams({ ...(query ? { q: query } : {}), ...(kind ? { kind } : {}) })}`;
+}
+
+function searchQueryScope(key: readonly string[], query: string, kind?: SearchKind) {
+  return [...key, 'search', query, kind ?? ''];
+}
+
+// An explicit repeat of the current valid search refreshes its active page,
+// including when the cached result is still fresh but indexing is incomplete.
+// Leave its URL and paging state alone, and do not restart an in-flight read.
+export function refreshSameSearch(
+  client: QueryClient,
+  key: readonly string[],
+  query: string,
+  next: string,
+  kind: SearchKind | undefined,
+  valid: boolean,
+) {
+  if (!valid || !query || next !== query) return;
+  return client.invalidateQueries(
+    { queryKey: searchQueryScope(key, query, kind), refetchType: 'active' },
+    { cancelRefetch: false },
+  );
 }
 
 function itemPath(home: string, item: SearchItem): string {
@@ -107,18 +129,21 @@ function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string
 
 function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }) {
   const { session, key } = useWorkspace();
-  const paging = usePaging();
+  const paging = usePaging(JSON.stringify([key, kind, query]));
   const read = useQuery({
-    queryKey: [...key, 'search', query, kind ?? '', paging.cursor],
+    queryKey: [...searchQueryScope(key, query, kind), paging.cursor],
     queryFn: ({ signal }) =>
       session.api.search(
         { query, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
+        AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
       ),
     staleTime: 30_000,
     retry: retryOverloaded,
   });
-  const results = read.data;
+  const results =
+    read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind
+      ? read.data
+      : undefined;
   if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
     return (
       <div className="notice" role="alert">
@@ -179,17 +204,25 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
 }
 
 export function SearchPage() {
+  const { key } = useWorkspace();
+  const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const query = (params.get('q') ?? '').trim();
   const kind = kinds.find((entry) => entry.kind === params.get('kind'))?.kind;
   const [draft, setDraft] = useState(query);
   useEffect(() => setDraft(query), [query]);
   const terms = useMemo(() => searchTerms(query), [query]);
-  const tooLong = terms.length > maxWords || new TextEncoder().encode(query).length > maxBytes;
+  const tooManyBytes = new TextEncoder().encode(query).length > maxBytes;
+  const invalidWords = terms.length === 0 || terms.length > maxWords;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     (document.activeElement as HTMLElement | null)?.blur?.();
     const next = draft.trim();
+    const refresh = refreshSameSearch(client, key, query, next, kind, !tooManyBytes && !invalidWords);
+    if (refresh) {
+      void refresh;
+      return;
+    }
     setParams({ ...(next ? { q: next } : {}), ...(kind && next ? { kind } : {}) });
   };
   return (
@@ -216,9 +249,11 @@ export function SearchPage() {
         </button>
       </form>
       {query &&
-        (terms.length === 0 || tooLong ? (
+        (tooManyBytes || invalidWords ? (
           <p className="notice" role="status">
-            Search for 1 to {maxWords} words.
+            {tooManyBytes
+              ? `Search text must be at most ${maxBytes} UTF-8 bytes.`
+              : `Search for 1 to ${maxWords} words.`}
           </p>
         ) : (
           <SearchResultsView key={`${kind ?? ''}/${query}`} query={query} kind={kind} />

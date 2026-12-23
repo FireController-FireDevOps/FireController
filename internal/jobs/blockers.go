@@ -21,7 +21,7 @@ func invalidBlocker(message string) error {
 func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobblocker.Entry, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT b.id,b.kind,b.target_job,b.target_pull,b.target_worker,b.detail,
 		COALESCE((SELECT q.id FROM job_questions q WHERE q.project_id=b.project_id AND q.job_id=b.job_id AND q.blocker_id=b.id),'')
-		FROM job_typed_blockers b WHERE b.project_id=? AND b.job_id=? ORDER BY b.id LIMIT ?`, project, job, jobblocker.MaxEntries+2)
+		FROM job_typed_blockers b WHERE b.project_id=? AND b.job_id=? ORDER BY b.id LIMIT ?`, project, job, jobblocker.MaxReadableEntries+1)
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +32,9 @@ func readBlockers(ctx context.Context, tx *sql.Tx, project, job string) ([]jobbl
 		if err := rows.Scan(&b.ID, &b.Kind, &b.JobID, &b.PullNumber, &b.WorkerID, &b.Text, &b.QuestionID); err != nil {
 			return nil, err
 		}
-		// The conversion can retain twenty old job links and one text wait.
-		if !b.Valid() || len(out) > jobblocker.MaxEntries {
+		// Retained independent limits and the migrated wait may exceed the
+		// write ceiling. Read bounded compatibility rows to allow recovery.
+		if !b.Valid() || len(out) >= jobblocker.MaxReadableEntries {
 			return nil, core.Fail("storage_unavailable", "Stored job blockers are unavailable.", 500)
 		}
 		out = append(out, b)
