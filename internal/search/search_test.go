@@ -191,6 +191,35 @@ func TestSearchFindsEachKindAndFollowsChanges(t *testing.T) {
 	}
 }
 
+func TestSearchUsesModernSeparatorsForIndexedAndCurrentText(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "Emoji-bound words", "🤔retry🚀deploy then café and Ꭰ, ᎠꭰᏰ, 雪山路")
+	note := f.note("one", "Current note\nretry deploy")
+	f.must(f.index.follow(t.Context()))
+	for _, query := range []string{"retry", "🤔retry", "retr", `"retry deploy"`, `"🤔retry🚀deploy"`, "deploy cafe", "Ꭰ", "Ꭰꭰ", "雪山"} {
+		got := f.search("one", query, "&kind=job")
+		if got.Counts.Job != 1 || len(got.Items) != 1 || got.Items[0].ID != job || !strings.Contains(got.Items[0].Snippet, "🤔retry🚀deploy") {
+			t.Errorf("indexed %q: %+v", query, got)
+		}
+	}
+	if got := f.search("one", `"deploy retry"`, "&kind=job"); got.Counts.Job != 0 {
+		t.Errorf("wrong phrase order matched: %+v", got)
+	}
+	if w := f.call("GET", "project_one/search?q="+url.QueryEscape("🤔🚀"), readerToken("one"), nil); w.Code != http.StatusBadRequest {
+		t.Errorf("emoji-only query: %d %s", w.Code, w.Body)
+	}
+	// The candidate comes from the old indexed text. The current read must
+	// still find the same phrase in the changed body, without index following.
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 1, "body": "Current note\n🤔retry🚀deploy"})
+	if got := f.search("one", `"retry deploy"`, "&kind=note"); got.Counts.Note != 1 || len(got.Items) != 1 || got.Items[0].ID != note || got.Items[0].Snippet != "🤔retry🚀deploy" {
+		t.Errorf("stale candidate revalidation: %+v", got)
+	}
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 2, "body": "retry\n🤔deploy"})
+	if got := f.search("one", `"retry deploy"`, "&kind=note"); got.Counts.Note != 1 || len(got.Items) != 0 {
+		t.Errorf("phrase crossed indexed columns: %+v", got)
+	}
+}
+
 func TestSearchStaysInsideTheProject(t *testing.T) {
 	f := newFixture(t)
 	mine := f.job("one", "Shared word", "Mine")
@@ -276,6 +305,11 @@ func TestIndexNeverShowsRemovedTextAndRepairsItself(t *testing.T) {
 
 	// Another instance's file, and a damaged one, are rebuilt.
 	for name, spoil := range map[string]func() error{
+		"old tokenizer version": func() error {
+			_, err := f.index.writer.Exec(`UPDATE state SET value=? WHERE key='identity'`, "2:"+f.store.InstanceID())
+			f.index.close()
+			return err
+		},
 		"other instance": func() error {
 			_, err := f.index.writer.Exec(`UPDATE state SET value='1:instance_other' WHERE key='identity'`)
 			f.index.close()
@@ -403,6 +437,78 @@ func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
 		}
 		if !slices.Equal(folded, actual[i+1]) {
 			t.Errorf("%q: Go %q, SQLite %q", input, folded, actual[i+1])
+		}
+	}
+}
+
+// Verify the actual FTS token stream, not just the prepared string. Exercise
+// every ASCII byte (the no-copy fast path) and mixed text, including all cased
+// letters and numbers supported by the current Go Unicode table.
+func TestPreparedIndexWordsMatchQueryAndSnippetTokens(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`CREATE VIRTUAL TABLE words USING fts5(body,` + ftsTokenizer + `)`,
+		`CREATE VIRTUAL TABLE vocabulary USING fts5vocab(words,instance)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs := []string{"", "🤔🚀", "🤔retry🚀deploy", "café🤔Ꭰ", "café", "ộ", "a̸b", "́a", "Ångström", "µs", "ι", "Ꭰꭰ", "A雪🤔B", "A\ue000B", "a\u200db", "a\ufe0fb", "a\U0001f3ffb"}
+	for r := rune(0); r < 128; r++ {
+		text := "Ab" + string(r) + "Cd"
+		if got := indexText(text); got != text {
+			t.Fatalf("ASCII fast path changed %q into %q", text, got)
+		}
+		inputs = append(inputs, text, "雪"+text+"🤔Z")
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if (unicode.IsLetter(r) || unicode.IsNumber(r)) && (unicode.SimpleFold(r) != r || unicode.ToLower(r) != r || unicode.ToUpper(r) != r) {
+			inputs = append(inputs, "🤔"+string(r)+"🚀")
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i, input := range inputs {
+		if _, err := tx.Exec(`INSERT INTO words(rowid,body) VALUES (?,?)`, i+1, indexText(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`SELECT doc,term FROM vocabulary ORDER BY doc,offset`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	actual := make(map[int][]string)
+	for rows.Next() {
+		var doc int
+		var token string
+		if err := rows.Scan(&doc, &token); err != nil {
+			t.Fatal(err)
+		}
+		actual[doc] = append(actual[doc], token)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for i, input := range inputs {
+		var want []string
+		for _, word := range splitWords(input) {
+			want = append(want, word.text)
+		}
+		if !slices.Equal(actual[i+1], want) {
+			t.Errorf("%q: index %q, query/snippet %q", input, actual[i+1], want)
 		}
 	}
 }

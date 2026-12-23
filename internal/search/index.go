@@ -26,7 +26,7 @@ import (
 const (
 	// indexVersion covers the tables below and what load puts in them. A file
 	// of another version is thrown away and rebuilt.
-	indexVersion = "2"
+	indexVersion = "3"
 	pollInterval = 3 * time.Second
 	// A full comparison finds rows that changed without an event, such as
 	// progress removed by retention.
@@ -35,13 +35,17 @@ const (
 	eventPage       = 2000
 )
 
+// Both indexed documents and the current-record matcher use indexText before
+// SQLite tokenizes them. The ASCII tokenizer preserves those prepared words.
+const ftsTokenizer = "tokenize='ascii'"
+
 var indexSchema = []string{
 	`CREATE TABLE state(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 	`CREATE TABLE sources(id INTEGER PRIMARY KEY,project TEXT NOT NULL,source TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,title_hash TEXT NOT NULL,UNIQUE(project,source,key))`,
 	`CREATE TABLE docs(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL,project TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,part INTEGER NOT NULL)`,
 	`CREATE INDEX docs_source ON docs(source_id)`,
 	// Contentless: only word positions are stored, never the text.
-	`CREATE VIRTUAL TABLE words USING fts5(title,body,ids,content='',contentless_delete=1,tokenize='unicode61',prefix='2 3')`,
+	`CREATE VIRTUAL TABLE words USING fts5(title,body,ids,content='',contentless_delete=1,` + ftsTokenizer + `,prefix='2 3')`,
 }
 
 // Index owns the side file. It never writes to the main database.
@@ -620,7 +624,7 @@ func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceV
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO words(rowid,title,body,ids) VALUES(?,?,?,?)`, row, d.title, d.body, d.ids); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO words(rowid,title,body,ids) VALUES(?,?,?,?)`, row, indexText(d.title), indexText(d.body), indexText(d.ids)); err != nil {
 			return err
 		}
 	}

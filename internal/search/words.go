@@ -177,32 +177,87 @@ func searchDiacritic(r rune) bool {
 		r == 0x330 || r == 0x331
 }
 
+func foldSearchRune(r rune) rune {
+	if r < utf8.RuneSelf {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}
+	if to, ok := latinFold[r]; ok {
+		return to
+	}
+	if to, ok := unicode61CaseOverrides[r]; ok {
+		return to
+	}
+	if unicode.Is(unicode.Cherokee, r) {
+		// Cherokee acquired lowercase forms after Unicode 6.1. SQLite
+		// unicode61 preserves their original case.
+		return r
+	}
+	return unicode.ToLower(r)
+}
+
+func searchTokenRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9'
+	}
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)
+}
+
 func foldSearchWord(text string) string {
 	var folded strings.Builder
 	for _, r := range text {
-		if searchDiacritic(r) {
-			continue
+		if !searchDiacritic(r) {
+			folded.WriteRune(foldSearchRune(r))
 		}
-		if to, ok := latinFold[r]; ok {
-			r = to
-		} else if to, ok := unicode61CaseOverrides[r]; ok {
-			r = to
-		} else if !unicode.Is(unicode.Cherokee, r) {
-			// Cherokee acquired lowercase forms after Unicode 6.1. SQLite
-			// unicode61 preserves their original case.
-			r = unicode.ToLower(r)
-		}
-		folded.WriteRune(r)
 	}
 	return folded.String()
 }
 
-// splitWords follows unicode61 token boundaries and folds the comparison
-// text only, leaving source byte/rune offsets intact for the snippet.
+// indexText prepares the same folded words that splitWords uses for queries
+// and snippets. Modern letters, numbers and private-use characters form words;
+// punctuation, emoji and other symbols separate them. SQLite's older unicode61
+// categories would instead swallow some newer emoji into neighboring words.
+// The ASCII FTS tokenizer only splits the ASCII separators and folds ASCII
+// case, so it preserves this prepared non-ASCII word stream. Pure ASCII text
+// already has identical boundaries and case in that tokenizer and needs no
+// copy. Build other text in one pass, without allocating one word per token.
+func indexText(text string) string {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return preparedWords(text)
+		}
+	}
+	return text
+}
+
+func preparedWords(text string) string {
+	var folded strings.Builder
+	folded.Grow(len(text))
+	inWord := false
+	for _, r := range text {
+		if searchTokenRune(r) {
+			if !inWord && folded.Len() != 0 {
+				folded.WriteByte(' ')
+			}
+			folded.WriteRune(foldSearchRune(r))
+			inWord = true
+		} else if !searchDiacritic(r) {
+			inWord = false
+		}
+	}
+	return folded.String()
+}
+
+// splitWords follows modern Unicode token boundaries and preserves the
+// unicode61-compatible comparison fold, leaving source byte/rune offsets intact
+// for the snippet. Keep boundaries and folding in step with indexText and the
+// browser's search-words.ts.
 func splitWords(text string) (words []word) {
 	start, runeStart, position := -1, 0, 0
 	for i, r := range text {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r) {
+		if searchTokenRune(r) {
 			if start < 0 {
 				start, runeStart = i, position
 			}

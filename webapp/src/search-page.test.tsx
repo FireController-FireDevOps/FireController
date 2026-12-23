@@ -202,6 +202,17 @@ describe('search words', () => {
     expect(marked('ᎠꭰᏰ', 'Ꭰꭰ')).toEqual(['ᎠꭰᏰ']);
   });
 
+  it('treats emoji as separators without changing original display offsets', () => {
+    const text = '🤔retry🚀deploy';
+    expect(searchTerms('🤔🚀')).toEqual([]);
+    expect(searchTerms('🤔retry')).toEqual(searchTerms('retry'));
+    expect(marked(text, 'retr')).toEqual(['retry']);
+    expect(marked(text, '🤔retry')).toEqual(['retry']);
+    expect(marked(text, '"retry deploy"')).toEqual(['retry🚀deploy']);
+    expect(marked(text, '"deploy retry"')).toEqual([]);
+    expect(highlightParts(text, 'retry').map(part => part.text).join('')).toBe(text);
+  });
+
   it('joins overlapping exact phrases without duplicating or omitting source text', () => {
     const text = 'Before backup, lock held tight; after';
     const query = '"backup lock" "lock held" "held tight"';
