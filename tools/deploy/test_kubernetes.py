@@ -560,7 +560,7 @@ class RolloutSequenceTests(unittest.TestCase):
                  retention_mode=None, lease_environment=None, replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
-                 running_identity=True, catalog=None, staged=False, catalog_loads=True):
+                 running_identity=True, catalog=None, staged=False, catalog_loads=True, unknown_option=None):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -639,7 +639,10 @@ class RolloutSequenceTests(unittest.TestCase):
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
-                return subprocess.CompletedProcess(command, 0, "git version\n" + deployment.LOCK_MARK + ("1" if locks else "0") + "\n"
+                known = ["data-dir", "listen", "retention-dry-run", "retention-enabled", *(
+                    token.lstrip("-").partition("=")[0] for token in [*(controller_args or []), "--remote-mcp-origin"])]
+                usage = "".join("  -%s string\n    \tuse it with --%s\n" % (name, unknown_option) for name in known if name != unknown_option)
+                return subprocess.CompletedProcess(command, 0, "git version\n" + usage + deployment.LOCK_MARK + ("1" if locks else "0") + "\n"
                                                    + deployment.CATALOG_MARK + ("1" if catalog_loads else "0") + "\n")
             if args[0] == "create":
                 pod = json.loads(kwargs["input"])
@@ -724,7 +727,7 @@ class RolloutSequenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError): deployment.main()
                 elif recovery_failure:
                     with self.assertRaisesRegex(RuntimeError, "fixture API recovery failed"): deployment.main()
-                elif preflight_failure or not catalog_loads or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
+                elif preflight_failure or unknown_option or not catalog_loads or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
                 else:
                     deployment.main()
@@ -854,6 +857,17 @@ class RolloutSequenceTests(unittest.TestCase):
         self.assertNotIn(("POST", "deployment-drain"), http)
         self.assertTrue(any(action[0] == "delete" for action in actions))
         self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_an_option_the_new_image_does_not_know_stops_before_the_drain(self):
+        live = ["--data-dir", "/data", "--merge-gate-config=/operator/merge-gate.json"]
+        for refused in ({"unknown_option": "merge-gate-config"},  # already live
+                        {"unknown_option": "remote-mcp-origin", "remote_mode": "enable"}):  # added by this rollout
+            with self.subTest(refused=refused):
+                actions, http = self.exercise(controller_args=live, **refused)
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+        self.exercise(controller_args=live)
+        self.assertEqual(deployment.missing_options(["--backup", "-1", "serve", "--data-dir", "/x"], "  -backup-keep int\n  -data-dir string\n"), ["backup"])
 
     @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
     def test_refusals_before_the_replacement_leave_the_live_catalog(self):

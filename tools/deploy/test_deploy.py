@@ -6,6 +6,7 @@ import contextlib
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1072,13 +1073,35 @@ class HelperActivation(unittest.TestCase):
         install, _ = self.exercise_rollout(slow, extra=["--accept-migration-pause"])
         install.assert_called_once()
 
-    def test_a_stopped_deploy_opens_admission_at_once(self):
-        with patch.object(h, "resume_admission") as resume, patch.object(h, "verify_when_ready"), \
-                patch.object(h, "restore_review_catalog", return_value=False):
-            self.exercise_rollout({}, stopped=True)
-        resume.assert_called_once_with()
+    def test_a_stopped_deploy_ends_its_rollout_and_opens_admission_at_once(self):
+        """A real stop signal arrives while a real rollout process holds the drain."""
+        real_run, started = subprocess.run, []
+        rollout = "import os, pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); " \
+                  "pathlib.Path(sys.argv[2]).write_text(str(os.getpid())); os.kill(int(sys.argv[1]), signal.SIGTERM); time.sleep(60)"
 
-    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=(), stopped=False):
+        def drain_then_wait(command, **_):
+            self.assertIn("--drain-seconds", command)
+            started.append(time.monotonic())
+            return real_run([sys.executable, "-c", rollout, str(os.getpid()), str(drained)], timeout=50)
+
+        def resume():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(drained.read_text()), 0)
+            drained.unlink()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(h, "resume_admission", side_effect=resume) as resumed, \
+                patch.object(h, "verify_when_ready"), patch.object(h, "restore_review_catalog", return_value=False):
+            drained = Path(directory) / "drained"
+            previous = signal.signal(signal.SIGTERM, h.session_ended)
+            try:
+                self.exercise_rollout({}, stopped=drain_then_wait)
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+            self.assertFalse(drained.exists())
+        resumed.assert_called_once_with()
+        self.assertLess(time.monotonic() - started[0], 30)
+
+    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=(), stopped=None):
         def main_or_refusal(argv):
             try:
                 return h.main(argv)
@@ -1139,9 +1162,7 @@ class HelperActivation(unittest.TestCase):
                     patch.object(h, "verify_assets") as verify_assets, \
                     patch.object(h, "_select_verified_helper_generation_locked") as activate, \
                     patch.object(h, "log"), \
-                    patch.object(h.subprocess, "run", return_value=rollout,
-                                 # What the driver's stop signal raises while it waits for the rollout.
-                                 side_effect=h.DeployError("deploy host session ended") if stopped else None) as run, \
+                    patch.object(h.subprocess, "run", return_value=rollout, side_effect=stopped) as run, \
                     patch.object(h, "CREDENTIAL", root / "private-admin.token"):
                 argv = ["--source", NEW, "--image", image, "--fcd", str(candidate), "--fcd-sha256", candidate_sha, *extra]
                 result = main_or_refusal(argv)
@@ -1456,10 +1477,9 @@ class TrialStart(unittest.TestCase):
         self.assertEqual(h.trial_options(self.LIVE), (
             ["--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--history-collection"], self.WITHHELD))
 
-    def start(self, code=0, known=None, accept=""):
-        help_text = "".join("  -%s string\n    \tusage\n" % name for name in (self.WITHHELD if known is None else known))
-        answers = [subprocess.CompletedProcess([], 0, "", help_text), subprocess.CompletedProcess([], code, '{"reads": 17}', "it exited with 3")]
-        with patch.object(h.subprocess, "run", side_effect=answers) as run:
+    def start(self, code=0, accept=""):
+        answer = subprocess.CompletedProcess([], code, '{"reads": 17}', "it exited with 3")
+        with patch.object(h.subprocess, "run", return_value=answer) as run:
             return h.start_trial("/new/fcd", Path("/copy"), self.LIVE, accept=accept), run.call_args.args[0]
 
     def test_the_copy_runs_sealed_and_gently_and_a_failure_stops_the_deploy(self):
@@ -1471,8 +1491,6 @@ class TrialStart(unittest.TestCase):
             self.start(code=1)
         accepted = self.start(code=1, accept="known slow page")[0]
         self.assertEqual((accepted["state"], accepted["failure_accepted_because"]), ("failed", "known slow page"))
-        with self.assertRaisesRegex(h.DeployError, "no longer takes the live option --review-catalog"):
-            self.start(known=[name for name in self.WITHHELD if name != "review-catalog"])
 
     def trial(self, mode):
         with tempfile.TemporaryDirectory() as directory:

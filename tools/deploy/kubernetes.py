@@ -30,6 +30,13 @@ CATALOG_MARK = "fc-review-catalog="
 PRE_STOP_SECONDS = 1
 
 
+def missing_options(arguments, help_text):
+    """Name the options that fcd's own help does not list; it exits on those."""
+    known = set(re.findall(r"^  -([a-z][a-z0-9-]*)", help_text, re.M))
+    names = {token.lstrip("-").partition("=")[0] for token in arguments if re.match(r"--?[a-z]", token)}
+    return sorted(names - known)
+
+
 class OperatorUnavailable(RuntimeError):
     pass
 
@@ -509,8 +516,9 @@ def main():
     node = next(iter(nodes))
     lock_probe = "if /fcd " + DAEMON_LOCK_CAPABILITY + " >/dev/null 2>&1; then echo " + LOCK_MARK + "1; else echo " + LOCK_MARK + "0; fi"
 
-    def check_image(image, preflight, catalog=None):
-        """Run a disposable pod of image; report whether its fcd takes the daemon lock."""
+    def check_image(image, preflight, catalog=None, options=()):
+        """Run a disposable pod of image; report whether its fcd takes the daemon lock.
+        Options are the arguments that its fcd must know from the help that preflight prints."""
         name = "fc-image-check-" + uuid.uuid4().hex[:12]
         spec = {
             "apiVersion": "v1", "kind": "Pod",
@@ -550,7 +558,11 @@ def main():
             if created.returncode:
                 raise RuntimeError("image preflight could not start; live admission is unchanged")
             command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
-            lines = command(["logs", "pod/" + name, "-c", "check"]).splitlines()
+            output = command(["logs", "pod/" + name, "-c", "check"])
+            lines = output.splitlines()
+            missing = missing_options(options, output)
+            if missing:
+                raise RuntimeError("the new image does not know " + ", ".join("--" + option for option in missing) + "; live admission is unchanged")
             if catalog is not None and CATALOG_MARK + "1" not in lines:
                 raise RuntimeError("the new image cannot load " + str(catalog) + " as the controller's user; live admission is unchanged")
             marks = [line for line in lines if line.startswith(LOCK_MARK)]
@@ -560,14 +572,14 @@ def main():
         finally:
             command(["delete", "pod", name, "--ignore-not-found", "--timeout=30s"], timeout=35)
 
-    preflight = "git --version >/dev/null; /fcd --help >/dev/null 2>&1"
+    preflight = "git --version >/dev/null; /fcd --help 2>&1"
     if replacements is not None:
         preflight += "; /coderabbit --version >/dev/null 2>&1"
     started = time.monotonic()
     checked_catalog = args.review_catalog
     if args.switch_review_catalog is not None:
         checked_catalog = args.review_catalog.with_name(args.review_catalog.name + ".next")
-    target_locks = check_image(args.image, preflight, checked_catalog)
+    target_locks = check_image(args.image, preflight, checked_catalog, desired_args)
     # A successor may start beside the old pod only if both daemons take the
     # lock. Check what actually runs, not the template: a manual rollback
     # (kubectl rollout undo) can leave an older image under the rolling strategy.
