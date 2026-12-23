@@ -391,7 +391,7 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	if err != nil || !preview.Ready {
 		t.Fatal(preview, err)
 	}
-	// Twenty details are retained, with has_more when another conflict exists.
+	// Several entries changed since the preview.
 	for i := range 21 {
 		entry := doc.Entries[i].Entry
 		entry.Title = "Manual update"
@@ -400,8 +400,12 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 		}
 	}
 	_, err = c.ApplyMapImport(t.Context(), "large-map-new-key", preview.PreviewSHA256, raw)
-	if n := conflictBytes.Load(); n <= 4<<10 || n > 64<<10 {
-		t.Fatalf("actual conflict response %d bytes did not exercise the separate budget", n)
+	// This service refuses with only the conflict count, so the refusal stays
+	// small; the client's larger error budget is a margin, not a need. (#228's
+	// server listed up to twenty conflicting entries and its test required a
+	// refusal over 4 KiB; develop kept the count-only refusal.)
+	if n := conflictBytes.Load(); n == 0 || n > 4<<10 {
+		t.Fatalf("actual conflict response %d bytes, want a count-only refusal", n)
 	} else {
 		t.Logf("actual HTTP 409 conflict response: %d bytes", n)
 	}

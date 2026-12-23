@@ -85,7 +85,8 @@ func (f *fixture) call(method, path, token string, body any) *httptest.ResponseR
 	r := httptest.NewRequest(method, "/api/v1/projects/"+path, strings.NewReader(string(raw)))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Idempotency-Key", core.NewID("key"))
-	r.Header.Set("X-FireController-Worker", "worker_"+strings.TrimPrefix(strings.Split(path, "/")[0], "project_"))
+	r.Header.Set("X-FC-Instance", f.store.InstanceID())
+	r.Header.Set("X-FC-Worker", "worker_"+strings.TrimPrefix(strings.Split(path, "/")[0], "project_"))
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
 	return w
