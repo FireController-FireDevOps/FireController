@@ -142,32 +142,42 @@ describe('activity-driven browser renewal', () => {
       failure: vi.fn(),
       now: () => now,
     });
+    const activity = vi.spyOn(owner, 'activity');
     const stop = listenForSessionActivity(owner, target, visibility);
-    target.dispatchEvent(new Event('pointerdown'));
-    await owner.activity();
+    const dispatch = async (source: EventTarget, kind: string) => {
+      const count = activity.mock.calls.length;
+      source.dispatchEvent(new Event(kind));
+      expect(activity).toHaveBeenCalledTimes(count + 1);
+      // Await the actual listener's admission, never invoke activity manually.
+      await activity.mock.results[count].value;
+    };
+    await dispatch(target, 'pointerdown');
     expect(renew).toHaveBeenCalledTimes(1);
-    target.dispatchEvent(new Event('keydown'));
-    await owner.activity();
+    await dispatch(target, 'keydown');
     expect(renew).toHaveBeenCalledTimes(1);
     now += renewalThrottleMilliseconds;
-    visible = false;
-    visibility.dispatchEvent(new Event('visibilitychange'));
-    target.dispatchEvent(new Event('keydown'));
-    expect(renew).toHaveBeenCalledTimes(1);
-    visible = true;
-    visibility.dispatchEvent(new Event('visibilitychange'));
-    await owner.activity();
+    await dispatch(target, 'keydown');
     expect(renew).toHaveBeenCalledTimes(2);
     now += renewalThrottleMilliseconds;
-    target.dispatchEvent(new Event('pageshow'));
-    await owner.activity();
+    visible = false;
+    await dispatch(visibility, 'visibilitychange');
+    await dispatch(target, 'keydown');
+    expect(renew).toHaveBeenCalledTimes(2);
+    visible = true;
+    await dispatch(visibility, 'visibilitychange');
     expect(renew).toHaveBeenCalledTimes(3);
+    now += renewalThrottleMilliseconds;
+    await dispatch(target, 'pageshow');
+    expect(renew).toHaveBeenCalledTimes(4);
+    const calls = activity.mock.calls.length;
     stop();
     now += renewalThrottleMilliseconds;
     for (const kind of ['pointerdown', 'keydown', 'pageshow']) target.dispatchEvent(new Event(kind));
     visibility.dispatchEvent(new Event('visibilitychange'));
     await Promise.resolve();
-    expect(renew).toHaveBeenCalledTimes(3);
+    // The spy proves removal independently of stop() refusing an invocation.
+    expect(activity).toHaveBeenCalledTimes(calls);
+    expect(renew).toHaveBeenCalledTimes(4);
   });
 });
 

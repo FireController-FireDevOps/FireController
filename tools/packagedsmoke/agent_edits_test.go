@@ -251,7 +251,8 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 		t.Fatal("packaged MCP exact revision failed")
 	}
 	historyBody, err := json.Marshal(historical.StructuredContent)
-	if err != nil || json.Unmarshal(historyBody, &original) != nil || original.State.Brief != brief {
+	var mcpOriginal client.JobHistoryEntry
+	if err != nil || json.Unmarshal(historyBody, &mcpOriginal) != nil || mcpOriginal.Revision != 1 || mcpOriginal.State.Brief != brief {
 		t.Fatal("packaged MCP lost historical brief")
 	}
 	var reopened client.ChecklistReceipt

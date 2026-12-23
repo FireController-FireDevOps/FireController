@@ -162,21 +162,35 @@ func TestPackagedBrowserSmoke(t *testing.T) {
 	}
 	lines := bytes.Split(bytes.TrimSpace(output.bytes()), []byte("\n"))
 	var result struct {
-		State                    string `json:"state"`
-		FixtureWrites            int    `json:"fixture_writes"`
-		SessionPosts             int    `json:"session_posts"`
-		SessionDeletes           int    `json:"session_deletes"`
-		SessionRenewals          int    `json:"session_renewals"`
-		ActionWrites             int    `json:"action_writes"`
-		MetadataReconnect        bool   `json:"metadata_reconnect"`
-		InjectedMetadataFailures int    `json:"injected_metadata_failures"`
-		InjectedConsoleErrors    int    `json:"injected_console_errors"`
-		PresentationReads        int    `json:"presentation_reads"`
-		MetadataStreams          int    `json:"metadata_streams"`
-		InboxStreams             int    `json:"inbox_streams"`
+		State                      string `json:"state"`
+		FixtureWrites              int    `json:"fixture_writes"`
+		SessionPosts               int    `json:"session_posts"`
+		SessionDeletes             int    `json:"session_deletes"`
+		SessionRenewals            int    `json:"session_renewals"`
+		ActionWrites               int    `json:"action_writes"`
+		MetadataReconnect          bool   `json:"metadata_reconnect"`
+		InjectedMetadataFailures   int    `json:"injected_metadata_failures"`
+		InjectedConsoleErrors      int    `json:"injected_console_errors"`
+		PresentationReads          int    `json:"presentation_reads"`
+		MetadataStreams            int    `json:"metadata_streams"`
+		InboxStreams               int    `json:"inbox_streams"`
+		RenewalCursorsPreserved    bool   `json:"renewal_cursors_preserved"`
+		RecoverySnapshotCursors    bool   `json:"recovery_snapshot_cursors"`
+		RenewedMetadataStreams     int    `json:"renewed_metadata_streams"`
+		RenewedInboxStreams        int    `json:"renewed_inbox_streams"`
+		RecoveredPresentationReads int    `json:"recovered_presentation_reads"`
+		RecoveredInboxSnapshots    int    `json:"recovered_inbox_snapshots"`
+		RecoveredMetadataStreams   int    `json:"recovered_metadata_streams"`
+		RecoveredInboxStreams      int    `json:"recovered_inbox_streams"`
 	}
 	if len(lines) != 2 || json.Unmarshal(lines[1], &result) != nil || result.State != "PASS" || result.FixtureWrites != 15 || result.SessionPosts != 2 || result.SessionDeletes != 2 || result.SessionRenewals != 1 || result.ActionWrites != 7 || !result.MetadataReconnect || result.InjectedMetadataFailures != 1 || result.InjectedConsoleErrors < 0 || result.InjectedConsoleErrors > 1 || result.PresentationReads != 4 || result.MetadataStreams != 3 || result.InboxStreams != 2 {
 		t.Fatal("invalid packaged browser result")
+	}
+	if !result.RenewalCursorsPreserved || !result.RecoverySnapshotCursors ||
+		result.RenewedMetadataStreams != 1 || result.RenewedInboxStreams != 1 ||
+		result.RecoveredPresentationReads != 1 || result.RecoveredInboxSnapshots != 1 ||
+		result.RecoveredMetadataStreams != 1 || result.RecoveredInboxStreams != 1 {
+		t.Fatal("invalid browser renewal and recovery cursor proof")
 	}
 	daemon.stop(t)
 	if external.Load() != 0 {
