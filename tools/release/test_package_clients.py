@@ -625,7 +625,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 cwd=fixture, check=True, env=git_env,
             )
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=fixture, text=True, env=git_env).strip()
-            output = Path(tmp) / "marketplace"
+            output = Path(tmp).resolve() / "marketplace"
             clients.build_plugin(revision, output, root=fixture)
             self.assertEqual(json.loads((output / "source.json").read_text()),
                              {"source_revision": revision, "version": "0.1.1"})
@@ -646,7 +646,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_failed_plugin_output_is_removed_and_can_be_retried(self):
         files = {"one.txt": b"one", "nested/two.txt": b"two",
                  "source.json": b'{"version":"0.1.1"}'}
-        original_write = Path.write_bytes
+        original_write = clients.write_plugin_file
 
         def fail_after_write(path, body):
             result = original_write(path, body)
@@ -655,9 +655,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             return result
 
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
-            output = Path(temporary) / "marketplace"
+            output = Path(temporary).resolve() / "marketplace"
             with patch.object(clients, "plugin_files", return_value=files):
-                with patch.object(Path, "write_bytes", fail_after_write):
+                with patch.object(clients, "write_plugin_file", fail_after_write):
                     with self.assertRaisesRegex(OSError, "simulated full disk"):
                         clients.build_plugin("a" * 40, output)
                 self.assertFalse(output.exists())
@@ -666,6 +666,34 @@ class OfflinePluginOutputTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     clients.build_plugin("a" * 40, output)
                 self.assertEqual((output / "one.txt").read_bytes(), b"one")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode and symlink fixture")
+    def test_marketplace_output_is_private_under_permissive_umask(self):
+        files = {"nested/two.txt": b"two", "source.json": b'{"version":"0.1.1"}'}
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary).resolve()
+            unsafe = root / "unsafe"
+            unsafe.mkdir(mode=0o700)
+            unsafe.chmod(0o770)
+            alias = root / "alias"
+            alias.symlink_to(unsafe, target_is_directory=True)
+            with patch.object(clients, "plugin_files", return_value=files):
+                for parent in (unsafe, alias):
+                    with self.subTest(parent=parent):
+                        with self.assertRaises(ValueError):
+                            clients.build_plugin("a" * 40, parent / "marketplace")
+                        self.assertFalse((parent / "marketplace").exists())
+                previous = os.umask(0o002)
+                try:
+                    output = root / "new-parent" / "marketplace"
+                    clients.build_plugin("a" * 40, output)
+                finally:
+                    os.umask(previous)
+                for directory in (output.parent, output, output / "nested"):
+                    self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+                for path in (output / "source.json", output / "nested/two.txt"):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual((output / "nested/two.txt").read_bytes(), b"two")
 
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
