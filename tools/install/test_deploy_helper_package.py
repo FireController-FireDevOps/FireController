@@ -43,6 +43,26 @@ class DeploymentPackageTests(unittest.TestCase):
                 if change == 'syntax': data['kubernetes'] = b'def invalid('
                 with self.assertRaises(p.Invalid): p.inspect_sources(data)
 
+    def test_flat_local_module_subimports_refused(self):
+        for source in (
+                b'import kubernetes.client\n',
+                b'import os, kubernetes.client as client\n',
+                b'from kubernetes.client import ApiClient\n'):
+            with self.subTest(source=source):
+                data = self.sources()
+                data['deploy_host'] = source
+                with self.assertRaisesRegex(p.Invalid, 'flat deployment modules'):
+                    p.inspect_sources(data)
+
+    def test_direct_local_and_dotted_stdlib_imports_remain_valid(self):
+        data = self.sources()
+        data['deploy_host'] = (
+            b'import kubernetes as kube, urllib.parse\n'
+            b'from helper_generation import read_current\n'
+            b'from urllib.parse import urlparse\n')
+        self.assertEqual(p.inspect_sources(data)['deploy_host'],
+                         ['helper_generation', 'kubernetes'])
+
     def test_tracked_deploy_sources_pass_the_package_import_rules(self):
         # The real tools/deploy modules must import only the standard library and
         # each other, or deploy.py's assemble step refuses the release.
