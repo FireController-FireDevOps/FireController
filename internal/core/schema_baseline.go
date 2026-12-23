@@ -270,6 +270,7 @@ var baselineSchema = []string{
  PRIMARY KEY (project_id,job_id,revision),
  FOREIGN KEY (project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
 )`,
+	jobChangeEntriesTableSQL,
 	`CREATE TABLE job_progress(project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,PRIMARY KEY(project_id,job_id),FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`,
 	`CREATE TABLE job_progress_history(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,project_id TEXT NOT NULL,job_id TEXT NOT NULL,job_revision INTEGER NOT NULL CHECK(job_revision>=1),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,summary TEXT NOT NULL,next TEXT NOT NULL,blocker TEXT NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE)`,
 	JobTypedBlockersSQL,
@@ -1341,7 +1342,7 @@ var baselineDomainVersions = map[string]int{
 	"inbox_attention":                   4,
 	"instance_health":                   10,
 	"job_progress_retention":            1,
-	"jobs":                              20,
+	"jobs":                              21,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,

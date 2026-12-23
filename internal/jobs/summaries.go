@@ -143,6 +143,9 @@ func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, j
 	if _, err := tx.ExecContext(ctx, `INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, args...); err != nil {
 		return err
 	}
+	if err := storeChange(ctx, tx, scope.ProjectID, id, revision, title, body, at); err != nil {
+		return err
+	}
 	return core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision})
 }
 

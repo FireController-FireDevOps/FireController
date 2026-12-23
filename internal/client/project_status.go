@@ -81,10 +81,11 @@ func (c *Client) BackupHealth(ctx context.Context) (BackupHealth, error) {
 
 // JobChange is one What changed entry, written with a job's shareable summary.
 type JobChange struct {
-	JobID string `json:"job_id"`
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	At    string `json:"at"`
+	JobID                   string `json:"job_id"`
+	Title                   string `json:"title"`
+	Body                    string `json:"body"`
+	At                      string `json:"at"`
+	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
 }
 
 type JobChanges struct {

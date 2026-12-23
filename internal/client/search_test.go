@@ -58,3 +58,16 @@ func TestSearchFindingNeedsItsSourceIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestJobChangesPreservesDateCertainty(t *testing.T) {
+	body := `{"project_id":"project-one","days":14,"items":[{"job_id":"job-one","title":"Title","body":"Body","at":"2026-01-01T00:00:00Z","at_is_latest_possible_start":true}]}`
+	c, _ := progressResponseClient(t, body)
+	got, err := c.JobChanges(t.Context(), 0)
+	if err != nil || len(got.Items) != 1 || !got.Items[0].AtIsLatestPossibleStart {
+		t.Fatal(got, err)
+	}
+	c, _ = progressResponseClient(t, strings.Replace(body, `"at_is_latest_possible_start":true`, `"at_is_latest_possible_start":"true"`, 1))
+	if _, err = c.JobChanges(t.Context(), 0); err == nil {
+		t.Fatal("invalid certainty flag accepted")
+	}
+}

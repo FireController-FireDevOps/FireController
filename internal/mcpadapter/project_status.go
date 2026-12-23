@@ -97,7 +97,7 @@ func projectStatusDefinitions() []definition {
 		}, "pull_numbers")},
 		{"health_stuck_work_list", "List this project's stuck work, as in the website's banner: a queued PR nobody is moving or with no review owner, a quiet job, a worker that never started or a stalled review. Any project reader may read it. Read-only.", object(map[string]any{})},
 		{"backup_health_read", "Read the recorded state of the local backup, each offsite copy and the last restore test, as in the website's footer. Starts no backup. Read-only.", object(map[string]any{})},
-		{"job_changes_list", "Read the What changed page: the entries agents wrote with job_update what_changed, newest first. Optional days, 1-30 (default 14). Read-only.", object(map[string]any{
+		{"job_changes_list", "Read the What changed page: the entries agents wrote with job_update what_changed, newest first. at_is_latest_possible_start=true means by the at date, not necessarily on it. Optional days, 1-30 (default 14). Read-only.", object(map[string]any{
 			"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "default": 14},
 		})},
 	}
