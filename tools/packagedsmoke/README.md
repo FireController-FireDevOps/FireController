@@ -115,6 +115,10 @@ The public browser workload also uses an ordinary bounded observation of 100 new
 
 The [packaged publication fixture](publication_test.go) withdraws a disposable project's publication, then replays the original apply through `fc`. It requires the original receipt and leaves the anonymous endpoint unavailable. The [packaged carried-adoption fixture](carried_adoption_test.go) checks original import and retarget receipt replay after a daemon restart, with resolved source work still closed and the intended receiving hold still open. Neither fixture is included in the default packaged qualification, and green required CI alone does not establish these receipt-recovery properties.
 
+## Subagent review reports
+
+`make browser-smoke` also runs `TestPackagedSubagentReportsSmoke` against the already built binaries. It records, decides and fixes a subagent review through the CLI and MCP, restarts the daemon, then opens the Review queue in Chromium, follows the PR's title to our PR page and checks the finding there.
+
 ## Additive prepared review transfer
 
 The optional `TestPackagedTransferSmoke` runs, using an actual administrator profile and the supplied `fc`/`fcd`. Three bounded prepared batches retain 202 runs and attempts on one PR, with overlapping external IDs from two original producers. The workload checks compact SELECT-only partial previews, known and unknown historical times, old snapshot bytes and cursors, and exact recovery of a committed apply whose stdout was lost before later advancement and restart. It preserves native authority and unrelated table values, blocks external traffic and joins owned processes under the existing deadlines. This proves additive prepared transfer, not collection, removal of complete-observation/native limits or live-provider coverage.

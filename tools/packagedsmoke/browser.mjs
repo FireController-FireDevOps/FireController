@@ -1369,7 +1369,7 @@ try {
   }
   checkpoint = 'attempt-reason-detail';
   const reasonReadBoundary = {pull:reviewPullReads,attempts:reviewAttemptReads,runs:reviewRunReads};
-  const detailLink=headRow.getByRole('link',{name:'Review history for PR #32',exact:true});
+  const detailLink=headRow.getByRole('link',{name:/^#32 /u});
   const queueURL = page.url();
   const headJumpY = await page.evaluate(() => scrollY);
   await page.evaluate(() => window.scrollBy({top:-64, behavior:'instant'}));

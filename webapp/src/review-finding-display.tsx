@@ -1,3 +1,4 @@
+import { Link } from 'react-router';
 import { DetailGap } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
 import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
@@ -73,7 +74,7 @@ export function CompactReviewFinding({
   id?: string;
 }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
-  const { session } = useWorkspace();
+  const { session, home } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);
@@ -136,12 +137,10 @@ export function CompactReviewFinding({
             <h5>
               {route.target_pull_number === 0 ? (
                 'Unassigned finding'
-              ) : repository ? (
-                <a href={`${repository}/pull/${route.target_pull_number}`} target="_blank" rel="noopener noreferrer">
-                  Receiving PR #{route.target_pull_number}
-                </a>
               ) : (
-                `Receiving PR #${route.target_pull_number}`
+                <Link to={`${home}/reviews/pulls/${route.target_pull_number}`}>
+                  Receiving PR #{route.target_pull_number}
+                </Link>
               )}
             </h5>
             <p>

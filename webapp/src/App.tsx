@@ -2405,6 +2405,10 @@ function BlockingWorker({ id }: { id: string }) {
     </Link>
   );
 }
+function BlockingPull({ number }: { number?: number }) {
+  const { home } = useWorkspace();
+  return <Link to={`${home}/reviews/pulls/${number}`}>PR #{number}</Link>;
+}
 export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
   if (!blockers.length) return null;
   return (
@@ -2418,8 +2422,16 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
                 Job <BlockingJob id={blocker.job_id ?? ''} /> must complete
               </>
             )}
-            {blocker.kind === 'pr_merged' && <>PR #{blocker.pull_number} must merge</>}
-            {blocker.kind === 'ci' && <>Required CI for PR #{blocker.pull_number}</>}
+            {blocker.kind === 'pr_merged' && (
+              <>
+                <BlockingPull number={blocker.pull_number} /> must merge
+              </>
+            )}
+            {blocker.kind === 'ci' && (
+              <>
+                Required CI for <BlockingPull number={blocker.pull_number} />
+              </>
+            )}
             {blocker.kind === 'person' && (
               <>
                 Waiting for <BlockingWorker id={blocker.worker_id ?? ''} /> to answer
