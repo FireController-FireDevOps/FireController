@@ -72,10 +72,3 @@ const jobQuestionRepliesTableSQL = `CREATE TABLE job_question_replies (
 )`
 
 const jobQuestionRepliesIndexSQL = `CREATE INDEX job_question_replies_question ON job_question_replies(project_id,question_id,sequence)`
-
-// JobQuestionsStep upgrades jobs v17 to v18. Remove it after it is live.
-var JobQuestionsStep = []string{
-	usersTableSQL, userLoginsTableSQL, projectUsersTableSQL,
-	jobQuestionsTableSQL, jobQuestionsJobIndexSQL, jobQuestionsUserIndexSQL,
-	jobQuestionRepliesTableSQL, jobQuestionRepliesIndexSQL,
-}
