@@ -25,13 +25,13 @@ Create the worker in a separate request: `POST /api/v1/projects/{project_id}/wor
 
 ## Adding an existing login or connector
 
-`POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{permissions, worker_ids?}` gives an existing credential access to the project and keeps its token. It works for personal logins, static connector tokens and OAuth app connectors. A connector needs `worker_ids` (one to sixteen active workers, or `["*"]` for all workers including later ones); a personal login takes none. The caller must manage the target project and either be that credential or manage another project where the credential is already active. Instance administrators may also use this route. A credential that already has access here returns `credential_already_granted`; change it with the permission or worker-list updates instead. A previously revoked grant row is reused.
+`POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{permissions, worker_ids?}` gives an existing credential access to the project and keeps its token. It works for personal logins, static connector tokens and OAuth app connectors. A connector needs `worker_ids` (one to sixteen active workers, or `["*"]` for all workers including later ones); a personal login takes none. The caller must manage the target project and either be that credential or manage another project where the credential is already active. Instance administrators may also use this route. A credential that already has access here returns `credential_already_granted`; change it with the permission or worker-list updates instead. A previously revoked grant row is reused only while its credential remains active. Revoking the last active grant also revokes the credential; adding that credential again returns `404 not_found`, including for an instance administrator. Register a new credential instead.
 
 `GET /api/v1/projects/{project_id}/credentials` lists active grants for a manager: ID, label, `kind` (`personal` or `connector`), permissions, connector worker IDs, OAuth app name, whether it is the caller, and the handles of the credential's other projects that the caller can also read. Labels are display metadata for managers; the list does not return credential secrets.
 
 This is a bounded list in fixed pages of up to 200 active grants. Use the top-level cursor as documented in [Local API](local-api.md#project-and-worker-setup). All pages recheck current access; they are not a frozen snapshot.
 
-A browser sign-in fixes its project list when it signs in, so it sees a newly added project after signing in again. A connector sees it on its next call through `connector_projects`.
+When browser project switching is enabled, sign-in captures a bounded project list, and a newly granted project is not guaranteed to appear even after signing in again. Connect directly to the authorized target by its project handle or ID if it is absent from discovery. A connector sees its newly granted project on its next call through `connector_projects`.
 
 ## Changing access
 
@@ -67,10 +67,17 @@ See [Worker retirement](worker-retirement.md). Clearing a claim invalidates futu
 
 ## Onboarding a project end to end
 
-Have the administrator register the project, then create the first worker separately as above. If no target-project management profile exists, the instance administrator registers the digest of a separate private credential through the [scoped setup API](../skills/firecontroller-onboard/SKILL.md#new-installation-or-project), explicitly with `permissions: ["manage"]` and no connector worker binding. Project registration alone grants no credential, and a read/write credential cannot grant access. Bind the new credential to a private profile for the verified instance, target project and worker using the setup procedure, then verify the binding with `doctor`. Do not put the instance administrator credential into that profile. Once a management-capable profile is bound to the **target project**, use it for ordinary project-client grants:
+Have the administrator register the project, then create the first worker separately as above. If no target-project management profile exists, the instance administrator registers the digest of a separate private credential through the [scoped setup API](../skills/firecontroller-onboard/SKILL.md#new-installation-or-project), explicitly with `permissions: ["manage"]` and no connector worker binding. Project registration alone grants no credential, and a read/write credential cannot grant access. Bind the new credential to a private management profile for the verified instance, target project and worker. Use an explicitly private profile file distinct from the ordinary worker's file; the following examples assume `/private/agent` is a real private directory and the manager credential file is already protected. `profile create` does not append to an existing configuration. Do not put the instance administrator credential into either profile. Create and verify the management binding separately:
 
 ```sh
-fc --profiles-file /private/agent/profiles.json --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
+fc --profiles-file /private/agent/manager-profiles.json --profile TARGET_PROJECT_MANAGER profile create --server https://controller.example.com --instance INSTANCE_ID --project PROJECT_ID --worker WORKER_ID --credential-file credentials/manager.token
+fc --profiles-file /private/agent/manager-profiles.json --profile TARGET_PROJECT_MANAGER doctor
+```
+
+Once verified and bound to the **target project**, use it for ordinary project-client grants:
+
+```sh
+fc --profiles-file /private/agent/manager-profiles.json --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
 ```
 
 This grant command has no `--project` option and creates a project credential, not a worker-bound connector. If the integration specifically needs worker-bound access, use the [connector credential API](local-api.md#connector-credential-mutations) with an explicit worker binding. Keep instance administrator credentials out of ordinary worker profiles. Create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands).

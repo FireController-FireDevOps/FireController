@@ -12,7 +12,6 @@ The [browser guide](browser-guide.md#connect-and-navigate) documents the per-tab
 
 The renewed encrypted cookie retains the original write and administrator allowances; effective flags still intersect current grants. Cookie security and host binding remain unchanged. Revocation, project changes, mismatched instance/selector, tampering and expiry deny renewal. A later credential promotion cannot broaden the original session. Current authorization is checked again at renewal. Logout expires the selected cookie as before.
 
-
 ## Proof boundary
 
 Verify unchanged selector, security, initial capability ceilings, current authorization and absolute expiry; strict body, Origin and authentication; project/tab isolation and absence of domain/provider effects. Deployment and physical-phone observations require separate evidence.
