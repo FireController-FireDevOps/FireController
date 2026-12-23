@@ -52,6 +52,9 @@ type UpdateJobRequest struct {
 type WhatChanged struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
+	// ExpectedRevision optionally guards the summary itself: the job read's
+	// summary_revision. Omitted, only the job revision guards the edit.
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 }
 
 type SendMessageRequest struct {
@@ -150,6 +153,7 @@ type Job struct {
 	Questions           []JobQuestion       `json:"questions,omitempty"`
 	Finish              *JobFinish          `json:"finish,omitempty"`
 	Work                *JobWork            `json:"work,omitempty"`
+	SummaryRevision     *int64              `json:"summary_revision,omitempty"`
 }
 
 // JobWriter says who created a job or last changed its brief: the project's

@@ -92,7 +92,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		p.QuietTimeoutSeconds != nil && (*p.QuietTimeoutSeconds < 0 || *p.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
 		return p, mutationValidation()
 	}
-	if p.WhatChanged != nil && !validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) {
+	if p.WhatChanged != nil && (!validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) || p.WhatChanged.ExpectedRevision != nil && (*p.WhatChanged.ExpectedRevision < 0 || *p.WhatChanged.ExpectedRevision == math.MaxInt64)) {
 		return p, mutationValidation()
 	}
 	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.ApprovedWork != nil && !validApprovedWork(*p.ApprovedWork) || p.Result != nil && !p.Result.valid() || p.Check != nil && (p.Result != nil || !p.Check.valid()) ||

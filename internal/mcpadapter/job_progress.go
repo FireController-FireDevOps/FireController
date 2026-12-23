@@ -153,8 +153,9 @@ func jobUpdateSchema() map[string]any {
 	properties["what_changed"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"title", "body"},
 		"description": "Once a change people will notice is live, say in plain words what is different for them: no IDs, commits or review progress. It appears on the What changed page and is stored as the job's shareable summary. A new title adds an entry, the same title corrects it, both empty withdraws them.",
 		"properties": map[string]any{
-			"title": map[string]any{"type": "string", "maxLength": 240, "description": "At most 240 UTF-8 bytes (fewer characters when they use multiple bytes)."},
-			"body":  map[string]any{"type": "string", "maxLength": 2000, "description": "At most 2,000 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"title":             map[string]any{"type": "string", "maxLength": 240, "description": "At most 240 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"body":              map[string]any{"type": "string", "maxLength": 2000, "description": "At most 2,000 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1), "description": "Optional: the job read's summary_revision. When given, a summary changed since then is refused with summary_revision_conflict."},
 		}}
 	properties["done_when"] = doneWhenSchema()
 	properties["needs_check"] = needsCheckSchema()

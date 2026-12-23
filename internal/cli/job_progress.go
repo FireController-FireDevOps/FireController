@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -16,7 +17,7 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail",
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail", "--expect-summary-revision",
 		"--done-when", "--needs-check", "--check-off-reason", "--approved-work", "--result", "--how-checked", "--check-matches", "--check-note":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
@@ -105,8 +106,19 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 		if titled != detailed {
 			return nil, false
 		}
+		summaryRevision, revisionSet := values["--expect-summary-revision"]
+		if revisionSet && !titled {
+			return nil, false
+		}
 		if titled {
 			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body}
+			if revisionSet {
+				v, err := strconv.ParseInt(summaryRevision, 10, 64)
+				if err != nil || v < 0 || v == math.MaxInt64 {
+					return nil, false
+				}
+				call.patch.WhatChanged.ExpectedRevision = &v
+			}
 		}
 		if !parseJobFinish(values, &call.patch) {
 			return nil, false
