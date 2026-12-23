@@ -8,7 +8,7 @@ The optional rclone push, compact status and fetch commands are implemented. Pac
 
 The operator runs `fcd backup-push --config /private/offsite.json` separately from the serving daemon, normally through a deployment timer. It selects the newest completed bundle for the explicitly configured instance from the existing local backup root. It validates that bundle, prepares a deterministic compressed archive, uploads it through a configured rclone remote, downloads it again (or, for a destination that asks for it, [compares its checksum](#checking-by-checksum)) and verifies the archive and native bundle before publishing a completion receipt. Provider traffic never occupies the serving database or an agent command. Cloud failure preserves local backups and the previous verified offsite success.
 
-The remote may be OneDrive, Google Drive, Dropbox, MEGA, S3-compatible storage or an rclone crypt remote. FireController does not implement their authentication APIs. Provider credentials and optional encryption keys stay in a private rclone configuration, outside Git and backup payloads. Configuration names the executable and configuration file explicitly; ambient rclone options do not silently select a destination. Browser OAuth and provider-specific unattended authentication must be verified for each installed remote. Keep encryption recovery material independently of the source server.
+The remote may be OneDrive, Google Drive, Dropbox, MEGA, S3-compatible storage or an rclone crypt remote. FireController does not implement their authentication APIs. Provider credentials and optional encryption keys stay in a private rclone configuration, outside Git and backup payloads. Configuration names the executable and configuration file explicitly; ambient rclone options do not silently select a destination. Browser OAuth and provider-specific unattended authentication must be verified for each installed remote. Keep the encryption key somewhere other than the source server; [beside the backups](#the-key-beside-the-backups) is enough.
 
 ## Completion, retries and retention
 
@@ -47,9 +47,30 @@ Select the OS user/group that already owns the completed backup bundles and set 
 
 Use rclone's [headless authorization](https://rclone.org/remote_setup/) to connect OneDrive, Google Drive or Dropbox: prepare configuration on the server, complete the provider's browser consent on the operator's PC and transfer the resulting authorization through the private setup channel. Do not put tokens in chat, source control, shell command arguments or logs. MEGA's email/password and optional 2FA follow its [backend guide](https://rclone.org/mega/); verify unattended reauthentication before treating that connection as production-ready. An [S3 remote](https://rclone.org/s3/) uses a provider endpoint and scoped access/secret keys in the private configuration. Local fixture credentials never establish a real cloud account connection.
 
-For client-side encryption, configure an [rclone crypt remote](https://rclone.org/crypt/) over a dedicated provider folder or bucket prefix and select that remote in `offsite.json`. Retain the encryption password/salt or a recoverable private rclone configuration independently of the server. Cloud sign-in alone cannot recover a lost encryption key. Rclone configuration-file encryption requires a separate noninteractive unlock arrangement and is not accepted implicitly through ambient agent environment variables; the initial unattended setup uses a private owner-only configuration file.
+For client-side encryption, configure an [rclone crypt remote](https://rclone.org/crypt/) over a dedicated provider folder or bucket prefix and select that remote in `offsite.json`. Without its password and salt nobody can open the backups, so [store them beside the backups](#the-key-beside-the-backups) or keep a private copy away from the server. Rclone configuration-file encryption requires a separate noninteractive unlock arrangement and is not accepted implicitly through ambient agent environment variables; the initial unattended setup uses a private owner-only configuration file.
 
 Before enabling scheduling, run one push, inspect compact status, fetch the latest copy into a new private directory, run `backup-inspect`, and restore it into a new inactive directory. Verify the source identity, useful retained records and expected inactive recovery state. Repeat this against each real provider being claimed operational; a successful S3 fixture does not prove Microsoft/Google/MEGA authorization, account quota or cloud durability. Authentication expiry or provider failure must leave the previous verified offsite success and ordinary local backups intact.
+
+### The key beside the backups
+
+`tools/recovery/backup_key.py` keeps a `how-to-restore` folder beside the encrypted backups of every destination in the batch configuration. Signing in to one of those cloud accounts is then enough to restore. The folder holds:
+
+- `backup-key.conf`: the encryption key. Anyone who can read it can read the backups, so check first that only the owner can open the folder.
+- `HOW-TO-RESTORE.txt`: the steps, and which logins to make again and where.
+- `set-up-files.zip`: the server's set-up files that hold no secrets: the Kubernetes objects, web address and proxy settings, review catalog, merge-gate settings, offsite settings and systemd units.
+
+It never stores a login. Each set-up file is checked for this server's own secret values and for anything shaped like a secret, including tokens inside addresses. A file that looks secret is left out and counts as a failure. If the set-up files can't be read, the last good copy stays.
+
+Install it on the backup host as `operator-offsite-v1/backup_key.py`, with [its service](../tools/recovery/firecontroller-backup-key.service), [alert](../tools/recovery/firecontroller-backup-key-alert.service) and [timer](../tools/recovery/firecontroller-backup-key.timer). Every six hours it reads the files back and rewrites one that is missing or different. After changing a key, run the service at once and check its output:
+
+```sh
+systemctl start firecontroller-backup-key.service
+journalctl -u firecontroller-backup-key.service -n 10
+```
+
+The earlier key stays beside the new one as `backup-key-until-DATE.conf`, for the backups made with it. Retention can't remove any of these files: every name it uses goes through the encrypted remote, which cannot name a plain file.
+
+A run tries three times, five minutes apart. If it still fails, the alert service sends a phone alert to the address in `health-push.url`, the one [instance health](instance-health.md) uses. A run that never starts sends nothing.
 
 ## Required proof
 
