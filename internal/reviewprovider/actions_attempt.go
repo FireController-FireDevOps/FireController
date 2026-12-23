@@ -112,18 +112,19 @@ func (r *githubActionsRun) UnmarshalJSON(data []byte) error {
 }
 
 type githubActionsJob struct {
-	ID          int64           `json:"id,required"`
-	RunID       int64           `json:"run_id,required"`
-	RunAttempt  *int64          `json:"run_attempt"`
-	HeadSHA     string          `json:"head_sha,required"`
-	CheckRunURL string          `json:"check_run_url,required"`
-	Name        string          `json:"name,required"`
-	Status      string          `json:"status,required"`
-	Conclusion  *string         `json:"conclusion,required"`
-	StartedAt   *string         `json:"started_at,required"`
-	CompletedAt *string         `json:"completed_at,required"`
-	RunnerID    int64           `json:"runner_id"`
-	Steps       json.RawMessage `json:"-"`
+	ID          int64   `json:"id,required"`
+	RunID       int64   `json:"run_id,required"`
+	RunAttempt  *int64  `json:"run_attempt"`
+	HeadSHA     string  `json:"head_sha,required"`
+	CheckRunURL string  `json:"check_run_url,required"`
+	Name        string  `json:"name,required"`
+	Status      string  `json:"status,required"`
+	Conclusion  *string `json:"conclusion,required"`
+	StartedAt   *string `json:"started_at,required"`
+	CompletedAt *string `json:"completed_at,required"`
+	// GitHub sends null for a job no machine took, such as a skipped job.
+	RunnerID *int64          `json:"runner_id"`
+	Steps    json.RawMessage `json:"-"`
 }
 
 func (j *githubActionsJob) UnmarshalJSON(data []byte) error {
@@ -459,7 +460,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
-	job.NoRunner = conclusion == "cancelled" && raw.RunnerID == 0 && string(bytes.TrimSpace(raw.Steps)) == "[]"
+	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && string(bytes.TrimSpace(raw.Steps)) == "[]"
 	if diagnostic {
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false
