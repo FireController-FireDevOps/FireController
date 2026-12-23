@@ -22,9 +22,9 @@ type CreateJobRequest struct {
 	Status   string `json:"status"`
 }
 
-// WhatChanged is an explicitly authored summary update. Both values and the
-// current summary revision are required for new writes. Omit the revision only
-// for exact recovery of a retained historical request that omitted it.
+// WhatChanged is an explicitly authored summary update. Both values are required.
+// Supply the current summary revision to prevent overwriting another summary
+// edit. Omission retains legacy last-write-wins behavior for the summary.
 type WhatChanged struct {
 	Title            *string `json:"title"`
 	Body             *string `json:"body"`

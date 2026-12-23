@@ -533,16 +533,14 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 			var previousSummary Summary
 			noteChanged := false
 			if change := req.WhatChanged; change != nil {
-				// A fresh summary edit requires both guards. A historical request
-				// without this field can only replay its exact retained receipt.
-				if change.ExpectedRevision == nil {
-					return nil, core.Fail("invalid_revision", "Supply what_changed.expected_revision for a new summary edit.", 400)
-				}
+				// The independent summary guard is opt-in for compatibility:
+				// omission retains legacy last-write-wins summary replacement,
+				// while the job revision guard always applies.
 				previousSummary, err = ReadSummary(ctx, tx, scope.ProjectID, jobID)
 				if err != nil {
 					return nil, err
 				}
-				if previousSummary.Revision != *change.ExpectedRevision {
+				if change.ExpectedRevision != nil && previousSummary.Revision != *change.ExpectedRevision {
 					return nil, &core.Error{Code: "summary_revision_conflict", Message: "Reload the current summary before replacing it.", Status: 409, Details: map[string]any{"current_revision": previousSummary.Revision}}
 				}
 				noteChanged = previousSummary.Title != *change.Title || previousSummary.Body != *change.Body
