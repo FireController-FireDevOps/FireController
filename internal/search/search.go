@@ -132,7 +132,7 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 }
 
 func (x *Index) find(ctx context.Context, project, expression, kind string, offset, limit int64, counts *Counts) ([]hit, error) {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	ctx, cancel := context.WithTimeout(ctx, x.limit)
 	defer cancel()
 	// Two at a time, so searching cannot take the server over.
 	select {
