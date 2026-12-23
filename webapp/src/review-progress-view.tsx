@@ -84,6 +84,7 @@ export function retainedReviewProgress(
             ...item,
             ...(value.hosted_lane_hold ? { hostedLaneHold: value.hosted_lane_hold } : {}),
             ...(value.hosted_cooldown_until ? { hostedCooldownUntil: value.hosted_cooldown_until } : {}),
+            ...(value.hosted_cooldown_chat_limit ? { hostedCooldownChatLimit: true } : {}),
           })),
         }
       : value;

@@ -181,6 +181,14 @@ func (m *Monitor) Check(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	chat := finding{kind: chatLimitKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		chat, err = chatLimits(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	findings = append(findings, chat)
 	partly := []string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
 		partly, err = partlyReadReviews(ctx, tx, now)

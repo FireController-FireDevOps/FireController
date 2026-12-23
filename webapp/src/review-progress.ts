@@ -72,6 +72,8 @@ export interface ReviewRoundProgress {
   activity_evidence?: ReviewActivityEvidence;
   abandoned_hosted_activity?: ReviewActivityEvidence[];
   submission_evidence?: ReviewSubmissionEvidence;
+  /** The wait is for CodeRabbit’s chat limit, not its review limit. */
+  wait_chat_limit?: boolean;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
   queued_since?: string;
@@ -88,6 +90,7 @@ export interface ReviewProgressItem {
   incoming_routes_pending?: number;
   hostedLaneHold?: HostedLaneHold;
   hostedCooldownUntil?: string;
+  hostedCooldownChatLimit?: boolean;
 }
 export interface ReviewProgress {
   project_id: string;
@@ -96,6 +99,8 @@ export interface ReviewProgress {
   hosted_lane_hold?: HostedLaneHold;
   /** When the project's known CodeRabbit rate limit ends; no Hosted review starts before it. */
   hosted_cooldown_until?: string;
+  /** That cooldown is CodeRabbit’s chat limit, not its review limit. */
+  hosted_cooldown_chat_limit?: boolean;
 }
 
 export function progressPulls(value: unknown): value is number[] {

@@ -109,7 +109,7 @@ func TestAgentReadsMatchTheWebsite(t *testing.T) {
 		t.Errorf("next reviews give no reason: %+v", next)
 	}
 	progress, err := c.ReviewProgress(ctx, []int64{3, 2})
-	same("review progress", progress, err, website("reviews/rounds/progress?pull_numbers=3,2&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true",
+	same("review progress", progress, err, website("reviews/rounds/progress?pull_numbers=3,2&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true",
 		map[string]string{"X-FC-Operation-Wait": "5", "X-FC-Review-Queue-Details": "v3", "X-FC-Review-Fix-Status": "v2"}))
 	backup, err := c.BackupHealth(ctx)
 	same("backup health", backup, err, website("backup-health", nil))

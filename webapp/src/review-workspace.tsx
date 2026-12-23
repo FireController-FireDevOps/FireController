@@ -183,6 +183,13 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
           <dd>The provider limit is used up. FireController checks again at the time shown.</dd>
         </div>
         <div>
+          <dt>Chat limit retry in</dt>
+          <dd>
+            CodeRabbit’s limit on comments is reached, not its review limit. The review stays queued and starts by
+            itself afterwards.
+          </dd>
+        </div>
+        <div>
           <dt>Up next</dt>
           <dd>Checked and ready; this channel starts its review the next time it plans.</dd>
         </div>
@@ -2384,6 +2391,7 @@ function ReviewLane({
   progressFailed,
   hostedLaneHold,
   hostedCooldownUntil,
+  hostedCooldownChatLimit,
   total,
   positionHint,
   parentBaseMoved,
@@ -2430,6 +2438,7 @@ function ReviewLane({
   stackWait?: ReviewPullStackWait;
   hostedLaneHold?: HostedLaneHold;
   hostedCooldownUntil?: string;
+  hostedCooldownChatLimit?: boolean;
   pauseReason?: string;
   readingAnchor?: string;
   updateFailed?: boolean;
@@ -2756,7 +2765,14 @@ function ReviewLane({
     const text = queueLabel(progress?.queue);
     after.push({ text, detail: queueDescription ?? text });
   }
-  const rateLimit = waitIsProviderRetry ? waiting : sharedWait;
+  // Its own wait can end before the limit that holds the whole lane.
+  const laneOutlasts =
+    waitIsProviderRetry && Date.parse(hostedCooldownUntil ?? '') > Date.parse(waiting?.retry_not_before ?? '');
+  const rateLimit = !waitIsProviderRetry
+    ? sharedWait && { ...sharedWait, chatLimit: hostedCooldownChatLimit }
+    : laneOutlasts
+      ? { paused: false, retry_not_before: hostedCooldownUntil, chatLimit: hostedCooldownChatLimit }
+      : waiting && { ...waiting, chatLimit: progress?.wait_chat_limit };
   const retryNow = useReviewWaitNow(rateLimit?.retry_not_before);
   if (rateLimit) {
     after.push({
@@ -3143,6 +3159,7 @@ export function ReviewRunsView({
       incomingRoutes={progress?.incoming_routes_pending}
       hostedLaneHold={progress?.hostedLaneHold}
       hostedCooldownUntil={progress?.hostedCooldownUntil}
+      hostedCooldownChatLimit={progress?.hostedCooldownChatLimit}
       positionHint={positions[channel]}
       controls={laneControls?.[channel]}
     />

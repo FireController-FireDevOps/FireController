@@ -21,6 +21,10 @@ export interface ReviewOperationWait {
   cli_allowance?: CLIAllowance;
 }
 
+// Which CodeRabbit limit a Hosted wait is for; the page adds it from the
+// progress read.
+type LimitedWait = ReviewOperationWait & { chatLimit?: boolean };
+
 export interface ReviewQueueDetails {
   ahead?: number[];
   holding?: number[];
@@ -99,7 +103,7 @@ function validCLIAllowance(value: unknown): value is CLIAllowance {
   );
 }
 
-export function operationWaitLabel(wait: ReviewOperationWait, now = Date.now(), channel = 'hosted'): string {
+export function operationWaitLabel(wait: LimitedWait, now = Date.now(), channel = 'hosted'): string {
   if (wait.paused) return 'Paused';
   if (channel === 'hosted' && wait.queue_ahead_pull_number !== undefined)
     return `Behind #${wait.queue_ahead_pull_number}`;
@@ -119,9 +123,10 @@ export function operationWaitLabel(wait: ReviewOperationWait, now = Date.now(), 
     return `Quota wait · in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`}`;
   }
   const minutes = Math.ceil((Date.parse(wait.retry_not_before) - now) / 60000);
-  if (minutes <= 0) return 'Rate limit · retry due';
+  const limit = wait.chatLimit ? 'Chat limit' : 'Rate limit';
+  if (minutes <= 0) return `${limit} · retry due`;
   const remaining = minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
-  return `Rate limit · retry in ${remaining}`;
+  return `${limit} · retry in ${remaining}`;
 }
 
 // Times stay relative to now in the GUI, never a clock time.
@@ -138,10 +143,12 @@ export function reviewWaitExpandedForKey(key: string, expanded: boolean): boolea
   return undefined;
 }
 
-export function operationWaitDescription(wait: ReviewOperationWait, now: number, channel: string): string | undefined {
+export function operationWaitDescription(wait: LimitedWait, now: number, channel: string): string | undefined {
   if (wait.paused) return 'Resume this request to let it run.';
   if (!wait.retry_not_before) return undefined;
   if (channel === 'cli') return 'The review is queued while CLI quota is exhausted.';
+  if (wait.chatLimit)
+    return `CodeRabbit’s chat limit is reached. It counts comments, not reviews, so this is not the normal review limit. The review stays in the queue and FireController tries again ${relativeWhen(wait.retry_not_before, now)}.`;
   return `CodeRabbit’s rate limit is used up, so no review has started. FireController checks again ${relativeWhen(wait.retry_not_before, now)}.`;
 }
 

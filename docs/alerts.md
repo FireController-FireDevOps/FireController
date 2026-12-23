@@ -28,9 +28,9 @@ Rules marked **Decided** are in the [behavior register](behaviour-register.md) o
 5. **Decided. A broken shared branch goes to the project's coordinator.** Operations hears only when the project has no coordinator.
 6. **Decided. A job waiting on a person goes to the job's creator,** or the coordinator when the creator cannot be told, and never to the worker who recorded the wait.
 7. **Decided. Waiting work never becomes an operations alert because of its age.** Its owner is reminded, then it appears as stuck work on the project page.
-8. **Decided. Normal waits are silent.** A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
+8. **Decided. Normal waits are silent, except CodeRabbit's chat limit** (`coderabbit_chat_limit`), which the user asked to hear about every time. A review stop counts as a fault unless its reason is on the list of normal waits, so a new reason alerts by default.
 9. **Decided. Two things go to a phone:** critical operations alerts go to the operators' phone, and a new [job question](job-questions.md#on-a-phone) goes once to the devices its user turned on.
-10. **Decided. While FireController is still retrying by itself, tell nobody.** Alert once when the retries run out, or when a due retry does not run.
+10. **Decided. While FireController is still retrying by itself, tell nobody,** again except for the chat limit. Alert once when the retries run out, or when a due retry does not run.
 11. **Decided. An alert must not disappear because its role is empty.** Tell the next lane up: coordinator, then operations. Waiting work without an owner follows rule 7 and shows on the project page.
 
 ## Delivery and repeats
@@ -56,6 +56,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `overload` | CPU at 80% of its limit, or 10 or more requests refused, for 2 checks | Operations | Operator reminders; critical after 1 hour | 2 checks below it | As above |
 | `overload` | "GitHub webhooks refused": the server refused a signed GitHub delivery for its size, signature or content | Operations | Operator reminders; never critical | 12 checks, about an hour, without another | GitHub does not send it again, so its PRs wait for the next poll. Only an operator can change the limits or the secret |
 | `overload` (GitHub request limit) | GitHub refused the controller for its hourly request limit. CI reads, reviews and the merge gate wait until the reset | Operations | Operator reminders; never critical | GitHub's reset time passes | The login may be shared with agents' gh, so an operator finds the bulk reads |
+| `coderabbit_chat_limit` | A CodeRabbit account met its chat limit, which counts comments, not reviews. One alert per account each time, whatever the number of PRs | Operations | Critical at once, so it reaches the phone; operator reminders | The limit passes, at most an hour | The reviews wait in the queue and start again by themselves; the user wants to know when it happens |
 | `unclean_restart` | The previous run ended without a clean shutdown | Operations | Operator reminders; critical at 3 in an hour | 24 hours without another | As above |
 | `deploy_wait` | A deploy has waited 45 minutes for its turn | Operations | Operator reminders; never critical | The wait ends | As above |
 | `wake_failed`, `wake_stuck` | A worker's wakes failed for 10 minutes or can't work without a fix, the server could not wake a hosted chat, or a queued wake was not taken | Operations | Operator reminders; critical after 24 hours, or at once when the worker is itself an operator | A later wake works, or a hosted chat's subscription ends | The helper and its logins live on the host. An operator that cannot be woken will not read its own alert, so the phone carries it |

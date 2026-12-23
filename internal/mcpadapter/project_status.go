@@ -92,7 +92,7 @@ func projectStatusDefinitions() []definition {
 	}
 	return []definition{
 		{"review_next_read", "Read which PR each review lane (hosted, cli) takes next, or the reason it takes none, as the website shows it. ready with selection automatic means planning will pick it; held and unknown give a reason; queued_priority is the first PR with work left on that lane. Retained answer only: no source refresh, review request or merge authority.", object(map[string]any{})},
-		{"review_progress_read", "Read where up to 100 PRs stand on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_lane_hold), as the website shows it. Provider-free.", object(map[string]any{
+		{"review_progress_read", "Read where up to 100 PRs stand on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, wait_chat_limit, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_cooldown_chat_limit, hosted_lane_hold), as the website shows it. Provider-free.", object(map[string]any{
 			"pull_numbers": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}},
 		}, "pull_numbers")},
 		{"health_stuck_work_list", "List this project's stuck work, as in the website's banner: a queued PR nobody is moving or with no review owner, a quiet job, a worker that never started or a stalled review. Any project reader may read it. Read-only.", object(map[string]any{})},
