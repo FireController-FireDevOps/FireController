@@ -132,17 +132,23 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 	if *domainTimeout == 0 {
 		*domainTimeout = *timeout
 	}
+	// A file URI cannot hold a relative path: its first folder reads as a host.
+	dir, err := filepath.Abs(*dataDir)
+	if err != nil {
+		diagnostic(stderr, "configuration_invalid", "The data directory's full path could not be found.")
+		return 2
+	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	// A schema change runs after the daemon lock, inside a deploy's handover
 	// pause; the deploy reads these timings (docs/hosting.md#zero-gap-handover).
-	before, err := schemaVersions(ctx, filepath.Join(*dataDir, "firecontroller.sqlite"))
+	before, err := schemaVersions(ctx, filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
 		diagnostic(stderr, "storage_unavailable", "The schema versions could not be read before migrating.")
 		return 3
 	}
 	schemaStarted := time.Now()
-	store, err := openGuardedDaemonStore(ctx, *dataDir, core.WithSchemaMigrationTimeout(*domainTimeout))
+	store, err := openGuardedDaemonStore(ctx, dir, core.WithSchemaMigrationTimeout(*domainTimeout))
 	if err != nil {
 		diagnosticError(stderr, err)
 		return 3
@@ -158,7 +164,7 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 		return 3
 	}
 	schemaSeconds := time.Since(schemaStarted).Seconds()
-	after, err := schemaVersions(ctx, filepath.Join(*dataDir, "firecontroller.sqlite"))
+	after, err := schemaVersions(ctx, filepath.Join(dir, "firecontroller.sqlite"))
 	if err != nil {
 		diagnostic(stderr, "storage_unavailable", "The schema versions could not be read after migrating.")
 		return 3
@@ -182,7 +188,7 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 		store.Close()
 		closed = true
 		validateStarted := time.Now()
-		if err = backup.ValidateSource(ctx, *dataDir); err != nil {
+		if err = backup.ValidateSource(ctx, dir); err != nil {
 			diagnosticError(stderr, err)
 			return 3
 		}
