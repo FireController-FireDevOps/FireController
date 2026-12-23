@@ -35,7 +35,9 @@ const (
 	// keeps checking, so an unpublished one would otherwise wait the full
 	// stuckAfter unnoticed (FireMUD #3544, 11 Dec).
 	hostedActiveStuckAfter = time.Hour
-	stuckLimit             = 50
+	// stuckLimit is shared by the seven states stuckDiscoveryPage reads, at
+	// least eight reviews each per check.
+	stuckLimit = 58
 	// An unread Hosted review is a controller fault the PR's owner cannot
 	// fix, so it is reported to the operators on the next check and pushed once its issue has been open
 	// unreadEscalate.

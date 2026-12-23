@@ -149,8 +149,16 @@ func TestAutomaticStoppedPreparationRejectsRetainedProviderArtifacts(t *testing.
 				t.Fatal(err)
 			}
 			admissionSQL(t, f, "INSERT INTO "+table+"(attempt_id,project_id,body_json) VALUES(?,?,?)", a.ID, attemptProject, "{}")
+			// The stopped request is never reused, but its lane gets a new one.
+			stopped := cliWaitRead(t, f, o.ID)
 			f.e.schedulingNow = func() time.Time { return time.Now().Add(time.Hour) }
-			schedulingGenerate(t, f, false)
+			schedulingGenerate(t, f, true)
+			if after := cliWaitRead(t, f, o.ID); !reflect.DeepEqual(after, stopped) {
+				t.Fatal("a stopped request with provider work was reused", after)
+			}
+			if run := schedulingLatest(t, f); run.State != "queued" || run.OperationID != "" {
+				t.Fatal("no new walk followed", run)
+			}
 		})
 	}
 }
