@@ -48,12 +48,10 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 			return true
 		}
 		// Any shared project-scope setting; its handler checks the authority
-		// the descriptor names. Worker-specific settings stay off cookies, and
-		// so do instance settings, except quiet time: its handler lets the
-		// person who manages the operations home press it.
+		// the descriptor names. Worker-specific settings stay off cookies.
 		key, found := strings.CutPrefix(r.URL.Path, base+"settings/")
 		desc, known := settingsmodel.Lookup(key)
-		return found && known && desc.WorkerID == "" && (desc.ValidScope("project") || key == settingsmodel.QuietUntil)
+		return found && known && desc.WorkerID == "" && desc.ValidScope("project")
 	}
 	if r.Method != http.MethodPost {
 		return false

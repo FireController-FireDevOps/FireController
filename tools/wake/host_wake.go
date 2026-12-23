@@ -12,7 +12,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const hostWakeIdle = 48 * time.Hour
@@ -24,10 +23,6 @@ type hostWakeService interface {
 	RevalidateHostWake(context.Context, string, string, int64) (client.HostWakeClaim, error)
 	HostWakeBacklog(context.Context, string, string) (client.HostWakeBacklogPage, error)
 	WakeInboxDigest(context.Context, ...string) (client.WakeInboxDigest, error)
-}
-
-type settingReader interface {
-	Setting(context.Context, string) (settingsmodel.Detail, error)
 }
 
 type hostWakePending struct {
@@ -268,9 +263,6 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 			worker := &Worker{Name: claim.WorkerID, key: key, id: claim.WorkerID}
 			worker.manager, _ = service.(wakeReporter)
 			n := newNotifier(config, worker, cursors)
-			if reader, ok := service.(settingReader); ok {
-				n.setting = reader.Setting
-			}
 			n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
 				return hostWakeLocation(ctx, service, config.Host, claim)
 			}

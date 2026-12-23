@@ -9,6 +9,6 @@ import (
 // with short burst timing.
 func UseTestEventCallbacks(roots *x509.CertPool) {
 	allowPrivateEventCallbacks, eventCallbackRoots = true, roots
-	eventIdleRecheck, eventPausedRecheck = 50*time.Millisecond, 50*time.Millisecond
+	eventIdleRecheck = 50 * time.Millisecond
 	eventSettle, eventSettleCap, eventMinInterval = 100*time.Millisecond, 300*time.Millisecond, 0
 }

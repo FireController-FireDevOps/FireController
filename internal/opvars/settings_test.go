@@ -138,7 +138,7 @@ func TestDispatchSettingsCatalogResetAndHistory(t *testing.T) {
 	expect(t, catalog, 200)
 	var listed settingsmodel.Catalog
 	decode(t, catalog, &listed)
-	if len(listed.Settings) != len(settingsmodel.Settings()) || len(listed.Settings) != 46 {
+	if len(listed.Settings) != len(settingsmodel.Settings()) || len(listed.Settings) != 45 {
 		t.Fatal(listed)
 	}
 	for _, key := range []string{settingsmodel.HostedDispatch, settingsmodel.CLIDispatch, settingsmodel.SummaryPosts, settingsmodel.BaseRepair} {
