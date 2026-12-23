@@ -25,7 +25,7 @@ The user, and the project coordinator acting for them. An active job assigned to
 - **Decide technical questions yourself** and say what you chose. Bring the user product and behaviour choices, with a recommendation. Don't raise answered questions again unless important new facts change the answer.
 - **Fix causes, not symptoms.** When a tool or check fails twice, fix it if that's small. For a big tooling change, raise a job with evidence and ask the user first.
 - **Fix what could realistically hurt**: bugs people would hit, data loss, security, failures that can really happen. Keep fixes small and in scope. When the user is only asking, answer; don't change things.
-- **Keep it simple before v1.** Replace old behaviour instead of supporting both. Test what isn't covered, extending existing tests where you can.
+- **Test what isn't covered**, extending existing tests where you can.
 - **Look at your own work.** Run what you changed. For GUI work, follow the [GUI rules](docs/design-rules/gui.md) and check screenshots.
 - **Be straight about proof.** Say what ran, what didn't, what's unknown. "Ready to merge" means required checks are green on that exact commit.
 - **Write to people in short, plain English.** Lead with the answer; skip internal terms.
