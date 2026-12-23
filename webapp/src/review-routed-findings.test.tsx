@@ -270,20 +270,15 @@ describe('current routed findings', () => {
     expect(html).not.toMatch(/No routes|Resolved after cutover|automatic|ready to merge/i);
   });
 
-  it('hides only checked-empty attention and does not flash loading space or claim an empty PR before its read', () => {
+  it('hides a checked-empty list and does not flash loading space or claim an empty PR before its read', () => {
     const empty = fixture(page());
     expect(empty.render()).toBe('');
     const loading = fixture();
     expect(loading.render()).toBe('');
     const pr = fixture(page(27), 27);
-    const html = pr.render();
-    expect(html).toContain('No routes recorded.');
-    expect(html).toContain('Open: <strong>0</strong>');
-    expect(html).not.toContain('Resolved:');
+    expect(pr.render()).toBe('');
     const pendingPR = fixture(undefined, 27);
-    const pending = pendingPR.render();
-    expect(pending).toContain('Checking routed findings');
-    expect(pending).not.toMatch(/No routes|Open:|skeleton/);
+    expect(pendingPR.render()).toBe('');
   });
 
   it('shows compact retry errors and suppresses stale work/counts and private error text on read failures', () => {

@@ -107,7 +107,7 @@ try {
  checks.push('Contextual pending notes 5+2; immutable selected revision remains fixed after edit and refresh');
  phase='offpage worker selection';await page.goto(config.origin+home+'/workers');
  await expect(page.locator('.worker-list > li')).toHaveCount(20);await page.getByRole('button',{name:'Next workers',exact:true}).click();await expect(page.locator('.worker-list > li')).toHaveCount(20);
- const pick=page.locator('.worker-list button').last(); const selectedName=await pick.locator('strong').innerText();await pick.click();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
+ const row=page.locator('.worker-row').last(); const pick=row.getByRole('button'); const selectedName=await row.locator('strong').innerText();await pick.click();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
  await page.reload();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
  checks.push('Off-page worker selection and inbox survive cookie-backed reload');
  await page.setViewportSize({width:390,height:900});

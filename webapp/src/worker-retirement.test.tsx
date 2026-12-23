@@ -44,7 +44,7 @@ function fixture(writes = true) {
   return { client, api, render };
 }
 describe('worker retirement views', () => {
-  it('shows every blocker count and exact actionable links without clearing anything', () => {
+  it('shows every blocker count and links to its list without clearing anything', () => {
     const f = fixture();
     const blocked = {
       ...clear,
@@ -61,12 +61,12 @@ describe('worker retirement views', () => {
       expect(html).toContain('1 unfinished job<');
       expect(html).toContain('2 pending notes');
       expect(html).toContain('1 message to forward');
-      expect(html).toContain(`href="${home}/jobs/job_one"`);
-      expect(html).toContain(`href="${home}/notes/note_two"`);
+      expect(html).toContain(`href="${home}/jobs?worker_id=worker_one&amp;status=open"`);
+      expect(html).toContain(`href="${home}/notes?worker_id=worker_one&amp;include_assigned_jobs=true"`);
+      expect(html).not.toMatch(/job_one|note_two|message_one/u);
       expect(html).toContain(`href="${home}/inbox?worker_id=worker_one"`);
       expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Retire Builder &lt;literal&gt;<\/button>/u);
       expect(html).toContain('Pending messages will move to your inbox');
-      expect(html).not.toContain('Acknowledge message_one');
       expect(f.api.retireWorker).not.toHaveBeenCalled();
     } finally {
       f.client.clear();
@@ -83,6 +83,7 @@ describe('worker retirement views', () => {
         const html = f.render(<WorkerRetirementPanel worker={worker} />);
         expect(html.includes('>Retire Builder &lt;literal&gt;</button>')).toBe(writes);
         expect(html).toContain('No unfinished jobs');
+        expect(html).not.toMatch(/>0 /u);
         expect(f.api.retireWorker).not.toHaveBeenCalled();
       } finally {
         f.client.clear();
@@ -110,7 +111,7 @@ describe('worker retirement views', () => {
         archive = f.render(<WorkerList includeRetired />);
       expect(active).not.toContain('Old worker');
       expect(active).toContain('Select worker Builder');
-      expect(archive).toContain('Old worker<span class="review-detail-gap">, </span>Retired');
+      expect(archive).toMatch(/Old worker<\/strong><\/a><span[^>]*><span class="review-detail-gap">, <\/span>Retired/u);
       expect(archive).toContain(`href="${home}/workers/worker_retired"`);
       expect(archive).not.toContain('Open Old worker inbox');
       expect(archive).not.toContain('Review retirement for Old worker');
@@ -161,7 +162,7 @@ describe('worker retirement views', () => {
       client.clear();
     }
   });
-  it('keeps large blocker counts explicit instead of pretending the first page is complete', () => {
+  it('shows the full count and leaves out groups with nothing in them', () => {
     const f = fixture();
     try {
       const html = f.render(
@@ -175,7 +176,7 @@ describe('worker retirement views', () => {
         />,
       );
       expect(html).toContain('25 unfinished jobs');
-      expect(html).toContain('Showing 20 of 25.');
+      expect(html).not.toMatch(/job_0|Showing|\d pending note|to forward/u);
     } finally {
       f.client.clear();
     }

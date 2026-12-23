@@ -17,19 +17,15 @@
 .review-guide dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-  gap: 4px 15px;
+  gap: 8px 15px;
   margin: 0;
-}
-.review-guide dt,
-.review-guide dd {
-  display: inline;
 }
 .review-guide dt {
   font-weight: 750;
   color: var(--fc-surface_text, #242832);
 }
 .review-guide dd {
-  margin-left: 5px;
+  margin: 0;
 }
 .review-guide p {
   margin: 7px 0 0;
@@ -551,7 +547,7 @@
 /* Each private review pill has counts, its own retained state, then age. */
 .review-pill-status {
   display: block;
-  font-size: 0.59rem;
+  font-size: 0.64rem;
   font-weight: 650;
   line-height: 1.2;
   max-width: 100%;

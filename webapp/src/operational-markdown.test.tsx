@@ -32,7 +32,25 @@ const note: Note = {
   created_at,
   updated_at: created_at,
 };
-const render = (node: React.ReactNode) => renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>);
+const render = (node: React.ReactNode) =>
+  renderToStaticMarkup(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <WorkspaceContext.Provider
+          value={{
+            session: {} as Session,
+            key: ['project_one'],
+            home,
+            selectWorker: () => {},
+            fail: () => {},
+            ready: true,
+          }}
+        >
+          {node}
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
 
 function renderJob(brief: string) {
   const client = new QueryClient();

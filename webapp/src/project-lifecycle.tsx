@@ -9,17 +9,7 @@ import { ReadState, signalFor, useWorkspace } from './workspace';
 // Manager controls for the project itself, its workers and who can reach it.
 // The owning contract is docs/project-lifecycle.md.
 
-export function ProjectLifecyclePanels() {
-  return (
-    <>
-      <WorkerCreatePanel />
-      <CredentialsPanel />
-      <ProjectLifecyclePanel />
-    </>
-  );
-}
-
-function WorkerCreatePanel() {
+export function WorkerCreatePanel() {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const [name, setName] = useState('');
@@ -56,7 +46,7 @@ function WorkerCreatePanel() {
   );
 }
 
-function CredentialsPanel() {
+export function CredentialsPanel() {
   const { session, key } = useWorkspace();
   const query = useQuery({
     queryKey: [...key, 'project-credentials'],
@@ -328,7 +318,7 @@ function AddCredentialForm() {
   );
 }
 
-function ProjectLifecyclePanel() {
+export function ProjectLifecyclePanel() {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const [confirm, setConfirm] = useState('');

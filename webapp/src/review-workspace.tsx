@@ -1879,20 +1879,22 @@ export function ReviewPullView() {
         {value && (
           <>
             {currentPull && <ReviewProgressReadback progress={progress} />}
-            <ul className="review-queue review-detail-overview" aria-label={`PR #${value.pull.number} overview`}>
-              <ReviewQueueRow
-                pull={value.pull}
-                snapshot={value.snapshot_id}
-                progress={currentProgress}
-                progressFailed={!!progress.error}
-                nextReviews={currentNext}
-                channels={channels}
-                awaitProgress
-                footer={queueLink}
-                anchor={false}
-                rail
-              />
-            </ul>
+            <div className="review-queue-group review-detail-group">
+              <ul className="review-queue review-detail-overview" aria-label={`PR #${value.pull.number} overview`}>
+                <ReviewQueueRow
+                  pull={value.pull}
+                  snapshot={value.snapshot_id}
+                  progress={currentProgress}
+                  progressFailed={!!progress.error}
+                  nextReviews={currentNext}
+                  channels={channels}
+                  awaitProgress
+                  footer={queueLink}
+                  anchor={false}
+                  rail
+                />
+              </ul>
+            </div>
             {snapshot === undefined && <AskAboutThis key={`ask-${number}`} page="pull" pageId={String(number)} />}
             <ReviewRoundHistory
               key={number}

@@ -1,13 +1,14 @@
 import { useState } from 'react';
-import { ProjectLifecyclePanels } from './project-lifecycle';
-import type { FormEvent } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { CredentialsPanel, ProjectLifecyclePanel, WorkerCreatePanel } from './project-lifecycle';
+import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import type { BrowserPresentationConfig, BrowserPresentationReceipt } from './api';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
-import { ReviewOperatorSettings } from './review-operator-settings';
+import { SettingGroup, settingGroup, settingGroups, useSettingsCatalog } from './review-operator-settings';
 import { validPresentationConfig } from './presentation';
 import type { Presentation, ReviewGroup } from './types';
 
@@ -78,46 +79,100 @@ export function decodePresentationDraft(draft: PresentationDraft): BrowserPresen
 }
 type PresentationAction = { worker: string; config: BrowserPresentationConfig; revision: number };
 
+type Section = { slug: string; title: string; body: ReactNode };
+
 export function ProjectSettings() {
-  const { session, key } = useWorkspace();
-  const [reload, setReload] = useState(0);
-  const { allow_writes: writer, can_edit_presentation: manager } = session.api.browserCapabilities;
-  const query = useQuery({
-    queryKey: [...key, 'settings', 'presentation'],
-    queryFn: ({ signal }) => session.api.presentation(signalFor(session, signal)),
-    staleTime: Infinity,
-    enabled: manager,
-  });
-  if (!writer)
+  const { session } = useWorkspace();
+  if (!session.api.browserCapabilities.allow_writes)
     return (
       <section className="panel panel-padded">
         <h2>Settings unavailable</h2>
         <p>This connection does not permit project settings changes.</p>
       </section>
     );
+  return <SettingsSections manager={session.api.browserCapabilities.can_edit_presentation} />;
+}
+
+function SettingsSections({ manager }: { manager: boolean }) {
+  const [params, setParams] = useSearchParams();
+  const catalog = useSettingsCatalog();
+  const sections: Section[] = [
+    ...settingGroups
+      .filter(({ slug }) => !catalog.data || catalog.data.some(({ key }) => settingGroup(key) === slug))
+      .map(({ slug, title }) => ({ slug, title, body: <SettingGroup slug={slug} title={title} /> })),
+    { slug: 'queue-sorting', title: 'Queue sorting', body: <QueueSortingSettings /> },
+    ...(manager
+      ? [
+          { slug: 'appearance', title: 'Appearance', body: <AppearanceSettings /> },
+          { slug: 'add-worker', title: 'Add a worker', body: <WorkerCreatePanel /> },
+          { slug: 'access', title: 'Access', body: <CredentialsPanel /> },
+          { slug: 'archive', title: 'Archive or delete', body: <ProjectLifecyclePanel /> },
+        ]
+      : []),
+  ];
+  const current = (sections.find(({ slug }) => slug === params.get('section')) ?? sections[0]).slug;
+  // A section stays mounted once opened, so moving between sections keeps
+  // anything typed but not yet saved.
+  const [opened, setOpened] = useState([current]);
+  if (!opened.includes(current)) setOpened([...opened, current]);
   return (
     <>
       <div className="page-heading tab-heading">
         <h2>Settings</h2>
       </div>
-      <ReviewOperatorSettings />
-      <QueueSortingSettings />
-      {manager && (
-        <ReadState error={query.error} loading={query.isPending} empty={false}>
-          {query.data && (
-            <PresentationEditor
-              key={`${session.nonce}:${reload}`}
-              initial={query.data.presentation}
-              reload={async () => {
-                const fresh = await query.refetch();
-                if (!fresh.error && !session.controller.signal.aborted) setReload((value) => value + 1);
-              }}
-            />
-          )}
-        </ReadState>
-      )}
-      {manager && <ProjectLifecyclePanels />}
+      <div className="settings-layout">
+        <nav className="panel settings-menu" aria-label="Settings sections">
+          {sections.map(({ slug, title }) => (
+            <Link key={slug} to={{ search: `?section=${slug}` }} aria-current={slug === current ? 'page' : undefined}>
+              {title}
+            </Link>
+          ))}
+        </nav>
+        <label className="settings-picker">
+          Section
+          <select aria-label="Section" value={current} onChange={(event) => setParams({ section: event.target.value })}>
+            {sections.map(({ slug, title }) => (
+              <option key={slug} value={slug}>
+                {title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="settings-section">
+          {sections
+            .filter(({ slug }) => slug === current || opened.includes(slug))
+            .map(({ slug, body }) => (
+              <div key={slug} hidden={slug !== current}>
+                {body}
+              </div>
+            ))}
+        </div>
+      </div>
     </>
+  );
+}
+
+function AppearanceSettings() {
+  const { session, key } = useWorkspace();
+  const [reload, setReload] = useState(0);
+  const query = useQuery({
+    queryKey: [...key, 'settings', 'presentation'],
+    queryFn: ({ signal }) => session.api.presentation(signalFor(session, signal)),
+    staleTime: Infinity,
+  });
+  return (
+    <ReadState error={query.error} loading={query.isPending} empty={false}>
+      {query.data && (
+        <PresentationEditor
+          key={`${session.nonce}:${reload}`}
+          initial={query.data.presentation}
+          reload={async () => {
+            const fresh = await query.refetch();
+            if (!fresh.error && !session.controller.signal.aborted) setReload((value) => value + 1);
+          }}
+        />
+      )}
+    </ReadState>
   );
 }
 

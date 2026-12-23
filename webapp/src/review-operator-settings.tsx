@@ -56,17 +56,18 @@ const labels: Record<string, string> = {
   [cliDispatch]: 'CLI dispatch',
 };
 
-const groups: [string, string][] = [
-  ['settings.review.', 'Reviews'],
-  ['settings.retention.', 'Retention'],
-  ['settings.health.', 'Health'],
-  ['settings.inbox.', 'Reminders'],
-  ['settings.ci.', 'CI'],
-  ['settings.', 'Jobs, workers and coordinator'],
+/** The groups of settings, in menu order, with the part of the key that picks each. */
+export const settingGroups = [
+  { slug: 'reviews', title: 'Reviews', prefix: 'settings.review.' },
+  { slug: 'retention', title: 'Retention', prefix: 'settings.retention.' },
+  { slug: 'health', title: 'Health', prefix: 'settings.health.' },
+  { slug: 'reminders', title: 'Reminders', prefix: 'settings.inbox.' },
+  { slug: 'ci', title: 'CI', prefix: 'settings.ci.' },
+  { slug: 'jobs', title: 'Jobs, workers and coordinator', prefix: 'settings.' },
 ];
 
-function groupOf(key: string) {
-  return groups.find(([prefix]) => key.startsWith(prefix))?.[1] ?? 'Other';
+export function settingGroup(key: string) {
+  return settingGroups.find(({ prefix }) => key.startsWith(prefix))?.slug;
 }
 
 function useReviewSetting(name: string) {
@@ -106,52 +107,72 @@ export function DispatchHoldNotice() {
   );
 }
 
-export function ReviewOperatorSettings() {
+export function useSettingsCatalog() {
   const { session, key } = useWorkspace();
-  const catalog = useQuery({
+  return useQuery({
     queryKey: [...key, 'operator-settings', 'catalog'],
     queryFn: ({ signal }) => session.api.settings(signalFor(session, signal)),
     staleTime: Infinity,
   });
+}
+
+export function SettingGroup({ slug, title }: { slug: string; title: string }) {
+  const catalog = useSettingsCatalog();
+  const rows = catalog.data?.filter((descriptor) => settingGroup(descriptor.key) === slug) ?? [];
   return (
-    <section className="panel operator-settings" aria-label="Operator settings">
-      <h3>Operator settings</h3>
-      <ReadState error={catalog.error} loading={catalog.isPending} empty={catalog.data?.length === 0}>
-        {groups.map(([, group]) => {
-          const rows = catalog.data?.filter((descriptor) => groupOf(descriptor.key) === group) ?? [];
-          return (
-            rows.length > 0 && (
-              <section key={group} aria-label={group}>
-                <h4>{group}</h4>
-                {rows.map((descriptor) => (
-                  <SettingRow key={descriptor.key} descriptor={descriptor} />
-                ))}
-              </section>
-            )
-          );
-        })}
+    <section className="panel panel-padded" aria-label={title}>
+      <h3>{title}</h3>
+      <ReadState error={catalog.error} loading={catalog.isPending} empty={rows.length === 0}>
+        {rows.map((descriptor) => (
+          <SettingRow key={descriptor.key} descriptor={descriptor} />
+        ))}
       </ReadState>
     </section>
   );
 }
 
-function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
+/** A value as people read it: its unit, "On" for "on", and "Not set" when empty. */
+export function settingText({ type, unit }: SettingDescriptor, value: string) {
+  if (!value) return 'Not set';
+  if (type === 'enum') return value[0].toUpperCase() + value.slice(1);
+  if (!unit || unit === 'count') return value;
+  return unit === 'percent' ? `${value}%` : `${value} ${unit}`;
+}
+
+export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
+  const { session } = useWorkspace();
   const query = useReviewSetting(descriptor.key);
+  const [open, setOpen] = useState(false);
   const title = labels[descriptor.key] ?? descriptor.key;
+  const detail = query.data;
+  const action = open ? 'Close' : editRefusal(descriptor, session.api.browserCapabilities) ? 'View' : 'Change';
+  const conflict = collision(query.error);
   return (
     <section className="browser-action-form operator-setting" aria-label={title}>
-      <h5>{title}</h5>
-      <p className="field-note">{descriptor.description}</p>
-      {collision(query.error) ? (
+      <div className="operator-setting-line">
+        <h4>{title}</h4>
+        {detail && !conflict && (
+          <>
+            <span className={detail.scope === 'default' ? 'operator-setting-default' : undefined}>
+              {settingText(detail.descriptor, detail.value)}
+            </span>
+            <button type="button" aria-label={`${action} ${title}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+              {action}
+            </button>
+          </>
+        )}
+      </div>
+      {conflict ? (
         <p className="notice" role="alert">
           A legacy operator variable uses this key. Resolve the collision before editing the setting.
         </p>
       ) : (
-        <ReadState error={query.error} loading={query.isPending} empty={false} retained={Boolean(query.data)}>
-          {query.data && (
+        <ReadState error={query.error} loading={query.isPending} empty={false} retained={Boolean(detail)}>
+          {detail && (
             <SettingControls
-              detail={query.data}
+              detail={detail}
               title={title}
+              open={open}
               reload={async () => {
                 await query.refetch();
               }}
@@ -179,7 +200,17 @@ export function editRefusal(descriptor: SettingDescriptor, capabilities: Browser
 
 type SettingInput = { worker: string; value: string | null; revision: number };
 
-function SettingControls({ detail, title, reload }: { detail: SettingDetail; title: string; reload(): Promise<void> }) {
+function SettingControls({
+  detail,
+  title,
+  open,
+  reload,
+}: {
+  detail: SettingDetail;
+  title: string;
+  open: boolean;
+  reload(): Promise<void>;
+}) {
   const { session, key } = useWorkspace();
   const cache = useQueryClient();
   // A selected active worker is sent along (some settings record it), but the
@@ -206,117 +237,109 @@ function SettingControls({ detail, title, reload }: { detail: SettingDetail; tit
     },
   );
   const proposed = draft ?? { value: detail.project.value ?? detail.value, revision: detail.project.revision };
+  const instance = detail.descriptor.scopes.includes('instance') ? detail.instance.value : undefined;
+  const historyButton = !detail.descriptor.store && (
+    <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>
+      {history ? 'Hide history' : 'History'}
+    </button>
+  );
   return (
     <>
-      <p>
-        Effective{' '}
-        <strong>
-          {detail.value || 'none'}
-          {detail.descriptor.unit &&
-            detail.descriptor.unit !== 'count' &&
-            (detail.descriptor.unit === 'percent' ? '%' : ` ${detail.descriptor.unit}`)}
-        </strong>{' '}
-        ({detail.scope}).
-        {detail.scope !== 'default' && ` Default ${detail.descriptor.default}.`}
-        {detail.vetoed && ' The instance setting overrides this project.'}
-      </p>
-      <p className="field-note operator-setting-scopes">
-        {detail.descriptor.scopes.includes('instance') &&
-          `Instance ${detail.instance.value ?? 'inherited'}  revision ${detail.instance.revision}. `}
-        {detail.descriptor.scopes.includes('project') &&
-          `Project ${detail.project.value ?? 'inherited'}  revision ${detail.project.revision}.`}
-      </p>
       {detail.notice && (
         <p className="notice" role="status">
           {detail.notice}
         </p>
       )}
-      {refusal && <p className="field-note">{refusal}</p>}
-      {canEdit && (
-        <div className="recipient-actions">
-          <label>
-            Project value
-            {detail.descriptor.type === 'integer' ? (
-              <input
-                aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
-                type="number"
-                min={detail.descriptor.minimum}
-                max={detail.descriptor.maximum}
-                value={proposed.value}
-                disabled={action.locked}
-                onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-              />
-            ) : detail.descriptor.type === 'text' ? (
-              <input
-                aria-label={`${title} project value`}
-                type="text"
-                maxLength={2048}
-                value={proposed.value}
-                disabled={action.locked}
-                onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-              />
-            ) : (
-              <select
-                aria-label={`${title} project value`}
-                value={proposed.value}
-                disabled={action.locked}
-                onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-              >
-                {detail.descriptor.values.map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
-            )}
-          </label>
-          <button
-            type="button"
-            disabled={
-              action.locked ||
-              detail.project.value === proposed.value ||
-              !validSettingValue(detail.descriptor, proposed.value)
-            }
-            onClick={() => void action.run({ worker, ...proposed })}
-          >
-            Save project value
-          </button>
-          <button
-            type="button"
-            disabled={action.locked || !detail.project.value}
-            onClick={() => void action.run({ worker, revision: detail.project.revision, value: null })}
-          >
-            Reset project value
-          </button>
-          {action.retained && !action.busy && (
-            <button type="button" onClick={() => action.retained && void action.run(action.retained.input)}>
-              Retry retained action
-            </button>
-          )}
-          {action.error instanceof ApiError && action.error.status === 409 && !action.locked && (
+      {/* Hidden rather than removed, so closing a setting keeps an unsaved value. */}
+      <div className="operator-setting-body" hidden={!open}>
+        <p className="field-note">{detail.descriptor.description}</p>
+        {detail.vetoed && <p className="field-note">The instance setting overrides this project.</p>}
+        {refusal && <p className="field-note">{refusal}</p>}
+        {canEdit && (
+          <div className="recipient-actions">
+            <label>
+              This project
+              {detail.descriptor.type === 'integer' ? (
+                <input
+                  aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
+                  type="number"
+                  min={detail.descriptor.minimum}
+                  max={detail.descriptor.maximum}
+                  value={proposed.value}
+                  disabled={action.locked}
+                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                />
+              ) : detail.descriptor.type === 'text' ? (
+                <input
+                  aria-label={`${title} project value`}
+                  type="text"
+                  maxLength={2048}
+                  value={proposed.value}
+                  disabled={action.locked}
+                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                />
+              ) : (
+                <select
+                  aria-label={`${title} project value`}
+                  value={proposed.value}
+                  disabled={action.locked}
+                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                >
+                  {detail.descriptor.values.map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
+                </select>
+              )}
+            </label>
             <button
               type="button"
-              onClick={() =>
-                void reload().then(() => {
-                  setDraft(undefined);
-                  action.clearNotice();
-                })
+              disabled={
+                action.locked ||
+                detail.project.value === proposed.value ||
+                !validSettingValue(detail.descriptor, proposed.value)
               }
+              onClick={() => void action.run({ worker, ...proposed })}
             >
-              Reload current value
+              Save
             </button>
-          )}
-          <ActionNotice error={action.error} done={action.done}>
-            Setting updated.
-          </ActionNotice>
-        </div>
-      )}
-      {!detail.descriptor.store && (
-        <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>
-          {history ? 'Hide history' : 'Show history'}
-        </button>
-      )}
-      {history && !detail.descriptor.store && (
-        <SettingHistory name={detail.descriptor.key} title={title} scopes={detail.descriptor.scopes} />
-      )}
+            <button
+              type="button"
+              disabled={action.locked || !detail.project.value}
+              onClick={() => void action.run({ worker, revision: detail.project.revision, value: null })}
+            >
+              {instance
+                ? `Use the instance value (${settingText(detail.descriptor, instance)})`
+                : `Use the default (${settingText(detail.descriptor, detail.descriptor.default)})`}
+            </button>
+            {action.retained && !action.busy && (
+              <button type="button" onClick={() => action.retained && void action.run(action.retained.input)}>
+                Retry retained action
+              </button>
+            )}
+            {action.error instanceof ApiError && action.error.status === 409 && !action.locked && (
+              <button
+                type="button"
+                onClick={() =>
+                  void reload().then(() => {
+                    setDraft(undefined);
+                    action.clearNotice();
+                  })
+                }
+              >
+                Reload current value
+              </button>
+            )}
+            {historyButton}
+          </div>
+        )}
+        {!canEdit && historyButton}
+        {history && !detail.descriptor.store && (
+          <SettingHistory name={detail.descriptor.key} title={title} scopes={detail.descriptor.scopes} />
+        )}
+      </div>
+      <ActionNotice error={action.error} done={action.done}>
+        Setting updated.
+      </ActionNotice>
     </>
   );
 }

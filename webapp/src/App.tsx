@@ -1,4 +1,5 @@
 import { RelativeTime } from './relative-time';
+import { JobTitle, WorkerName } from './record-names';
 import { DetailGap } from './detail-separator';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -35,7 +36,6 @@ import { BrowserActionMemory, MessageComposer, RecipientActions } from './browse
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
-import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
@@ -1736,7 +1736,6 @@ export function WorkerList({
   compact?: boolean;
   includeRetired?: boolean;
 }) {
-  const [retirement, setRetirement] = useState('');
   const presentation = usePresentation();
   const label = useProjectHeading('workers');
   const { session, key, home, selectWorker } = useWorkspace();
@@ -1766,49 +1765,55 @@ export function WorkerList({
         <ul className="worker-list">
           {query.data?.items.map((worker) => (
             <li key={worker.id}>
-              {!worker.retired && (
-                <button
-                  type="button"
-                  aria-label={compact ? `Select worker ${worker.name}` : `Open ${worker.name} inbox`}
-                  aria-pressed={compact ? session.worker?.id === worker.id : undefined}
-                  onClick={() => selectWorker(worker)}
-                >
+              {compact ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label={`Select worker ${worker.name}`}
+                    aria-pressed={session.worker?.id === worker.id}
+                    onClick={() => selectWorker(worker)}
+                  >
+                    <span className="worker-avatar" aria-hidden="true">
+                      {worker.name.slice(0, 2).toUpperCase()}
+                    </span>
+                    <span>
+                      <strong>{worker.name}</strong>
+                    </span>
+                    <span className="worker-arrow" aria-hidden="true">
+                      ↗
+                    </span>
+                  </button>
+                  <Link
+                    className="worker-detail-link"
+                    to={`${home}/workers/${encodeURIComponent(worker.id)}`}
+                    aria-label={`Read ${worker.name} details`}
+                  >
+                    Worker details
+                  </Link>
+                </>
+              ) : (
+                <div className="worker-row">
                   <span className="worker-avatar" aria-hidden="true">
                     {worker.name.slice(0, 2).toUpperCase()}
                   </span>
-                  <span>
+                  <Link
+                    to={`${home}/workers/${encodeURIComponent(worker.id)}`}
+                    aria-label={`Read ${worker.name} details`}
+                  >
                     <strong>{worker.name}</strong>
-                    <small>{worker.id}</small>
-                  </span>
-                  <span className="worker-arrow" aria-hidden="true">
-                    ↗
-                  </span>
-                </button>
+                  </Link>
+                  {worker.retired ? (
+                    <span className="worker-row-state">
+                      <DetailGap />
+                      Retired
+                    </span>
+                  ) : (
+                    <button type="button" aria-label={`Open ${worker.name} inbox`} onClick={() => selectWorker(worker)}>
+                      Inbox <span aria-hidden="true">↗</span>
+                    </button>
+                  )}
+                </div>
               )}
-              {worker.retired && (
-                <p>
-                  {worker.name}
-                  <DetailGap />
-                  Retired
-                </p>
-              )}
-              <Link
-                className="worker-detail-link"
-                to={`${home}/workers/${encodeURIComponent(worker.id)}`}
-                aria-label={`Read ${worker.name} details`}
-              >
-                Worker details
-              </Link>
-              {!compact && !worker.retired && session.api.browserCapabilities.allow_writes && (
-                <button
-                  type="button"
-                  aria-expanded={retirement === worker.id}
-                  onClick={() => setRetirement((value) => (value === worker.id ? '' : worker.id))}
-                >
-                  Review retirement for {worker.name}
-                </button>
-              )}
-              {retirement === worker.id && <WorkerRetirementPanel worker={worker} />}
             </li>
           ))}
         </ul>
@@ -1824,7 +1829,7 @@ function Workers() {
     <>
       <div className="page-heading tab-heading">
         <h2>{label}</h2>
-        <p>View worker details or open an inbox.</p>
+        <p>Open a worker, or go straight to its inbox.</p>
         <label className="checkbox-label">
           <input
             type="checkbox"
@@ -2097,7 +2102,7 @@ export function JobDetail() {
                   {job.worker_id ? (
                     <>
                       <Link to={`${home}/workers/${encodeURIComponent(job.worker_id)}`}>
-                        <JobWorkerName id={job.worker_id} />
+                        <WorkerName id={job.worker_id} />
                       </Link>{' '}
                       has it
                     </>
@@ -2166,15 +2171,6 @@ function JobStanding({ job }: { job: Job }) {
   ) : (
     <span className={`job-state status-${job.status}`}>{jobStatusLabels[job.status]}</span>
   );
-}
-function JobWorkerName({ id }: { id: string }) {
-  const { session, key } = useWorkspace();
-  const query = useQuery({
-    queryKey: [...key, 'worker', id],
-    queryFn: ({ signal }) => session.api.worker(id, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
-  return <>{query.data?.name ?? id}</>;
 }
 export function ChecklistItems({ items }: { items: ChecklistItem[] }) {
   return items.length ? (
@@ -2297,7 +2293,7 @@ function JobChecklistHistory({
               </div>
               <div>
                 <dt>Worker</dt>
-                <dd>{entry.worker_id ? <JobWorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
+                <dd>{entry.worker_id ? <WorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
               </div>
               <div>
                 <dt>Recorded</dt>
@@ -2315,19 +2311,18 @@ function JobChecklistHistory({
 }
 /** Names the job or worker a blocker points at; the ID shows until the name is read. */
 function BlockingJob({ id }: { id: string }) {
-  const { session, key, home } = useWorkspace();
-  const query = useQuery({
-    queryKey: [...key, 'job', id],
-    queryFn: ({ signal }) => session.api.job(id, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
-  return <Link to={`${home}/jobs/${encodeURIComponent(id)}`}>{query.data?.title ?? id}</Link>;
+  const { home } = useWorkspace();
+  return (
+    <Link to={`${home}/jobs/${encodeURIComponent(id)}`}>
+      <JobTitle id={id} />
+    </Link>
+  );
 }
 function BlockingWorker({ id }: { id: string }) {
   const { home } = useWorkspace();
   return (
     <Link to={`${home}/workers/${encodeURIComponent(id)}`}>
-      <JobWorkerName id={id} />
+      <WorkerName id={id} />
     </Link>
   );
 }
@@ -2472,7 +2467,7 @@ function JobProgressHistoryEntry({ entry, jobRevision }: { entry: JobProgressEnt
         </div>
         <div>
           <dt>Worker</dt>
-          <dd>{entry.worker_id ? <JobWorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
+          <dd>{entry.worker_id ? <WorkerName id={entry.worker_id} /> : 'No worker attribution'}</dd>
         </div>
         <div>
           <dt>Recorded</dt>

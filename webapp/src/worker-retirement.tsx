@@ -5,8 +5,30 @@ import { ActionNotice, useBrowserAction } from './browser-actions';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 import type { Worker, WorkerRetirement } from './types';
 
+const blockerNames = {
+  jobs: ['unfinished job', 'unfinished jobs'],
+  notes: ['pending note', 'pending notes'],
+  messages: ['message to forward', 'messages to forward'],
+};
 export function RetirementBlockers({ value, home }: { value: WorkerRetirement; home: string }) {
   const selected = encodeURIComponent(value.worker_id);
+  const groups = [
+    {
+      kind: 'jobs' as const,
+      count: value.blockers.jobs.count,
+      href: `${home}/jobs?worker_id=${selected}&status=open`,
+    },
+    {
+      kind: 'notes' as const,
+      count: value.blockers.notes.count,
+      href: `${home}/notes?worker_id=${selected}&include_assigned_jobs=true`,
+    },
+    {
+      kind: 'messages' as const,
+      count: value.messages_to_forward.count,
+      href: `${home}/inbox?worker_id=${selected}`,
+    },
+  ].filter(({ count }) => count > 0);
   return (
     <>
       <p>
@@ -16,53 +38,17 @@ export function RetirementBlockers({ value, home }: { value: WorkerRetirement; h
             ? 'No unfinished jobs or pending notes block retirement.'
             : 'Reassign or close unfinished jobs and resolve or reassign pending notes before retiring this worker.'}
       </p>
-      <ul>
-        {(['jobs', 'notes', 'messages'] as const).map((kind) => {
-          const group = kind === 'messages' ? value.messages_to_forward : value.blockers[kind];
-          const href =
-            kind === 'jobs'
-              ? `${home}/jobs?worker_id=${selected}&status=open`
-              : kind === 'notes'
-                ? `${home}/notes?worker_id=${selected}&include_assigned_jobs=true`
-                : `${home}/inbox?worker_id=${selected}`;
-          return (
+      {groups.length > 0 && (
+        <ul>
+          {groups.map(({ kind, count, href }) => (
             <li key={kind}>
               <Link to={href}>
-                {group.count}{' '}
-                {kind === 'jobs'
-                  ? group.count === 1
-                    ? 'unfinished job'
-                    : 'unfinished jobs'
-                  : kind === 'notes'
-                    ? group.count === 1
-                      ? 'pending note'
-                      : 'pending notes'
-                    : group.count === 1
-                      ? 'message to forward'
-                      : 'messages to forward'}
+                {count} {blockerNames[kind][count === 1 ? 0 : 1]}
               </Link>
-              {group.ids.length > 0 && (
-                <ul>
-                  {group.ids.map((id) => (
-                    <li key={id}>
-                      {kind === 'messages' ? (
-                        <code>{id}</code>
-                      ) : (
-                        <Link to={`${home}/${kind}/${encodeURIComponent(id)}`}>{id}</Link>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {group.count > group.ids.length && (
-                <small>
-                  Showing {group.ids.length} of {group.count}.
-                </small>
-              )}
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      )}
     </>
   );
 }

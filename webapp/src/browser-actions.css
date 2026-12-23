@@ -91,25 +91,57 @@
   overflow-wrap: anywhere;
 }
 
-.operator-settings {
-  padding: 16px;
+.operator-setting {
+  gap: 8px;
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
 }
-.operator-settings h3,
+h3 + .operator-setting {
+  border-top: 0;
+}
 .operator-setting h4,
 .operator-setting p {
   margin: 0;
 }
-.operator-setting {
+.operator-setting-line {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+.operator-setting-line h4 {
+  flex: 1;
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.operator-setting-line > span {
+  max-width: 55%;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.operator-setting-line > .operator-setting-default {
+  color: var(--fc-surface_muted, #666874);
+}
+.operator-setting-line > button {
+  width: 60px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fc-link, #9c2028);
+  font: inherit;
+  font-weight: 600;
+  text-align: right;
+}
+.operator-setting-body:not([hidden]) {
+  display: grid;
+  justify-items: start;
   gap: 8px;
-  margin: 14px 0 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--fc-surface_border, #cfccc7);
 }
 .operator-setting .recipient-actions {
   align-items: end;
   margin-top: 0;
 }
-.operator-setting-scopes,
 .operator-setting-history li {
   white-space: pre-wrap;
 }
@@ -119,4 +151,55 @@
 }
 .operator-setting-history ul {
   margin-top: 8px;
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.settings-section {
+  min-width: 0;
+}
+.settings-menu {
+  display: grid;
+}
+.settings-menu a {
+  padding: 10px 14px;
+  border-left: 4px solid transparent;
+  color: var(--fc-surface_text, #252833);
+}
+.settings-menu a + a {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.settings-menu a[aria-current="page"] {
+  border-left-color: var(--fc-accent_background, #a51e28);
+  font-weight: 700;
+}
+.settings-picker {
+  display: none;
+}
+@media (max-width: 900px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .settings-menu {
+    display: none;
+  }
+  .settings-picker {
+    display: grid;
+    gap: 6px;
+    font-weight: 650;
+  }
+  .settings-picker select {
+    width: 100%;
+    padding: 9px;
+    border: 1px solid var(--fc-surface_border, #cfccc7);
+    border-radius: 6px;
+    background: var(--fc-surface_background, #fff);
+    color: inherit;
+    font: inherit;
+  }
 }

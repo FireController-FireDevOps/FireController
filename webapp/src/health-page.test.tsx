@@ -273,9 +273,12 @@ describe('Health page', () => {
   it('shows the mockup facts and handoff without exposing a resolve control to readers', () => {
     const html = render('?status=all', false);
     expect(html).toContain('badge status-blocked">Critical');
-    expect(html).toContain('Opening notice recorded <time');
-    expect(html).toContain('Phone push <time');
-    expect(html).toContain('1 reminder');
+    expect(html).toContain('First seen <time');
+    expect(html).toContain('Last seen <time');
+    // The issue's own page has the notices and reminders.
+    expect(html).not.toMatch(/Opening notice recorded|Phone push|1 reminder/u);
+    const own = render(`/${open.id}`, false, [open], 'project_home', undefined, open);
+    for (const text of ['Opening notice recorded <time', 'Phone push <time', '1 reminder']) expect(own).toContain(text);
     expect(html).toContain(`href="/projects/project_home/health/${open.id}?status=all"`);
     expect(html).toContain(`FireController health issue ${open.id}: Branch CI is red (critical), open.`);
     expect(html).not.toContain('Resolve issue');
@@ -368,7 +371,8 @@ describe('Health page', () => {
   });
 
   it('shows an empty state and shows platform faults in every project the operator opens', () => {
-    expect(render('', true, [resolved])).toContain('Nothing here yet.');
+    expect(render('', true, [resolved])).toContain('No open issues.');
+    expect(render('?status=resolved', true, [])).toContain('No resolved issues.');
     const foreignProject = render('?status=all', true, [open], 'project_other');
     expect(foreignProject).not.toContain('Health issues are unavailable in this project.');
     expect(foreignProject).toContain('The branch check failed.');

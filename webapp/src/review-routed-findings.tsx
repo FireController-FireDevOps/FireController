@@ -470,17 +470,17 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   // reloads in place and keeps its rows until the new read arrives.
   const refresh = () => {
     if (query.isFetching) return;
+    setHasNavigated(true);
     queryClient.removeQueries({
       queryKey: viewKey,
       predicate: (cached) => cached.queryKey[viewKey.length] !== paging.cursor,
     });
     void query.refetch();
   };
-  // The project home hides a checked-empty attention list, until the reader
-  // pages within it. After an error the retry focus target must also stay
+  // A checked-empty list is hidden, until the reader pages within it or
+  // refreshes it. After an error the retry focus target must also stay
   // mounted while fetching and after settlement.
   if (
-    number === undefined &&
     !query.error &&
     !hasNavigated &&
     query.errorUpdateCount === 0 &&

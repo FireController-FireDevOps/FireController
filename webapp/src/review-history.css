@@ -490,10 +490,22 @@
   color: inherit;
 }
 
-.review-detail-overview {
+.review-detail-group {
   margin-bottom: 20px;
-  border: 1px solid var(--fc-surface_border, #c8c7c4);
-  border-radius: 0;
+}
+/* The scheduling column sits beside the card, as in the review queue. */
+@media (min-width: 901px) {
+  .review-detail-group {
+    border: 1px solid var(--fc-surface_border, #c8c7c4);
+  }
+}
+@media (max-width: 900px) {
+  .review-detail-group {
+    padding: 0;
+  }
+  .review-detail-overview {
+    border: 1px solid var(--fc-surface_border, #c8c7c4);
+  }
 }
 .review-detail-page .review-round-history > .section-heading h3 {
   font-size: 1.5rem;

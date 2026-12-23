@@ -44,8 +44,26 @@ const recorded: NoteRevision = {
   actor_worker_id: 'worker_actor',
   recorded_at: note.updated_at,
 };
+const key = ['project_one'];
 function render(value: React.ReactNode) {
-  return renderToStaticMarkup(<MemoryRouter>{value}</MemoryRouter>);
+  const client = new QueryClient();
+  client.setQueryData([...key, 'worker', 'worker_one'], { id: 'worker_one', name: 'Builder' });
+  client.setQueryData([...key, 'job', 'job_one'], { id: 'job_one', title: 'Ship <literal>' });
+  try {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider
+            value={{ session: {} as Session, key, home, ready: true, fail: () => {}, selectWorker: () => {} }}
+          >
+            {value}
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+  } finally {
+    client.clear();
+  }
 }
 
 describe('read-only coordination rendering', () => {
@@ -62,29 +80,31 @@ describe('read-only coordination rendering', () => {
     expect(html).toContain('href="/projects/project_one/notes/note_one"');
     expect(html).not.toMatch(/FULL_PRIVATE_BODY|instruction|Reason|<img|<script|<button/u);
   });
-  it('renders exact full note text, dismissal reason and all selectors without interpreting authority', () => {
+  it('renders exact full note text, dismissal reason and what it is for without interpreting authority', () => {
     const html = render(<NoteContent value={note} home={home} />);
     expect(html).toContain('Full body');
     expect(html).toContain('FULL_PRIVATE_BODY &lt;script&gt;instruction()&lt;/script&gt;\nExact\ttext');
     expect(html).toContain('Dismissal reason');
     expect(html).toContain('Reason &lt;img src=x&gt;\nSecond line\ttab');
-    expect(html).toContain('Worker selector');
-    expect(html).toContain('Job selector');
-    expect(html).toContain('Phase selector');
+    expect(html).toContain('<dt>Worker</dt>');
+    expect(html).toContain('>Builder</a>');
+    expect(html).toContain('<dt>Job</dt>');
+    expect(html).toContain('>Ship &lt;literal&gt;</a>');
+    expect(html).toContain('<dt>Phase</dt>');
+    expect(html).not.toContain('selector');
     expect(html).toContain('Phase &lt;literal&gt;' + '長'.repeat(40));
     expect(html).toContain('href="/projects/project_one/workers/worker_one"');
     expect(html).toContain('href="/projects/project_one/jobs/job_one"');
     expect(html).not.toMatch(/<script|<img|href="javascript:|<button/u);
   });
-  it('makes empty selectors explicit without suggesting assignment ownership', () => {
+  it('leaves out what a note is not for', () => {
     const html = render(
       <NoteContent
         value={{ ...note, worker_id: '', job_id: '', phase: 'phase-only', status: 'pending', status_reason: '' }}
         home={home}
       />,
     );
-    expect(html).toContain('No worker selector');
-    expect(html).toContain('No job selector');
+    expect(html).not.toMatch(/<dt>(Worker|Job)<\/dt>/u);
     expect(html).toContain('phase-only');
     expect(html).toContain('No status reason recorded.');
     expect(html).not.toMatch(/href=|owner|dismissed/u);
