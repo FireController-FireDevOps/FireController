@@ -55,7 +55,7 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 			Required:      []string{"Stable message ID from an authorized inbox view"},
 			Semantics:     []string{"Read one stored receipt and its workflow state. No message body, receipt changes, or provider work. Use the bound project profile."},
 			Example:       "<bound launcher> inbox delivery MESSAGE_ID",
-			Documentation: "docs/inbox-workflow-cutover.md",
+			Documentation: "skills/firecontroller-use/references/coordination.md",
 		})
 	}
 	if operation == "health help" {
