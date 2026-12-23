@@ -276,8 +276,8 @@
       "instance": "instance_admin",
       "project": "project_admin"
     },
-    "description": "Seconds the dispatch phase of one review may run.",
-    "default": "1200",
+    "description": "Seconds one review may run once it is dispatched. A CLI review still running then is stopped. A Hosted dispatch gets at most 1200.",
+    "default": "2400",
     "values": [],
     "scopes": [
       "instance",
