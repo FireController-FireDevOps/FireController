@@ -129,6 +129,7 @@ type InboxItem struct {
 	Acknowledged      bool            `json:"acknowledged"`
 	CreatedAt         string          `json:"created_at"`
 	OriginKind        string          `json:"origin_kind,omitempty"`
+	HistoricalImport  bool            `json:"historical_import,omitempty"`
 	Attention         *InboxAttention `json:"attention,omitempty"`
 }
 
@@ -144,6 +145,7 @@ type InboxAttention struct {
 }
 type Message struct {
 	OriginKind        string `json:"origin_kind,omitempty"`
+	HistoricalImport  bool   `json:"historical_import,omitempty"`
 	ID                string `json:"id"`
 	ConversationID    string `json:"conversation_id"`
 	SenderWorkerID    string `json:"sender_worker_id"`

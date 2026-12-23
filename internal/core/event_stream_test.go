@@ -766,7 +766,7 @@ func TestAssignmentReplayExpiryGuidesScopedRecovery(t *testing.T) {
 	messageOnly := snapshot()
 	commitStreamEvent(t, s, scope, "unseen-inbox")
 	requireExpiry(messageOnly, false, "The event replay window expired; obtain a new scoped snapshot.")
-	requireExpiry(split, true, "The inbox replay window expired. On the first scoped inbox snapshot page, set assignment_after to the last processed assignment-aware event cursor. Resume from that page’s event_cursor with include_assignments=true.")
+	requireExpiry(split, true, "The inbox replay window expired. On the first scoped inbox snapshot page, set assignment_after to the last processed assignment-aware event cursor. Save that page’s event_cursor, reconcile current worker-filtered jobs, then resume with include_assignments=true.")
 
 	commitAssignmentEvent(t, s, scope, scope.WorkerID, "unseen-assignment", false)
 	recovered := snapshot(split)
@@ -1104,11 +1104,13 @@ func TestAssignmentBoundaryReadErrorPreservesOperationalFaults(t *testing.T) {
 
 func TestImportSummaryDoesNotExpireUnrelatedInboxReplay(t *testing.T) {
 	for _, mode := range []struct {
-		name             string
-		split, addressed bool
+		name                          string
+		split, addressed, assignments bool
 	}{
-		{"plain-other", false, false}, {"split-other", true, false},
-		{"plain-addressed", false, true}, {"split-addressed", true, true},
+		{"plain-other", false, false, false}, {"split-other", true, false, true},
+		{"plain-addressed", false, true, false}, {"split-addressed", true, true, true},
+		{"plain-assignment-other", false, false, true},
+		{"plain-assignment-addressed", false, true, true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			s, scope, _ := streamFixture(t)
@@ -1133,11 +1135,18 @@ func TestImportSummaryDoesNotExpireUnrelatedInboxReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			cutoff := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
-			page, err := s.readMessageEventsAtCutoff(t.Context(), scope, position, 10, mode.split, func() string { return cutoff })
+			page, err := s.readMessageEventsAtCutoff(t.Context(), scope, position, 10, mode.assignments, func() string { return cutoff })
 			if mode.addressed {
 				var failure *Error
-				if !errors.As(err, &failure) || failure.Code != "resync_required" {
+				if !errors.As(err, &failure) || failure.Code != "resync_required" || page.Cursor != "" || len(page.Items) != 0 {
 					t.Fatalf("addressed barrier did not expire: %+v %v", page, err)
+				}
+				// No native assignment has expired: an imported ownership
+				// marker is covered by the inbox expiry, so an assignment-aware
+				// client must reconcile after saving the recovery snapshot.
+				guidance := "Save that page’s event_cursor, reconcile current worker-filtered jobs, then resume with include_assignments=true."
+				if mode.assignments != strings.Contains(failure.Message, guidance) {
+					t.Fatalf("unexpected assignment reconciliation guidance: %q", failure.Message)
 				}
 			} else if err != nil || len(page.Items) != 0 {
 				t.Fatalf("unrelated import affected inbox replay: %+v %v", page, err)

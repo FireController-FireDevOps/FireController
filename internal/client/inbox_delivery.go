@@ -11,6 +11,7 @@ type MessageDeliveryWorkflow struct {
 	SenderWorkerID    string `json:"sender_worker_id"`
 	RecipientWorkerID string `json:"recipient_worker_id"`
 	OriginKind        string `json:"origin_kind,omitempty"`
+	HistoricalImport  bool   `json:"historical_import,omitempty"`
 	Seen              bool   `json:"seen"`
 	Acknowledged      bool   `json:"acknowledged"`
 	ReceiptRevision   int64  `json:"receipt_revision"`
@@ -46,7 +47,7 @@ func validDeliveryWorkflow(value MessageDeliveryWorkflow, id string) bool {
 			return false
 		}
 	case "controller":
-		if value.SenderWorkerID != "" || value.Kind != "report" {
+		if value.SenderWorkerID != "" || value.Kind != "report" || value.HistoricalImport {
 			return false
 		}
 	default:

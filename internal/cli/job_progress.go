@@ -16,7 +16,7 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--worker", "--status", "--progress", "--next", "--blocker", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason":
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--blocker", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
 		return operation == "checklist-set"
@@ -69,6 +69,10 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 	}
 	call.id, call.key = positions[0], values["--key"]
 	if operation == "update" {
+		files := map[string]int{"--brief": 32 << 10, "--progress": 8 << 10, "--next": 8 << 10}
+		if !prepareTextFiles(values, files) {
+			return nil, false
+		}
 		call.patch = client.UpdateJobRequest{ExpectedRevision: revision}
 		if raw, ok := values["--add-blocker"]; ok {
 			encoded, err := json.Marshal(map[string]any{"expected_revision": 1, "add_blocker": json.RawMessage(raw)})
@@ -113,6 +117,19 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 		}
 		if progress.Summary != nil || progress.Next != nil || progress.Blocker != nil || progress.Evidence != nil {
 			call.patch.Progress = progress
+		}
+		if client.ValidateJobPatch(call.patch) != nil {
+			return nil, false
+		}
+		if ok, failure := loadTextFiles(values, files); !ok {
+			call.argumentDiagnostic = failure
+			return call, false
+		}
+		for flag, dst := range map[string]**string{"--brief": &call.patch.Brief, "--progress": &progress.Summary, "--next": &progress.Next} {
+			if _, fromFile := values[flag+"-file"]; fromFile {
+				value := values[flag]
+				*dst = &value
+			}
 		}
 		return call, client.ValidateJobPatch(call.patch) == nil
 	}

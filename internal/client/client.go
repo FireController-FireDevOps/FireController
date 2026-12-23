@@ -437,6 +437,12 @@ func appendRequestSegments(u url.URL, segments []string) url.URL {
 }
 
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
+	return c.requestWithResponseBudgets(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, min(maxBytes, 64<<10), decode, wait, timeout, ciAssessmentFacts, bodyBudgets...)
+}
+
+// Distinguish an endpoint's success receipt budget from its structured refusal
+// budget. Callers opt in explicitly; ordinary response limits are unchanged.
+func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes, maxErrorBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
 	operation := requestOperation(method, segments)
 	preserveWakeReadStatus := !mutation && method == http.MethodGet && isHostWakeBoundedRead(segments)
 	if err := ctx.Err(); err != nil {
@@ -610,8 +616,8 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
-	if !success && responseLimit > 64<<10 {
-		responseLimit = 64 << 10
+	if !success {
+		responseLimit = maxErrorBytes
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if bodyTimer != nil && !bodyTimer.Stop() {
@@ -696,6 +702,48 @@ type serviceFailure struct {
 	RequestID string `json:"request_id"`
 }
 
+// The enclosing service failure was already strictly validated. Decode the
+// exact raw details so int64 revisions do not round through interface{} numbers.
+func validLargeMapImportConflict(data []byte) bool {
+	var envelope struct {
+		Error struct {
+			Details json.RawMessage `json:"details"`
+		} `json:"error"`
+	}
+	var detail struct {
+		Conflicts int `json:"conflicts"`
+		Items     []struct {
+			SourceKey       string `json:"source_key"`
+			Reason          string `json:"reason"`
+			CurrentRevision int64  `json:"current_revision,omitempty"`
+		} `json:"items"`
+		HasMore bool `json:"has_more"`
+	}
+	if json.Unmarshal(data, &envelope) != nil || len(envelope.Error.Details) > 8<<10 || strictjson.Decode(envelope.Error.Details, &detail) != nil || !completeShape(envelope.Error.Details, &detail) || detail.Conflicts < 1 || detail.Conflicts > 100 || len(detail.Items) != min(detail.Conflicts, 20) || detail.HasMore != (len(detail.Items) < detail.Conflicts) {
+		return false
+	}
+	seen := make(map[string]bool, len(detail.Items))
+	for _, item := range detail.Items {
+		if !ValidMapImportSourceKey(item.SourceKey) || seen[item.SourceKey] {
+			return false
+		}
+		seen[item.SourceKey] = true
+		switch item.Reason {
+		case "unmapped_source_item":
+			if item.CurrentRevision != 0 {
+				return false
+			}
+		case "entry_changed", "source_content_changed", "revision_changed", "map_contract_conflict":
+			if item.CurrentRevision < 1 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	return c.serviceWaitError(data, status, false, false)
 }
@@ -712,12 +760,30 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	// Three groups of twenty 128-byte identities can exceed the ordinary
 	// detail budget. Allow only the validated blocker shape in a 48 KiB
 	// envelope, including worst-case six-byte JSON escapes per identity byte.
-	if len(details) > 4096 && (value.Error.Code != "worker_retirement_blocked" || len(details) > 48<<10 || safeWorkerRetirementBlockers(value.Error.Details) == nil) {
-		return invalidResponse(), false
+	if len(details) > 4096 {
+		retirement := value.Error.Code == "worker_retirement_blocked" && len(details) <= 48<<10 && safeWorkerRetirementBlockers(value.Error.Details) != nil
+		// A map import may report twenty bounded conflicts. Validate its exact
+		// refusal shape before admitting the larger detail budget.
+		mapConflict := value.Error.Code == "map_import_conflict" && status == http.StatusConflict && len(details) <= 8<<10 && validLargeMapImportConflict(data)
+		if !retirement && !mapConflict {
+			return invalidResponse(), false
+		}
 	}
 	result := fail(value.Error.Code, "The service refused this scoped request.", "Check the selected instance, project, worker and current access.", status)
 	result.RequestID = value.RequestID
 	result.Details = c.safeDetails(value.Error.Details, result.Code)
+	if status == http.StatusConflict {
+		switch result.Code {
+		case "revision_conflict", "checklist_revision_conflict", "job_workstream_revision_conflict",
+			"note_revision_conflict", "primary_job_revision_conflict", "project_presentation_revision_conflict",
+			"publication_revision_conflict", "summary_revision_conflict", "worker_pause_revision_conflict":
+			result.Message = "The record changed since the selected revision."
+			result.Action = "Read the current record, preserve concurrent edits, and only if the change is still intended use its current revision and a new idempotency key."
+		case "coordination_import_conflict", "import_preview_mismatch", "map_import_conflict":
+			result.Message = "The selected content, destination or retained mapping differs from the preview."
+			result.Action = "Read the current destination and obtain a fresh preview of the selected input. Inspect it before applying with a new key. Recover any earlier uncertain apply using its original request, key and binding."
+		}
+	}
 	if historyPost && result.Code == "collection_unavailable" {
 		setHistoryAcquisitionHint(result)
 	}

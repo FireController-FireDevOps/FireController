@@ -1033,6 +1033,27 @@ describe('Api stored review workspace', () => {
 });
 
 describe('Api binding and bounded reads', () => {
+  it('preserves explicit historical sender attribution in inbox, snapshot and conversation', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const imported = { ...inboxItem, historical_import: true };
+    const importedMessage = { ...message, historical_import: true };
+    const invalid = { ...inboxItem, historical_import: 'native' };
+    const mocked = vi.fn()
+      .mockResolvedValueOnce(json({ items: [imported], has_more: false }))
+      .mockResolvedValueOnce(json({ inbox: { items: [imported], has_more: false }, event_cursor: 'signed_event_cursor' }))
+      .mockResolvedValueOnce(json({ conversation_id: 'conv_one', root_message_id: 'msg_one', items: [importedMessage], has_more: false }))
+      .mockResolvedValueOnce(json({ items: [invalid], has_more: false }))
+      .mockResolvedValueOnce(json({ items: [{ ...inboxItem, historical_import: false }], has_more: false }));
+    vi.stubGlobal('fetch', mocked);
+    expect((await client.inbox('worker_one')).items).toEqual([imported]);
+    expect((await client.snapshot('worker_one')).inbox.items).toEqual([imported]);
+    expect((await client.thread('conv_one')).items).toEqual([importedMessage]);
+    await expect(client.inbox('worker_one')).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client.inbox('worker_one')).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
   it('verifies instance then project and binds every read to same origin, instance and selected worker', async () => {
     setupLocation();
     const client = api();

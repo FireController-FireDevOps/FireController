@@ -9,6 +9,7 @@ import (
 )
 
 type mutationInvocation struct {
+	argumentDiagnostic       *diagnostic
 	targetWorker             string
 	reviewCheckpoint         client.ReviewCheckpointRequest
 	reviewCheckpointRecovery client.ReviewCheckpointRecovery
@@ -80,11 +81,11 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	case "inbox ack":
 		allowed["--worker"] = true
 	case "jobs create":
-		for _, flag := range []string{"--title", "--brief", "--worker", "--status"} {
+		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status"} {
 			allowed[flag] = true
 		}
 	case "inbox send":
-		for _, flag := range []string{"--to", "--body", "--reply-to"} {
+		for _, flag := range []string{"--to", "--body", "--body-file", "--reply-to"} {
 			allowed[flag] = true
 		}
 	}
@@ -128,6 +129,16 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	} else if len(positions) != 0 {
 		return nil, false
 	}
+	files := map[string]int{}
+	if call.operation == "jobs create" {
+		files["--brief"] = 32 << 10
+	}
+	if call.operation == "inbox send" {
+		files["--body"] = 16 << 10
+	}
+	if !prepareTextFiles(values, files) {
+		return nil, false
+	}
 	if title, present := values["--title"]; present && (strings.TrimSpace(title) == "" || len(strings.TrimSpace(title)) > 240) {
 		return nil, false
 	}
@@ -155,6 +166,19 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 			return nil, false
 		}
 		call.send = client.SendMessageRequest{RecipientWorkerID: values["--to"], Body: values["--body"], ReplyToMessageID: values["--reply-to"]}
+	}
+	if ok, failure := loadTextFiles(values, files); !ok {
+		call.argumentDiagnostic = failure
+		return call, false
+	}
+	if call.operation == "jobs create" {
+		call.create.Brief = values["--brief"]
+	}
+	if call.operation == "inbox send" {
+		call.send.Body = values["--body"]
+		if strings.TrimSpace(call.send.Body) == "" {
+			return nil, false
+		}
 	}
 	return call, true
 }
