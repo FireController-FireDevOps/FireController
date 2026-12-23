@@ -6,8 +6,9 @@ backup phase lock (managed backups and the offsite batch wait while a deploy
 holds it):
 
 1. Snapshot the live database (SQLite online backup) as the rollback point.
-2. Rehearse the new binary's migrations on a copy of that snapshot, and replay
-   the retained review captures with it (docs/review-replay.md).
+2. Rehearse the new binary's migrations on a copy of that snapshot, replay the
+   retained review captures with it (docs/review-replay.md), and start and use
+   it there once (docs/hosting.md#trial-start).
 3. Stage the immutable helper generation and reconcile both stable role wrappers, keeping the verified old selection.
 4. Drain and replace the deployment image (kubernetes.py), then verify.
 """
@@ -387,11 +388,11 @@ def migration_pause_seconds(rehearsal):
 # Results of the last deployed build: identifiers, states and hashes only.
 REPLAY_DIR = Path("/var/lib/firecontroller/predeploy-replay")
 REPLAY_BUDGET_SECONDS = 180
-# The replay shares the host with the live controller, which runs in its own
+# The replay and the trial start share the host with the live controller, which runs in its own
 # cgroup: nice does not protect it there (21 Dec 2026: a trial at normal weight
 # made it refuse 47 requests). A scope with the lowest weights and a hard cap of
 # half a core does (22 Dec 2026: request times unchanged).
-REPLAY_SCOPE = ["systemd-run", "--quiet", "--scope", "-p", "CPUWeight=1", "-p", "CPUQuota=50%", "-p", "IOWeight=1",
+COPY_SCOPE = ["systemd-run", "--quiet", "--scope", "-p", "CPUWeight=1", "-p", "CPUQuota=50%", "-p", "IOWeight=1",
                 "-p", "MemoryMax=1G", "--"]
 
 
@@ -403,7 +404,7 @@ def replay_reviews(fcd, copy, captures, root, accept=False, custody_fds=()):
     candidate = root / "candidate.json"
     candidate.unlink(missing_ok=True)
     try:
-        p = subprocess.run([*REPLAY_SCOPE, str(fcd), "replay-reviews", "--data-dir", str(copy), "--captures-dir", str(captures),
+        p = subprocess.run([*COPY_SCOPE, str(fcd), "replay-reviews", "--data-dir", str(copy), "--captures-dir", str(captures),
                             "--baseline", str(root / "deployed.json"), "--results", str(candidate),
                             "--budget", "%ds" % REPLAY_BUDGET_SECONDS], capture_output=True, text=True,
                            timeout=REPLAY_BUDGET_SECONDS + 120, pass_fds=custody_fds)
@@ -431,6 +432,63 @@ def keep_replay_results(root):
     candidate = root / "candidate.json"
     if candidate.is_file():
         candidate.replace(root / "deployed.json")
+
+
+TRIAL_SECONDS = 180
+# A network of its own with nothing but loopback, so the trial copy can reach
+# nobody; the process namespace ends the service with its driver.
+SEALED = ["unshare", "--net", "--pid", "--fork", "--kill-child"]
+
+
+def trial_options(arguments):
+    """Split the live controller's arguments into the ones the trial copy starts
+    with and the names it must not get: every file (keys, catalog, alert
+    addresses, health records) and the backup schedule."""
+    options, withheld = [], []
+    tokens = list(arguments)
+    while tokens:
+        token = tokens.pop(0)
+        if token == "--":
+            break
+        name, equals, value = token.lstrip("-").partition("=")
+        parts = [token]
+        if not equals and tokens and not tokens[0].startswith("-"):
+            value = tokens.pop(0)
+            parts.append(value)
+        if name in ("data-dir", "listen"):
+            continue
+        if value.startswith("/") or name.startswith("backup-"):
+            withheld.append(name)
+        else:
+            options.extend(parts)
+    return options, sorted(set(withheld))
+
+
+def start_trial(fcd, copy, arguments, accept="", custody_fds=()):
+    """Start the new release on the migrated copy, ask its main pages and API,
+    and stop it. A failure stops the deploy before anything live changes,
+    unless accept says why it may go on. Returns the log fields."""
+    started = time.monotonic()
+    options, withheld = trial_options(arguments)
+    try:
+        known = subprocess.run([str(fcd), "--help"], capture_output=True, text=True, timeout=30)
+        missing = [name for name in withheld if not re.search(r"^  -%s\b(?!-)" % re.escape(name), known.stderr, re.M)]
+        if missing:
+            raise ValueError("it no longer takes the live option " + ", ".join("--" + name for name in missing))
+        p = subprocess.run([*COPY_SCOPE, *SEALED, sys.executable, "-I", str(HERE / "trial_start.py"), "--fcd", str(fcd),
+                            "--data-dir", str(copy), "--", *options], capture_output=True, text=True,
+                           timeout=TRIAL_SECONDS + 30, pass_fds=custody_fds)
+        if p.returncode != 0:
+            raise ValueError(p.stderr.strip()[-900:])
+        result = {"state": "passed", **json.loads(p.stdout)}
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        if not accept:
+            raise DeployError("the new release failed its trial start on a copy of the database; live service unchanged. "
+                              "Fix it, or rerun with --accept-trial-start 'REASON': " + str(error)) from None
+        result = {"state": "failed", "error": str(error)}
+    if accept:
+        result["failure_accepted_because"] = accept
+    return {**result, "withheld": withheld, "seconds": round(time.monotonic() - started, 2)}
 
 
 def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=(), domain_timeout=STARTUP_MIGRATION_TIMEOUT, on_copy=None):
@@ -1385,6 +1443,7 @@ def main(argv=None):
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
+    p.add_argument("--accept-trial-start", metavar="REASON", default="", help="roll out even if the new build fails its trial start on a copy of the database; the reason is logged")
     p.add_argument("--backup-max-bytes", type=int)
     p.add_argument("--backup-keep", type=int)
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
@@ -1478,13 +1537,18 @@ def main(argv=None):
         log("snapshot", path=str(snap), bytes=snap.stat().st_size, seconds=round(time.monotonic() - started, 2))
 
         started = time.monotonic()
-        # Crash-loop recovery never waits on review reading.
+        # Crash-loop recovery is held up by neither review reading nor the trial.
+        def try_on_copy(copy):
+            log("reviews_replayed", **replay_reviews(
+                a.fcd, copy, DATA_DB.parent, REPLAY_DIR, accept=a.accept_review_replay or a.recover_crashloop,
+                custody_fds=lock_descriptors))
+            log("trial_started", **start_trial(
+                a.fcd, copy, controller_args(before), accept=a.accept_trial_start or ("crash-loop recovery" if a.recover_crashloop else ""),
+                custody_fds=lock_descriptors))
         rehearsal = rehearse_migration(
             a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors,
             domain_timeout=controller_option(before, "schema-migration-timeout") or STARTUP_MIGRATION_TIMEOUT,
-            on_copy=lambda copy: log("reviews_replayed", **replay_reviews(
-                a.fcd, copy, DATA_DB.parent, REPLAY_DIR, accept=a.accept_review_replay or a.recover_crashloop,
-                custody_fds=lock_descriptors)))
+            on_copy=try_on_copy)
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
         catalog = host_review_catalog(before)
         staged_catalog = check_review_catalog(a.fcd, catalog, custody_fds=lock_descriptors)

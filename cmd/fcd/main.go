@@ -31,6 +31,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/logring"
+	"github.com/FireController-FireDevOps/FireController/internal/maintenance"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 	"github.com/FireController-FireDevOps/FireController/internal/oauth"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
@@ -519,49 +520,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}()
 	var retentionDone <-chan struct{}
 	if !recovery.ProvidersHeld {
-		// Review capture files are removed with the database maintenance pass:
-		// superseded Hosted polls after 72 hours, and every Hosted and CLI capture
-		// of a finished review after 30 days. Findings and evidence rows stay.
-		capturesDir := filepath.Join(*dataDir, "hosted-review-captures")
-		retentionConfig.Captures = func(ctx context.Context, now time.Time) (int64, error) {
-			var hosted int64
-			if _, statErr := os.Lstat(capturesDir); statErr == nil {
-				captures, err := reviewruntime.NewHostedCaptureStore(capturesDir)
-				if err != nil {
-					return 0, err
-				}
-				hosted, err = reviewruntime.PruneHostedCaptures(ctx, store, captures, now)
-				if err != nil {
-					return hosted, err
-				}
-			} else if !errors.Is(statErr, os.ErrNotExist) {
-				return 0, statErr
-			} else {
-				// An absent root may be a different filesystem view, not proof
-				// that files in the durable release journal have been removed.
-				var pending bool
-				if err := store.DB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_hosted_capture_releases)").Scan(&pending); err != nil {
-					return 0, err
-				}
-				if pending {
-					return 0, errors.New("released Hosted capture directory unavailable")
-				}
-			}
-			cli, err := reviewruntime.PruneCLICaptures(ctx, store, *dataDir, now)
-			return hosted + cli, err
-		}
-		retentionConfig.Internals = func(ctx context.Context, cutoff time.Time, dryRun bool) (map[string]int64, error) {
-			counts, err := reviewexec.PruneReviewInternals(ctx, store, cutoff, dryRun)
-			if err != nil {
-				return counts, err
-			}
-			messages, err := inbox.PruneAcknowledgedConversations(ctx, store, cutoff, dryRun)
-			for table, n := range messages {
-				counts[table] += n
-			}
-			return counts, err
-		}
-		retentionDone = retention.Run(reviewCtx, store, retentionConfig, func(report retention.Report) {
+		retentionDone = retention.Run(reviewCtx, store, maintenance.Passes(store, *dataDir, retentionConfig), func(report retention.Report) {
 			_ = json.NewEncoder(stderr).Encode(struct {
 				Event        string `json:"event"`
 				FailurePhase string `json:"failure_phase,omitempty"`

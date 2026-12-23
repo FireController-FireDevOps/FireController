@@ -69,7 +69,7 @@ RECEIVER = (
     "platform_prerequisites.py",
     "lifecycle_package.py",
 )
-BOOTSTRAP = ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py")
+BOOTSTRAP = ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py", "trial_start.py")
 
 
 def run(args, **kw):
@@ -106,6 +106,7 @@ def main(argv=None):
     p.add_argument("--redeploy", action="store_true", help="roll out again although the selected commit is already live")
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
     p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
+    p.add_argument("--accept-trial-start", metavar="REASON", default="", help="roll out even if the new build fails its trial start on a copy of the database; the reason is logged")
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
     p.add_argument("--backup-keep", type=int, help="set how many managed local backups the live Controller keeps; omit to preserve current value")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"], help="explicitly set database retention mode on the live Controller; omit to preserve current mode")
@@ -610,6 +611,8 @@ def deploy(a, source, tmp):
         host_cmd.append("--accept-migration-pause")
     if a.accept_review_replay:
         host_cmd.append("--accept-review-replay")
+    if a.accept_trial_start:
+        host_cmd.extend(["--accept-trial-start", a.accept_trial_start])
     if a.backup_max_bytes is not None:
         host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
     if a.backup_keep is not None:

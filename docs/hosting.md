@@ -150,6 +150,19 @@ Before relocating an instance, stop its existing writer, capture a consistent da
 
 Local [operator backup, inspection, inactive restore and managed scheduling](backups.md) are implemented. Remote/browser backup controls and automatic off-host transfer remain unimplemented. A migration backup does not establish an installed recurring backup policy or off-host durability.
 
+## Trial start
+
+After the [migration rehearsal](#startup-schema-migrations) and the [review replay](review-replay.md), the deploy starts the new release once on the same private copy of the live database, before anything live changes. It waits for the service to serve, reads the site's front page with its browser files, and the main API reads of every project, then stops it and expects a clean exit. The deploy logs `trial_started` with the times. A failure stops the deploy with the live service unchanged. `--accept-trial-start 'REASON'` deploys anyway and logs the reason. `--recover-crashloop` only logs a failure, because the live service is already down.
+
+The copy can't act on the world. It runs in a network of its own that has no way out, under the replay's low limits, for at most three minutes. It gets the live controller's options except every file (keys, webhook secret, catalog, alert address, health records) and the backup schedule. Those options are only checked to exist in the new release. The reader signs in with an administrator that exists only in the copy.
+
+What it can't catch:
+
+- anything that needs GitHub, CodeRabbit, a real alert or a waiting agent
+- key and catalog files the pod's own user can't read, and faults in the pod's mounts, network or proxy
+- options that the same deploy adds
+- faults that need load or more than a few seconds, such as a [clean-up pass](database-retention.md)
+
 ## Startup schema migrations
 
 `fcd --schema-migration-timeout DURATION` selects a positive startup budget of at most `24h`, defaulting to `30s`. The value is validated before filesystem work or operator credential loading. A new database is created from one baseline schema, which is always the current schema. A schema change edits the baseline, raises the domain's baseline version and adds one upgrade step that brings the live database to that version (no back-compat beyond that); the step is removed once it is live. The budget applies separately to each such step, including its statements and metadata update. Each domain receives a fresh budget; this is not a total daemon startup deadline or a change to base database initialization, live writes, HTTP requests, provider work or backup-command deadlines. The option is process-local and does not change stored configuration. Parent cancellation or an earlier parent deadline still stops the work.
