@@ -6,7 +6,17 @@ Deployment tooling runs under and trusts the installation operator account. A pr
 
 ## Install local skills
 
-The client packaging tool can copy the operational skill guidance from an exact, checksum-verified release bundle into a chosen client root. The default invocation plans the changes; use the tool's `install-skills --help` to select a supported layout and confirm an explicit apply. The installer preserves unrelated host-local metadata. It does not change the running daemon, publish a plugin, or grant tool permissions.
+The client packaging tool can copy the operational skill guidance from an exact, checksum-verified release bundle into a chosen client root. The native client bundle includes the skill files but not `tools/release/package-clients.py`. Before going offline, obtain a trusted checkout of the [FireController source repository](https://github.com/FireController-FireDevOps/FireController) at the full source revision recorded in the bundle's `source.json`. Use that revision's installer, not a newer checkout or an assumed bundled script.
+
+From the matching checkout, with Python 3 available, set `CLIENT_ARCHIVE` to the archive path, `CLIENT_ARCHIVE_SHA256` to its trusted 64-character SHA-256, and `RELEASE_SOURCE` to its full 40-character Git revision. For example, to plan a Codex user-scope installation on Linux:
+
+```sh
+python3 tools/release/package-clients.py install-skills \
+  --archive "$CLIENT_ARCHIVE" --sha256 "$CLIENT_ARCHIVE_SHA256" \
+  --source "$RELEASE_SOURCE" --client codex --scope-root "$HOME"
+```
+
+Choose `claude-code`, `codex`, or `codex-legacy` for the intended client layout and use the explicit user home or repository root as `--scope-root`. The default invocation plans the changes; use `install-skills --help` for details, and add `--apply` only after reviewing the plan and satisfying the custody requirements below. For managed installation, also pass the existing active generation pointer as `--managed-current` as described below. The installer preserves unrelated host-local metadata. It does not change the running daemon, publish a plugin, or grant tool permissions.
 
 Apply only to a user home or repository scope whose destination directories and ancestors are under trusted control and cannot be changed by untrusted accounts during installation. If you cannot ensure that, use a private scope or leave the operation in plan mode. The installer checks paths but does not provide isolation from concurrent directory changes. For managed links, this requirement also applies to the `current` pointer, the selected generation, and their ancestors for as long as any installed link can reach them. Keep those paths and all files in each linked generation under trusted custody. Installation verifies the selected package contents at that time; it does not continuously reverify those files or prevent later edits. If lifetime custody cannot be maintained, do not use managed links.
 

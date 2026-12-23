@@ -117,12 +117,14 @@ Record behaviour approved through the applicable pull-request review, including 
 - **Origin.** Ben, 12 Dec 2026.
 - **Pinned by (historical donor).** `TestUnreadableCLISettlementRequiresExitAndPreservesCustody` and `TestCLICaptureRecoveryDistinguishesDecoderAndReadRefusals`.
 
-### B18 Oversized PRs hold before a review attempt
+### B18 Oversized PRs hold before a review attempt (historical donor)
 
-- **Rule:** automatic Hosted and CLI selection holds a PR above the project file ceiling as **Too many files** before creating a review attempt. A comparison at or below the ceiling is eligible again under the ordinary checks. The [historical donor review-execution contract](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-execution.md) describes its explicit per-request override. This checkout’s [review execution](review-execution.md) describes the current project ceiling; it does not promise that override.
+- **Rule (historical donor):** automatic Hosted and CLI selection held a PR above the project file ceiling as **Too many files** before creating a review attempt. A comparison at or below the ceiling was eligible again under the ordinary checks. The [historical donor review-execution contract](https://github.com/FireController-FireDevOps/FireController/blob/61b501b1c5a3d5cffe3a6996a0588eca085c2782/docs/review-execution.md) describes its explicit per-request override.
+- **Current checkout:** automatic selection first creates a `preparing` attempt. Both Hosted and CLI then prepare the exact workspace and count its changed files. An oversized comparison holds the attempt with reason `project_file_limit` before obtaining review allowance or dispatching a review; it does not imply that no attempt exists. A comparison at or below the ceiling passes this particular guard, subject to ordinary checks. This checkout’s [review execution](review-execution.md) describes the current project ceiling; it does not promise the donor override.
 - **Why:** operators should see the size hold before automatic review work is spent.
 - **Origin:** Ben, 12 Dec 2026.
-- **Pinned by:** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/review-fronts.test.ts` checks the label while a later PR is up next.
+- **Pinned by (historical donor):** `internal/reviewexec/file_limit_override_test.go` checks both lanes, zero attempts, selection at the cap, a smaller comparison after a push and the explicit override. `webapp/src/review-fronts.test.ts` checks the label while a later PR is up next.
+- **Pinned by (current checkout):** `internal/reviewruntime/newworkspace_preparation_test.go` checks the file-ceiling refusal with reason `project_file_limit` and no allowance or review work.
 
 ### B19 A person-facing job blocker alerts the job creator
 

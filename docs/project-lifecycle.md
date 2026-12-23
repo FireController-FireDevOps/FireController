@@ -51,7 +51,7 @@ A rename or transfer may leave the recorded repository name stale. This release 
 
 `POST /api/v1/projects/{project_id}/archive` and `/restore` with `{}` toggle a `project_archives` row. While archived:
 
-- Ordinary writes to the project return `409 project_archived` regardless of credential. An authorized project manager can still call `/restore`. Reads keep working.
+- Ordinary writes to the project that pass the authorization checks return `409 project_archived`, including writes by instance administrators. Authentication or permission failures can instead return `401` or `403` before the archive check. An authorized project manager can still call `/restore`. Authorized reads keep working.
 - Project lists hide it unless `include_archived=true`; project reads show `archived_at`.
 - It keeps its repository, data, grants and workers, so restore is exact.
 
