@@ -92,6 +92,18 @@ func advanceV7DomainStamps(ctx context.Context, tx *sql.Tx, template catalogRead
 			return v7Invalid("A v7 domain stamp has no current catalog owner.")
 		}
 	}
+	// The fresh target template installs the new feed domain but has no
+	// retained authored summaries to project. Its stamp suppresses ordinary
+	// startup installation, so run the same history backfill in this cutover
+	// transaction before advancing the stamp.
+	const changesStamp = "schema:" + jobs.JobChangesDomain
+	if _, installed := current[changesStamp]; installed {
+		if _, retained := prior[changesStamp]; !retained {
+			if _, err = tx.ExecContext(ctx, jobs.JobChangesStep[1]); err != nil {
+				return err
+			}
+		}
+	}
 	for key, value := range current {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value`, key, value); err != nil {

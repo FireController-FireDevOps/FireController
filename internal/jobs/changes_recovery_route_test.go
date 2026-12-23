@@ -82,10 +82,15 @@ func TestCombinedWhatChangedReceiptDoesNotReplayThroughSummaryRoute(t *testing.T
 	}
 	delete(body["what_changed"].(map[string]any), "expected_revision")
 	body["expected_revision"] = 2
-	if r := a.callWorker("PATCH", base, token, worker, "not-a-retained-legacy-key", body); r.Code != 400 {
-		t.Fatalf("fresh omission admitted: %d %s", r.Code, r.Body)
+	// Fresh omission is intentionally supported for existing callers, and
+	// retains the unchanged result when the supplied prose matches.
+	legacyFresh := a.callWorker("PATCH", base, token, worker, "fresh-legacy-key", body)
+	progressOK(t, legacyFresh, 200)
+	var unchanged client.JobReceipt
+	decodeResponse(t, legacyFresh, &unchanged)
+	if unchanged.Revision != 2 || unchanged.Outcome != "unchanged" {
+		t.Fatal(unchanged)
 	}
-
 }
 
 func TestCombinedWhatChangedGuardsIndependentSummaryRevision(t *testing.T) {
@@ -121,6 +126,25 @@ func TestCombinedWhatChangedGuardsIndependentSummaryRevision(t *testing.T) {
 	progressOK(t, replay, 200)
 	if replay.Body.String() != fresh.Body.String() || summaryRead(t, a, base, token).Title != "Later" {
 		t.Fatal("exact replay altered later summary or receipt")
+	}
+	// Legacy callers still deliberately replace the latest summary without
+	// an independent guard. A stale job revision remains a conflict.
+	legacy := map[string]any{"expected_revision": 1, "what_changed": map[string]any{"title": "Legacy", "body": "Legacy body"}}
+	if r := a.callWorker("PATCH", base, token, worker, "legacy-stale-job", legacy); r.Code != 409 || !strings.Contains(r.Body.String(), "revision_conflict") {
+		t.Fatalf("legacy omission lost job guard: %d %s", r.Code, r.Body)
+	}
+	legacy["expected_revision"] = 2
+	legacyResult := a.callWorker("PATCH", base, token, worker, "legacy-replace", legacy)
+	progressOK(t, legacyResult, 200)
+	if got := summaryRead(t, a, base, token); got.JobRevision != 3 || got.Revision != 4 || got.Title != "Legacy" {
+		t.Fatal(got)
+	}
+	progressOK(t, a.callWorker("PUT", base+"/summary", token, worker, "after-legacy",
+		map[string]any{"expected_job_revision": 3, "expected_revision": 4, "title": "After legacy", "body": "New body"}), 200)
+	legacyReplay := a.callWorker("PATCH", base, token, worker, "legacy-replace", legacy)
+	progressOK(t, legacyReplay, 200)
+	if legacyReplay.Body.String() != legacyResult.Body.String() || summaryRead(t, a, base, token).Title != "After legacy" {
+		t.Fatal("legacy exact replay altered later summary or receipt")
 	}
 }
 
