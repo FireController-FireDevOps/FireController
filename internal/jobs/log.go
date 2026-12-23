@@ -42,7 +42,7 @@ type jobLogPage struct {
 // so jobs from before job_log show theirs too. Stored times drop trailing
 // zeros, so they are padded to sort as text.
 const jobLogQuery = `WITH entries(at,source,sequence,kind,worker_id,user_id,body,detail,evidence) AS (
-	SELECT created_at,0,0,'created','','','','','[]' FROM jobs WHERE project_id=?1 AND id=?2
+	SELECT j.created_at,0,0,'created','','','',coalesce((SELECT value FROM metadata WHERE key='` + core.JobLogSinceKey + `' AND value>j.created_at),''),'[]' FROM jobs j WHERE j.project_id=?1 AND j.id=?2
 	UNION ALL SELECT created_at,1,sequence,'update',worker_id,'',summary,next,evidence_json FROM job_progress_history WHERE project_id=?1 AND job_id=?2 AND (summary<>'' OR next<>'')
 	UNION ALL SELECT created_at,2,sequence,kind,worker_id,'',body,detail,'[]' FROM job_log WHERE project_id=?1 AND job_id=?2
 	UNION ALL SELECT created_at,3,rowid,'question',worker_id,'',question,held_step,'[]' FROM job_questions WHERE project_id=?1 AND job_id=?2

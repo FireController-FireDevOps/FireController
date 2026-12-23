@@ -13,7 +13,9 @@ import (
 )
 
 // How a job finishes: what done means, what was delivered, how that was
-// checked, and an optional check by another worker. See docs/job-finish.md.
+// checked, and an optional check by a chat that didn't build it. FireController
+// knows workers, not chats, so it can't refuse the builder: it says when the
+// check came from the same worker. See docs/job-finish.md.
 const (
 	maxDoneWhenBytes   = 2000
 	maxDeliveredBytes  = 4 << 10
@@ -41,10 +43,13 @@ type jobResult struct {
 }
 
 type jobCheck struct {
-	Matches   bool   `json:"matches"`
-	Note      string `json:"note"`
-	WorkerID  string `json:"worker_id"`
-	CreatedAt string `json:"created_at"`
+	Matches  bool   `json:"matches"`
+	Note     string `json:"note"`
+	WorkerID string `json:"worker_id"`
+	// SameWorker is true when the worker that built the result, or had the job
+	// then, is also the one that checked it.
+	SameWorker bool   `json:"same_worker"`
+	CreatedAt  string `json:"created_at"`
 }
 
 type doneWhenVersion struct {
@@ -63,6 +68,7 @@ type jobFinish struct {
 	holderID string
 	// approvedWork is what the user has said yes to and isn't finished.
 	approvedWork string
+	approvedBy   string
 }
 
 // resultInput records the result on a job edit.
@@ -71,7 +77,7 @@ type resultInput struct {
 	HowChecked string `json:"how_checked,omitempty"`
 }
 
-// checkInput records another worker's check on a job edit.
+// checkInput records a check of the result on a job edit.
 type checkInput struct {
 	Matches *bool  `json:"matches"`
 	Note    string `json:"note"`
@@ -79,7 +85,7 @@ type checkInput struct {
 
 func (c *checkInput) passes() bool { return c != nil && c.Matches != nil && *c.Matches }
 
-func validateFinish(doneWhen, approvedWork *string, result *resultInput, check *checkInput) error {
+func validateFinish(doneWhen, approvedWork, checkOffReason *string, needsCheck *bool, result *resultInput, check *checkInput) error {
 	if doneWhen != nil && !validCheckpointText(*doneWhen, maxDoneWhenBytes, false) {
 		return core.Fail("validation_failed", "done_when must be plain text of at most 2000 bytes.", http.StatusBadRequest)
 	}
@@ -90,7 +96,13 @@ func validateFinish(doneWhen, approvedWork *string, result *resultInput, check *
 		return core.Fail("validation_failed", "result needs delivered, at most 4096 bytes, and can say how_checked, at most 2000 bytes.", http.StatusBadRequest)
 	}
 	if check != nil && (check.Matches == nil || !validCheckpointText(check.Note, maxCheckNoteBytes, true)) {
-		return core.Fail("validation_failed", "check needs matches (true or false) and a note of at most 2000 bytes: what you compared, and what differs.", http.StatusBadRequest)
+		return core.Fail("validation_failed", "check needs matches (true or false) and a note of at most 2000 bytes: which chat checked, what you compared, and what differs.", http.StatusBadRequest)
+	}
+	if check != nil && result != nil {
+		return core.Fail("validation_failed", "Record the result first. The check is a separate edit, by a chat that didn't build it.", http.StatusBadRequest)
+	}
+	if checkOffReason != nil && (needsCheck == nil || *needsCheck || !validCheckpointText(*checkOffReason, maxCheckNoteBytes, true)) {
+		return core.Fail("validation_failed", "check_off_reason goes with needs_check false and says why, in at most 2000 bytes.", http.StatusBadRequest)
 	}
 	return nil
 }
@@ -100,9 +112,9 @@ func readFinish(ctx context.Context, q queryer, project, id string) (jobFinish, 
 	var result jobResult
 	var check jobCheck
 	var state string
-	err := q.QueryRowContext(ctx, `SELECT done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work
+	err := q.QueryRowContext(ctx, `SELECT done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work,approved_by
 		FROM job_finish WHERE project_id=? AND job_id=?`, project, id).Scan(&f.DoneWhen, &f.NeedsCheck, &result.Delivered, &result.HowChecked, &result.WorkerID,
-		&f.holderID, &result.CreatedAt, &state, &check.Note, &check.WorkerID, &check.CreatedAt, &f.approvedWork)
+		&f.holderID, &result.CreatedAt, &state, &check.Note, &check.WorkerID, &check.CreatedAt, &f.approvedWork, &f.approvedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, nil
 	}
@@ -114,6 +126,7 @@ func readFinish(ctx context.Context, q queryer, project, id string) (jobFinish, 
 	}
 	if state != "" {
 		check.Matches = state == checkMatches
+		check.SameWorker = f.builtBy(check.WorkerID)
 		f.Check = &check
 	}
 	return f, nil
@@ -132,9 +145,9 @@ func storeFinish(ctx context.Context, tx *sql.Tx, project, id string, f jobFinis
 			state = checkMatches
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO job_finish(project_id,job_id,done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, project, id, f.DoneWhen, f.NeedsCheck, result.Delivered, result.HowChecked, result.WorkerID, f.holderID, result.CreatedAt,
-		state, check.Note, check.WorkerID, check.CreatedAt, f.approvedWork)
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO job_finish(project_id,job_id,done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work,approved_by)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, project, id, f.DoneWhen, f.NeedsCheck, result.Delivered, result.HowChecked, result.WorkerID, f.holderID, result.CreatedAt,
+		state, check.Note, check.WorkerID, check.CreatedAt, f.approvedWork, f.approvedBy)
 	return err
 }
 
@@ -162,17 +175,10 @@ func readJobFinish(ctx context.Context, tx *sql.Tx, project, id string) (*jobFin
 	return &f, rows.Err()
 }
 
-// requireOtherWorker refuses the worker that built the result, and the one that
-// had the job when it was recorded. FireController knows workers, not chats, so
-// two chats that act as one worker can't check each other.
-func (f jobFinish) requireOtherWorker(scope core.Scope, holder, action string) error {
-	if err := requireAgent(scope); err != nil {
-		return err
-	}
-	if scope.WorkerID == holder || f.Result != nil && scope.WorkerID == f.Result.WorkerID {
-		return core.Fail("check_needs_other_worker", "Another worker has to "+action+". Ask one with inbox_send (kind question) and name this job.", http.StatusConflict)
-	}
-	return nil
+// builtBy is true for the worker that recorded the result and the one that had
+// the job then.
+func (f jobFinish) builtBy(worker string) bool {
+	return f.Result != nil && (worker == f.Result.WorkerID || worker == f.holderID)
 }
 
 // applyFinishEdit works out the job's new finish from one edit, and sets
@@ -191,19 +197,18 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 		entries = append(entries, joblog.Entry{Kind: joblog.DoneWhen, Body: f.DoneWhen})
 	}
 	if req.NeedsCheck != nil && *req.NeedsCheck != f.NeedsCheck {
-		kind := joblog.CheckNeeded
+		entry := joblog.Entry{Kind: joblog.CheckNeeded}
 		if !*req.NeedsCheck {
-			holder := current.WorkerID
-			if f.Result != nil && f.holderID != "" {
-				holder = f.holderID
-			}
-			if err := f.requireOtherWorker(scope, holder, "switch the check off"); err != nil {
+			if err := requireAgent(scope); err != nil {
 				return f, nil, err
 			}
-			kind = joblog.CheckDropped
+			if req.CheckOffReason == nil {
+				return f, nil, core.Fail("check_off_reason_required", "Say why this job no longer needs a check, in check_off_reason. It stays in the job's history.", http.StatusConflict)
+			}
+			entry = joblog.Entry{Kind: joblog.CheckDropped, Body: *req.CheckOffReason}
 		}
 		f.NeedsCheck = *req.NeedsCheck
-		entries = append(entries, joblog.Entry{Kind: kind})
+		entries = append(entries, entry)
 	}
 	if f.NeedsCheck && f.DoneWhen == "" {
 		return f, nil, core.Fail("done_when_required", "A job that needs a check has to say when it is done. Write done_when.", http.StatusConflict)
@@ -220,34 +225,38 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 		case f.Result == nil:
 			return f, nil, core.Fail("result_required", "There is no result to check yet.", http.StatusConflict)
 		}
-		if err := f.requireOtherWorker(scope, f.holderID, "check the result"); err != nil {
+		if err := requireAgent(scope); err != nil {
 			return f, nil, err
 		}
-		f.Check = &jobCheck{Matches: req.Check.passes(), Note: req.Check.Note, WorkerID: scope.WorkerID, CreatedAt: at}
+		f.Check = &jobCheck{Matches: req.Check.passes(), Note: req.Check.Note, WorkerID: scope.WorkerID, SameWorker: f.builtBy(scope.WorkerID), CreatedAt: at}
 		kind := joblog.CheckDiffers
 		if f.Check.Matches {
 			kind, next.Status = joblog.CheckMatches, "completed"
 		}
-		entries = append(entries, joblog.Entry{Kind: kind, Body: f.Check.Note})
+		entry := joblog.Entry{Kind: kind, Body: f.Check.Note}
+		if f.Check.SameWorker {
+			entry.Detail = joblog.SameWorker
+		}
+		entries = append(entries, entry)
 	}
 	if current.Status != "completed" && next.Status == "completed" && f.NeedsCheck && !req.Check.passes() {
 		if f.Result == nil {
-			return f, nil, core.Fail("result_required", "This job needs a check before it can finish. Record the result first, then ask another worker to check it against done_when.", http.StatusConflict)
+			return f, nil, core.Fail("result_required", "This job needs a check before it can finish. Record the result first, then ask a chat that didn't build it to check it against done_when.", http.StatusConflict)
 		}
-		return f, nil, core.Fail("check_required", "This job needs a check before it can finish. Ask another worker to compare the result with done_when and record it with job_update check.", http.StatusConflict)
-	}
-	if req.ApprovedWork != nil && *req.ApprovedWork != "" && next.Status == "completed" {
-		return f, nil, core.Fail("approved_work_left", "A finished job has no approved work left. Keep it open, or leave approved_work empty.", http.StatusConflict)
+		return f, nil, core.Fail("check_required", "This job needs a check before it can finish. Ask a chat that didn't build it to compare the result with done_when and record it with job_update check. If a check no longer makes sense, switch it off with a reason.", http.StatusConflict)
 	}
 	approved := f.approvedWork
 	if req.ApprovedWork != nil {
 		approved = *req.ApprovedWork
 	}
-	if next.Status == "completed" {
-		approved = ""
+	if next.Status == "completed" && approved != "" {
+		return f, nil, core.Fail("approved_work_left", "The user approved work that is still on this job: \""+approved+"\". Finish that first. If it is done, or the user no longer wants it, empty approved_work in the same edit.", http.StatusConflict)
 	}
 	if approved != f.approvedWork {
-		f.approvedWork = approved
+		f.approvedWork, f.approvedBy = approved, scope.WorkerID
+		if approved == "" {
+			f.approvedBy = ""
+		}
 		entries = append(entries, joblog.Entry{Kind: joblog.Approved, Body: approved})
 	}
 	return f, entries, nil

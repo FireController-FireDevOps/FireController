@@ -159,6 +159,7 @@ type editRequest struct {
 	Result              *resultInput      `json:"result,omitempty"`
 	Check               *checkInput       `json:"check,omitempty"`
 	ApprovedWork        *string           `json:"approved_work,omitempty"`
+	CheckOffReason      *string           `json:"check_off_reason,omitempty"`
 	// question is set only by the job question code, never by a request.
 	question *questionWait
 }
@@ -214,7 +215,7 @@ func createJob(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if err := validateFinish(&req.DoneWhen, &req.ApprovedWork, nil, nil); err != nil {
+		if err := validateFinish(&req.DoneWhen, &req.ApprovedWork, nil, nil, nil, nil); err != nil {
 			core.WriteError(w, err)
 			return
 		}
@@ -930,7 +931,7 @@ func validateEdit(req editRequest) error {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
 	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil && req.WhatChanged == nil &&
-		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil {
+		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -949,7 +950,7 @@ func validateEdit(req editRequest) error {
 	if req.WhatChanged != nil && !validSummary(req.WhatChanged.Title, req.WhatChanged.Body) {
 		return core.Fail("validation_failed", "what_changed needs a title up to 240 bytes and a body up to 2000 bytes, or both empty to clear.", http.StatusBadRequest)
 	}
-	if err := validateFinish(req.DoneWhen, req.ApprovedWork, req.Result, req.Check); err != nil {
+	if err := validateFinish(req.DoneWhen, req.ApprovedWork, req.CheckOffReason, req.NeedsCheck, req.Result, req.Check); err != nil {
 		return err
 	}
 	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {

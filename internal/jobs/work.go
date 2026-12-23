@@ -28,7 +28,9 @@ type jobWork struct {
 	// worker about it, unreachable or no_answer.
 	Reason       string `json:"reason"`
 	ApprovedWork string `json:"approved_work"`
-	LastMovedAt  string `json:"last_moved_at"`
+	// ApprovedBy is the worker that wrote the approved work down.
+	ApprovedBy  string `json:"approved_by"`
+	LastMovedAt string `json:"last_moved_at"`
 }
 
 // readJobWork returns the work state of the given jobs, without finished ones.
@@ -45,7 +47,7 @@ func readJobWork(ctx context.Context, tx *sql.Tx, project string, ids []string, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.status,coalesce(j.worker_id,''),coalesce(f.approved_work,''),`+jobblocker.QuietSinceSQL+`,
+	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.status,coalesce(j.worker_id,''),coalesce(f.approved_work,''),coalesce(f.approved_by,''),`+jobblocker.QuietSinceSQL+`,
 		coalesce(nullif(c.quiet_timeout_seconds,0),?),`+jobblocker.LiveWaitSQL+`,`+jobblocker.StandingWaitSQL+`,
 		EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=j.project_id AND r.worker_id=j.worker_id),
 		EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=j.project_id AND p.worker_id=j.worker_id AND p.paused=1),
@@ -64,7 +66,7 @@ func readJobWork(ctx context.Context, tx *sql.Tx, project string, ids []string, 
 		var moved, timeout int64
 		var waits, standing, retired, paused bool
 		work := &jobWork{State: workNobody}
-		if err := rows.Scan(&id, &status, &worker, &work.ApprovedWork, &moved, &timeout, &waits, &standing, &retired, &paused, &silence); err != nil {
+		if err := rows.Scan(&id, &status, &worker, &work.ApprovedWork, &work.ApprovedBy, &moved, &timeout, &waits, &standing, &retired, &paused, &silence); err != nil {
 			return nil, err
 		}
 		work.LastMovedAt = time.Unix(moved, 0).UTC().Format(time.RFC3339)

@@ -37,7 +37,7 @@ func TestJobUpdateDiscoveryKeepsRootAndProgressFieldsTyped(t *testing.T) {
 		if !ok {
 			t.Fatal("root properties missing")
 		}
-		for _, name := range []string{"job_id", "idempotency_key", "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "done_when", "needs_check", "result", "check", "approved_work"} {
+		for _, name := range []string{"job_id", "idempotency_key", "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason"} {
 			if props[name] == nil {
 				t.Fatal("undiscoverable field", name)
 			}
@@ -82,6 +82,8 @@ func TestJobUpdateNamesInvalidFieldWithoutCredentialsOrHTTP(t *testing.T) {
 		{"evidence null member", map[string]any{"progress": map[string]any{"evidence": []any{nil}}}, "progress.evidence"},
 		{"status", map[string]any{"status": "PRIVATE_BODY"}, "status"},
 		{"check without a verdict", map[string]any{"check": map[string]any{"note": "PRIVATE_BODY"}}, "check"},
+		{"check with its result", map[string]any{"result": map[string]any{"delivered": "PRIVATE_BODY"}, "check": map[string]any{"matches": true, "note": "PRIVATE_BODY"}}, "check"},
+		{"reason without the switch", map[string]any{"check_off_reason": "PRIVATE_BODY"}, "check_off_reason"},
 		{"check as text", map[string]any{"check": "PRIVATE_BODY"}, "check"},
 		{"empty result", map[string]any{"result": map[string]any{"delivered": ""}}, "result"},
 		{"needs_check type", map[string]any{"needs_check": "PRIVATE_BODY"}, "needs_check"},

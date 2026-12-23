@@ -20,8 +20,8 @@ type CreateJobRequest struct {
 	Brief    string `json:"brief"`
 	WorkerID string `json:"worker_id"`
 	Status   string `json:"status"`
-	// DoneWhen says what finished means; NeedsCheck asks another worker to
-	// confirm it before the job can finish.
+	// DoneWhen says what finished means; NeedsCheck asks a chat that
+	// didn't build it to confirm it before the job can finish.
 	DoneWhen   string `json:"done_when,omitempty"`
 	NeedsCheck bool   `json:"needs_check,omitempty"`
 	// ApprovedWork is what the user said yes to and isn't finished.
@@ -44,6 +44,8 @@ type UpdateJobRequest struct {
 	Result              *JobResultInput   `json:"result,omitempty"`
 	Check               *JobCheckInput    `json:"check,omitempty"`
 	ApprovedWork        *string           `json:"approved_work,omitempty"`
+	// CheckOffReason goes with NeedsCheck false.
+	CheckOffReason *string `json:"check_off_reason,omitempty"`
 }
 
 // WhatChanged is the job's shareable summary, written with a job edit.

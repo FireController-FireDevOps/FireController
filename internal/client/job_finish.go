@@ -1,7 +1,7 @@
 package client
 
-// JobFinish says what done means for a job, what was delivered and whether
-// another worker confirmed that the two match. See docs/job-finish.md.
+// JobFinish says what done means for a job, what was delivered and whether a
+// check confirmed that the two match. See docs/job-finish.md.
 type JobFinish struct {
 	DoneWhen   string     `json:"done_when"`
 	NeedsCheck bool       `json:"needs_check"`
@@ -19,10 +19,11 @@ type JobResult struct {
 }
 
 type JobCheck struct {
-	Matches   bool   `json:"matches"`
-	Note      string `json:"note"`
-	WorkerID  string `json:"worker_id"`
-	CreatedAt string `json:"created_at"`
+	Matches    bool   `json:"matches"`
+	Note       string `json:"note"`
+	WorkerID   string `json:"worker_id"`
+	SameWorker bool   `json:"same_worker"`
+	CreatedAt  string `json:"created_at"`
 }
 
 type JobDoneWhenVersion struct {

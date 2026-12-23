@@ -213,9 +213,13 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 	standing := ""
 	if f.kind == jobQuietKind && (err == nil || errors.Is(err, sql.ErrNoRows)) {
 		var approved string
-		if err := tx.QueryRowContext(ctx, `SELECT CASE j.status WHEN 'active' THEN '' ELSE j.status END,coalesce(f.approved_work,'')
-			FROM jobs j LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id WHERE j.project_id=? AND j.id=?`, target.project, target.job).Scan(&standing, &approved); err != nil {
+		var unchecked bool
+		if err := tx.QueryRowContext(ctx, `SELECT CASE j.status WHEN 'active' THEN '' ELSE j.status END,coalesce(f.approved_work,''),coalesce(f.needs_check=1 AND f.delivered<>'' AND f.check_state='',0)
+			FROM jobs j LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id WHERE j.project_id=? AND j.id=?`, target.project, target.job).Scan(&standing, &approved, &unchecked); err != nil {
 			return err
+		}
+		if unchecked {
+			detail = fmt.Sprintf("Job %s has its result and waits for a check. Ask a chat that didn't build it to compare the result with done_when and record the check.", target.job)
 		}
 		if standing != "" {
 			// Whoever stopped it won't move it, so the coordinator hears.
@@ -224,7 +228,7 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 				return err
 			}
 			owner = coordinator
-			detail = fmt.Sprintf("Job %s is %s, but the user approved work left on it and nobody is doing it: %s. Get it going, add the job, PR or CI it waits for, or empty approved_work if it is done or no longer wanted.", target.job, standing, short(approved, 100))
+			detail = fmt.Sprintf("Job %s is %s, but has approved work that nobody is doing: %s. Get it going, or add the job, PR or CI it waits for. If it is done, or the user said not now, empty approved_work and write down why.", target.job, standing, short(approved, 100))
 		}
 	}
 	if f.kind == jobQuietKind && standing == "" && (err == nil || errors.Is(err, sql.ErrNoRows)) {
@@ -320,7 +324,7 @@ const noAnswerAfter = 4 * time.Hour
 
 // recordQuiet puts what happened in the job's history, once each until the job
 // moves again: its agent was asked, could not be reached, or did not answer.
-// The job page and the user's inbox read it from there.
+// The job page reads it from there.
 func recordQuiet(ctx context.Context, tx *sql.Tx, now time.Time, target jobAttention, assignee string) error {
 	var revision int64
 	var asked, unreached, unanswered int64

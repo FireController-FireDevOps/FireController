@@ -36,6 +36,11 @@ it('says what happened and who did it', () => {
   expect(text('answer', { user_name: 'Sam', body: 'Blue', detail: 'Which colour?' })).toMatch(/Sam replied.*Blue/u);
   expect(text('status', { body: 'parked' })).toContain('parked it');
   expect(text('no_answer')).toContain('No answer from');
+  expect(text('check_matches', { detail: 'same_worker', body: 'Compared' })).toMatch(
+    /Checked by Someone, the same agent name that built it: it matches/u,
+  );
+  expect(text('created')).not.toContain('Earlier');
+  expect(text('created', { detail: '2026-12-23T01:00:00Z' })).toContain('Earlier status changes aren’t shown');
   expect(text('approved')).toContain('No approved work left');
 });
 

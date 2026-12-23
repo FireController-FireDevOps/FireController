@@ -17,7 +17,7 @@ func jobProgressOption(operation, option string) bool {
 	case "--key", "--expect-revision":
 		return true
 	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail",
-		"--done-when", "--needs-check", "--approved-work", "--result", "--how-checked", "--check-matches", "--check-note":
+		"--done-when", "--needs-check", "--check-off-reason", "--approved-work", "--result", "--how-checked", "--check-matches", "--check-note":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
 		return operation == "checklist-set"
@@ -216,6 +216,9 @@ func parseJobFinish(values map[string]string, patch *client.UpdateJobRequest) bo
 		return false
 	}
 	patch.NeedsCheck = needs
+	if v, ok := values["--check-off-reason"]; ok {
+		patch.CheckOffReason = &v
+	}
 	delivered, recorded := values["--result"]
 	checked, described := values["--how-checked"]
 	if described && !recorded {

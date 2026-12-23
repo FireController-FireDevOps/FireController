@@ -11,6 +11,7 @@ type finishView struct {
 	Work *struct {
 		State, Reason string
 		ApprovedWork  string `json:"approved_work"`
+		ApprovedBy    string `json:"approved_by"`
 		LastMovedAt   string `json:"last_moved_at"`
 	}
 	Finish *struct {
@@ -22,9 +23,10 @@ type finishView struct {
 			WorkerID   string `json:"worker_id"`
 		}
 		Check *struct {
-			Matches  bool
-			Note     string
-			WorkerID string `json:"worker_id"`
+			Matches    bool
+			Note       string
+			WorkerID   string `json:"worker_id"`
+			SameWorker bool   `json:"same_worker"`
 		}
 		Versions []struct{ Text string } `json:"done_when_versions"`
 	}
@@ -103,7 +105,7 @@ func TestJobResultAndDoneWhen(t *testing.T) {
 	}
 }
 
-func TestJobNeedsACheckByAnotherWorker(t *testing.T) {
+func TestJobNeedsACheckBeforeItFinishes(t *testing.T) {
 	f := newQuestionFixture(t)
 	create := map[string]any{"title": "Feature", "worker_id": f.builder, "needs_check": true}
 	f.want(f.agent("POST", "/jobs", f.asker, create), 409, "done_when_required")
@@ -119,11 +121,11 @@ func TestJobNeedsACheckByAnotherWorker(t *testing.T) {
 	f.edit(job, f.builder, 409, "done_when_required", map[string]any{"done_when": ""})
 	f.edit(job, f.asker, 409, "result_required", map[string]any{"check": yes})
 	f.edit(job, f.builder, 409, "result_required", map[string]any{"status": "completed"})
-	f.edit(job, f.builder, 409, "check_needs_other_worker", map[string]any{"needs_check": false})
+	f.edit(job, f.builder, 409, "check_off_reason_required", map[string]any{"needs_check": false})
 	result := map[string]any{"delivered": "Built it", "how_checked": "Ran it"}
 	f.edit(job, f.builder, 409, "check_required", map[string]any{"status": "completed", "result": result})
+	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"result": result, "check": yes})
 	f.edit(job, f.builder, 200, "", map[string]any{"result": result})
-	f.edit(job, f.builder, 409, "check_needs_other_worker", map[string]any{"check": yes})
 
 	// A check that differs keeps the job open and tells the builder.
 	f.edit(job, f.asker, 200, "", map[string]any{"check": map[string]any{"matches": false, "note": "The button is missing"}})
@@ -136,11 +138,8 @@ func TestJobNeedsACheckByAnotherWorker(t *testing.T) {
 		t.Fatal("a new result kept the old check")
 	}
 
-	// Handing the job to the checker doesn't make the builder a checker.
-	f.edit(job, f.asker, 200, "", map[string]any{"worker_id": f.asker})
-	f.edit(job, f.builder, 409, "check_needs_other_worker", map[string]any{"check": yes})
 	f.edit(job, f.asker, 200, "", map[string]any{"check": yes})
-	if v := f.finish(job); v.Status != "completed" || !v.Finish.Check.Matches || v.Finish.Check.WorkerID != f.asker {
+	if v := f.finish(job); v.Status != "completed" || !v.Finish.Check.Matches || v.Finish.Check.WorkerID != f.asker || v.Finish.Check.SameWorker {
 		t.Fatalf("matches: %+v", v)
 	}
 	f.edit(job, f.builder, 409, "job_checked", map[string]any{"done_when": "Something easier"})
@@ -148,19 +147,56 @@ func TestJobNeedsACheckByAnotherWorker(t *testing.T) {
 	f.edit(job, f.builder, 409, "result_required", map[string]any{"status": "completed"})
 }
 
-func TestResultRecordedForTheAssigneeIsNotTheirsToCheck(t *testing.T) {
+// Chats can share a worker, so the check is allowed and the job says so.
+func TestCheckByTheSameWorkerSaysSo(t *testing.T) {
+	f := newQuestionFixture(t)
+	yes := func() map[string]any {
+		return map[string]any{"check": map[string]any{"matches": true, "note": "The review chat compared it"}}
+	}
+	third := f.createWorker(f.project, "third")
+	for _, test := range []struct {
+		checker string
+		same    bool
+	}{{f.asker, true}, {f.builder, true}, {third, false}} {
+		job := f.job(f.builder, "active")
+		f.edit(job, f.asker, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}})
+		// Handing the job over doesn't change who built it.
+		f.edit(job, f.asker, 200, "", map[string]any{"worker_id": third})
+		f.edit(job, test.checker, 200, "", yes())
+		detail := ""
+		if test.same {
+			detail = "same_worker"
+		}
+		entries := f.log(job, "").Items
+		if v := f.finish(job); v.Status != "completed" || v.Finish.Check.SameWorker != test.same {
+			t.Fatalf("checked by %s: %+v", test.checker, v.Finish.Check)
+		}
+		if entries[1].Kind != "check_matches" || entries[1].Detail != detail {
+			t.Fatalf("history of a check by %s: %+v", test.checker, entries[:2])
+		}
+	}
+}
+
+func TestSwitchingACheckOffNeedsAReason(t *testing.T) {
 	f := newQuestionFixture(t)
 	job := f.job(f.builder, "active")
-	f.edit(job, f.asker, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}})
-	yes := map[string]any{"check": map[string]any{"matches": true, "note": "Same"}}
-	f.edit(job, f.builder, 409, "check_needs_other_worker", yes)
-	f.edit(job, f.asker, 409, "check_needs_other_worker", yes)
+	f.edit(job, f.builder, 200, "", map[string]any{"done_when": "Done", "needs_check": true})
+	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"check_off_reason": "Obsolete"})
+	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"needs_check": false, "check_off_reason": " "})
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "needs_check": false, "check_off_reason": "Obsolete"})
+	entries := f.log(job, "").Items
+	if v := f.finish(job); v.Status != "completed" || v.Finish.NeedsCheck || entries[1].Kind != "check_dropped" || entries[1].Body != "Obsolete" {
+		t.Fatalf("dropped check: %+v %+v", v.Finish, entries)
+	}
+}
+
+func TestOpenQuestionStillHoldsACheckedJob(t *testing.T) {
+	f := newQuestionFixture(t)
+	job := f.job(f.builder, "active")
+	f.edit(job, f.builder, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}})
 	f.nameUser()
-	ask := f.ask(job, map[string]any{"question": "Which?", "held_step": "Pick"})
-	third := f.createWorker(f.project, "third")
-	f.edit(job, third, 409, "question_unsettled", yes)
-	f.want(f.agent("PATCH", "/jobs/"+job+"/questions/"+ask, f.builder, map[string]any{"expected_revision": 1, "action": "withdraw", "text": "Not needed"}), 200, "")
-	f.edit(job, third, 200, "", yes)
+	f.ask(job, map[string]any{"question": "Which?", "held_step": "Pick"})
+	f.edit(job, f.asker, 409, "question_unsettled", map[string]any{"check": map[string]any{"matches": true, "note": "Same"}})
 }
 
 func TestJobSaysWhetherAnyoneIsWorkingOnIt(t *testing.T) {
@@ -208,8 +244,12 @@ func TestJobSaysWhetherAnyoneIsWorkingOnIt(t *testing.T) {
 	want("nobody", "parked", "Parts 2 and 3")
 	f.edit(job, f.builder, 200, "", map[string]any{"status": "active", "worker_id": f.builder})
 	want("waiting", "", "Parts 2 and 3")
+	if by := f.finish(job).Work.ApprovedBy; by != f.asker {
+		t.Fatalf("approved work recorded by %q", by)
+	}
+	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed"})
 	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed", "approved_work": "Part 3"})
-	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed"})
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "approved_work": ""})
 	if v := f.finish(job); v.Work != nil {
 		t.Fatalf("a finished job is still being worked on: %+v", v.Work)
 	}

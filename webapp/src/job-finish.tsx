@@ -22,8 +22,9 @@ function Checked({ finish, completed }: { finish: Finish; completed: boolean }) 
       <div className={`job-check status-${check.matches ? 'completed' : 'blocked'}`}>
         <p>
           <strong>
-            <Who id={check.worker_id} />{' '}
-            {check.matches ? 'checked that it matches “Done when”' : 'checked it, and it doesn’t match “Done when” yet'}
+            Checked by <Who id={check.worker_id} />
+            {check.same_worker && ', the same agent name that built it'}
+            {check.matches ? ': it matches “Done when”' : ': it doesn’t match “Done when” yet'}
           </strong>
         </p>
         <EditorialMarkdown>{check.note}</EditorialMarkdown>
@@ -32,11 +33,7 @@ function Checked({ finish, completed }: { finish: Finish; completed: boolean }) 
   if (!needed || completed) return null;
   return (
     <p className="job-check status-parked">
-      <strong>
-        {finish.result
-          ? 'Waiting for another agent to check it'
-          : 'Another agent has to check the result before this can finish'}
-      </strong>
+      <strong>{finish.result ? 'Waiting for a check' : 'The result has to be checked before this can finish'}</strong>
     </p>
   );
 }
@@ -65,25 +62,27 @@ export function JobFinish({ job }: { job: Pick<Job, 'status' | 'finish'> }) {
     <div className="job-finish">
       <Result finish={finish} completed={completed} />
       <Checked finish={finish} completed={completed} />
-      <section aria-label="Done when">
-        <h3>Done when</h3>
-        <EditorialMarkdown>{finish.done_when || 'Not agreed yet.'}</EditorialMarkdown>
-        {latest && earlier.length > 0 && (
-          <details>
-            <summary>
-              Changed <RelativeTime value={latest.created_at} /> by <Who id={latest.worker_id} />
-            </summary>
-            <ul className="question-replies">
-              {earlier.map((version) => (
-                <li key={version.created_at}>
-                  <EditorialMarkdown>{version.text || 'Nothing written.'}</EditorialMarkdown>
-                  <Written worker={version.worker_id} at={version.created_at} />
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </section>
+      {(!completed || finish.done_when || earlier.length > 0) && (
+        <section aria-label="Done when">
+          <h3>Done when</h3>
+          <EditorialMarkdown>{finish.done_when || 'Not agreed yet.'}</EditorialMarkdown>
+          {latest && earlier.length > 0 && (
+            <details>
+              <summary>
+                Changed <RelativeTime value={latest.created_at} /> by <Who id={latest.worker_id} />
+              </summary>
+              <ul className="question-replies">
+                {earlier.map((version) => (
+                  <li key={version.created_at}>
+                    <EditorialMarkdown>{version.text || 'Nothing written.'}</EditorialMarkdown>
+                    <Written worker={version.worker_id} at={version.created_at} />
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
     </div>
   );
 }

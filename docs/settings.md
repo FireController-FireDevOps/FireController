@@ -31,7 +31,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.pages.pictures` | `off`, `on` | `off` | instance | Lets agents take [pictures of FireController's own pages](page-pictures.md) they can already read. Mainly for working on those pages; needs the page picture service. |
 | `settings.inbox.reminder_first_seconds` | 300–604800 seconds | 3600 | instance, project | First reminder for an owned condition or pending inbox. The wake helper receives the project's cadence with each digest. |
 | `settings.inbox.reminder_second_seconds` | 300–604800 seconds | 14400 | instance, project | Spacing of later reminders. |
-| `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
+| `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 14400 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
 | `settings.workers.launch_deadline_seconds` | 1–2592000 seconds | 600 | instance, project | Time from queuing a new launch to receipt. Existing deadlines stay fixed. |
 | `settings.review.paused` | `off`, `on` | `off` | project | Pauses all review execution for the project; running work settles. Store `execution`. |
 | `settings.review.mode` | `independent`, `stacked` | `independent` | project | Reviews PRs each on its own or one at a time in stack order. Store `execution`. |

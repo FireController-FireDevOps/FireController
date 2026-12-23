@@ -25,6 +25,10 @@ const (
 	Quiet       = "quiet"
 	Unreachable = "unreachable"
 	NoAnswer    = "no_answer"
+
+	// SameWorker is a check entry's detail when the worker that built the result
+	// also checked it.
+	SameWorker = "same_worker"
 )
 
 // keep is how many entries a job keeps, besides its original "Done when".

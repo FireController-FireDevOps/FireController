@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { DetailJoin } from './detail-separator';
+import { WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
 import type { Job } from './types';
 
@@ -54,6 +55,12 @@ export function ApprovedWork({ job }: { job: Working }) {
   return (
     <p className={`job-reason status-${nobody ? 'blocked' : 'parked'}`}>
       <strong>{nobody ? 'Approved, but nobody is working on it' : 'Approved'}</strong> {job.work.approved_work}
+      {job.work.approved_by && (
+        <span className="question-meta">
+          {' '}
+          Recorded by <WorkerName id={job.work.approved_by} />
+        </span>
+      )}
     </p>
   );
 }

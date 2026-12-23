@@ -119,3 +119,58 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 		t.Fatal("migration failed to record history", history.Body.String())
 	}
 }
+
+// Only active jobs had a running clock, so an upgraded stopped job takes its
+// last change, and its history says that older status changes are missing.
+func TestJobFinishUpgradeDatesStoppedJobs(t *testing.T) {
+	a := setupAPI(t)
+	project := a.createProject("date-stopped", "example/date-stopped")
+	base := "/api/v1/projects/" + project + "/jobs"
+	parked := createBlockedTestJob(t, a, base, "Parked", "")
+	active := createBlockedTestJob(t, a, base, "Active", "")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := a.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	progressOK(t, a.call("PATCH", base+"/"+parked, a.admin, "park", map[string]any{"expected_revision": 1, "status": "parked"}), 200)
+	exec(`UPDATE jobs SET created_at='2026-12-01T00:00:00Z',updated_at='2026-12-20T00:00:00Z'`)
+	exec(`INSERT OR REPLACE INTO job_wait_clocks(project_id,job_id,quiet_since_unix) VALUES(?,?,5),(?,?,5)`, project, parked, project, active)
+	exec(`DROP TABLE job_finish`)
+	exec(`DROP TABLE job_log`)
+	exec(`UPDATE metadata SET value='19' WHERE key='schema:jobs'`)
+	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	if match, err := core.MatchesBaselineSchema(t.Context(), a.store.DB()); err != nil || !match {
+		t.Fatalf("migrated schema differs from baseline: %v", err)
+	}
+	for job, want := range map[string]int64{parked: 1797724800, active: 5} {
+		var moved int64
+		if err := a.store.DB().QueryRow(`SELECT quiet_since_unix FROM job_wait_clocks WHERE job_id=?`, job).Scan(&moved); err != nil || moved != want {
+			t.Fatalf("clock = %d, want %d: %v", moved, want, err)
+		}
+	}
+	created := func(job string) string {
+		t.Helper()
+		res := a.call("GET", base+"/"+job+"/log", a.admin, "", nil)
+		progressOK(t, res, 200)
+		var page struct {
+			Items []struct{ Kind, Detail string }
+		}
+		decodeResponse(t, res, &page)
+		last := page.Items[len(page.Items)-1]
+		if last.Kind != "created" {
+			t.Fatalf("history doesn't end with the job's creation: %+v", page.Items)
+		}
+		return last.Detail
+	}
+	if created(parked) == "" {
+		t.Fatal("an upgraded job doesn't say that older status changes are missing")
+	}
+	exec(`UPDATE jobs SET created_at='2027-06-01T00:00:00Z' WHERE id=?`, active)
+	if created(active) != "" {
+		t.Fatal("a job from after the upgrade says its history is incomplete")
+	}
+}

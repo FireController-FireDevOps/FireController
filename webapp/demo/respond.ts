@@ -109,7 +109,7 @@ const jobRow = (at: DemoProject, job: DemoJob): JobSummary => ({
   blocker: job.blocker ?? '',
   progress_truncated: false,
   blocker_truncated: false,
-  ...(workOf(job) && { work: workOf(job) }),
+  ...(workOf(at, job) && { work: workOf(at, job) }),
 });
 const publishedOf = (at: DemoProject, job: DemoJob) => ({
   job_id: jobID(at, job.key),
@@ -137,13 +137,14 @@ const finishOf = (at: DemoProject, job: DemoJob): NonNullable<Job['finish']> => 
         matches: check.matches,
         note: check.note,
         worker_id: workerRef(at, check.by),
+        same_worker: check.by === job.worker,
         created_at: ago(check.at),
       },
     }),
     done_when_versions: versions,
   };
 };
-function workOf(job: DemoJob): NonNullable<Job['work']> | undefined {
+function workOf(at: DemoProject, job: DemoJob): NonNullable<Job['work']> | undefined {
   if (job.status === 'completed') return undefined;
   const waiting = job.status === 'blocked' && !!job.blockers?.length;
   const reason = waiting
@@ -152,13 +153,14 @@ function workOf(job: DemoJob): NonNullable<Job['work']> | undefined {
       ? 'parked'
       : !job.worker
         ? 'unassigned'
-        : job.updated > 2 * hours
+        : job.updated > 4 * hours
           ? 'quiet'
           : '';
   return {
     state: waiting ? 'waiting' : reason ? 'nobody' : 'working',
     reason,
     approved_work: job.approved ?? '',
+    approved_by: job.approved ? workerRef(at, 'coordinator') : '',
     last_moved_at: ago(job.updated),
   };
 }
@@ -219,7 +221,7 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     blockers: job.blockers ?? [],
     questions: questionsOn(jobID(at, job.key)),
     finish: finishOf(at, job),
-    ...(workOf(job) && { work: workOf(job) }),
+    ...(workOf(at, job) && { work: workOf(at, job) }),
     quiet_timeout_seconds: 3600,
     ...(job.createdBy ? { created_by: job.createdBy } : {}),
     ...(job.instructionsBy ? { instructions_by: job.instructionsBy } : {}),

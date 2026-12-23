@@ -6,7 +6,14 @@ import type { JobWork } from './types';
 const job = (extra: Partial<JobWork>, worker_id = 'worker_one') => ({
   status: 'active' as const,
   worker_id,
-  work: { state: 'nobody', reason: '', approved_work: '', last_moved_at: '2026-12-22T01:00:00Z', ...extra },
+  work: {
+    state: 'nobody',
+    reason: '',
+    approved_work: '',
+    approved_by: '',
+    last_moved_at: '2026-12-22T01:00:00Z',
+    ...extra,
+  },
 });
 const text = (value: Parameters<typeof JobWorkLine>[0]['job']) =>
   renderToStaticMarkup(

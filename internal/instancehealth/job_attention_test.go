@@ -171,13 +171,13 @@ func TestQuietJobOnPausedWorkerReachesCoordinator(t *testing.T) {
 		}
 	}
 	told := map[string]int{coordinator: 1, creator: 0, idle: 0}
-	check(119*time.Minute, map[string]int{coordinator: 0})
-	check(121*time.Minute, told)
-	check(125*time.Minute, told)
-	check(185*time.Minute, told) // The reminder replaces the first notice.
+	check(239*time.Minute, map[string]int{coordinator: 0})
+	check(241*time.Minute, told)
+	check(245*time.Minute, told)
+	check(305*time.Minute, told) // The reminder replaces the first notice.
 	// With the coordinator paused as well, the job's creator takes over.
 	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'')`, f.other, coordinator)
-	check(430*time.Minute, map[string]int{coordinator: 0, creator: 1, idle: 0})
+	check(550*time.Minute, map[string]int{coordinator: 0, creator: 1, idle: 0})
 }
 
 // Approved work left on a stopped job must reach someone who can start it, and
@@ -230,11 +230,40 @@ func TestApprovedWorkNobodyIsDoingReachesCoordinator(t *testing.T) {
 			t.Fatalf("after %s someone was told about a job that may wait: %s", age, notices)
 		}
 	}
-	check(119*time.Minute, 0)
-	check(121*time.Minute, 1)
-	check(185*time.Minute, 1)
+	check(239*time.Minute, 0)
+	check(241*time.Minute, 1)
+	check(305*time.Minute, 1)
 	send(http.MethodPatch, project+"/jobs/"+approved, 200, map[string]any{"expected_revision": 2, "approved_work": ""})
-	check(190*time.Minute, 0)
+	check(310*time.Minute, 0)
+}
+
+// A finished job that only lacks its check says that, not that nobody works.
+func TestQuietJobWaitingForItsCheckSaysSo(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	builder := f.create(project+"/workers", map[string]any{"name": "Builder"})
+	const token = "synthetic-unchecked-attention-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	r := f.do(http.MethodPost, project+"/jobs", token, builder, map[string]any{"title": "Built", "worker_id": builder, "done_when": "People use it", "needs_check": true})
+	var job client.JobReceipt
+	if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &job) != nil {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r = f.do(http.MethodPatch, project+"/jobs/"+job.ID, token, builder, map[string]any{"expected_revision": 1, "result": map[string]any{"delivered": "It is live"}}); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	now := time.Now().UTC().Add(5 * time.Hour)
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if notices := strings.Join(pending(t, f.store, builder), "\n"); !strings.Contains(notices, job.ID) || !strings.Contains(notices, "waits for a check") {
+		t.Fatalf("the notice doesn't say what is missing: %s", notices)
+	}
 }
 
 // The job's history says what became of a quiet agent, once each, and starts
@@ -279,13 +308,13 @@ func TestQuietAgentIsRecordedInTheJobHistory(t *testing.T) {
 			}
 		}
 	}
-	check(119*time.Minute, "", "")
-	check(121*time.Minute, "quiet", "unreachable")
-	check(5*time.Hour, "quiet", "unreachable")
-	check(6*time.Hour+2*time.Minute, "quiet no_answer", "unreachable")
+	check(239*time.Minute, "", "")
+	check(241*time.Minute, "quiet", "unreachable")
+	check(7*time.Hour, "quiet", "unreachable")
+	check(8*time.Hour+2*time.Minute, "quiet no_answer", "unreachable")
 	check(9*time.Hour, "quiet no_answer", "unreachable")
 	if _, err := f.store.DB().Exec(`INSERT OR REPLACE INTO job_wait_clocks(project_id,job_id,quiet_since_unix,quiet_timeout_seconds) VALUES(?,?,?,0)`, f.other, asked, start.Add(9*time.Hour+time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	check(12*time.Hour, "quiet no_answer quiet", "unreachable")
+	check(14*time.Hour, "quiet no_answer quiet", "unreachable")
 }

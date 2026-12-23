@@ -12,6 +12,13 @@ const statuses: Record<string, string> = {
   completed: 'finished it',
 };
 
+const checkedBy = (entry: JobLogEntry, who: ReactNode) => (
+  <>
+    Checked by {who}
+    {entry.detail === 'same_worker' && ', the same agent name that built it'}
+  </>
+);
+
 function headline(entry: JobLogEntry, who: ReactNode): ReactNode {
   switch (entry.kind) {
     case 'created':
@@ -39,15 +46,15 @@ function headline(entry: JobLogEntry, who: ReactNode): ReactNode {
     case 'done_when':
       return <>{who} wrote “Done when”</>;
     case 'check_needed':
-      return <>{who} asked for a check by another agent</>;
+      return <>{who} asked for a check before it can finish</>;
     case 'check_dropped':
       return <>{who} switched the check off</>;
     case 'result':
       return <>{who} recorded the result</>;
     case 'check_matches':
-      return <>{who} checked it: it matches “Done when”</>;
+      return <>{checkedBy(entry, who)}: it matches “Done when”</>;
     case 'check_differs':
-      return <>{who} checked it: it doesn’t match “Done when” yet</>;
+      return <>{checkedBy(entry, who)}: it doesn’t match “Done when” yet</>;
     case 'approved':
       return entry.body ? <>{who} recorded approved work</> : 'No approved work left';
     case 'question':
@@ -70,6 +77,8 @@ function headline(entry: JobLogEntry, who: ReactNode): ReactNode {
 
 /** Kinds whose text the headline already says, or that have none. */
 const headlineOnly = new Set(['status', 'assigned']);
+/** Kinds whose detail is a marker, not words. */
+const markedDetail = new Set(['created', 'check_matches', 'check_differs']);
 const detailLabels: Record<string, string> = {
   update: 'Next',
   result: 'How it was checked',
@@ -92,7 +101,10 @@ export function JobHistoryEntry({ entry }: { entry: JobLogEntry }) {
         </span>
       </p>
       {words && entry.body && <EditorialMarkdown>{entry.body}</EditorialMarkdown>}
-      {words && entry.detail && (
+      {entry.kind === 'created' && entry.detail && (
+        <p className="question-meta">Earlier status changes aren’t shown.</p>
+      )}
+      {words && entry.detail && !markedDetail.has(entry.kind) && (
         <div className="job-history-detail">
           <strong>{detailLabels[entry.kind] ?? 'More'}</strong>
           <EditorialMarkdown>{entry.detail}</EditorialMarkdown>
