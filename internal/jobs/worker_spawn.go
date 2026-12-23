@@ -166,7 +166,7 @@ func workerFirstMessage(scope core.Scope, result workerspawn.Receipt, req worker
 2. After claiming wakes, call worker_startup_receipt for launch %s with an explicit idempotency key.
 3. Read job %s with job_read. Follow the assigned brief and record progress with job_update using the current revision and an explicit idempotency key.
 4. This chat opened in the project's main checkout. If the job requires repository edits, create your own worktree from inside this checkout and make the edits there.
-5. Complete the job when verified, or record what blocks it, then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, result.Host, target, result.LaunchID, result.JobID)
+5. Keep going until the job's done_when is met, then complete it with its result. If one step is blocked, record it and carry on with the rest. Then report the result`, req.Name, result.WorkerID, scope.ProjectID, scope.ProjectID, result.WorkerID, req.Kind, result.Host, target, result.LaunchID, result.JobID)
 	if scope.WorkerID != "" {
 		msg += fmt.Sprintf(" via inbox_send to the worker who spawned you (%s).", scope.WorkerID)
 	} else {

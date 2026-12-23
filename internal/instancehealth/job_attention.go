@@ -266,7 +266,7 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 			if unchecked {
 				detail += " It is assigned to you."
 			} else {
-				detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
+				detail += " It is assigned to you: carry on until it is done and record progress, or add what it is waiting on. Park it only if it can't be worked on now."
 			}
 		}
 	}
