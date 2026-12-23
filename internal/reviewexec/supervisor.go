@@ -784,7 +784,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			}
 			return err
 		}
-		dispatchCtx, cancel := context.WithTimeout(ctx, e.settingDuration(ctx, o.ProjectID, settingsmodel.DispatchBudget))
+		dispatchCtx, cancel := context.WithTimeout(ctx, dispatchLimit(o.Channel, e.settingDuration(ctx, o.ProjectID, settingsmodel.DispatchBudget)))
 		result, err := driver.Dispatch(dispatchCtx, o, a, recordTrigger)
 		cancel()
 		progressMu.Lock()
@@ -814,6 +814,17 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		return err
 	}
 	return nil
+}
+
+// hostedDispatchMaximum caps a Hosted dispatch, which only posts the request:
+// a stuck post must not hold its slot as long as a CLI review may run.
+const hostedDispatchMaximum = 20 * time.Minute
+
+func dispatchLimit(channel string, budget time.Duration) time.Duration {
+	if channel == "hosted" {
+		return min(budget, hostedDispatchMaximum)
+	}
+	return budget
 }
 
 // configurationRevision retries only transient local read admission, each try

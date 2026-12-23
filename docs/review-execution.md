@@ -599,7 +599,7 @@ A CLI review still running when its time
 ([`settings.review.dispatch_seconds`](settings.md)) runs out is stopped. With a
 proven exit the attempt ends `failed` / `cli_time_limit` at once, keeping its
 evidence and granting no credit. That setting is the only limit on how long a
-review may run.
+CLI review may run.
 
 #### Ended CLI attempts with undecodable captures
 
