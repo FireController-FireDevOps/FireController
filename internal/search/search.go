@@ -21,6 +21,9 @@ const (
 	overviewSize = 5
 	maxOffset    = 1000
 	queryTimeout = 2 * time.Second
+	// Bound candidate metadata retained between the index read and authorized read.
+	// A broader result fails explicitly rather than dropping alternate matches.
+	maxCandidates = 10_000
 )
 
 // Counts are the matches of each kind in the whole project.
@@ -50,10 +53,12 @@ type hit struct {
 }
 
 const hitsSQL = `WITH hits AS MATERIALIZED (SELECT rowid AS id,bm25(words,5.0,1.0,8.0) AS score FROM words WHERE words MATCH ?1),
-grouped AS (SELECT d.kind,d.owner,d.part,d.source_id,d.id,min(h.score) AS score FROM hits h JOIN docs d ON d.id=h.id WHERE d.project=?2 GROUP BY d.kind,d.owner,d.part),
-ranked AS (SELECT *,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,count(*) OVER (PARTITION BY kind) AS total FROM grouped)
-SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision FROM ranked r JOIN sources s ON s.id=r.source_id
-WHERE r.place=1 OR (?3='' OR r.kind=?3) AND r.place>?4 AND r.place<=?5 ORDER BY r.kind,r.place`
+matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,h.score FROM hits h JOIN docs d ON d.id=h.id WHERE d.project=?2),
+grouped AS (SELECT kind,owner,part,source_id,id,min(score) AS score FROM matched GROUP BY kind,owner,part),
+ranked AS (SELECT *,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,count(*) OVER (PARTITION BY kind) AS total FROM grouped),
+selected AS (SELECT *,((?3='' OR kind=?3) AND place>?4 AND place<=?5) AS in_page FROM ranked WHERE place=1 OR (?3='' OR kind=?3) AND place>?4 AND place<=?5)
+SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision FROM selected r JOIN matched m ON m.kind=r.kind AND m.owner=r.owner AND m.part=r.part AND (r.in_page OR m.id=r.id) JOIN sources s ON s.id=m.source_id
+ORDER BY r.kind,r.place,CASE WHEN m.id=r.id THEN 0 ELSE 1 END,m.score,m.id DESC LIMIT ?6`
 
 func validation(message string) error {
 	return core.Fail("validation_failed", message, http.StatusBadRequest)
@@ -94,13 +99,24 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 	}
 	// Always read, even without hits: this is where current access is checked.
 	if err = x.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+		// Candidates are ordered by owner rank and then document rank. An
+		// owner is emitted only once, after a current document matches.
+		var last hit
+		var emitted bool
 		for _, h := range hits {
+			if h.kind != last.kind || h.owner != last.owner || h.part != last.part {
+				last, emitted = h, false
+			}
+			if emitted {
+				continue
+			}
 			item, found, err := h.read(ctx, tx, scope.ProjectID, terms, &matcher)
 			if err != nil {
 				return err
 			}
 			if found {
 				out.Items = append(out.Items, item)
+				emitted = true
 			}
 		}
 		return nil
@@ -130,12 +146,13 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 	if x.reader == nil {
 		return nil, core.Fail("search_unavailable", "Search is starting up. Try again in a minute.", http.StatusServiceUnavailable)
 	}
-	rows, err := x.reader.QueryContext(ctx, hitsSQL, expression, project, kind, offset, offset+limit)
+	rows, err := x.reader.QueryContext(ctx, hitsSQL, expression, project, kind, offset, offset+limit, maxCandidates+len(Kinds)+1)
 	if err != nil {
 		return nil, searchError(ctx, err)
 	}
 	defer rows.Close()
 	byKind := map[string][]hit{}
+	var candidates int
 	for rows.Next() {
 		var h hit
 		var place, total int64
@@ -151,6 +168,10 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 			counts.Finding = total
 		}
 		if (kind == "" || h.kind == kind) && place > offset && place <= offset+limit {
+			candidates++
+			if candidates > maxCandidates {
+				return nil, core.Fail("search_unavailable", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusServiceUnavailable)
+			}
 			byKind[h.kind] = append(byKind[h.kind], h)
 		}
 	}

@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
@@ -49,13 +50,15 @@ const results = (value: Partial<SearchResults> = {}): SearchResults => ({
 });
 const page = (path: string) =>
   renderToStaticMarkup(
-    <MemoryRouter initialEntries={[path]}>
-      <WorkspaceContext.Provider
-        value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
-      >
-        <SearchPage />
-      </WorkspaceContext.Provider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <WorkspaceContext.Provider
+          value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
+        >
+          <SearchPage />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 
 describe('search page', () => {

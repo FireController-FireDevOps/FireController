@@ -97,6 +97,23 @@ describe('search retained job owners', () => {
     await expect(search(item)).resolves.toMatchObject({items: [item]});
   });
 
+  it.each(['_worker', 'legacy:worker', '工'.repeat(42), 'worker@example.com', '!', 'w'.repeat(128)])('accepts note worker IDs in the retained primary-ID grammar: %s', async worker_id => {
+    const item = {...noteItem, worker_id};
+    await expect(search(item, 'note')).resolves.toMatchObject({items: [item]});
+  });
+
+  it.each(['', '.', '..', 'legacy/worker', 'legacy\\worker', 'worker%20', 'worker?query', 'worker#fragment',
+    'worker space', 'worker\u0085space', 'worker\u007f', 'worker\ud800', '工'.repeat(43), 'w'.repeat(129), null])
+  ('rejects invalid retained note worker IDs: %s', async worker_id => {
+    await expect(search({...noteItem, worker_id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it('keeps the stricter finding and resource ID grammar', async () => {
+    await expect(search({...findingItem, worker_id: 'legacy:worker'}, 'finding')).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...noteItem, id: 'legacy:note', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...noteItem, job_id: 'legacy:job', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
   it.each(['note', 'finding'] as const)('retains strict worker ID checks on %s items', async kind => {
     const item = kind === 'note' ? noteItem : findingItem;
     await expect(search({...item, worker_id: 'worker_one'}, kind)).resolves.toMatchObject({items: [{worker_id: 'worker_one'}]});
@@ -111,6 +128,31 @@ describe('search retained job owners', () => {
     {...jobItem, job_id: 'legacy/job', worker_id: 'legacy/worker'},
   ])('refuses over-budget owners and still validates resource identifiers', async item => {
     await expect(search(item)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+});
+
+describe('retained Changes timestamps', () => {
+  it('accepts original Go RFC3339Nano spellings and checks chronological order', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = {job_id: 'job_one', title: 'First', body: 'What changed.'};
+    const items = [
+      {...change, at: '2026-12-23T9:30:00,123Z'},
+      {...change, at: '2026-12-23T10:30:00+02:00'},
+      {...change, at: '2026-12-24T08:30:00+24:00'},
+    ];
+    const response = {project_id: 'project_one', days: 14, items};
+    vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+    await expect(client.changes()).resolves.toEqual(response);
+    vi.stubGlobal('fetch', vi.fn(async () => json({...response, items: [items[2], items[0]]})));
+    await expect(client.changes()).rejects.toMatchObject({code: 'invalid_response'});
+    for (const at of ['2026-02-30T9:30:00,1Z', '2026-12-23T24:30:00Z', '2026-12-23T9:60:00Z',
+      '2026-12-23T9:30:60Z', '2026-12-23T9:30:00,1+25:00', '2026-12-23T9:30:00,1+01:61',
+      '2026-12-23T9:30:00,1', '2026-12-23T9:30:00.' + '1'.repeat(64) + 'Z']) {
+      vi.stubGlobal('fetch', vi.fn(async () => json({...response, items: [{...change, at}]})));
+      await expect(client.changes()).rejects.toMatchObject({code: 'invalid_response'});
+    }
   });
 });
 
