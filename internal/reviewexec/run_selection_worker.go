@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -123,6 +124,17 @@ type runReads struct {
 	// prefetched, when set by a test, runs after a speculative next read has
 	// delivered its result, so ordering can be fixed without timing.
 	prefetched func()
+	// retryNotBefore is the latest retry time GitHub proved to any read of
+	// this pass, including lookahead whose PR did not decide the walk.
+	retryNotBefore time.Time
+}
+
+// noteRetry keeps the latest proven GitHub retry time. Call it only from the
+// walk's goroutine, after any parallel read has joined.
+func (r *runReads) noteRetry(err error) {
+	if at := sourceRetryNotBefore(err); at.After(r.retryNotBefore) {
+		r.retryNotBefore = at
+	}
 }
 
 func (r *runReads) Repository(ctx context.Context, id int64) (reviewprovider.Repository, error) {
@@ -130,6 +142,7 @@ func (r *runReads) Repository(ctx context.Context, id int64) (reviewprovider.Rep
 		return v, nil
 	}
 	v, err := r.reader.Repository(ctx, id)
+	r.noteRetry(err)
 	if err == nil {
 		r.repos[id] = v
 	}
@@ -144,6 +157,7 @@ func (r *runReads) Pull(ctx context.Context, repo string, n int64) (reviewprovid
 	}
 	r.live.Add(1)
 	v, err := r.reader.Pull(ctx, repo, n)
+	r.noteRetry(err)
 	if err == nil {
 		if r.pulls[repo] == nil {
 			r.pulls[repo] = map[int64]reviewprovider.Pull{}
@@ -250,6 +264,8 @@ func (r *runReads) pullWindow(ctx context.Context, repo string, repositoryID int
 	}
 	workers.Wait()
 	for i, result := range results {
+		// Discarded lookahead still proves GitHub's retry time.
+		r.noteRetry(result.err)
 		// A successfully joined lookahead read is reusable only when the
 		// ordered walk later reaches that identity and checks local authority.
 		if result.err == nil && sameTarget(result.pull, repositoryID, numbers[i]) {
@@ -319,9 +335,11 @@ func (r *runReads) ParentPull(ctx context.Context, repository, branch string) (r
 		}
 	}
 	value, err := reader.ParentPull(ctx, repository, branch)
+	r.noteRetry(err)
 	if pending != nil {
 		cancel()
 		next := <-pending // No map access until both readers have joined.
+		r.noteRetry(next.err)
 		if err == nil && ctx.Err() == nil && next.completedLive && next.err == nil && sameTarget(next.pull, hint.repositoryID, hint.next) && value.Number != hint.next {
 			if r.pulls[repository] == nil {
 				r.pulls[repository] = map[int64]reviewprovider.Pull{}
@@ -465,8 +483,13 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 func (e *Engine) chooseRunWithBudget(ctx context.Context, r Run, repo int64, c Configuration, reader TargetReader, budget selectionBudget) (runChoice, error) {
 	choice, err := e.chooseRunOnce(ctx, r, repo, c, reader, budget)
 	if errors.Is(err, errSyncedPullStale) {
-		// The chosen PR moved since the observer read it: walk again live.
-		return e.chooseRunOnce(context.WithValue(ctx, noSyncedPullsKey{}, true), r, repo, c, reader, budget)
+		// The chosen PR moved since the observer read it: walk again live,
+		// keeping any retry time the first walk's reads proved.
+		proven := choice.retryNotBefore
+		choice, err = e.chooseRunOnce(context.WithValue(ctx, noSyncedPullsKey{}, true), r, repo, c, reader, budget)
+		if proven.After(choice.retryNotBefore) {
+			choice.retryNotBefore = proven
+		}
 	}
 	return choice, err
 }
@@ -502,6 +525,9 @@ func (e *Engine) scanRun(ctx context.Context, r Run, repo int64, c Configuration
 		reads.parentsShared = &e.recentParents
 	}
 	defer func() {
+		if reads.retryNotBefore.After(result.retryNotBefore) {
+			result.retryNotBefore = reads.retryNotBefore
+		}
 		slog.Info("review selection pull reads", "repository_id", repo, "synced", len(reads.fromSync), "live", reads.live.Load(),
 			"synced_allowed", reads.synced != nil, "state", result.state, "stale", errors.Is(resultErr, errSyncedPullStale))
 	}()
@@ -913,7 +939,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			// Request capacity is a scheduling constraint, not a terminal hold.
 			// Skip saturated projects before source work so they cannot occupy
 			// both selection workers or repeatedly reacquire provider facts.
-			err := nextFairSelection(ctx, tx).Scan(&project, &id, &expected)
+			err := e.nextClaimableSelection(ctx, tx, &project, &id, &expected)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -939,7 +965,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			}
 			var nextProject, nextID string
 			var nextRevision int64
-			fairErr := nextFairSelection(ctx, tx).Scan(&nextProject, &nextID, &nextRevision)
+			fairErr := e.nextClaimableSelection(ctx, tx, &nextProject, &nextID, &nextRevision)
 			if errors.Is(fairErr, sql.ErrNoRows) {
 				return nil
 			}
@@ -1332,12 +1358,34 @@ func perPullSourceHold(reason string) bool {
 	return false
 }
 
+// nextClaimableSelection skips selections whose GitHub login is waiting for a
+// stored limit. They stay queued, so the wait spends none of their retries,
+// and are claimed once the limit has passed; unrelated selections go first.
+func (e *Engine) nextClaimableSelection(ctx context.Context, tx *sql.Tx, project, id *string, revision *int64) error {
+	blocked := []string{}
+	for _, capability := range slices.Sorted(maps.Keys(e.capabilities)) {
+		due, err := e.sourceCandidateDue(ctx, tx, Operation{}, Configuration{CapabilityID: capability})
+		if err != nil {
+			return err
+		}
+		if !due {
+			blocked = append(blocked, capability)
+		}
+	}
+	return nextFairSelection(ctx, tx, blocked).Scan(project, id, revision)
+}
+
 // Selection fairness is separate from actual provider review concurrency. New
 // projects precede projects already scanning; otherwise enqueue/requeue order wins. A completed scan cannot
 // reclaim a slot ahead of an already queued competing project. Rechecking this same order inside the writer fences claim races.
-func nextFairSelection(ctx context.Context, tx *sql.Tx) *sql.Row {
+func nextFairSelection(ctx context.Context, tx *sql.Tx, blockedCapabilities []string) *sql.Row {
+	if blockedCapabilities == nil {
+		blockedCapabilities = []string{}
+	}
 	return tx.QueryRowContext(ctx, `WITH eligible AS (
  SELECT s.* FROM review_selections s WHERE s.state='queued'
+ AND NOT EXISTS(SELECT 1 FROM review_execution_config rc WHERE rc.project_id=s.project_id AND rc.revision=s.configuration_revision
+  AND json_valid(rc.body_json) AND json_extract(rc.body_json,'$.capability_id') IN (SELECT value FROM json_each(?)))
  AND (SELECT count(*) FROM review_operations WHERE state IN ('queued','preparing','posting','active','uncertain'))<?
  AND (SELECT count(*) FROM review_operations o WHERE o.project_id=s.project_id AND o.state IN ('queued','preparing','posting','active','uncertain'))<?
  ), manual AS (SELECT EXISTS(SELECT 1 FROM eligible e WHERE NOT EXISTS(SELECT 1 FROM review_automatic_selections a WHERE a.project_id=e.project_id AND a.selection_id=e.id)) AS waiting)
@@ -1345,7 +1393,7 @@ func nextFairSelection(ctx context.Context, tx *sql.Tx) *sql.Row {
  ORDER BY CASE WHEN manual.waiting THEN 0 ELSE EXISTS(SELECT 1 FROM review_selections a WHERE a.project_id=s.project_id AND a.state='selecting') END,
  CASE WHEN manual.waiting THEN 0 ELSE julianday(s.updated_at) END,
  CASE WHEN manual.waiting THEN '' ELSE `+subMillisecondOrderSQL("s.updated_at")+` END,
- s.created_at,s.id LIMIT 1`, requestGlobalCapacity, requestProjectCapacity)
+ s.created_at,s.id LIMIT 1`, encoded(blockedCapabilities), requestGlobalCapacity, requestProjectCapacity)
 }
 
 // workerFailureCode names an error's safe class without its message.

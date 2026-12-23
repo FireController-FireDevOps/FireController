@@ -34,6 +34,22 @@ A pull request's CI runs on `opened`, `synchronize`, `reopened` and `ready_for_r
 
 The same-repository [base change notice](../../.github/workflows/base-change.yml) calls the [legacy reusable path](../../.github/workflows/rerun-ci-on-base-change.yml) on actual base retargets, not title or body edits, and not for the draft develop-into-stack PR, whose CI is skipped by design. The helper reads the current PR and passes if a newer push already superseded the event or the same branch was only re-set. Otherwise no CI has run on the new base, so it fails on the PR head with what to do (resolve any conflict, then push the head): a retarget always ends in either fresh CI from that push or this red check. It never cancels, reruns or dispatches CI. FireController's auto-restack retargets just before it pushes, so its retargets get CI from the push. Existing callers can keep their `workflow` input while migrating, but it no longer selects anything. Forks continue to use ordinary PR synchronization.
 
+A `pull_request` run first checks that its merge commit compares the recorded PR head with the recorded base ([check-event-merge.sh](check-event-merge.sh)). GitHub can keep an older test merge after a PR's base moves. That merge is accepted only when it is provably the same comparison: its base parent has the same tree as the recorded base, and the head has the same merge base with both. Otherwise the run fails at once and asks for a fresh PR event. On 23 Dec 2026 #228 kept its merge on the old stack parent for two hours after it was moved onto `main`.
+
+### A frozen slice retargeted onto main
+
+A slice PR whose head must stay in `develop`'s history cannot be pushed to start CI. Each workflow also runs the copy in the slice's own commit, so a fix made later does not reach it. After moving such a PR onto `main` by hand:
+
+1. Check the test merge. If `merge_commit_sha` from `GET /repos/{repo}/pulls/{n}` does not have `main`'s tip as a parent, it is stale.
+2. If it is stale, create a temporary branch at a commit that does not contain the PR head, such as `main`'s previous tip. Retarget the PR to it and wait until the test merge has that commit as a parent. Then retarget back to `main` and wait until the test merge has `main`'s tip as a parent. Each base change makes GitHub rebuild the merge, usually within a minute.
+3. Check that the PR's base is `main` again, then delete the temporary branch.
+4. Convert the PR to draft and straight back to ready. The `ready_for_review` event starts the full CI. Going to draft switches off auto-merge, so put back what was there.
+
+Two traps:
+
+- Never use `develop` as the temporary base. It already contains the head, so GitHub can mark the PR merged or close it.
+- Never delete the temporary branch while it is still the PR's base. Deleting a PR's base branch closes the PR.
+
 ## Native smoke runner retry
 
 GitHub sometimes runs out of hosted runners of one kind, most often macOS arm64. It then cancels a queued job with "The job was not acquired by Runner of type hosted even after multiple attempts": the job has no runner and no steps, and `validate` fails because a required job did not pass. This happened three times on 22 Dec 2026. The [retry workflow](../../.github/workflows/native-smoke-retry.yml) runs [native-smoke-retry.py](native-smoke-retry.py) after every failed CI run. It reruns the failed jobs only when a native smoke job was cancelled with no runner and no steps, and nothing else failed apart from `validate` or `stack-validate`. It reruns at most twice per run, and only while the run's commit is still the branch tip or the open PR's head. It never reruns any other failure, and `validate` stays the required check. GitHub runs `workflow_run` workflows from the default branch only, so this works once it reaches `main`. From there it covers CI on every branch, including stack PRs. `develop` pushes no longer run the macOS smoke, so they rarely need it.

@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -470,7 +471,7 @@ func TestRefusedAccessIsReportedAndRecovers(t *testing.T) {
 // when the lane was turned off, also after it is turned on again.
 func TestFailingLaneReportEndsWithoutWork(t *testing.T) {
 	turnChannels(t, func(t *testing.T, channel string) {
-		for _, end := range []string{"requested", "damaged", "closed", "turned off"} {
+		for _, end := range []string{"requested", "damaged", "closed", "turned off", "paused", "channel removed"} {
 			t.Run(end, func(t *testing.T) {
 				f := newTurnFixture(t, channel, 2)
 				failing := func() (lanes []FailingLane) {
@@ -532,6 +533,26 @@ func TestFailingLaneReportEndsWithoutWork(t *testing.T) {
 					f.closed[2] = true
 					f.observe(t, 2)
 					look()
+				case "paused", "channel removed":
+					// No review can start there, so a review still queued
+					// does not keep the report open.
+					f.ask(t, 2)
+					var previous int64
+					if err := f.store.DB().QueryRow(`SELECT max(revision) FROM review_execution_config WHERE project_id=?`, attemptProject).Scan(&previous); err != nil {
+						t.Fatal(err)
+					}
+					c := Configuration{ExpectedRevision: &previous, CapabilityID: "test-capability", Mode: "independent", Queue: []int64{2}, QueueSortMode: "auto", Channels: []string{"cli", "hosted"}}
+					if end == "paused" {
+						c.Paused = true
+					} else {
+						c.Channels = slices.DeleteFunc([]string{"cli", "hosted"}, func(other string) bool { return other == channel })
+					}
+					if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "lane-off-"+end, c); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.e.clearIdleWalkFailure(t.Context(), attemptProject, channel); err != nil {
+						t.Fatal(err)
+					}
 				case "turned off":
 					enable, _ := schedulingLaneHelpers(channel)
 					enable(t, f.attemptFixture, 1, false)
@@ -546,4 +567,34 @@ func TestFailingLaneReportEndsWithoutWork(t *testing.T) {
 			})
 		}
 	})
+}
+
+// An unreadable failure record reads as no run of failures: nothing is
+// reported, and the next failed walk starts a fresh run.
+func TestUnreadableWalkFailureStartsAgain(t *testing.T) {
+	f := newTurnFixture(t, "hosted", 2)
+	key := walkFailureKey(attemptProject, "hosted")
+	admissionSQL(t, f.attemptFixture, `INSERT INTO metadata(key,value) VALUES(?,'{"since":')`, key)
+	var lanes []FailingLane
+	if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+		lanes, err = FailingLanes(ctx, tx)
+		return err
+	}); err != nil || len(lanes) != 0 {
+		t.Fatal("an unreadable record was reported", lanes, err)
+	}
+	f.reader.repository = func(context.Context, int64) (reviewprovider.Repository, error) {
+		return reviewprovider.Repository{}, &reviewprovider.Error{Code: "provider_unauthorized"}
+	}
+	f.e.planNow.Store(true)
+	if !f.check(t) {
+		t.Fatal("no walk")
+	}
+	var raw string
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key=?`, key).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var run walkFailure
+	if err := json.Unmarshal([]byte(raw), &run); err != nil || run.Reason != "source_unauthorized" || run.Persists || !run.Since.Equal(run.Last) {
+		t.Fatal("the failed walk did not start a fresh run", raw, err)
+	}
 }

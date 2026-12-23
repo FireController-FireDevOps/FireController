@@ -163,7 +163,7 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 func (m *Monitor) Check(ctx context.Context) error {
 	now := m.config.Now().UTC()
 	limits := readThresholds(ctx, m.store)
-	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now), githubLimit(now, reviewprovider.GitHubCoreLimit)}
+	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now), githubLimit(now, reviewprovider.GitHubCoreLimit), ciReadFailures(now, reviewprovider.CIReadFaults)}
 	if m.config.RestoreProofFile != "" {
 		findings = append(findings, m.restoreProof(now, limits))
 	}

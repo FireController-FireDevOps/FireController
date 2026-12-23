@@ -30,6 +30,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 	stage := "candidate"
 	defer func() {
 		out.ObservedAt = time.Now().UTC()
+		recordCIRead(target, stage, err, out.ObservedAt)
 		if err != nil {
 			err = &ciCollectionError{stage: stage, cause: err}
 		}
