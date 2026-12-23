@@ -219,14 +219,26 @@ describe('per-card Scheduling block', () => {
       selected: typeof pull | NonNullable<ComponentProps<typeof ReviewPullScheduleBlock>['merge']>['pull'] = pull,
       writes = true,
     ) => block(writes, ['hosted', 'cli'], undefined, undefined, { pull: selected, reviewClosed });
+    const notRequired =
+      'GitHub isn’t known to require FireController’s review check on this PR’s base branch, so auto-merge could merge it before reviews finish.';
     const blocked = render(false);
     const helpID = blocked.match(/role="group" tabindex="0" aria-label="Auto-merge" aria-describedby="([^"]+)"/u)?.[1];
     expect(helpID).toBeTruthy();
-    expect(blocked).toContain('title="Reviews must be closed before using this control."');
+    expect(blocked).toContain(`title="${notRequired}"`);
     expect(blocked).toContain(`aria-describedby="${helpID}" disabled="">Auto-merge</button>`);
-    expect(blocked).toContain(
-      `id="${helpID}" class="review-merge-help" role="tooltip">Reviews must be closed before using this control.</span>`,
+    expect(blocked).toContain(`id="${helpID}" class="review-merge-help" role="tooltip">${notRequired}</span>`);
+    // Where GitHub waits for the review check, auto-merge can be turned on early.
+    const gated = { ...pull, observation: { state: 'current' as const, ci_review_check: 'required' as const } };
+    const early = render(false, gated);
+    expect(early).toContain(
+      'title="Let GitHub merge this PR once reviews finish and its other requirements are met.">Auto-merge</button>',
     );
+    expect(early).not.toContain('review-merge-help-anchor');
+    expect(render(false, { ...gated, is_draft: true })).toContain('title="Draft PRs can’t auto-merge."');
+    // A PR GitHub could merge now offers Merge, which always waits for reviews.
+    const mergeable = render(false, { ...gated, merge_status: { state: 'ready', reason: 'github_clean' } });
+    expect(mergeable).toContain('title="Reviews must be closed before using this control."');
+    expect(mergeable).toContain('disabled="">Merge</button>');
     const pending = render(true);
     expect(pending).toContain('title="Let GitHub merge this PR when its requirements are met."');
     expect(pending).not.toContain('review-merge-help-anchor');

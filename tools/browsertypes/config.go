@@ -134,8 +134,9 @@ var roots = []root{
 	{TS: "ReviewRunCounts", Pkg: "internal/reviews", Go: "ChannelRunCounts"},
 	{TS: "ReviewCITiming", Pkg: "internal/reviews", Go: "CITiming"},
 	{TS: "ReviewPullObservationHealth", Pkg: "internal/reviews", Go: "PullObservationHealth", Fields: map[string]string{
-		"state":         "'not_enrolled'|'unavailable'|'waiting'|'current'|'comparison_changed'|'overdue'|'retrying'",
-		"ci_gate_state": "?" + ciState,
+		"state":           "'not_enrolled'|'unavailable'|'waiting'|'current'|'comparison_changed'|'overdue'|'retrying'",
+		"ci_gate_state":   "?" + ciState,
+		"ci_review_check": "?'required'|'holding'",
 	}},
 	{TS: "ReviewObserverHealth", Pkg: "internal/reviews", Go: "ObserverHealth", Fields: map[string]string{"state": "'running'|'unavailable'|'unconfigured'"}},
 	{TS: "ReviewAutoMerge", Pkg: "internal/reviews", Go: "PullAutoMerge", Fields: map[string]string{"method": "'merge'|'squash'|'rebase'"}},

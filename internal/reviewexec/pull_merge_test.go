@@ -18,6 +18,12 @@ type pullMergeFixture struct {
 	refusal *reviewprovider.Error
 	// afterRefusal is GitHub's merge state once it has refused; UNSTABLE if empty.
 	afterRefusal string
+	// required holds the checks GitHub requires on any base branch.
+	required []reviewprovider.RequiredCheck
+}
+
+func (f *pullMergeFixture) RequiredCheckAuthority(_ context.Context, repository, branch string) (reviewprovider.RequiredCheckAuthority, error) {
+	return reviewprovider.RequiredCheckAuthority{State: "complete", Repository: repository, Branch: branch, Checks: f.required}, nil
 }
 
 func (f *pullMergeFixture) ReadPullMergeTarget(_ context.Context, _ string, _, _ int64) (reviewprovider.PullMergeTarget, error) {
@@ -111,6 +117,73 @@ func TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen(t *testing.T) {
 	post("merge", "github_merge_reviews_open", 409)
 	if !slices.Equal(provider.actions, []string{"disable"}) {
 		t.Fatalf("unexpected provider writes: %v", provider.actions)
+	}
+}
+
+// Auto-merge can be turned on before reviews finish only where GitHub waits for
+// the merge gate, and doing so never merges the PR.
+func TestPullMergeTurnsAutoMergeOnWhileReviewsAreOpen(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, 2, 4, 6)
+	pull := publishQueueTopology(t, f)[4]
+	pull.Mergeability, pull.MergeStateStatus = "mergeable", "BLOCKED"
+	provider := &pullMergeFixture{target: reviewprovider.PullMergeTarget{
+		Pull: pull, Repository: reviewprovider.Repository{ID: 801, FullName: "owner/repo", DefaultBranch: "main"},
+	}, required: []reviewprovider.RequiredCheck{{Context: "build"}}}
+	f.e.SetPullMergeProvider("test-capability", provider)
+	post := func(action, key, code string, status int) {
+		t.Helper()
+		res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/4/merge", f.writer, key, encoded(pullMergeRequest{Action: action, HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef}))
+		if res.Code != status || !strings.Contains(res.Body.String(), code) {
+			t.Fatalf("%s: HTTP %d %s", key, res.Code, res.Body.String())
+		}
+	}
+	post("enable", "not-required", "set to require FireController’s review check", 409)
+	if provider.reads != 0 || len(provider.actions) != 0 {
+		t.Fatal("early auto-merge reached GitHub without a required gate", provider.reads, provider.actions)
+	}
+	provider.required = append(provider.required, reviewprovider.RequiredCheck{Context: reviewprovider.MergeGateContext})
+	post("enable", "early", "armed", 200)
+	post("disable", "off", "disarmed", 200)
+	post("merge", "merge", "github_merge_reviews_open", 409)
+	draft := true
+	provider.target.Pull.IsDraft = &draft
+	post("enable", "draft", "github_merge_draft", 409)
+	draft = false
+	// GitHub says the PR is mergeable now: with reviews open that must not merge it.
+	provider.refusal = &reviewprovider.Error{Code: "github_merge_clean"}
+	post("enable", "clean", "github_merge_reviews_open", 409)
+	if !slices.Equal(provider.actions, []string{"enable", "disable", "enable"}) {
+		t.Fatalf("unexpected provider writes: %v", provider.actions)
+	}
+}
+
+func TestCIReviewCheckHoldsOnlyWhenEveryOtherRequiredCheckPassed(t *testing.T) {
+	const gate = reviewprovider.MergeGateContext
+	observe := func(states ...string) reviewprovider.CIObservation {
+		var o reviewprovider.CIObservation
+		o.Authority = reviewprovider.RequiredCheckAuthority{State: "complete", Branch: "main"}
+		for i := 0; i < len(states); i += 2 {
+			o.Authority.Checks = append(o.Authority.Checks, reviewprovider.RequiredCheck{Context: states[i]})
+			o.Assessment.Checks = append(o.Assessment.Checks, reviewprovider.RequiredCIAssessmentCheck{Context: states[i], State: states[i+1]})
+		}
+		return o
+	}
+	unjudged := observe("build", "satisfied", gate, "failed")
+	unjudged.Assessment.Checks = unjudged.Assessment.Checks[1:]
+	for name, test := range map[string]struct {
+		observation reviewprovider.CIObservation
+		base, want  string
+	}{
+		"only reviews hold": {observe("build", "satisfied", gate, "failed"), "main", "holding"},
+		"build pending":     {observe("build", "pending", gate, "pending"), "main", "required"},
+		"build unjudged":    {unjudged, "main", "required"},
+		"gate not required": {observe("build", "satisfied"), "main", ""},
+		"another base":      {observe("build", "satisfied", gate, "failed"), "feature/one", ""},
+	} {
+		if got := ciReviewCheck(test.observation, test.base); got != test.want {
+			t.Errorf("%s: got %q, want %q", name, got, test.want)
+		}
 	}
 }
 
