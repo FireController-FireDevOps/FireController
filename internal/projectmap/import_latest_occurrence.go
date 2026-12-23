@@ -25,10 +25,16 @@ func ImportLatestOccurrenceSourceRevisionIndexSchemaSQL() string {
 	return `CREATE INDEX project_map_import_latest_occurrence_source_revision ON project_map_import_latest_occurrences(project_id,source_key,source_revision)`
 }
 
+const importLatestOccurrenceColumns = `CASE WHEN typeof(source_revision)='integer' AND source_revision>=1 THEN source_revision END`
+
 func readImportLatestOccurrence(ctx context.Context, q importIdentityReader, project, source, item string) (int64, bool, error) {
+	return decodeImportLatestOccurrence(q.QueryRowContext(ctx, `SELECT `+importLatestOccurrenceColumns+`
+ FROM project_map_import_latest_occurrences WHERE project_id=? AND source_key=? AND item_key=?`, project, source, item))
+}
+
+func decodeImportLatestOccurrence(row rowScanner) (int64, bool, error) {
 	var revision sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(source_revision)='integer' AND source_revision>=1 THEN source_revision END
- FROM project_map_import_latest_occurrences WHERE project_id=? AND source_key=? AND item_key=?`, project, source, item).Scan(&revision)
+	err := row.Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
