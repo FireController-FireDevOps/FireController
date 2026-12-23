@@ -52,7 +52,7 @@ const readOnly: DemoAnswer = {
 };
 
 const handleOf = (at: DemoProject) => at.project.handle!;
-const jobID = (at: DemoProject, key: string) => id('job', `${handleOf(at)}/${key}`);
+export const jobID = (at: DemoProject, key: string) => id('job', `${handleOf(at)}/${key}`);
 const noteID = (at: DemoProject, key: string) => id('note', `${handleOf(at)}/${key}`);
 const messageID = (at: DemoProject, key: string) => id('message', `${handleOf(at)}/${key}`);
 const threadID = (at: DemoProject, key: string) => id('conversation', `${handleOf(at)}/${key}`);

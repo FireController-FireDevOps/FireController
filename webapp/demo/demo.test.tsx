@@ -23,7 +23,7 @@ import { WorkspaceContext, type Session } from '../src/workspace';
 import { demoNow, type DemoProject } from './data/build';
 import { publicProject, publicSnapshot } from './data/public';
 import { projects } from './data/world';
-import { respond } from './respond';
+import { jobID, respond } from './respond';
 
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 // Every read of this project fails on purpose, so it has nothing to check.
@@ -254,8 +254,8 @@ async function readEverything(at: DemoProject): Promise<void> {
     const { handle } = at.project;
     await readPage(`${handle} Delivery`, session, '/', '/', <Delivery />);
     await readPage(`${handle} jobs`, session, '/jobs?status=all', '/jobs', <Jobs />);
-    for (const { id, title } of at.jobs)
-      await readPage(`${handle} job ${title}`, session, `/jobs/${id}`, '/jobs/:jobId', <JobDetail />);
+    for (const { key, title } of at.jobs)
+      await readPage(`${handle} job ${title}`, session, `/jobs/${jobID(at, key)}`, '/jobs/:jobId', <JobDetail />);
   }
   lines.set(at, markup.replaceAll('&#x27;', "'").replace(/<[^>]*>/gu, '\n'));
   api.close();
