@@ -169,7 +169,7 @@ type RunSummary struct {
 	MissingFindings bool `json:"missing_findings,omitempty"`
 	// Files is the count the round's PR checkpoint comment states.
 	Files *int64 `json:"files,omitempty"`
-	// Lines is only on the browser timeline.
+	// Lines is on round lists only, opt-in for agents: older clients reject it.
 	Lines            *RunLines         `json:"lines,omitempty"`
 	AcceptedSeverity *AcceptedSeverity `json:"accepted_severity,omitempty"`
 	Source           string            `json:"source"`

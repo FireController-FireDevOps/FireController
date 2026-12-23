@@ -462,7 +462,15 @@ func runs(store *core.Store) http.HandlerFunc {
 				if err := rows.Close(); err != nil {
 					return err
 				}
-				return attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, response.Items)
+				if err := attachRunDisplay(displayTimingContext(ctx, r), tx, scope.ProjectID, meta.SnapshotID, response.Items); err != nil {
+					return err
+				}
+			}
+			if r.Header.Get("X-FC-Run-Lines") == "1" {
+				if err := rows.Close(); err != nil {
+					return err
+				}
+				return attachRunLines(ctx, tx, scope.ProjectID, number, response.Items)
 			}
 			return nil
 		})
