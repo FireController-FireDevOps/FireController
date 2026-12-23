@@ -1208,6 +1208,9 @@ function validMessage(value: unknown, conversation: string): value is Message {
   return conforms(value, 'Message') && value.conversation_id === conversation && validMessageKind(value);
 }
 function validMessageKind(value: InboxItem | Message): boolean {
+  // Present only as true, and never on a Controller notice.
+  if (value.historical_import !== undefined && (value.historical_import !== true || value.origin_kind === 'controller'))
+    return false;
   if (value.kind === 'report') return value.question_state === undefined && value.close_reason === undefined;
   if (value.kind !== 'question' || value.origin_kind === 'controller') return false;
   if (value.question_state === 'closed')

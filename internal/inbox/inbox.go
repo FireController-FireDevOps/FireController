@@ -401,13 +401,13 @@ func (h *handler) inboxPage(ctx context.Context, db queryer, scope core.Scope, w
 	return h.messagePage(ctx, db, scope, workerID, unread, unacknowledged, newest, filter, limit, after, incomingMessages)
 }
 
-func messagePageSQL(ctx context.Context, projectID, workerID string, unread, unacknowledged, newest bool, limit int, after int64, direction messageDirection) (string, []any) {
+func messagePageSQL(ctx context.Context, projectID, workerID string, unread, unacknowledged, newest bool, limit int, after int64, direction messageDirection, imports bool) (string, []any) {
 	workerColumn := "m.recipient_worker_id"
 	if direction == outgoingMessages {
 		workerColumn = "m.sender_worker_id"
 	}
 	projected := direction == outgoingMessages && (unread || unacknowledged)
-	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,m.body,m.created_at,s.seen,s.acknowledged,m.origin_kind,` + forwardingProjection + `,` + messageKindProjection
+	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,m.body,m.created_at,s.seen,s.acknowledged,m.origin_kind,` + forwardingProjection + `,` + messageKindProjection(imports)
 	if projected {
 		query += ",m.outbox_state"
 	}
@@ -459,7 +459,11 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 
 func (h *handler) messagePage(ctx context.Context, db queryer, scope core.Scope, workerID string, unread, unacknowledged, newest bool, filter string, limit int, after int64, direction messageDirection) (inboxPage, error) {
 	projected := direction == outgoingMessages && (unread || unacknowledged)
-	query, args := messagePageSQL(ctx, scope.ProjectID, workerID, unread, unacknowledged, newest, limit, after, direction)
+	imports, err := importedMessagesInstalled(ctx, db)
+	if err != nil {
+		return inboxPage{}, storedMessagesUnavailable(direction)
+	}
+	query, args := messagePageSQL(ctx, scope.ProjectID, workerID, unread, unacknowledged, newest, limit, after, direction, imports)
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return inboxPage{}, err
@@ -556,7 +560,12 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, missing(err))
 		return
 	}
-	rows, err := h.store.DB().QueryContext(r.Context(), `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),m.body,m.created_at,m.origin_kind,`+forwardingProjection+`,`+messageKindProjection+`,m.outbox_state=1 FROM inbox_messages m`+latestForwardingJoin+` WHERE m.project_id=? AND m.conversation_id=?`+originSQL(r.Context(), "m.")+` AND m.sequence>? ORDER BY m.sequence ASC LIMIT ?`, scope.ProjectID, id, after, limit+1)
+	imports, err := importedMessagesInstalled(r.Context(), h.store.DB())
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	rows, err := h.store.DB().QueryContext(r.Context(), `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,COALESCE(m.reply_to_message_id,''),m.body,m.created_at,m.origin_kind,`+forwardingProjection+`,`+messageKindProjection(imports)+`,m.outbox_state=1 FROM inbox_messages m`+latestForwardingJoin+` WHERE m.project_id=? AND m.conversation_id=?`+originSQL(r.Context(), "m.")+` AND m.sequence>? ORDER BY m.sequence ASC LIMIT ?`, scope.ProjectID, id, after, limit+1)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -1567,6 +1567,34 @@ describe('Api binding and bounded reads', () => {
     client.close();
   });
 
+  it('keeps the imported-sender marker and refuses malformed ones', async () => {
+    const client = api();
+    await connect(client);
+    const imported = { ...inboxItem, historical_import: true };
+    const importedMessage = { ...message, historical_import: true };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(json({ items: [imported], has_more: false }))
+        .mockResolvedValueOnce(
+          json({ conversation_id: 'conv_one', root_message_id: 'msg_one', items: [importedMessage], has_more: false }),
+        )
+        .mockResolvedValueOnce(json({ items: [{ ...inboxItem, historical_import: false }], has_more: false }))
+        .mockResolvedValueOnce(
+          json({
+            items: [{ ...inboxItem, origin_kind: 'controller', sender_worker_id: '', historical_import: true }],
+            has_more: false,
+          }),
+        ),
+    );
+    expect((await client.inbox('worker_one')).items).toEqual([imported]);
+    expect((await client.thread('conv_one')).items).toEqual([importedMessage]);
+    await expect(client.inbox('worker_one')).rejects.toThrow();
+    await expect(client.inbox('worker_one')).rejects.toThrow();
+    client.close();
+  });
+
   it.each([
     { field: 'title', label: 'UTF-8 byte boundary', value: 'é'.repeat(120), valid: true },
     { field: 'title', label: 'UTF-8 byte overflow', value: 'é'.repeat(121), valid: true },

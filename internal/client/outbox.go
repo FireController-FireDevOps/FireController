@@ -12,6 +12,7 @@ type MessageDelivery struct {
 	Kind              string        `json:"kind"`
 	QuestionState     string        `json:"question_state,omitempty"`
 	CloseReason       string        `json:"close_reason,omitempty"`
+	HistoricalImport  bool          `json:"historical_import,omitempty"`
 	ID                string        `json:"id"`
 	SenderWorkerID    string        `json:"sender_worker_id"`
 	RecipientWorkerID string        `json:"recipient_worker_id"`
@@ -64,7 +65,7 @@ func (c *Client) MessageDelivery(ctx context.Context, id string) (MessageDeliver
 	if err := c.get(ctx, c.projectPath("messages", id, "delivery"), nil, true, &value); err != nil {
 		return MessageDelivery{}, err
 	}
-	if !validMessageLifecycle(value.Kind, value.QuestionState, value.CloseReason, value.OriginKind) || value.ID != id || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || !validID(value.RecipientWorkerID) || value.Acknowledged && !value.Seen {
+	if !validMessageLifecycle(value.Kind, value.QuestionState, value.CloseReason, value.OriginKind) || value.ID != id || !validMessageOrigin(value.OriginKind, value.SenderWorkerID) || value.OriginKind != "" && value.HistoricalImport || !validID(value.RecipientWorkerID) || value.Acknowledged && !value.Seen {
 		return MessageDelivery{}, invalidResponse()
 	}
 	return value, nil

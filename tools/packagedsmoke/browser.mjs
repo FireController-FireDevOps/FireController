@@ -239,6 +239,13 @@ try {
  const unpublishedLocation = url => { try { const value = new URL(url); return value.origin === config.origin && value.pathname === '/api/v1/public/project-locations/' + handle && value.search === ''; } catch { return false; } };
   counters = () => ({session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, terminal_responses:terminalResponses, errors, forbidden_writes:forbiddenWrites, action_writes:actionWrites, external});
   let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, injectedResponses = 0, injectedConsoleErrors = 0, noteArchiveReads = 0;
+  // Each stream request's resume cursor, to prove reconnects continue exactly
+  // where the last snapshot left off instead of skipping or replaying events.
+  const metadataCursors = [], inboxCursors = [];
+  const inboxSnapshotPath = prefix + '/inbox/' + encodeURIComponent(config.worker) + '/snapshot';
+  const snapshotCursor = path => page.waitForResponse(response =>
+    response.request().method() === 'GET' && new URL(response.url()).pathname === path && response.status() === 200)
+    .then(response => response.json()).then(value => value.event_cursor);
   let deliveryReads = 0, jobBriefReads = 0, jobArchiveReads = 0, reviewRunReads = 0;
   let reviewAttemptReads = 0, reviewPullReads = 0, reviewOperationReads = 0;
   let presenceReads = 0, presenceFinished = 0, presenceResponses = 0, presenceHTTPStatus = 0, presenceFailed = 0, presenceHeaderErrors = 0, contactHistoryReads = 0;
@@ -313,8 +320,14 @@ try {
       if (url.pathname.startsWith(prefix + '/reviews/operations')) reviewOperationReads++;
       if (url.pathname === prefix + '/jobs' && url.searchParams.get('status') === 'all') jobArchiveReads++;
       if (/\/jobs\/[^/]+$/u.test(url.pathname.slice(prefix.length))) jobBriefReads++;
-      if (url.pathname === prefix + '/project-events/stream') metadataStreams++;
-      if (url.pathname === prefix + '/message-events/stream') inboxStreams++;
+      if (url.pathname === prefix + '/project-events/stream') {
+        metadataStreams++;
+        metadataCursors.push(url.searchParams.get('cursor'));
+      }
+      if (url.pathname === prefix + '/message-events/stream') {
+        inboxStreams++;
+        inboxCursors.push(url.searchParams.get('cursor'));
+      }
       return;
     }
     if (url.pathname === prefix + '/browser-session' && request.method() === 'POST') {
@@ -1512,6 +1525,8 @@ try {
   // reach its 45-second idle limit and reopen before this phase. Leave those out.
   const idleInboxReopens = inboxStreams - 1;
   await page.route(queuePattern, holdReloadQueue);
+  const reloadMetadataCursor = snapshotCursor(prefix + '/presentation');
+  const reloadInboxCursor = snapshotCursor(inboxSnapshotPath);
   const reloadQueueResponsePromise = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/reviews/queue');
   try {
     try {
@@ -1611,6 +1626,13 @@ try {
   // Renewal replaces streams that opened before its cookie response. Capture
   // this reader phase before clock advancement and later writer sessions.
   const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:expectedInboxStreams};
+  // The fixture writes nothing from this reload until sign-out, so every
+  // stream opened since (including renewal replacements and idle reopens)
+  // must resume from the reload snapshots' exact cursors.
+  checkpoint = 'reload-stream-cursors';
+  const reloadCursors = [await reloadMetadataCursor, await reloadInboxCursor];
+  need(reloadCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
 
   beginPhase('renewal-activity');
   // Advance only Chromium's clock across client throttle admission. The real
@@ -1631,6 +1653,8 @@ try {
   await page.mouse.click(385, 895);
   await new Promise(resolve => setTimeout(resolve, 100));
   need(sessionRenewals === 2 && sessionPosts === 1);
+  checkpoint = 'renewal-stream-cursors';
+  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
   const privateStorage = await page.evaluate(() => JSON.stringify({session:{...sessionStorage}, local:{...localStorage}}));
   need(!privateStorage.includes(token) && !privateStorage.includes(admin) && !privateStorage.includes('allow_writes') && !privateStorage.includes('can_edit_presentation'));
 

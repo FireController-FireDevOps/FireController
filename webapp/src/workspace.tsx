@@ -48,6 +48,7 @@ export function errorText(error: unknown): string {
       return 'This connection cannot manage this project. Sign in with a manager login to use these settings.';
     if (error.code === 'instance_mismatch')
       return 'The service identity changed. Connect again to verify this project.';
+    if (error.code === 'action_recovery_binding' || error.code === 'action_recovery_permission') return error.message;
     if (error.code === 'invalid_binding') return 'Enter a valid project ID and project credential.';
     if (error.code === 'browser_storage_unavailable')
       return 'Enable session storage for this site to retain this tab’s connection across reloads.';

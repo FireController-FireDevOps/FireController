@@ -309,6 +309,13 @@ describe('search request', () => {
     expect(result.items).toHaveLength(1);
   });
 
+  // From #230: finding zero is a real finding, and a finding whose original
+  // time was never observed keeps an empty time rather than an invented one.
+  it('keeps finding zero and an unknown finding time', async () => {
+    const { result } = await searched(results({ query: 'two words', items: [{ ...finding, finding: 0, at: '' }] }));
+    expect(result.items[0]).toMatchObject({ finding: 0, at: '' });
+  });
+
   it.each([
     results({ query: 'two words', project_id: 'project_two' }),
     results({ query: 'two words', items: [{ ...finding, finding: undefined }] }),
