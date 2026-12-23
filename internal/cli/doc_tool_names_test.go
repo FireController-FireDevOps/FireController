@@ -295,8 +295,53 @@ func docRouteValues(node ast.Node, selector string, comparison token.Token) []st
 // verify their exact routed command name, not invented argument values.
 var docTemplateArg = regexp.MustCompile(`(^|[:=/])[A-Z][A-Z0-9_]*($|[:/])`)
 
+// nativeDocumentedPathArgs adapts only explicit file-path option examples to
+// the host's absolute-path grammar. POSIX docs use /private/... even when the
+// test runs on Windows. The production parser and non-path arguments are unchanged.
+func nativeDocumentedPathArgs(args []string) ([]string, bool) {
+	native := append([]string(nil), args...)
+	for i := 0; i < len(native); i++ {
+		if native[i] == "--" {
+			break
+		}
+		flag, value, assigned := strings.Cut(native[i], "=")
+		switch flag {
+		case "--file", "--output", "--executable", "--credential-file", "--profiles-file", "--body-file":
+		default:
+			continue
+		}
+		if !assigned {
+			if i+1 >= len(native) || strings.HasPrefix(native[i+1], "--") {
+				continue
+			}
+			value = native[i+1]
+		}
+		if !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || filepath.IsAbs(value) {
+			continue
+		}
+		absolute, err := filepath.Abs(filepath.FromSlash(value))
+		if err != nil || !filepath.IsAbs(absolute) {
+			return nil, false
+		}
+		if assigned {
+			native[i] = flag + "=" + absolute
+		} else {
+			i++
+			native[i] = absolute
+		}
+	}
+	return native, true
+}
+
 func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	call, parsed := parseInvocation(args)
+	if !parsed {
+		native, qualified := nativeDocumentedPathArgs(args)
+		if !qualified {
+			return false
+		}
+		call, parsed = parseInvocation(native)
+	}
 	_, remaining, valid := splitInvocationOptions(args)
 	if !valid || len(remaining) == 0 {
 		return false
@@ -544,18 +589,22 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 	// Tokenization and parser checks have distinct roles: fully concrete
 	// examples must pass parseInvocation, while named partial paths and
 	// templates explicitly test the limited documentation fallback.
-	grant := " grant --credential-file /private/worker.token --permission read --key retained-key"
+	fixtureDir := t.TempDir()
+	grantPath := strconv.Quote(filepath.ToSlash(filepath.Join(fixtureDir, "worker.token")))
+	profilePath := strconv.Quote(filepath.ToSlash(filepath.Join(fixtureDir, "profiles.json")))
+	spacedProfilePath := strconv.Quote(filepath.ToSlash(filepath.Join(fixtureDir, "path with spaces", "profiles.json")))
+	grant := " grant --credential-file " + grantPath + " --permission read --key retained-key"
 	for _, test := range []struct {
 		span string
 		want bool
 	}{
 		{"fc credentials" + grant, true},
 		{"fc credentials --profile manager" + grant, true},
-		{"fc credentials --profile=manager --profiles-file /private/profiles.json" + grant, true},
+		{"fc credentials --profile=manager --profiles-file " + profilePath + grant, true},
 		{"fc --profile manager credentials" + grant, true},
-		{"fc --profiles-file /private/profiles.json --profile=manager credentials" + grant, true},
-		{"fc --profile manager --profiles-file=/private/profiles.json credentials" + grant, true},
-		{"fc --profiles-file \"/private/path with spaces/profiles.json\" --profile manager credentials" + grant, true},
+		{"fc --profiles-file " + profilePath + " --profile=manager credentials" + grant, true},
+		{"fc --profile manager --profiles-file=" + profilePath + " credentials" + grant, true},
+		{"fc --profiles-file " + spacedProfilePath + " --profile manager credentials" + grant, true},
 		{"fc --profile", false},
 		{"fc --profile=", false},
 		{"fc --profiles-file --profile manager", false},
@@ -607,6 +656,30 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		if !command || malformed || documentedCLIInvocation(args, cliPaths) != test.want {
 			t.Errorf("documented path/template %q: want %v", test.span, test.want)
 		}
+	}
+	for _, test := range []struct {
+		span string
+		want bool
+	}{
+		{"fc reviews obligations adopt preview --file /private/obligations.json", true},
+		{"fc reviews obligations adopt preview --file=/private/obligations.json", true},
+		{"fc reviews obligations adopt preview --file relative.json", false},
+		{"fc reviews obligations adopt preview --file", false},
+	} {
+		args, command, malformed := fcCommandArgs(test.span)
+		native, qualified := nativeDocumentedPathArgs(args)
+		_, parsed := parseInvocation(native)
+		if !command || malformed || !qualified || parsed != test.want || documentedCLIInvocation(args, cliPaths) != test.want {
+			t.Errorf("documented path example %q: parser=%v, want %v", test.span, parsed, test.want)
+		}
+	}
+	original := []string{"jobs", "update", "job-id", "--progress", "/private/verbatim",
+		"--file", "/private/input.json", "--profiles-file=/private/profiles.json"}
+	native, qualified := nativeDocumentedPathArgs(original)
+	if !qualified || !filepath.IsAbs(native[6]) || !filepath.IsAbs(strings.TrimPrefix(native[7], "--profiles-file=")) ||
+		native[4] != original[4] || original[6] != "/private/input.json" ||
+		original[7] != "--profiles-file=/private/profiles.json" {
+		t.Errorf("documented file path adaptation changed non-path input or original args: %v", native)
 	}
 	if _, _, malformed := fcCommandArgs("fc --profiles-file \"unterminated"); !malformed {
 		t.Error("accepted unterminated documentation argument")
