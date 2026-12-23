@@ -511,3 +511,75 @@ func TestMapImportClientRetainedReasonNeverWidensUpdateOrOtherStalePlan(t *testi
 		}
 	}
 }
+
+func TestMapImportReceiptRespectsSubmittedRevisionGuards(t *testing.T) {
+	var response atomic.Value
+	var calls atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, response.Load().(string))
+	}))
+	defer s.Close()
+	c := newClient(t, s)
+	for _, tc := range []struct {
+		name                        string
+		guards                      []int64
+		revision                    int64
+		outcome                     string
+		created, updated, unchanged int64
+		valid                       bool
+	}{
+		{"zero guard cannot update", []int64{0}, 1, "imported", 0, 1, 0, false},
+		{"zero guard cannot update later", []int64{0}, 2, "imported", 0, 1, 0, false},
+		{"positive guard cannot create", []int64{1}, 2, "imported", 1, 0, 0, false},
+		{"first import cannot have positive guard", []int64{1}, 1, "imported", 0, 1, 0, false},
+		{"first replay cannot have positive guard", []int64{1}, 1, "unchanged", 0, 0, 1, false},
+		{"first import must create all", []int64{0, 0}, 1, "imported", 1, 0, 1, false},
+		{"mixed receipt too many creates", []int64{0, 1}, 2, "imported", 2, 0, 0, false},
+		{"mixed receipt too many updates", []int64{0, 1}, 2, "imported", 0, 2, 0, false},
+		{"first import", []int64{0, 0}, 1, "imported", 2, 0, 0, true},
+		{"first replay", []int64{0}, 1, "unchanged", 0, 0, 1, true},
+		{"mixed import", []int64{0, 1, 2}, 2, "imported", 1, 1, 1, true},
+		{"provenance only zero guard", []int64{0}, 2, "imported", 0, 0, 1, true},
+		{"provenance only positive guard", []int64{1}, 2, "imported", 0, 0, 1, true},
+		{"positive guard replay", []int64{1}, 2, "unchanged", 0, 0, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := preparedMapDocument()
+			template := doc.Entries[0]
+			doc.Entries = nil
+			for i, guard := range tc.guards {
+				item := template
+				item.SourceKey = fmt.Sprintf("track-%d", i)
+				item.ExpectedRevision = guard
+				doc.Entries = append(doc.Entries, item)
+			}
+			want := client.MapImportReceipt{SourceKey: doc.Source.Key, Revision: tc.revision, Outcome: tc.outcome, Created: tc.created, Updated: tc.updated, Unchanged: tc.unchanged}
+			b, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Store(string(b))
+			before := calls.Load()
+			got, err := c.ApplyMapImport(t.Context(), "receipt-key", strings.Repeat("b", 64), preparedMapJSON(t, doc))
+			if calls.Load() != before+1 {
+				t.Fatal("unexpected retry or missing request", err)
+			}
+			if tc.valid {
+				if err != nil || got != want {
+					t.Fatal(got, err)
+				}
+				return
+			}
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || got != (client.MapImportReceipt{}) {
+				t.Fatal("inconsistent receipt not marked unknown", got, err)
+			}
+		})
+	}
+}

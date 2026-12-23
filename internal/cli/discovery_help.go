@@ -91,5 +91,8 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 		}
 		out.Semantics = append(out.Semantics, "Explicit importing administrator and bound worker required. Preview is non-mutating. Apply only the exact reviewed file, fingerprint and key; after uncertain response retain the original request and key.")
 	}
+	if operation == "import apply" {
+		out.Semantics = append(out.Semantics, "Import is not an automatic Remote MCP or Codex wake. Plan an explicit destination-worker handoff for non-completed assignments or unacknowledged messages; after the confirmed or recovered receipt, recipients read their current inbox and assigned jobs using their own bindings.")
+	}
 	return out, true
 }
