@@ -45,6 +45,11 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 		{"ci", []string{`--add-blocker={"kind":"ci","pull_number":42}`}, `{"expected_revision":7,"add_blocker":{"kind":"ci","pull_number":42}}`},
 		{"clear", []string{"--clear-blocker", "blocker-one", "--clear-reason", "Yes"}, `{"expected_revision":7,"clear_blocker":{"id":"blocker-one","reason":"Yes"}}`},
 		{"quiet", []string{"--quiet-timeout-seconds", "3600", "--evidence", "proof:one"}, `{"expected_revision":7,"quiet_timeout_seconds":3600,"progress":{"evidence":["proof:one"]}}`},
+		{"done when", []string{"--done-when", "People use it", "--needs-check", "true"}, `{"expected_revision":7,"done_when":"People use it","needs_check":true}`},
+		{"result", []string{"--status", "completed", "--result", "Built", "--how-checked", "Ran it"}, `{"expected_revision":7,"status":"completed","result":{"delivered":"Built","how_checked":"Ran it"}}`},
+		{"approved work", []string{"--approved-work", ""}, `{"expected_revision":7,"approved_work":""}`},
+		{"check off", []string{"--needs-check", "false", "--check-off-reason", "Obsolete"}, `{"expected_revision":7,"needs_check":false,"check_off_reason":"Obsolete"}`},
+		{"check", []string{"--check-matches", "false", "--check-note", "A part is missing"}, `{"expected_revision":7,"check":{"matches":false,"note":"A part is missing"}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			args := append([]string{"jobs", "update", "job-target", "--expect-revision", "7", "--key", "dependency-key"}, test.flags...)
@@ -84,6 +89,10 @@ func TestJobDependenciesCLIInvalidBeforeCredentials(t *testing.T) {
 		{"--add-blocker", `{"kind":"job","job_id":"job-first"}`, "--clear-blocker", "blocker-one"},
 		{"--clear-reason", "Reason"},
 		{"--quiet-timeout-seconds", "-1"},
+		{"--needs-check", "yes"},
+		{"--how-checked", "Ran it"},
+		{"--check-off-reason", "Obsolete"},
+		{"--check-matches", "true"},
 	}
 	for _, flags := range cases {
 		args := append(append([]string{}, base...), flags...)

@@ -491,6 +491,10 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "2")
 		r.Header.Set("X-FC-Job-Questions", "1")
+		r.Header.Set("X-FC-Job-Finish", "1")
+	}
+	if method == http.MethodGet && len(segments) == 5 && segments[4] == "jobs" {
+		r.Header.Set("X-FC-Job-Finish", "1")
 	}
 	if method == http.MethodGet && wakeDigestPath(segments) {
 		r.Header.Set("X-FC-Wake-Branches", "1")
@@ -842,6 +846,30 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "worker_retirement_blocked":
 			result.Message = "The worker still owns unfinished jobs or pending notes."
 			result.Action = "Read workers retirement WORKER_ID (MCP worker_retirement_read). Finish or reassign jobs and resolve or reassign pending notes before retrying retirement."
+		case "approved_work_left":
+			result.Message = "This job still has work the user approved, so it can't finish. Nothing was changed."
+			result.Action = "Read approved_work on the job (job_read, CLI: jobs read) and finish that work. If it is already done, or the user no longer wants it, empty approved_work in the edit that finishes the job. If you are only checking the result, ask the builder about it; don't empty the field just to get the check through."
+		case "check_required":
+			result.Message = "This job needs a check before it can finish. Nothing was changed."
+			result.Action = "Record the result without completing the job, then ask a chat that didn't build it to compare it with done_when and record check with job_update. If the check no longer makes sense, set needs_check false with a check_off_reason."
+		case "result_required":
+			result.Message = "This job needs a check, and has no result to check yet. Nothing was changed."
+			result.Action = "The builder records result first with job_update. Then a chat that didn't build it records check in a separate edit."
+		case "check_off_reason_required":
+			result.Message = "Switching a job's check off needs a reason. Nothing was changed."
+			result.Action = "Send needs_check false together with check_off_reason (CLI: --check-off-reason). The reason stays in the job's history."
+		case "done_when_required":
+			result.Message = "A job that needs a check has to say when it is done. Nothing was changed."
+			result.Action = "Write done_when in the same edit as needs_check, or leave it as it was."
+		case "check_not_needed":
+			result.Message = "This job doesn't ask for a check, so none was recorded."
+			result.Action = "Complete the job with its result. If it should be checked, set needs_check first."
+		case "job_checked":
+			result.Message = "This job finished with a check, so what was checked can't change."
+			result.Action = "If the work isn't done after all, reopen the job with status active. That clears its result and check."
+		case "question_unsettled":
+			result.Message = "This job has a question to the user that isn't settled, so it can't finish. Nothing was changed."
+			result.Action = "Read the job's questions (job_read, CLI: jobs read). With job_question_update, accept the answer, or withdraw the question with a reason."
 		case "last_operator":
 			result.Message = "This worker is the only one that receives instance health alerts."
 			result.Action = "Ask the instance administrator to set another operator (settings.health.operators) before retiring it."

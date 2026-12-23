@@ -60,6 +60,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints/latest` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}` | client | read | |
+| `GET /api/v1/projects/{project_id}/jobs/{job_id}/log` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/progress/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/status` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/summary` | client | read | |
@@ -360,6 +361,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_checklist_read` | read | |
 | `job_checklist_replace` | write | |
 | `job_history` | read | |
+| `job_log_read` | read | |
 | `job_primary_history` | read | |
 | `job_primary_read` | read | |
 | `job_primary_replace` | write | |

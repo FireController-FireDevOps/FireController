@@ -95,6 +95,7 @@ export interface JobSummary {
   blocker: string;
   progress_truncated: boolean;
   blocker_truncated: boolean;
+  work?: JobWork;
 }
 
 export interface JobBlocker {
@@ -111,18 +112,6 @@ export interface JobProgress {
   next: string;
   blocker?: string;
   evidence: string[];
-}
-
-export interface JobProgressEntry {
-  id: string;
-  project_id: string;
-  job_id: string;
-  job_revision: number;
-  sequence: number;
-  actor_id: string;
-  worker_id: string;
-  progress: JobProgress;
-  created_at: string;
 }
 
 export interface JobChecklistSummary {
@@ -227,6 +216,56 @@ export interface QuestionReceipt {
   outcome: string;
 }
 
+export interface JobLogEntry {
+  id: string;
+  kind: string;
+  created_at: string;
+  worker_id: string;
+  user_name: string;
+  body: string;
+  detail: string;
+  evidence: string[];
+  truncated: boolean;
+}
+
+export interface JobWork {
+  state: string;
+  reason: string;
+  approved_work: string;
+  approved_by: string;
+  last_moved_at: string;
+}
+
+export interface JobResult {
+  delivered: string;
+  how_checked: string;
+  worker_id: string;
+  created_at: string;
+}
+
+export interface JobCheck {
+  matches: boolean;
+  note: string;
+  worker_id: string;
+  same_worker: boolean;
+  created_at: string;
+}
+
+export interface JobDoneWhenVersion {
+  text: string;
+  worker_id: string;
+  created_at: string;
+}
+
+export interface JobFinish {
+  done_when: string;
+  needs_check: boolean;
+  result?: JobResult;
+  check?: JobCheck;
+  check_off_reason: string;
+  done_when_versions: JobDoneWhenVersion[];
+}
+
 export interface Job {
   id: string;
   project_id: string;
@@ -245,6 +284,8 @@ export interface Job {
   created_by?: JobWriter;
   instructions_by?: JobWriter;
   questions?: JobQuestion[];
+  finish?: JobFinish;
+  work?: JobWork;
 }
 
 export interface JobPublicSummary {
@@ -1447,19 +1488,24 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
+  JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
+  JobDoneWhenVersion: { text: 's', worker_id: 's', created_at: 's' },
+  JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', check_off_reason: 's', done_when_versions: '[]@JobDoneWhenVersion' },
+  JobLogEntry: { id: 's', kind: 's', created_at: 's', worker_id: 's', user_name: 's', body: 's', detail: 's', evidence: '[]s', truncated: 'b' },
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
-  JobProgressEntry: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', progress: '@JobProgress', created_at: 's' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
   JobQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i' },
   JobQuestionReply: { writer: 's', name: 's', body: 's', created_at: 's', delivered: 'b' },
-  JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b' },
+  JobResult: { delivered: 's', how_checked: 's', worker_id: 's', created_at: 's' },
+  JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b', work: '?@JobWork' },
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
+  JobWork: { state: 's', reason: 's', approved_work: 's', approved_by: 's', last_moved_at: 's' },
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
   JobWorkstreamHistoryEntry: { revision: 'i', workstream_id: 's', workstream_title: 's', job_revision: 'i', actor_id: 's', created_at: 's' },
   JobWriter: { writer: 's', worker_id: '?s' },
@@ -1597,15 +1643,20 @@ export interface ApiShapeTypes {
   JobBlocker: JobBlocker;
   JobChange: JobChange;
   JobChanges: JobChanges;
+  JobCheck: JobCheck;
   JobChecklist: JobChecklist;
   JobChecklistSummary: JobChecklistSummary;
+  JobDoneWhenVersion: JobDoneWhenVersion;
+  JobFinish: JobFinish;
+  JobLogEntry: JobLogEntry;
   JobProgress: JobProgress;
-  JobProgressEntry: JobProgressEntry;
   JobPublicSummary: JobPublicSummary;
   JobQuestion: JobQuestion;
   JobQuestionReply: JobQuestionReply;
+  JobResult: JobResult;
   JobSummary: JobSummary;
   JobUpdate: JobUpdate;
+  JobWork: JobWork;
   JobWorkstream: JobWorkstream;
   JobWorkstreamHistoryEntry: JobWorkstreamHistoryEntry;
   JobWriter: JobWriter;

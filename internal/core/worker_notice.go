@@ -90,16 +90,20 @@ func workerNotice(ctx context.Context, tx *sql.Tx, scope Scope, worker, paused, 
 	if isPaused {
 		return &WorkerNotice{WorkerID: worker, State: WorkerPaused, Reason: reason, Message: paused}, nil
 	}
-	// A wake location, a hosted chat's live event subscription, or a launch
-	// that is still starting all mean the worker will hear about it.
-	now := time.Now().UTC()
-	var reachable bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_wake_locations WHERE project_id=?1 AND worker_id=?2)
- OR EXISTS(SELECT 1 FROM connector_event_subscriptions WHERE project_id=?1 AND worker_id=?2 AND unixepoch(expires_at)>?3)
- OR EXISTS(SELECT 1 FROM worker_launches l JOIN worker_startup_receipts s ON s.project_id=l.project_id AND s.launch_id=l.id
-  WHERE l.project_id=?1 AND l.worker_id=?2 AND s.received_unix=0 AND s.deadline_unix>?3)`, scope.ProjectID, worker, now.Unix()).Scan(&reachable)
+	reachable, err := WorkerReachable(ctx, tx, scope.ProjectID, worker)
 	if err != nil || reachable {
 		return nil, err
 	}
 	return &WorkerNotice{WorkerID: worker, State: WorkerNoWakeLocation, Message: unreachable}, nil
+}
+
+// WorkerReachable says whether anything can wake this worker: a wake location,
+// a hosted chat's live event subscription, or a launch that is still starting.
+func WorkerReachable(ctx context.Context, tx *sql.Tx, project, worker string) (bool, error) {
+	var reachable bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_wake_locations WHERE project_id=?1 AND worker_id=?2)
+ OR EXISTS(SELECT 1 FROM connector_event_subscriptions WHERE project_id=?1 AND worker_id=?2 AND unixepoch(expires_at)>?3)
+ OR EXISTS(SELECT 1 FROM worker_launches l JOIN worker_startup_receipts s ON s.project_id=l.project_id AND s.launch_id=l.id
+  WHERE l.project_id=?1 AND l.worker_id=?2 AND s.received_unix=0 AND s.deadline_unix>?3)`, project, worker, time.Now().Unix()).Scan(&reachable)
+	return reachable, err
 }

@@ -171,11 +171,150 @@ func TestQuietJobOnPausedWorkerReachesCoordinator(t *testing.T) {
 		}
 	}
 	told := map[string]int{coordinator: 1, creator: 0, idle: 0}
-	check(119*time.Minute, map[string]int{coordinator: 0})
-	check(121*time.Minute, told)
-	check(125*time.Minute, told)
-	check(185*time.Minute, told) // The reminder replaces the first notice.
+	check(239*time.Minute, map[string]int{coordinator: 0})
+	check(241*time.Minute, told)
+	check(245*time.Minute, told)
+	check(305*time.Minute, told) // The reminder replaces the first notice.
 	// With the coordinator paused as well, the job's creator takes over.
 	exec(`INSERT INTO worker_pause_state(project_id,worker_id,revision,paused,reason) VALUES(?,?,1,1,'')`, f.other, coordinator)
-	check(430*time.Minute, map[string]int{coordinator: 0, creator: 1, idle: 0})
+	check(550*time.Minute, map[string]int{coordinator: 0, creator: 1, idle: 0})
+}
+
+// Approved work left on a stopped job must reach someone who can start it, and
+// an ordinary parked job must not.
+func TestApprovedWorkNobodyIsDoingReachesCoordinator(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	builder := f.create(project+"/workers", map[string]any{"name": "Builder"})
+	coordinator := f.create(project+"/workers", map[string]any{"name": "Coordinator"})
+	const token = "synthetic-approved-attention-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles(project_id,role,worker_id,revision,updated_at,actor_id) VALUES(?,'coordinator',?,1,'2026-12-22T00:00:00Z','test')`, f.other, coordinator); err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, path string, want int, body map[string]any) string {
+		t.Helper()
+		r := f.do(method, path, token, builder, body)
+		var got client.JobReceipt
+		if r.Code != want || json.Unmarshal(r.Body.Bytes(), &got) != nil {
+			t.Fatal(method, path, r.Code, r.Body.String())
+		}
+		return got.ID
+	}
+	parked := func(title, approved string) string {
+		return send(http.MethodPost, project+"/jobs", 201, map[string]any{"title": title, "worker_id": builder, "status": "parked", "approved_work": approved})
+	}
+	plain, approved, gate := parked("Plain", ""), parked("Approved", "The other two parts"), parked("Gate", "")
+	waits := parked("Waits", "The last part")
+	send(http.MethodPatch, project+"/jobs/"+waits, 200, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "job", "job_id": gate}})
+	// Only text says why this one waits, and nobody is reminded of that.
+	send(http.MethodPatch, project+"/jobs/"+approved, 200, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "text", "text": "Paused for now"}})
+	start := time.Now().UTC()
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func(age time.Duration, want int) {
+		t.Helper()
+		now = start.Add(age)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		notices := strings.Join(pending(t, f.store, coordinator), "\n")
+		if strings.Count(notices, approved) != want || want > 0 && !strings.Contains(notices, "The other two parts") {
+			t.Fatalf("after %s the coordinator has: %s", age, notices)
+		}
+		if strings.Contains(notices, plain) || strings.Contains(notices, waits) || len(pending(t, f.store, builder)) != 0 {
+			t.Fatalf("after %s someone was told about a job that may wait: %s", age, notices)
+		}
+	}
+	check(239*time.Minute, 0)
+	check(241*time.Minute, 1)
+	check(305*time.Minute, 1)
+	send(http.MethodPatch, project+"/jobs/"+approved, 200, map[string]any{"expected_revision": 2, "approved_work": ""})
+	check(310*time.Minute, 0)
+}
+
+// A finished job that only lacks its check says that, not that nobody works.
+func TestQuietJobWaitingForItsCheckSaysSo(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	builder := f.create(project+"/workers", map[string]any{"name": "Builder"})
+	const token = "synthetic-unchecked-attention-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	r := f.do(http.MethodPost, project+"/jobs", token, builder, map[string]any{"title": "Built", "worker_id": builder, "done_when": "People use it", "needs_check": true})
+	var job client.JobReceipt
+	if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &job) != nil {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	if r = f.do(http.MethodPatch, project+"/jobs/"+job.ID, token, builder, map[string]any{"expected_revision": 1, "result": map[string]any{"delivered": "It is live"}}); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	now := time.Now().UTC().Add(5 * time.Hour)
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if notices := strings.Join(pending(t, f.store, builder), "\n"); !strings.Contains(notices, job.ID) || !strings.Contains(notices, "waits for a check") || strings.Contains(notices, "park it") {
+		t.Fatalf("the notice doesn't say what is missing: %s", notices)
+	}
+}
+
+// The job's history says what became of a quiet agent, once each, and starts
+// over when the job moves.
+func TestQuietAgentIsRecordedInTheJobHistory(t *testing.T) {
+	f := setup(t)
+	jobs.Register(f.mux, f.store, jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker))
+	project := "/api/v1/projects/" + f.other
+	reachable := f.create(project+"/workers", map[string]any{"name": "Reachable"})
+	lost := f.create(project+"/workers", map[string]any{"name": "Lost"})
+	const token = "synthetic-quiet-history-worker-token"
+	f.grant(f.other, token, "read", "write")
+	f.route()
+	create := func(worker string) string {
+		t.Helper()
+		var job client.JobReceipt
+		r := f.do(http.MethodPost, project+"/jobs", token, worker, map[string]any{"title": "Work", "worker_id": worker})
+		if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &job) != nil {
+			t.Fatal(r.Code, r.Body.String())
+		}
+		return job.ID
+	}
+	if r := f.do(http.MethodPut, project+"/workers/"+reachable+"/wake-location", token, reachable, map[string]any{"kind": "codex", "host": "fixture", "target": "01a1fb81-dc7a-7f33-bdee-00000000000a"}); r.Code != 200 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	asked, silent := create(reachable), create(lost)
+	start := time.Now().UTC()
+	now := start
+	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, Now: func() time.Time { return now }, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+		return backuphealth.LocalRecord{}, nil
+	}})
+	check := func(age time.Duration, wantAsked, wantSilent string) {
+		t.Helper()
+		now = start.Add(age)
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for job, want := range map[string]string{asked: wantAsked, silent: wantSilent} {
+			var got string
+			if err := f.store.DB().QueryRow(`SELECT coalesce(group_concat(kind,' '),'') FROM (SELECT kind FROM job_log WHERE job_id=? ORDER BY sequence)`, job).Scan(&got); err != nil || got != want {
+				t.Fatalf("after %s the history says %q, want %q: %v", age, got, want, err)
+			}
+		}
+	}
+	check(239*time.Minute, "", "")
+	check(241*time.Minute, "quiet", "unreachable")
+	check(7*time.Hour, "quiet", "unreachable")
+	check(8*time.Hour+2*time.Minute, "quiet no_answer", "unreachable")
+	check(9*time.Hour, "quiet no_answer", "unreachable")
+	if _, err := f.store.DB().Exec(`INSERT OR REPLACE INTO job_wait_clocks(project_id,job_id,quiet_since_unix,quiet_timeout_seconds) VALUES(?,?,?,0)`, f.other, asked, start.Add(9*time.Hour+time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	check(14*time.Hour, "quiet no_answer quiet", "unreachable")
 }

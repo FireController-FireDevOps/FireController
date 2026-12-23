@@ -127,10 +127,17 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/worker-focus.md"
 	case "jobs help":
 		out.Usage = "<bound launcher> jobs help"
-		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
-		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
+		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
+		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs log is what happened on a job, newest first. jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
 		out.Example = "<bound launcher> jobs history --help"
 		out.Documentation = "docs/development.md"
+	case "jobs log":
+		out.Usage = "<bound launcher> jobs log JOB_ID [--limit N] [--cursor CURSOR]"
+		out.Required = []string{"JOB_ID"}
+		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR"}
+		out.Semantics = []string{"What happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and Done when, the result and any check, and when its agent went quiet. One page; use the returned cursor for older entries. No writes."}
+		out.Example = "<bound launcher> jobs log job_0123456789abcdef0123456789abcdef"
+		out.Documentation = "docs/job-history.md"
 	case "jobs history", "jobs progress-history":
 		out.Usage = "<bound launcher> " + operation + " JOB_ID [--limit N] [--cursor CURSOR]"
 		out.Required = []string{"JOB_ID"}
@@ -594,8 +601,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs create":
 		out.Usage = "<bound launcher> jobs create --title TEXT --key KEY [options]"
 		out.Required = []string{"--title TEXT", "--key KEY"}
-		out.Optional = []string{"--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed"}
-		out.Semantics = []string{"Brief files contain exact UTF-8 text, at most 32 KiB; empty is allowed. Use a regular file with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", recovery}
+		out.Optional = []string{"--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--done-when TEXT", "--needs-check true|false", "--approved-work TEXT"}
+		out.Semantics = []string{"Say with --done-when what finished looks like, in use and not just merged. --needs-check true means a chat that didn't build it must confirm it before the job can finish; see docs/job-finish.md.", "When the user has said yes to work that nobody is doing yet, say which with --approved-work. FireController then alerts until someone does it, even while the job is parked.", "Brief files contain exact UTF-8 text, at most 32 KiB; empty is allowed. Use a regular file with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", recovery}
 		out.Example = "<bound launcher> jobs create --title 'Implement transport' --brief-file /private/brief.md --key job-create-1"
 		out.Documentation = "docs/job-state.md"
 	case "jobs revision":
@@ -722,8 +729,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs update":
 		out.Usage = "<bound launcher> jobs update JOB_ID --expect-revision N --key KEY [changes]"
 		out.Required = []string{"JOB_ID", "--expect-revision N", "--key KEY", "at least one optional edit"}
-		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS", "--what-changed TITLE --what-changed-detail TEXT"}
-		out.Semantics = []string{guard, "Use --add-blocker with one JSON object containing kind and its target. Read the job for live blocker IDs. --clear-blocker removes one ID. Record the answer for person blockers or a reason when cancelling an automatic blocker.", "Zero quiet-timeout seconds restores the project default. A sole empty --evidence value clears evidence. Text files preserve exact UTF-8 and conflict with the corresponding inline flag.", "Once a change people will notice is live, use --what-changed and --what-changed-detail to say in plain words what is different for them. It appears on the What changed page and is stored as the job summary. The same title corrects an entry; both empty withdraws the job's entries.", recovery}
+		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS", "--what-changed TITLE --what-changed-detail TEXT", "--done-when TEXT", "--needs-check true|false", "--check-off-reason TEXT (with --needs-check false)", "--approved-work TEXT", "--result TEXT", "--how-checked TEXT", "--check-matches true|false --check-note TEXT"}
+		out.Semantics = []string{guard, "Use --add-blocker with one JSON object containing kind and its target. Read the job for live blocker IDs. --clear-blocker removes one ID. Record the answer for person blockers or a reason when cancelling an automatic blocker.", "Zero quiet-timeout seconds restores the project default. A sole empty --evidence value clears evidence. Text files preserve exact UTF-8 and conflict with the corresponding inline flag.", "Once a change people will notice is live, use --what-changed and --what-changed-detail to say in plain words what is different for them. It appears on the What changed page and is stored as the job summary. The same title corrects an entry; both empty withdraws the job's entries.", "Finish with --result and --how-checked together with --status completed. When the job needs a check, record the result and ask a chat that didn't build it to compare it with done_when and use --check-matches with --check-note, naming the chat: true finishes the job. A job with approved work left can't finish until --approved-work '' empties it. See docs/job-finish.md.", recovery}
 		out.Example = "<bound launcher> jobs update JOB_ID --expect-revision 3 --key job-next-1 --next 'Run focused validation'"
 		out.Documentation = "docs/job-state.md"
 	case "notes list":

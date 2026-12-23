@@ -11,6 +11,8 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/joblog"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
@@ -24,11 +26,17 @@ type jobAttention struct {
 	project, id, job, launcher string
 }
 
+// A job is quiet when it should be moving and isn't: an active job without a
+// wait, or one that stands still although the user approved work left on it.
 const quietJobQuery = ` FROM jobs j LEFT JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
-	WHERE j.project_id=? AND j.status='active'
-	AND NOT EXISTS(SELECT 1 FROM job_typed_blockers b WHERE b.project_id=j.project_id AND b.job_id=j.id)
+	LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id
+	WHERE j.project_id=? AND j.status IN ('active','blocked','parked')
+	AND CASE WHEN j.status='active' THEN NOT ` + jobblocker.LiveWaitSQL + `
+	 WHEN coalesce(f.approved_work,'')='' THEN 0
+	 WHEN j.status='blocked' THEN NOT ` + jobblocker.LiveWaitSQL + `
+	 ELSE NOT ` + jobblocker.StandingWaitSQL + ` END
 	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=j.project_id)
-	AND max(coalesce(c.quiet_since_unix,0),unixepoch(j.created_at))
+	AND ` + jobblocker.QuietSinceSQL + `
 	    +coalesce(nullif(c.quiet_timeout_seconds,0),?)<=?`
 
 const missingStartupQuery = ` FROM worker_startup_receipts s
@@ -132,7 +140,8 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 
 	rows, err = tx.QueryContext(ctx, `SELECT p.id FROM projects p
 	WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id)
-	AND EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status='active')
+	AND (EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status='active')
+	 OR EXISTS(SELECT 1 FROM job_finish f WHERE f.project_id=p.id AND f.approved_work<>''))
 	ORDER BY (p.id<=?),p.id LIMIT 32`, m.quietProject)
 	if err != nil {
 		return nil, err
@@ -201,7 +210,27 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 	old, err := readOpenIssue(ctx, tx, f.kind, subject)
 	detail := fmt.Sprintf("Job %s has had no progress within its quiet-work threshold.", target.job)
 	assignee := ""
+	standing, unchecked := "", false
 	if f.kind == jobQuietKind && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+		var approved string
+		if err := tx.QueryRowContext(ctx, `SELECT CASE j.status WHEN 'active' THEN '' ELSE j.status END,coalesce(f.approved_work,''),coalesce(f.needs_check=1 AND f.delivered<>'' AND f.check_state='',0)
+			FROM jobs j LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id WHERE j.project_id=? AND j.id=?`, target.project, target.job).Scan(&standing, &approved, &unchecked); err != nil {
+			return err
+		}
+		if unchecked {
+			detail = fmt.Sprintf("Job %s has its result and waits for a check. Ask a chat that didn't build it to compare the result with done_when and record the check.", target.job)
+		}
+		if standing != "" {
+			// Whoever stopped it won't move it, so the coordinator hears.
+			coordinator, err := pausedJobOwner(ctx, tx, target.project, target.job, "")
+			if err != nil {
+				return err
+			}
+			owner = coordinator
+			detail = fmt.Sprintf("Job %s is %s, but has approved work that nobody is doing: %s. Get it going, or add the job, PR or CI it waits for. If it is done, or the user said not now, empty approved_work and write down why.", target.job, standing, short(approved, 100))
+		}
+	}
+	if f.kind == jobQuietKind && standing == "" && (err == nil || errors.Is(err, sql.ErrNoRows)) {
 		if assignee, err = jobAssignee(ctx, tx, target.project, target.job); err != nil {
 			return err
 		}
@@ -228,8 +257,17 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 				detail += fmt.Sprintf(" Its assigned worker %s has not moved it. Check on that worker or reassign the job.", assignee)
 			}
 		}
+		if assignee != "" && !paused {
+			if err := recordQuiet(ctx, tx, now, target, assignee); err != nil {
+				return err
+			}
+		}
 		if assignee != "" && owner == assignee && !paused {
-			detail += " It is assigned to you: record progress, add what it is waiting on, or park it."
+			if unchecked {
+				detail += " It is assigned to you."
+			} else {
+				detail += " It is assigned to you: carry on until it is done and record progress, or add what it is waiting on. Park it only if it can't be worked on now."
+			}
 		}
 	}
 	if err == nil && old.Recipient != "" && old.Recipient != owner && old.Recipient != assignee {
@@ -282,4 +320,51 @@ func jobAssignee(ctx context.Context, tx *sql.Tx, project, job string) (string, 
 		return "", nil
 	}
 	return worker, err
+}
+
+// noAnswerAfter is how long an agent has to react to being asked about a job.
+const noAnswerAfter = 4 * time.Hour
+
+// recordQuiet puts what happened in the job's history, once each until the job
+// moves again: its agent was asked, could not be reached, or did not answer.
+// The job page reads it from there.
+func recordQuiet(ctx context.Context, tx *sql.Tx, now time.Time, target jobAttention, assignee string) error {
+	var revision int64
+	var asked, unreached, unanswered int64
+	if err := tx.QueryRowContext(ctx, `SELECT j.revision,
+		coalesce(max(CASE l.kind WHEN ? THEN unixepoch(l.created_at) END),0),
+		coalesce(max(CASE l.kind WHEN ? THEN 1 END),0),coalesce(max(CASE l.kind WHEN ? THEN 1 END),0)
+		FROM jobs j LEFT JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
+		LEFT JOIN job_log l ON l.project_id=j.project_id AND l.job_id=j.id AND l.worker_id=? AND unixepoch(l.created_at)>=`+jobblocker.QuietSinceSQL+`
+		WHERE j.project_id=? AND j.id=? GROUP BY j.revision`, joblog.Quiet, joblog.Unreachable, joblog.NoAnswer, assignee, target.project, target.job).
+		Scan(&revision, &asked, &unreached, &unanswered); err != nil {
+		return err
+	}
+	if unreached+unanswered > 0 {
+		return nil
+	}
+	reachable, err := core.WorkerReachable(ctx, tx, target.project, assignee)
+	if err != nil {
+		return err
+	}
+	if reachable {
+		var failed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_issues WHERE kind='wake_failed' AND state='open' AND subject=?)`,
+			target.project+"/"+assignee).Scan(&failed); err != nil {
+			return err
+		}
+		reachable = !failed
+	}
+	kind := ""
+	switch {
+	case !reachable:
+		kind = joblog.Unreachable
+	case asked == 0:
+		kind = joblog.Quiet
+	case !now.Before(time.Unix(asked, 0).Add(noAnswerAfter)):
+		kind = joblog.NoAnswer
+	default:
+		return nil
+	}
+	return joblog.Append(ctx, tx, joblog.Job{Project: target.project, ID: target.job, Revision: revision}, servicePrincipal, assignee, now.UTC().Format(time.RFC3339Nano), joblog.Entry{Kind: kind})
 }
