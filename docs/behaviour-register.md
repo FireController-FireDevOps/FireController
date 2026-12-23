@@ -520,3 +520,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Updates, questions and answers, state, assignee, waits, "Done when", the result, the check, and an agent that went quiet, couldn't be reached or didn't answer are [one list on the job](job-history.md), newest first.
 - **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
 - **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.
+
+### Phones set small numbers without the keyboard
+
+- **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
+- **Pinned by.** `webapp/src/number-field.test.tsx`.
