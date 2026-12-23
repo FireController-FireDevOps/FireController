@@ -3,6 +3,7 @@
 package packagedsmoke
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -83,18 +84,58 @@ func playwrightEnvironment(t *testing.T, env []string) (string, []string) {
 			t.Fatal("browser executable unavailable")
 		}
 	}
-	browserPath := os.Getenv("PLAYWRIGHT_BROWSERS_PATH")
-	if browserPath == "" {
-		cache, err := os.UserCacheDir()
-		if err != nil {
-			t.Fatal("Playwright cache unavailable")
-		}
-		browserPath = filepath.Join(cache, "ms-playwright")
-	}
+	browserPath := playwrightBrowserRoot(t)
 	if !filepath.IsAbs(browserPath) {
 		t.Fatal("Playwright browser cache must be absolute")
 	}
 	return executable, append(env, "PLAYWRIGHT_BROWSERS_PATH="+browserPath)
+}
+func playwrightBrowserRoot(t *testing.T) string {
+	t.Helper()
+	if set := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); set != "" {
+		if !filepath.IsAbs(set) {
+			t.Fatal("Playwright browser cache must be absolute")
+		}
+		return set
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal("Playwright cache unavailable")
+	}
+	return filepath.Join(cache, "ms-playwright")
+}
+
+func pictureHeadlessShell(root string) (string, error) {
+	found, err := filepath.Glob(filepath.Join(root, "chromium_headless_shell-*", "*", "*headless*shell"))
+	if err != nil {
+		return "", err
+	}
+	if len(found) == 0 {
+		return "", fmt.Errorf("browser executable not found")
+	}
+	return found[len(found)-1], nil
+}
+
+func pictureRequest(ctx context.Context, method, url string, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return http.DefaultClient.Do(request)
+}
+
+func awaitPictureOpen(ctx context.Context, opened, completed <-chan struct{}) error {
+	select {
+	case <-opened:
+		return nil
+	case <-completed:
+		return fmt.Errorf("picture completed before opening the stuck page")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 func freeLoopbackPort(t *testing.T) string {
 	t.Helper()
@@ -139,21 +180,30 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 		env = append(env, "FC_BROWSER_EXECUTABLE="+executable)
 	}
 	script, _ := filepath.Abs("../pageshot/service.mjs")
-	command := exec.CommandContext(ctx, node, script)
+	serviceCtx, stopService := context.WithCancel(ctx)
+	t.Cleanup(stopService)
+	command := exec.CommandContext(serviceCtx, node, script)
 	command.Env = append(append(env, "FC_PAGE_PICTURE_ORIGIN="+origin, "FC_PAGE_PICTURE_PORT="+port), extra...)
 	command.Stderr, command.WaitDelay = os.Stderr, time.Second
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = command.Process.Signal(os.Interrupt); _ = command.Wait() })
+	t.Cleanup(func() { stopService(); _ = command.Wait() })
 	base := "http://127.0.0.1:" + port
-	for range 100 {
-		if response, err := http.Get(base + "/healthz"); err == nil {
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	for readyCtx.Err() == nil {
+		if response, err := pictureRequest(readyCtx, http.MethodGet, base+"/healthz", nil); err == nil {
 			response.Body.Close()
-			return base, command.Process.Pid
+			if response.StatusCode == http.StatusOK {
+				return base, command.Process.Pid
+			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-readyCtx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	t.Fatal("the page picture service did not start")
 	return "", 0
@@ -280,7 +330,7 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	ask := func(origin, path, id string) (int, string) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{"origin": origin, "path": path, "size": "desktop", "cookie_name": "fc-local-browser-" + strings.Repeat(id, 32), "cookie_value": "value" + id, "project_id": "p", "instance_id": "instance", "session_id": strings.Repeat(id, 32), "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "worker_id": ""})
-		response, err := http.Post(service+"/capture", "application/json", bytes.NewReader(body))
+		response, err := pictureRequest(in.ctx, http.MethodPost, service+"/capture", bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,7 +373,11 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	opened := make(chan struct{}, 1)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/projects/p/jobs" {
-			opened <- struct{}{}
+			select {
+			case opened <- struct{}{}:
+			case <-r.Context().Done():
+				return
+			}
 			select {
 			case <-hang:
 			case <-r.Context().Done():
@@ -337,15 +391,11 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	env := []string{"HOME=" + in.private, "TMPDIR=" + in.private, "PATH="}
 	executable, _ := playwrightEnvironment(t, env)
 	if executable == "" {
-		cache, _ := os.UserCacheDir()
-		if set := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); set != "" {
-			cache = filepath.Dir(set)
+		var err error
+		executable, err = pictureHeadlessShell(playwrightBrowserRoot(t))
+		if err != nil {
+			t.Fatal(err)
 		}
-		found, _ := filepath.Glob(filepath.Join(cache, "ms-playwright", "chromium_headless_shell-*", "*", "*headless*shell"))
-		if len(found) == 0 {
-			t.Fatal("browser executable not found")
-		}
-		executable = found[len(found)-1]
 	}
 	// The first start hangs, later ones are the real browser.
 	wrapper, marker := filepath.Join(in.private, "browser"), filepath.Join(in.private, "started")
@@ -359,7 +409,7 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 		t.Helper()
 		started := time.Now()
 		body, _ := json.Marshal(map[string]string{"origin": site.URL, "path": path, "size": "desktop", "cookie_name": "fc-local-browser-" + strings.Repeat("a", 32), "cookie_value": "value", "project_id": "p", "instance_id": "instance", "session_id": strings.Repeat("a", 32), "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "worker_id": ""})
-		response, err := http.Post(service+"/capture", "application/json", bytes.NewReader(body))
+		response, err := pictureRequest(in.ctx, http.MethodPost, service+"/capture", bytes.NewReader(body))
 		if err != nil {
 			t.Error(err)
 			return
@@ -375,7 +425,9 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 
 	failed := make(chan struct{})
 	go func() { defer close(failed); ask("/projects/p/jobs", 502, limit+2*time.Second) }()
-	<-opened
+	if err := awaitPictureOpen(in.ctx, opened, failed); err != nil {
+		t.Fatal(err)
+	}
 	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", pid, pid))
 	if err != nil || len(strings.Fields(string(children))) == 0 {
 		t.Fatal("no browser to stop", err)
@@ -387,7 +439,129 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = syscall.Kill(id, syscall.SIGKILL) })
 	}
-	<-failed
+	select {
+	case <-failed:
+	case <-in.ctx.Done():
+		t.Fatal("stuck picture did not finish before test deadline")
+	}
 	// Closing waits at most twice three seconds before the next one starts.
 	ask("/projects/p", 200, limit+6*time.Second)
+}
+
+// Inert harness regressions: no installed browser or daemon is needed.
+func TestPictureHarnessBoundsMissingOpenAndHTTP(t *testing.T) {
+	opened, completed := make(chan struct{}), make(chan struct{})
+	close(completed)
+	if err := awaitPictureOpen(t.Context(), opened, completed); err == nil {
+		t.Fatal("early capture failure not observed")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := awaitPictureOpen(ctx, opened, make(chan struct{})); err == nil {
+		t.Fatal("missing browser open accepted")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer srv.Close()
+	requestCtx, stop := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer stop()
+	if resp, err := pictureRequest(requestCtx, http.MethodGet, srv.URL, nil); err == nil {
+		resp.Body.Close()
+		t.Fatal("stalled HTTP request escaped context")
+	}
+}
+func TestPictureHarnessUsesExactPlaywrightRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "custom-cache")
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
+	t.Setenv("FC_BROWSER_EXECUTABLE", "")
+	executable := filepath.Join(root, "chromium_headless_shell-123", "chrome-linux", "chrome-headless-shell")
+	if err := os.MkdirAll(filepath.Dir(executable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executable, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pictureHeadlessShell(playwrightBrowserRoot(t)); err != nil || got != executable {
+		t.Fatalf("custom shell %q %v", got, err)
+	}
+	if got := playwrightBrowserRoot(t); got != root {
+		t.Fatalf("custom cache root %q", got)
+	}
+	_, env := playwrightEnvironment(t, nil)
+	if env[len(env)-1] != "PLAYWRIGHT_BROWSERS_PATH="+root {
+		t.Fatalf("child cache root %v", env)
+	}
+}
+
+// An oversized streaming body must get its typed refusal without waiting for
+// the terminal chunk, and must never enter the capture queue or open Chromium.
+func TestPagePictureServiceRejectsOversizedBody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err = filepath.Abs(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := privateFixtureDirectory(t)
+	base, _ := startPictureService(t, ctx, node, "http://127.0.0.1:1", []string{"HOME=" + private, "TMPDIR=" + private, "PATH="})
+	address := strings.TrimPrefix(base, "http://")
+	conn, err := net.DialTimeout("tcp", address, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fmt.Fprintf(conn, "POST /capture HTTP/1.1\r\nHost: %s\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n", address); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{8192, 8193} {
+		if _, err = fmt.Fprintf(conn, "%x\r\n%s\r\n", size, strings.Repeat(" ", size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No terminating zero chunk: the service must refuse immediately.
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal("oversized request did not receive its typed refusal", err)
+	}
+	raw, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 400 || !response.Close || string(raw) != `{"error":"invalid_request"}` {
+		t.Fatalf("oversized body response %d close=%v body=%q err=%v", response.StatusCode, response.Close, raw, err)
+	}
+	if _, err = reader.ReadByte(); err != io.EOF {
+		t.Fatalf("oversized connection remained open: %v", err)
+	}
+
+	// At the exact bound, a completed malformed body gets the ordinary typed
+	// refusal without closing its keep-alive connection.
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/capture", strings.NewReader(strings.Repeat(" ", 16<<10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	exact, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = io.ReadAll(exact.Body)
+	exact.Body.Close()
+	if err != nil || exact.StatusCode != 400 || exact.Close || string(raw) != `{"error":"invalid_request"}` {
+		t.Fatalf("exact-bound response %d close=%v body=%q err=%v", exact.StatusCode, exact.Close, raw, err)
+	}
+	healthy, err := client.Get(base + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy.Body.Close()
+	if healthy.StatusCode != 200 {
+		t.Fatalf("service unhealthy after rejected body: %d", healthy.StatusCode)
+	}
+	client.CloseIdleConnections()
 }

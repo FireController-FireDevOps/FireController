@@ -252,6 +252,8 @@ func TestConfigNamesOneSite(t *testing.T) {
 	}{
 		{Config{}, true}, {Config{true, "http://pictures:8090", "https://fc.example.net"}, true}, {Config{true, "http://pictures:8090", "http://127.0.0.1:8081"}, true},
 		{Config{true, "http://pictures:8090", ""}, false}, {Config{true, "", "https://fc.example.net"}, false}, {Config{true, "http://pictures:8090/x", "https://fc.example.net"}, false},
+		{Config{true, "http://pictures:8090?", "https://fc.example.net"}, false},
+		{Config{true, "http://pictures:8090#", "https://fc.example.net"}, false},
 		{Config{true, "http://pictures:8090", "http://fc.example.net"}, false}, {Config{true, "http://pictures:8090", "https://fc.example.net/"}, false},
 	} {
 		if err := tc.config.Validate(); (err == nil) != tc.ok {

@@ -132,3 +132,39 @@ func TestSharedProjectBackupRefusesOtherProjectsPublicationSlug(t *testing.T) {
 
 // Retained linked sources are authored through their native HTTP handlers. No
 // source tables or publication snapshots are fabricated for the valid fixture.
+
+func TestSharedProjectBackupRequiresProvablyActiveChangeTitles(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4, "title": "Earlier still active", "body": "First text"})
+	f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 5, "title": "Latest active", "body": "Second text"})
+	bundle := restoreBundle(t, f)
+	copyBundle := historyInventoryBundleCopies(bundle)
+	t.Run("missing earlier active title", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_change_entries WHERE title='Earlier still active'`)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+	t.Run("pruned source for a durable active title", func(t *testing.T) {
+		retained := copyBundle(t)
+		// Revision four was authored after the clear and is still an active entry,
+		// even though its source revision has been legitimately pruned.
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision=4`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(t.TempDir(), "inactive")
+		if got, err := Restore(t.Context(), retained.Path, dest); err != nil || got.State != "inactive" {
+			t.Fatal(got, err)
+		}
+		db, err := openSnapshot(t.Context(), filepath.Join(dest, "firecontroller.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if got := restoreRows(t, db, `SELECT count(*) FROM job_change_entries`)[0][0].(int64); got != 3 {
+			t.Fatalf("retained active entries %d", got)
+		}
+	})
+}
