@@ -12,10 +12,10 @@ Inbox messages are not searched, because they belong to their sender and recipie
 
 ## Words
 
-- Every word must match. A word also matches longer words that start with it, so `back` finds `backups`. A single letter matches only itself.
-- `"backup lock"` in quotes matches that exact phrase.
+- Every unquoted word must match independently, so `alpha-beta` matches like `alpha beta`, in either order. Words longer than one Unicode code point after folding also match longer words starting with them, so `back` finds `backups`. A one-code-point word, including a digit, matches only itself.
+- `"backup lock"` in quotes matches consecutive exact words in order.
 - Words are letters, numbers and private-use characters. Capital letters and accents don't matter, and punctuation and emoji only separate words, so a word next to an emoji is still found. A search with no words is refused. IDs and commit SHAs can be shortened.
-- A search holds 1 to 12 words, up to 200 bytes. Results are ordered by how well they match within the selected project; other projects do not contribute to ranking. A match in a title counts most, after IDs.
+- A search holds 1 to 12 terms (each unquoted word or closed quoted phrase), up to 200 UTF-8 bytes. Results are ordered by how well they match within the selected project; other projects do not contribute to ranking. A match in a title counts most, after IDs.
 
 ## Reading results
 
@@ -24,7 +24,7 @@ Inbox messages are not searched, because they belong to their sender and recipie
 - Without `kind` it returns the best 5 of each kind, or `limit` of each, and no cursor. `counts` holds the total for each kind.
 - With `kind` it returns 20 at a time and a `cursor` while `has_more` is true, up to about the first 1,000 matches.
 - Each result has the record's `id`, `title`, a short plain `snippet`, the `field` it came from, `status` and `at`. A finding's `id` is its run and `finding` is its place in that run, counted from 0. An import can change that place, so match a finding by its `source_finding_id`, which stays the same.
-- `indexing: true` means the first pass over the records is still running, so matches may be missing.
+- `indexing: true` means the first pass over the records is still running. Even when it is false or omitted, new or edited records can be missing until the background reader follows their change events. Usually this takes a few seconds, but can take longer after a failed refresh. Retry a recent search; counts do not guarantee current completeness.
 - `search_unavailable` (503) means the index has not opened yet. Try again in a minute.
 
 ```sh
@@ -38,7 +38,7 @@ Read the full record with the job, note or review run tools.
 
 The service keeps a word index in its own file, `<data-dir>/search-index/words.sqlite`. It holds which words are in which record and never the text. Each project gets a separate word table when its first searchable record is indexed. Archiving retains that table; deleting a project removes it on the next index refresh. It is not backed up and can be deleted while the service is stopped: a missing, damaged or outdated index is rebuilt from the database, which took about 4 minutes on the live server for a 1.4 GB database. Searches work meanwhile, with `indexing` set.
 
-One background reader keeps it current. It follows the event log every few seconds, so a change is searchable within about 5 seconds, and compares everything at start and every 6 hours. It never uses the database writer.
+One background reader keeps it current. It follows the event log every few seconds, so a change is normally searchable within about 5 seconds, and compares everything at start and every 6 hours. It never uses the database writer.
 
 A search first reads the index, for that project only, and then reads each matching record from the database under the caller's current access. A record that has gone, or has changed and no longer matches, is left out, so a page can hold fewer results than its count suggests. When a job is renamed, its progress entries are indexed again under the new title. At most two searches run at once, each for up to 2 seconds.
 

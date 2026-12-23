@@ -157,9 +157,35 @@ describe('search words', () => {
     ]);
   });
 
-  it('splits unquoted terms with Go White_Space, not JavaScript whitespace', () => {
+  it('splits unquoted NEL and BOM with the same word tokenizer as Go', () => {
     expect(marked('backup release plan', 'backup\u0085plan')).toEqual(['backup', 'plan']);
-    expect(searchTerms('backup\uFEFFplan')).toEqual([{ words: ['backup', 'plan'], phrase: false }]);
+    expect(searchTerms('backup\uFEFFplan')).toEqual([
+      { words: ['backup'], phrase: false },
+      { words: ['plan'], phrase: false },
+    ]);
+  });
+
+  it('treats punctuation and Unicode separators as independent unquoted words', () => {
+    const expected = [
+      { words: ['alpha'], phrase: false },
+      { words: ['beta'], phrase: false },
+    ];
+    for (const query of [
+      'alpha-beta',
+      'alpha—beta',
+      'alpha🚀beta',
+      'alpha\u0085beta',
+      'alpha\ufeffbeta',
+      '"alpha-beta',
+    ]) {
+      expect(searchTerms(query)).toEqual(expected);
+      expect(marked('Betamax then Alphabet', query)).toEqual(['Betamax', 'Alphabet']);
+    }
+    expect(searchTerms('"alpha-beta"')).toEqual([{ words: ['alpha', 'beta'], phrase: true }]);
+    expect(marked('Betamax then Alphabet alpha beta', '"alpha-beta"')).toEqual(['alpha beta']);
+    expect(marked('ΟΣΑ then café', 'CAFÉ—ος')).toEqual(['ΟΣΑ', 'café']);
+    expect(marked('70 7 雪山 雪 étude e\u0301', '7-雪-e\u0301')).toEqual(['7', '雪', 'e\u0301']);
+    expect(searchTerms(Array(13).fill('a').join('-'))).toHaveLength(13);
   });
 
   it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
@@ -285,7 +311,7 @@ describe('search words', () => {
     expect(marked('Backups lock the backup lock', 'backup')).toEqual(['Backups', 'backup']);
     expect(marked('Backups lock the backup lock', '"backup lock"')).toEqual(['backup lock']);
     expect(marked('a plan about A', 'a')).toEqual(['a', 'A']);
-    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job_0dac5f']);
+    expect(marked('see job_0dac5f now', 'job_0dac')).toEqual(['job', '0dac5f']);
     expect(
       highlightParts('one two', 'two')
         .map((part) => part.text)

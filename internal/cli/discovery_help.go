@@ -125,7 +125,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/client-updates.md"
 	case "search all", "search jobs", "search notes", "search findings":
 		args = "WORDS [--limit N]"
-		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every word must match; a word also matches longer words that start with it, and a \"quoted phrase\" matches exactly. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
+		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every unquoted word must match independently; punctuation and emoji separate words. A word longer than one Unicode code point after folding also matches longer words starting with it; one-code-point words match exactly. A \"quoted phrase\" matches consecutive exact words in order. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
 		if operation == "search all" {
 			semantics += " Returns the best 5 of each kind and the counts; page one kind with search jobs, notes or findings."
 		} else {

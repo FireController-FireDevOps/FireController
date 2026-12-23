@@ -219,6 +219,37 @@ func TestSearchUsesModernSeparatorsForIndexedAndCurrentText(t *testing.T) {
 	}
 }
 
+func TestUnquotedPunctuationTermsMatchIndependently(t *testing.T) {
+	f := newFixture(t)
+	reversed := f.job("one", "Betamax independent", "Alphabet later, ΟΣΑ before café")
+	phrase := f.job("one", "Phrase", "alpha beta, cafe ΟΣ, 7 雪 e")
+	onlyLong := f.job("one", "Long", "70 雪山 étude")
+	f.must(f.index.follow(t.Context()))
+
+	for _, query := range []string{"alpha-beta", "alpha—beta", "alpha🚀beta", `"alpha-beta`, "alpha\u0085beta", "alpha\ufeffbeta", "cafÉ—ος"} {
+		got := f.search("one", query, "&kind=job")
+		ids := make([]string, 0, len(got.Items))
+		for _, item := range got.Items {
+			ids = append(ids, item.ID)
+		}
+		if got.Counts.Job != 2 || !slices.Contains(ids, reversed) || !slices.Contains(ids, phrase) {
+			t.Errorf("%q: %+v", query, got)
+		}
+	}
+	for _, query := range []string{`"alpha-beta"`, `"cafe ΟΣ"`, "7", "雪", "e\u0301"} {
+		got := f.search("one", query, "&kind=job")
+		if got.Counts.Job != 1 || len(got.Items) != 1 || got.Items[0].ID != phrase {
+			t.Errorf("exact %q: %+v (long-only record %s)", query, got, onlyLong)
+		}
+	}
+	if _, ok := parseQuery(strings.Repeat("a-", 12) + "a"); ok {
+		t.Fatal("punctuation-separated terms bypassed the 12-term bound")
+	}
+	if terms, ok := parseQuery(`"alpha-beta"`); !ok || len(terms) != 1 || !terms[0].phrase || terms[0].prefix() {
+		t.Fatalf("closed phrase lost exact grouping: %+v", terms)
+	}
+}
+
 func TestSearchStaysInsideTheProject(t *testing.T) {
 	f := newFixture(t)
 	mine := f.job("one", "Shared word", "Mine")
