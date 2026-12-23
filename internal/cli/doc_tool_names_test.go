@@ -342,8 +342,13 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 		}
 		call, parsed = parseInvocation(native)
 	}
-	_, remaining, valid := splitInvocationOptions(args)
+	options, remaining, valid := splitInvocationOptions(args)
 	if !valid || len(remaining) == 0 {
+		return false
+	}
+	// RunContext rejects profile options for the local version command even
+	// though parseInvocation recognizes that command's argument shape.
+	if remaining[0] == "version" && (options.hasProfile || options.hasProfilesFile) {
 		return false
 	}
 	// Help examples must match actual local help, even if the parser
@@ -640,6 +645,11 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		span string
 		want bool
 	}{
+		{"fc version", true},
+		{"fc --profile manager version", false},
+		{"fc version --profile=manager", false},
+		{"fc --profiles-file " + profilePath + " version", false},
+		{"fc version --profiles-file=" + profilePath, false},
 		{"fc jobs", true},
 		{"fc jobs read", true},
 		{"fc jobs read JOB_ID --include-blockers", true},
