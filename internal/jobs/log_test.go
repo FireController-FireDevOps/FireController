@@ -36,6 +36,7 @@ func TestJobHistoryIsOneList(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.edit(job, f.builder, 200, "", map[string]any{"clear_blocker": map[string]any{"id": blocker, "reason": "They came"}})
+	f.nameUser()
 	ask := f.ask(job, map[string]any{"question": "Which?", "whole_job": true})
 	f.want(f.agent("PATCH", "/jobs/"+job+"/questions/"+ask, f.builder, map[string]any{"expected_revision": 1, "action": "withdraw", "text": "Not needed"}), 200, "")
 	f.edit(job, f.builder, 200, "", map[string]any{"worker_id": f.asker})

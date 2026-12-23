@@ -52,6 +52,11 @@ func (f *questionFixture) edit(job, worker string, status int, code string, body
 	f.want(f.agent("PATCH", "/jobs/"+job, worker, body), status, code)
 }
 
+func (f *questionFixture) nameUser() {
+	f.t.Helper()
+	f.want(f.browse(f.login(f.admin, f.project), "POST", "/api/v1/projects/"+f.project+"/question-user", map[string]any{"name": "Sam"}), 200, "")
+}
+
 func (f *questionFixture) messages(worker, text string) int {
 	f.t.Helper()
 	var n int
@@ -150,6 +155,7 @@ func TestResultRecordedForTheAssigneeIsNotTheirsToCheck(t *testing.T) {
 	yes := map[string]any{"check": map[string]any{"matches": true, "note": "Same"}}
 	f.edit(job, f.builder, 409, "check_needs_other_worker", yes)
 	f.edit(job, f.asker, 409, "check_needs_other_worker", yes)
+	f.nameUser()
 	ask := f.ask(job, map[string]any{"question": "Which?", "held_step": "Pick"})
 	third := f.createWorker(f.project, "third")
 	f.edit(job, third, 409, "question_unsettled", yes)

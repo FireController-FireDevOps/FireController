@@ -39,7 +39,8 @@ type jobLogPage struct {
 }
 
 // jobLogQuery reads one history from the tables that already hold its parts,
-// so jobs from before job_log show theirs too.
+// so jobs from before job_log show theirs too. Stored times drop trailing
+// zeros, so they are padded to sort as text.
 const jobLogQuery = `WITH entries(at,source,sequence,kind,worker_id,user_id,body,detail,evidence) AS (
 	SELECT created_at,0,0,'created','','','','','[]' FROM jobs WHERE project_id=?1 AND id=?2
 	UNION ALL SELECT created_at,1,sequence,'update',worker_id,'',summary,next,evidence_json FROM job_progress_history WHERE project_id=?1 AND job_id=?2 AND (summary<>'' OR next<>'')
@@ -48,7 +49,7 @@ const jobLogQuery = `WITH entries(at,source,sequence,kind,worker_id,user_id,body
 	UNION ALL SELECT r.created_at,4,r.sequence,CASE r.writer WHEN 'user' THEN 'answer' ELSE 'question_reply' END,r.worker_id,r.user_id,r.body,q.question,'[]'
 		FROM job_questions q JOIN job_question_replies r ON r.project_id=q.project_id AND r.question_id=q.id WHERE q.project_id=?1 AND q.job_id=?2
 	UNION ALL SELECT updated_at,5,rowid,'question_withdrawn',worker_id,'',withdraw_reason,question,'[]' FROM job_questions WHERE project_id=?1 AND job_id=?2 AND state='withdrawn'
-), ordered AS (SELECT strftime('%Y-%m-%dT%H:%M:%fZ',at) AS moment,* FROM entries)
+), ordered AS (SELECT substr(at,1,19)||'.'||substr(CASE WHEN substr(at,20,1)='.' THEN rtrim(substr(at,21),'Z') ELSE '' END||'000000000',1,9)||'Z' AS moment,* FROM entries)
 SELECT o.moment,o.source,o.sequence,o.kind,o.worker_id,coalesce(u.name,''),o.body,o.detail,o.evidence FROM ordered o LEFT JOIN users u ON u.id=o.user_id
 WHERE ?3='' OR (o.moment,o.source,o.sequence)<(?3,?4,?5) ORDER BY o.moment DESC,o.source DESC,o.sequence DESC LIMIT ?6`
 
