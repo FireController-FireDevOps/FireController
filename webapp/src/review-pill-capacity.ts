@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
-// Matches the shared desktop pill's 76px width and 5px gap. Mobile retains
-// its existing two rows of three; hidden older rounds remain in full history.
-export const reviewPillMobileQuery = '(max-width:760px)';
+// Matches the shared desktop pill's 76px width and 5px gap. Phones, up to the
+// same width as the three-column tiles in queue-card.css, retain
+// two rows of three; hidden older rounds remain in full history.
+export const reviewPillMobileQuery = '(max-width:650px)';
 
 export function reviewPillCapacity(width: number, mobile: boolean): number {
   return mobile ? 6 : Math.max(1, Math.floor((width + 5) / 81));
