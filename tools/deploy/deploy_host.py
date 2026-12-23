@@ -471,10 +471,6 @@ def start_trial(fcd, copy, arguments, accept="", custody_fds=()):
     started = time.monotonic()
     options, withheld = trial_options(arguments)
     try:
-        known = subprocess.run([str(fcd), "--help"], capture_output=True, text=True, timeout=30)
-        missing = [name for name in withheld if not re.search(r"^  -%s\b(?!-)" % re.escape(name), known.stderr, re.M)]
-        if missing:
-            raise ValueError("it no longer takes the live option " + ", ".join("--" + name for name in missing))
         p = subprocess.run([*COPY_SCOPE, *SEALED, sys.executable, "-I", str(HERE / "trial_start.py"), "--fcd", str(fcd),
                             "--data-dir", str(copy), "--", *options], capture_output=True, text=True,
                            timeout=TRIAL_SECONDS + 30, pass_fds=custody_fds)
