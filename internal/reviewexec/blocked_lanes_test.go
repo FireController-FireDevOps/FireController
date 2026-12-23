@@ -39,13 +39,12 @@ func TestBlockedPullsOnlyWhileLaneOwesReview(t *testing.T) {
 		t.Fatalf("stale lane decision still blocks: %+v", got)
 	}
 	// A CLI lane decides nothing new while its review runs, however long.
-	for state, want := range map[string]int{"active": 1, "completed": 0} {
+	for state, want := range map[string]int{"active": 1, "failed": 0} {
 		admissionSQL(t, f, `INSERT INTO review_operations (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision) VALUES ('op-long',?,'','',1,3,'cli',?,?,1,'','','','','',1) ON CONFLICT(id) DO UPDATE SET state=excluded.state`, attemptProject, head, state)
 		if got := blocked(now.Add(time.Minute)); len(got) != want {
 			t.Fatalf("lane decision with a %s review: %+v", state, got)
 		}
 	}
-	admissionSQL(t, f, `DELETE FROM review_operations WHERE id='op-long'`)
 	roundGrant(t, f, 2, "cli", 0, 0, 2, "open")
 	roundClose(t, f, admin, 1, "close")
 	if got := blocked(now.Add(-time.Minute)); len(got) != 0 {
