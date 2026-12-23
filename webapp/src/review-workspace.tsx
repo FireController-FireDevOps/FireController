@@ -1597,7 +1597,8 @@ export async function readCompletedRunPreview(
         items: completed.slice(0, capacity),
         // The raw cursor comes after every item in this page, including omitted completed runs.
         ...(omittedCompleted ? { has_more: true, cursor: undefined } : {}),
-        ...(omittedCompleted || (completed.length < capacity && page.has_more) ? { previewLimited: true } : {}),
+        // Full slots need no notice: older rounds are always in full history.
+        ...(completed.length < capacity && page.has_more ? { previewLimited: true } : {}),
       };
     }
     cursor = page.cursor;
