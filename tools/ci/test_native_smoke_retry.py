@@ -28,6 +28,25 @@ def current():
     return True
 
 
+class OnlyMacosLostTest(unittest.TestCase):
+    def test_lost_mac_with_green_windows_holds_nothing_up(self):
+        self.assertTrue(retry.only_macos_lost(jobs(no_runner(), job('validate', 'in_progress'))))
+
+    def test_nothing_lost_is_not_a_lost_mac(self):
+        self.assertFalse(retry.only_macos_lost(jobs(job('Native smoke (macos-latest)'))))
+
+    def test_a_real_mac_failure_still_counts(self):
+        for ran in (job('Native smoke (macos-latest)', 'failure'),
+                    job('Native smoke (macos-latest)', 'cancelled'),
+                    job('Native smoke (macos-latest)', 'cancelled', runner='', steps=True)):
+            self.assertFalse(retry.only_macos_lost(jobs(ran)))
+
+    def test_windows_must_still_pass(self):
+        failed_windows = [job('Native smoke (windows-latest)', 'failure'), no_runner()]
+        self.assertFalse(retry.only_macos_lost(failed_windows))
+        self.assertFalse(retry.only_macos_lost([job('Detect changes'), no_runner('windows-latest'), no_runner()]))
+
+
 class DecideTest(unittest.TestCase):
     def test_reruns_when_only_a_runner_was_missing(self):
         rerun, reason = retry.decide(RUN, jobs(no_runner(), job('validate', 'failure')), current)
