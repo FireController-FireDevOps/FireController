@@ -24,8 +24,9 @@ try {
   await page.goto(config.origin);
   await page.getByLabel('Credential',{exact:true}).fill(token);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
-  const queue=page.locator('#review-queue');await queue.waitFor();
+  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Review queue',exact:true}).click();
   phase='queue';
+  const queue=page.locator('#review-queue');await queue.waitFor();
   const row=queue.locator('#review-pr-42');await row.waitFor();
   const lane=row.getByRole('region',{name:'Subagent Reviews',exact:true});
   await expect(lane.locator('.review-lane-heading')).toContainText('1 run');
