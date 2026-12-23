@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/workstylemodel"
 )
 
 const modulePath = "github.com/FireController-FireDevOps/FireController"
@@ -29,7 +30,7 @@ func main() {
 	for _, file := range []struct {
 		path string
 		make func(string) ([]byte, error)
-	}{{output, generate}, {demoSettings, func(string) ([]byte, error) { return settingsCatalogue() }}} {
+	}{{output, generate}, {demoSettings, func(string) ([]byte, error) { return settingsCatalogue() }}, {demoWorkStyle, func(string) ([]byte, error) { return workStyles() }}} {
 		out, err := file.make(".")
 		if err == nil {
 			err = os.MkdirAll(filepath.Dir(file.path), 0o755)
@@ -46,6 +47,18 @@ func main() {
 
 // demoSettings is the settings catalogue the website demo (webapp/demo) answers with.
 const demoSettings = "webapp/demo/data/settings.json"
+
+// demoWorkStyle holds the ways of working the demo and website tests answer with.
+const demoWorkStyle = "webapp/demo/data/work-style.json"
+
+func workStyles() ([]byte, error) {
+	out, err := json.MarshalIndent(map[string]any{
+		"styles":         workstylemodel.Styles(workstylemodel.DefaultMain, workstylemodel.DefaultBranch, []string{"cli", "hosted"}),
+		"amounts":        workstylemodel.Amounts(),
+		"default_rounds": workstylemodel.DefaultRounds(),
+	}, "", "  ")
+	return append(out, '\n'), err
+}
 
 func settingsCatalogue() ([]byte, error) {
 	out, err := json.MarshalIndent(settingsmodel.Settings(), "", "  ")

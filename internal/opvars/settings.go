@@ -159,7 +159,6 @@ func setSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 				return
 			}
 		}
-		target := storageProject(body.Scope, scope.ProjectID)
 		req := writeRequest{key, body.Scope, value, body.ExpectedRevision}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.setting.set", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			if person {
@@ -167,34 +166,42 @@ func setSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 					return nil, err
 				}
 			}
-			if desc.WriteAuthority[body.Scope] == "project_admin" {
-				if err := store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
-					return nil, err
-				}
-			}
-			if desc.Store != "" {
-				return kept.write(ctx, tx, scope, desc, req)
-			}
-			if desc.WorkerID != "" {
-				if err := core.CheckActiveWorker(ctx, tx, target, desc.WorkerID); err != nil {
-					return nil, err
-				}
-			}
-			if err := settingCollision(ctx, tx, target, key); err != nil {
-				return nil, err
-			}
-			if key == settingsmodel.QuietUntil {
-				if req.Value, err = quietValue(ctx, tx, value, time.Now()); err != nil {
-					return nil, err
-				}
-			}
-			return writeValue(ctx, tx, target, desc.StorageKey(), scope.PrincipalID, req)
+			return kept.apply(ctx, tx, store, scope, desc, req)
 		})
 		if err == nil && desc.Store != "" && kept[desc.Store].After != nil {
 			kept[desc.Store].After()
 		}
 		respond(w, json.RawMessage(result), err)
 	}
+}
+
+// apply writes one setting under its own authority and revision rules.
+func (s stores) apply(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, desc settingsmodel.Descriptor, req writeRequest) (Receipt, error) {
+	if desc.WriteAuthority[req.Scope] == "project_admin" {
+		if err := store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
+			return Receipt{}, err
+		}
+	}
+	if desc.Store != "" {
+		return s.write(ctx, tx, scope, desc, req)
+	}
+	target := storageProject(req.Scope, scope.ProjectID)
+	if desc.WorkerID != "" {
+		if err := core.CheckActiveWorker(ctx, tx, target, desc.WorkerID); err != nil {
+			return Receipt{}, err
+		}
+	}
+	if err := settingCollision(ctx, tx, target, desc.Key); err != nil {
+		return Receipt{}, err
+	}
+	if desc.Key == settingsmodel.QuietUntil {
+		value, err := quietValue(ctx, tx, req.Value, time.Now())
+		if err != nil {
+			return Receipt{}, err
+		}
+		req.Value = value
+	}
+	return writeValue(ctx, tx, target, desc.StorageKey(), scope.PrincipalID, req)
 }
 
 // IntSetting resolves an integer setting in the caller's snapshot. When the

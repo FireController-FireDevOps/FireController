@@ -104,20 +104,8 @@ func (e *Engine) configure(ctx context.Context, scope core.Scope, key string, c 
 			return nil, core.Fail("setting_owned", "Mode, channels, pause and queue sorting are settings: change them with setting_set settings.review.mode, .channels, .paused or .queue_sort, and send their current values here.", 409)
 		}
 		if revision == 0 || c.CapabilityID != previous.CapabilityID {
-			rule := permissions.ReviewConfiguration()
-			var operator bool
-			if rule.Required(permissions.Capability) == permissions.InstanceAdmin {
-				var err error
-				operator, err = core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if !operator && e.managerSelectable[c.CapabilityID] && rule.Required(permissions.SelectableCapability) == permissions.Manager {
-				operator = e.store.AuthorizeProjectManager(ctx, tx, scope) == nil
-			}
-			if !operator {
-				return nil, core.Fail("operator_capability_binding_required", "A service operator must establish or change this project's provider capability unless it is marked manager-selectable and you manage this project; preserve its current capability_id.", 403)
+			if err := e.authorizeCapability(ctx, tx, scope, c.CapabilityID); err != nil {
+				return nil, err
 			}
 		}
 		if err := e.validateConfiguration(c); err != nil {
@@ -142,6 +130,21 @@ func (e *Engine) configure(ctx context.Context, scope core.Scope, key string, c 
 		}
 		return e.persistConfiguration(ctx, tx, scope, previous, c, revision, 0, nil)
 	})
+}
+
+// authorizeCapability admits a project's first or changed provider capability.
+func (e *Engine) authorizeCapability(ctx context.Context, tx *sql.Tx, scope core.Scope, capability string) error {
+	rule := permissions.ReviewConfiguration()
+	if rule.Required(permissions.Capability) == permissions.InstanceAdmin {
+		operator, err := core.IsInstanceAdministrator(ctx, tx, scope.PrincipalID)
+		if operator || err != nil {
+			return err
+		}
+	}
+	if e.managerSelectable[capability] && rule.Required(permissions.SelectableCapability) == permissions.Manager && e.store.AuthorizeProjectManager(ctx, tx, scope) == nil {
+		return nil
+	}
+	return core.Fail("operator_capability_binding_required", "A service operator must establish or change this project's provider capability unless it is marked manager-selectable and you manage this project; preserve its current capability_id.", 403)
 }
 
 // persistConfiguration is shared by full replacement and narrow

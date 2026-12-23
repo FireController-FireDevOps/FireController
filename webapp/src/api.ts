@@ -102,6 +102,7 @@ import type {
   SearchItem,
   SearchResults,
 } from './types';
+import type { WorkStyleReceipt, WorkStyleView } from './types';
 import type { QuestionPage } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
@@ -115,6 +116,8 @@ const maxItems = 100;
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const jobStatuses = new Set(['active', 'parked', 'blocked', 'completed']);
 const serverErrorCodes = new Set([
+  'work_style_changed',
+  'work_style_reviews_unavailable',
   'bootstrap_failed',
   'configuration_invalid',
   'credential_already_configured',
@@ -193,6 +196,14 @@ export type ProjectCredential = {
   yours?: boolean;
   other_projects?: string[];
 };
+
+export interface WorkStyleSave {
+  style: WorkStyleView['current']['style'];
+  amount?: WorkStyleView['current']['amount'];
+  branch?: string;
+  changes?: Record<string, string>;
+  basis: string;
+}
 
 export class ApiError extends Error {
   readonly code: string;
@@ -1939,6 +1950,29 @@ export class Api {
           (v.outcome === 'unchanged' && v.revision === revision)),
       signal,
       true,
+    );
+  }
+
+  /** Saves a way of working: every setting it changes, or none. */
+  async saveWorkStyle(
+    worker: string,
+    input: WorkStyleSave,
+    mutation: string,
+    signal?: AbortSignal,
+  ): Promise<WorkStyleReceipt> {
+    if ((worker !== '' && !id(worker)) || !mutationKey(mutation))
+      throw new ApiError('invalid_request', 'Use the selected worker and the values shown.');
+    return this.browserMutation(
+      this.projectRoute('work-style'),
+      'PUT',
+      worker,
+      mutation,
+      input,
+      200,
+      (value): value is WorkStyleReceipt => conforms(value, 'WorkStyleReceipt') && value.style === input.style,
+      signal,
+      true,
+      { budgetMs: 15_000 },
     );
   }
 
@@ -3822,6 +3856,13 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned an invalid inbox snapshot.');
     return value as unknown as InboxSnapshot;
+  }
+
+  async workStyle(branch: string, signal?: AbortSignal): Promise<WorkStyleView> {
+    const query = new URLSearchParams(branch ? { branch } : {});
+    const value = await this.finiteGet(withQuery(this.projectRoute('work-style'), query), signal);
+    if (!conforms(value, 'WorkStyleView')) throw new ApiError('invalid_response', 'Invalid ways of working.');
+    return value as unknown as WorkStyleView;
   }
 
   async settings(signal?: AbortSignal): Promise<SettingDescriptor[]> {

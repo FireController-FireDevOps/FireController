@@ -125,6 +125,19 @@ func (c *Client) ForProject(project string) (*Client, error) {
 	return &copy, nil
 }
 
+// ForProjectWorker also acts as one of that project's workers, when named.
+func (c *Client) ForProjectWorker(project, worker string) (*Client, error) {
+	copy, err := c.ForProject(project)
+	if err != nil || worker == "" {
+		return copy, err
+	}
+	if !validID(worker) {
+		return nil, validation()
+	}
+	copy.identity.WorkerID = worker
+	return copy, nil
+}
+
 func ValidateCreateProject(r CreateProjectRequest) error {
 	if !ownerText(r.Name, 200, false) || !repositoryPattern.MatchString(r.Repository) || r.Handle != "" && !handlePattern.MatchString(r.Handle) || r.WorkerName != "" && !ownerText(r.WorkerName, 200, false) || !ValidWatchedBranches(r.WatchedBranches) {
 		return validation()

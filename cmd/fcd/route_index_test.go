@@ -142,6 +142,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}/history"},
+				{Method: "GET", Path: "/api/v1/projects/{project_id}/work-style"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/presentation"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/requests"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery"},
@@ -172,6 +173,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{Method: "GET", Path: "/api/v1/projects"}, {Method: "POST", Path: "/api/v1/projects"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/vars/{key}"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/settings/{key}"},
+				{Method: "PUT", Path: "/api/v1/projects/{project_id}/work-style"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/presentation"},
 				{Method: "POST", Path: "/api/v1/projects/{project_id}/reviews/scheduling"},
 			} {

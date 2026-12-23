@@ -1,6 +1,6 @@
 # Operator settings
 
-Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and coordinator notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
+Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and coordinator notifications. There is no second write path for any of them: [ways of working](work-styles.md) saves several at once through this one. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |

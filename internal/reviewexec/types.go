@@ -200,6 +200,7 @@ type Engine struct {
 	store                      *core.Store
 	capabilities               map[string]Capability
 	managerSelectable          map[string]bool
+	workingShapes              map[string]workingShapeReader
 	wake                       chan struct{}
 	autoEnroll                 autoEnrollState
 	sourceWake                 chan struct{}

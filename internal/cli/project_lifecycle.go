@@ -9,6 +9,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
+	"github.com/FireController-FireDevOps/FireController/internal/workstylemodel"
 )
 
 // lifecycleInvocation covers manager-run project setup and lifecycle:
@@ -17,6 +18,8 @@ import (
 //	projects create --name TEXT --repository OWNER/REPO [--handle H] [--worker NAME] [--watch-branch B]... --key KEY
 //	projects watched-branches [--project ID]
 //	projects repository-set --repository OWNER/REPO [--project ID] --key KEY
+//	projects work-style [--branch B] [--project ID]
+//	projects work-style-set --style S [--amount A] [--branch B] [--change KEY=VALUE]... --basis B [--project ID [--worker W]] --key KEY
 //	projects archive|restore [--project ID] --key KEY
 //	projects delete --confirm HANDLE [--project ID] --key KEY
 //	credentials list [--project ID] [--cursor CURSOR [--credential-id ID]]
@@ -36,11 +39,13 @@ type lifecycleInvocation struct {
 	create                               client.CreateProjectRequest
 	claim                                client.WakeLocationClaim
 	add                                  client.AddProjectCredentialRequest
+	worker                               string
+	workStyle                            workstylemodel.SetRequest
 }
 
 func lifecycleOperation(operation string) bool {
 	switch operation {
-	case "projects list", "projects create", "projects watched-branches", "projects repository-set", "projects archive", "projects restore", "projects delete", "credentials list", "credentials add", "credentials label", "workers restore", "workers wake-clear", "workers wake-claim":
+	case "projects list", "projects create", "projects watched-branches", "projects repository-set", "projects work-style", "projects work-style-set", "projects archive", "projects restore", "projects delete", "credentials list", "credentials add", "credentials label", "workers restore", "workers wake-clear", "workers wake-claim":
 		return true
 	}
 	return false
@@ -61,6 +66,11 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 		allowed = map[string]bool{"--project": true}
 	case "projects repository-set":
 		allowed["--repository"] = true
+	case "projects work-style":
+		allowed = map[string]bool{"--project": true, "--branch": true}
+	case "projects work-style-set":
+		allowed["--style"], allowed["--amount"], allowed["--branch"], allowed["--change"], allowed["--basis"], allowed["--worker"] = true, true, true, true, true, true
+		repeat["--change"] = true
 	case "projects archive", "projects restore":
 	case "projects delete":
 		allowed["--confirm"] = true
@@ -157,6 +167,24 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 		if in.repository == "" {
 			return nil, false
 		}
+	case "projects work-style":
+		in.workStyle.Branch = first("--branch")
+	case "projects work-style-set":
+		in.worker = first("--worker")
+		in.workStyle = workstylemodel.SetRequest{Style: first("--style"), Amount: first("--amount"), Branch: first("--branch"), Basis: first("--basis")}
+		for _, change := range values["--change"] {
+			setting, value, assigned := strings.Cut(change, "=")
+			if _, again := in.workStyle.Changes[setting]; again || !assigned {
+				return nil, false
+			}
+			if in.workStyle.Changes == nil {
+				in.workStyle.Changes = map[string]string{}
+			}
+			in.workStyle.Changes[setting] = value
+		}
+		if !in.workStyle.Valid() || in.worker != "" && (in.project == "" || !validResourceID(in.worker)) {
+			return nil, false
+		}
 	case "projects delete":
 		if in.confirm == "" {
 			return nil, false
@@ -214,7 +242,7 @@ func executeLifecycle(ctx, parent context.Context, c *client.Client, in *lifecyc
 	target := c
 	if in.project != "" {
 		var err error
-		if target, err = c.ForProject(in.project); err != nil {
+		if target, err = c.ForProjectWorker(in.project, in.worker); err != nil {
 			return reportClientError(stderr, err, parent)
 		}
 	}
@@ -229,6 +257,10 @@ func executeLifecycle(ctx, parent context.Context, c *client.Client, in *lifecyc
 		v, err = target.WatchedBranches(ctx)
 	case "projects repository-set":
 		v, err = target.FollowProjectRepository(ctx, in.key, in.repository)
+	case "projects work-style":
+		v, err = target.WorkStyle(ctx, in.workStyle.Branch)
+	case "projects work-style-set":
+		v, err = target.SetWorkStyle(ctx, in.key, in.workStyle)
 	case "projects archive":
 		v, err = target.ArchiveProject(ctx, in.key)
 	case "projects restore":
@@ -281,7 +313,7 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 	switch operation {
 	case "projects help":
 		out.Usage = "<bound launcher> projects help"
-		out.Optional = []string{"projects list --help", "projects create --help", "projects watched-branches --help", "projects repository-set --help", "projects archive --help", "projects restore --help", "projects delete --help"}
+		out.Optional = []string{"projects list --help", "projects create --help", "projects watched-branches --help", "projects repository-set --help", "projects work-style --help", "projects work-style-set --help", "projects archive --help", "projects restore --help", "projects delete --help"}
 	case "projects list":
 		out.Usage += " [--archived]"
 		out.Optional = []string{"--archived (include archived projects)"}
@@ -300,6 +332,17 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " --repository OWNER/REPO [--project PROJECT_ID] --key KEY"
 		out.Required, out.Optional = []string{"--repository OWNER/REPO (the new GitHub name)", "--key KEY"}, []string{project}
 		out.Semantics = append(out.Semantics, "Project manager: after a GitHub transfer or rename, record the repository's new name. The server verifies it is the same repository ID; a different repository is refused.")
+	case "projects work-style":
+		out.Usage += " [--branch BRANCH] [--project PROJECT_ID]"
+		out.Optional = []string{"--branch BRANCH (the branch agents push to, for develop)", project}
+		out.Semantics = []string{"The answers to \"How do you want to work?\": each way of working with its settings and AGENTS.md lines, the review amounts, the closest to the current settings, and the one the repository suggests. Changes nothing."}
+		out.Documentation = "docs/work-styles.md"
+	case "projects work-style-set":
+		out.Usage += " --style jobs|simple|stacked|develop [--amount light|standard|thorough] [--branch BRANCH] [--change KEY=VALUE]... --basis BASIS [--project PROJECT_ID [--worker WORKER_ID]] --key KEY"
+		out.Required = []string{"--style", "--amount (except for jobs)", "--basis BASIS (from projects work-style)", "--key KEY"}
+		out.Optional = []string{"--branch BRANCH (develop only)", "--change KEY=VALUE (repeat; use this value instead of the preset's)", "--worker WORKER_ID (with --project: start automatic reviews as this worker of that project)", project}
+		out.Semantics = append(out.Semantics, "Saves every setting the user's choice changes, or none. On a new project it also sets PR reviews up.")
+		out.Documentation = "docs/work-styles.md"
 	case "projects archive":
 		out.Usage += " [--project PROJECT_ID] --key KEY"
 		out.Required, out.Optional = []string{"--key KEY"}, []string{project}

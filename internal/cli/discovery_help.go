@@ -9,7 +9,7 @@ var discoveryGroups = map[string]string{
 	"profile":                   "create launcher",
 	"workers":                   "create rename spawn startup-receipt retirement retire restore wake-location wake-claim wake-clear wake-report list pause-state pause resume pause-history role role-set",
 	"credentials":               "list grant add label update revoke",
-	"projects":                  "list create watched-branches repository-set archive restore delete",
+	"projects":                  "list create watched-branches repository-set work-style work-style-set archive restore delete",
 	"jobs":                      "create list assigned status read revision history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",

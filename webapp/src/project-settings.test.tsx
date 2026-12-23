@@ -84,7 +84,7 @@ describe('browser connection and appearance input', () => {
       expect(section('appearance').includes('>Save appearance</button>')).toBe(appearance);
       // Only a manager's menu lists the manager sections, and an unknown one opens the first.
       expect(sorting.includes('Archive or delete')).toBe(appearance);
-      if (writes) expect(section('unknown')).toMatch(/aria-current="page"[^>]*>Reviews</u);
+      if (writes) expect(section('unknown')).toMatch(/aria-current="page"[^>]*>How you work</u);
     } finally {
       client.clear();
     }
