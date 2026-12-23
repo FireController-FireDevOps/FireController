@@ -105,6 +105,20 @@ describe('finite explicit cookie actions', () => {
     await expect(api.replacePresentation('worker_one', config, 1, 'presentation-key')).rejects.toMatchObject({ code: 'project_presentation_revision_conflict', status: 409, outcomeUnknown: false });
     expect((await api.workers()).items).toEqual([]); expect(api.instanceId).toBe('instance_one'); expect(api.browserCapabilities.allow_writes).toBe(true);
   });
+  it('preserves the role brief revision conflict as a known safe refusal', async () => {
+    const api = await connected();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      expect(new URL(String(input)).pathname).toBe('/api/v1/projects/project_one/workers/worker_one/role-brief');
+      expect(init.method).toBe('PUT');
+      expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 3, body: 'Current edit' });
+      return refusal(409, 'role_brief_revision_conflict');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.replaceWorkerRoleBrief('worker_one', 'worker_two', 3, 'Current edit', 'role-brief-key'))
+      .rejects.toMatchObject({ code: 'role_brief_revision_conflict', status: 409, outcomeUnknown: false,
+        message: 'The service request failed (role_brief_revision_conflict).' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it('returns unknown after a lost result and only retries when the caller repeats the same key/body', async () => {
     const api = await connected(); const requests: RequestInit[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init: RequestInit) => { requests.push(init); if (requests.length === 1) throw new TypeError('lost committed response'); return json({ id: 'msg_new', conversation_id: 'conv_one', outcome: 'sent' }, 201); }));

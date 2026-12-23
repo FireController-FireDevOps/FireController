@@ -187,6 +187,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
     add('settings', 'review-enrollment-defaults');
+    add('project-roles');
   }
   for (const { event_type: type, resource_id: id } of items) {
     if (type === 'project.presentation_changed') {
@@ -222,7 +223,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('checklist-current', id); add('checklist-history', id);
     } else if (type === 'workers.created' || type === 'workers.retired' || type === 'workers.renamed') {
       add('workers'); add('worker', id);
-      if (type === 'workers.retired') add('worker-delivery-console', id);
+      if (type === 'workers.retired') {
+        add('worker-delivery-console', id);
+        // The current role projection derives vacancy from worker retirement.
+        add('project-roles');
+      }
     } else if (type === 'worker.role_brief_changed') {
       add('worker-role-brief', id);
     } else if (type === 'project.role_changed') {

@@ -6,8 +6,9 @@ import { BrowserActionMemory, MessageComposer, RecipientActions, actionEndsAcces
 import type { InboxItem, Worker } from './types';
 import { WorkerNameEditor } from './worker-name-editor';
 import { ProjectRolesPanel } from './project-roles';
+import { WorkerRoleBriefPanel } from './worker-role-brief';
 
-const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[string | boolean, string | boolean]> }));
+const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[unknown, unknown]> }));
 vi.mock('react', async original => {
   const react = await original<typeof import('react')>();
   return { ...react, useState: <T,>(initial?: T) => {
@@ -203,4 +204,43 @@ it('renders a valid browser-v role-name pattern and explicit initial invalid-sta
  expect(invalid).toContain('Use a lowercase letter followed by');
  expect(invalid).toContain('aria-invalid="true"');
  expect(invalid).toContain('disabled="">Assign role');
+});
+
+it('keeps a local worker name draft visible while the exact worker read refreshes', () => {
+  workspace();
+  const worker = {id:'worker_two',name:'Old'} as Worker;
+  context.composerDraft.push([undefined,{expectedName:'Old',name:'Unsent name'}]);
+  const stale = render(<WorkerNameEditor worker={worker} editable={false}/>);
+  expect(stale).toContain('value="Unsent name"');
+  expect(stale).toContain('data-browser-dirty="true"');
+  expect(stale).toContain('disabled="">Save name');
+  context.composerDraft.push([undefined,{expectedName:'Old',name:'Unsent name'}]);
+  const current = render(<WorkerNameEditor worker={worker} editable/>);
+  expect(current).toContain('value="Unsent name"');
+  expect(current).not.toContain('disabled="">Save name');
+});
+it('retains an entered role name while worker details are stale, without enabling submission',()=>{
+  workspace();
+  const client=new QueryClient();
+  client.setQueryData(['test','worker_one','project-roles'],{items:[]});
+  context.composerDraft.push(['','review-lead']);
+  const html=renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_one" editable={false}/></QueryClientProvider>);
+  expect(html).toContain('value="review-lead"');
+  expect(html).toContain('data-browser-dirty="true"');
+  expect(html).toContain('disabled="">Assign role');
+});
+
+it('keeps role brief and retained rename recovery visible but cannot write while worker details are stale', async () => {
+  const actions = new BrowserActionMemory(()=> 'rename-original');
+  const input = {actor:'worker_one',expectedName:'Old',name:'New'};
+  await actions.run(JSON.stringify(['rename-worker','worker_two']),input,async()=>{throw new ApiError('connection_failed','lost',0,true);},new AbortController().signal).catch(()=>{});
+  workspace(true,'worker_one',actions);
+  const rename=render(<WorkerNameEditor worker={{id:'worker_two',name:'Old'} as Worker} editable={false}/>);
+  expect(rename).toContain('rename-original');
+  expect(rename).toContain('disabled="">Retry rename');
+  context.composerDraft.push([undefined,{expectedRevision:1,body:'Unsent role brief'}]);
+  const brief=render(<WorkerRoleBriefPanel workerId="worker_two" editable={false}/>);
+  expect(brief).toContain('Unsent role brief');
+  expect(brief).toContain('data-browser-dirty="true"');
+  expect(brief).toContain('disabled="">Save role brief');
 });

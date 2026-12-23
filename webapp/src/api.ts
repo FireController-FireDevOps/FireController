@@ -47,7 +47,7 @@ const serverErrorCodes = new Set([
   'schema_unsupported', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured', 'worker_name_changed',
   'no_role_holder', 'job_unassigned', 'ambiguous_recipient',
-  'project_presentation_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
+  'project_presentation_revision_conflict', 'role_brief_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
 
 export class ApiError extends Error {

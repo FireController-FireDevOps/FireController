@@ -9,12 +9,12 @@ import { WorkerRoleBriefPanel } from './worker-role-brief';
 import { ReadState,signalFor,useWorkspace } from './workspace';
 import type { Worker } from './types';
 
-export function WorkerManagement({worker}:{worker:Worker}){
+export function WorkerManagement({worker,current}:{worker:Worker;current:boolean}){
  const {session}=useWorkspace();const [open,setOpen]=useState(false);
- const editable=Boolean(session.api.browserCapabilities.allow_writes&&session.worker&&!session.worker.retired&&!worker.retired);
+ const editable=Boolean(current&&session.api.browserCapabilities.allow_writes&&session.worker&&!session.worker.retired&&!worker.retired);
  return <section className="panel" aria-label="Worker management">
  <button type="button" onClick={()=>setOpen(true)} disabled={open}>Worker management and contact</button>
- {open&&<><WorkerContact worker={worker.id}/>{editable&&<WorkerNameEditor worker={worker}/>}<WorkerRoleBriefPanel workerId={worker.id} editable={editable}/><ProjectRolesPanel workerId={worker.id} editable={editable}/></>}
+ {open&&<><WorkerContact worker={worker.id}/>{!current&&<p className="notice">Worker details are being refreshed. Your draft is retained; saving is unavailable until the current details are verified.</p>}<WorkerNameEditor worker={worker} editable={editable}/><WorkerRoleBriefPanel workerId={worker.id} editable={editable}/><ProjectRolesPanel workerId={worker.id} editable={editable}/></>}
  </section>;
 }
 function WorkerContact({worker}:{worker:string}){

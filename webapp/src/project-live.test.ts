@@ -278,6 +278,29 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it.each(['retirement event', 'full replay'] as const)('refreshes current role holders only in this project on %s', async trigger => {
+    const f = fixture();
+    const roles = f.add(['project-roles']);
+    const inactiveRoles = f.add(['project-roles', 'inactive'], false);
+    const roleHistory = f.add(['project-role-history', 'builder', '']);
+    const otherProject = f.add(['project-roles'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'workers.renamed', resource_id: 'worker_one' }]), signal);
+      expect(roles.reads()).toBe(0);
+      await refreshProjectMetadata(f.client, key, trigger === 'retirement event'
+        ? page([{ event_type: 'workers.retired', resource_id: 'worker_one' }]) : undefined, signal);
+      expect(roles.reads()).toBe(1);
+      expect(roles.state()?.data).toBe('committed');
+      expect(inactiveRoles.reads()).toBe(0);
+      expect(inactiveRoles.state()?.isInvalidated).toBe(true);
+      for (const query of [roleHistory, otherProject]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
+    } finally { f.close(); }
+  });
+
   it('refetches only the named delivery console for pause, primary focus and worker retirement events', async () => {
     const f = fixture();
     const target = f.add(['worker-delivery-console', 'worker_one']);
