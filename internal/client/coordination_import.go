@@ -154,7 +154,7 @@ func (c *Client) PreviewCoordinationImport(ctx context.Context, raw json.RawMess
 		if err = c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, 200, false, &project, 8<<10, decodeResponse); err != nil {
 			return CoordinationImportPreview{}, err
 		}
-		if !ValidConnectorProjectID(project.ID) || !handlePattern.MatchString(project.Handle) ||
+		if !validID(project.ID) || !handlePattern.MatchString(project.Handle) ||
 			(project.ID != expectedProject && project.Handle != expectedProject) || project.RepositoryID != batch.RepositoryID {
 			return CoordinationImportPreview{}, invalidResponse()
 		}
