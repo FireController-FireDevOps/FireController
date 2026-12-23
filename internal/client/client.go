@@ -555,6 +555,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		if wait.runDetails {
 			r.Header.Set("X-FC-Review-Start", "v2")
+			r.Header.Set("X-FC-Run-Lines", "1")
 		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")
