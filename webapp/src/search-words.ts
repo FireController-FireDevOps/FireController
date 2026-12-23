@@ -38,6 +38,55 @@ for (const group of latinFoldGroups) {
   const [target, ...letters] = [...group];
   for (const letter of letters) latinFold.set(letter, target);
 }
+// Unicode 6.1 case mappings differ from modern JavaScript lowercasing.
+// Exact aliases and identity ranges (first, last, stride) match the Go table
+// verified against SQLite's pinned unicode61 vocabulary.
+const unicode61CaseOverrides = new Map<string, string>([
+  ['µ', 'μ'],
+  ['ς', 'σ'],
+  ['ϐ', 'β'],
+  ['ϑ', 'θ'],
+  ['ϕ', 'φ'],
+  ['ϖ', 'π'],
+  ['ϰ', 'κ'],
+  ['ϱ', 'ρ'],
+  ['ϵ', 'ε'],
+  ['ι', 'ι'],
+  ['Å', 'a'],
+]);
+for (const [first, last, stride] of [
+  [0x37f, 0x37f, 1],
+  [0x528, 0x52e, 2],
+  [0x1c89, 0x1c89, 1],
+  [0x1c90, 0x1cba, 1],
+  [0x1cbd, 0x1cbf, 1],
+  [0x2c2f, 0x2c2f, 1],
+  [0xa698, 0xa69a, 2],
+  [0xa796, 0xa79e, 2],
+  [0xa7ab, 0xa7ae, 1],
+  [0xa7b0, 0xa7b4, 1],
+  [0xa7b6, 0xa7c4, 2],
+  [0xa7c5, 0xa7c7, 1],
+  [0xa7c9, 0xa7cb, 2],
+  [0xa7cc, 0xa7dc, 2],
+  [0xa7f5, 0xa7f5, 1],
+  [0x104b0, 0x104d3, 1],
+  [0x10570, 0x1057a, 1],
+  [0x1057c, 0x1058a, 1],
+  [0x1058c, 0x10592, 1],
+  [0x10594, 0x10595, 1],
+  [0x10c80, 0x10cb2, 1],
+  [0x10d50, 0x10d65, 1],
+  [0x118a0, 0x118bf, 1],
+  [0x16e40, 0x16e5f, 1],
+  [0x16ea0, 0x16eb8, 1],
+  [0x1e900, 0x1e921, 1],
+]) {
+  for (let code = first; code <= last; code += stride) {
+    const character = String.fromCodePoint(code);
+    unicode61CaseOverrides.set(character, character);
+  }
+}
 const diacritic = /[\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b\u0323-\u0328\u032d\u032e\u0330\u0331]/u;
 const token = /[\p{L}\p{N}\p{Co}]/u;
 const cherokee = /\p{Script=Cherokee}/u;
@@ -56,7 +105,7 @@ function words(text: string): Word[] {
       if (start < 0) start = at;
       // Lowercase one code point at a time (not contextual final sigma).
       // Cherokee case was added after Unicode 6.1; preserve it as SQLite does.
-      folded += latinFold.get(character) ?? (character === 'ς' ? 'σ' : cherokee.test(character) ? character : character.toLowerCase());
+      folded += latinFold.get(character) ?? unicode61CaseOverrides.get(character) ?? (cherokee.test(character) ? character : character.toLowerCase());
     } else if (!diacritic.test(character)) finish();
     at += character.length;
   }

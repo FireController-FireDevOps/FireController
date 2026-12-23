@@ -75,6 +75,45 @@ async function connect(client: Api): Promise<void> {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+describe('search retained job owners', () => {
+  const jobItem = {kind: 'job', id: 'job_one', title: 'Backup', snippet: 'backup work', field: 'brief', status: 'active', at: '2026-10-15T12:00:00Z'};
+  const noteItem = {...jobItem, kind: 'note', id: 'note_one', field: 'note'};
+  const findingItem = {...jobItem, kind: 'finding', id: 'review_run_' + 'a'.repeat(32), field: 'finding', finding: 0, pull_number: 1};
+  async function search(item: unknown, kind: 'job' | 'note' | 'finding' = 'job') {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const response = {project_id: 'project_one', query: 'backup', kind, counts: {job: 1, note: 1, finding: 1}, items: [item], has_more: false};
+    vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+    return client.search({query: 'backup', kind});
+  }
+
+  it.each([
+    {field: 'brief', owner: 'legacy/worker'},
+    {field: 'earlier_progress', owner: 'ops west'},
+    {field: 'progress', owner: 'w'.repeat(3400)},
+  ])('accepts retained opaque job owners on $field matches', async ({field, owner}) => {
+    const item = {...jobItem, field, worker_id: owner};
+    await expect(search(item)).resolves.toMatchObject({items: [item]});
+  });
+
+  it.each(['note', 'finding'] as const)('retains strict worker ID checks on %s items', async kind => {
+    const item = kind === 'note' ? noteItem : findingItem;
+    await expect(search({...item, worker_id: 'worker_one'}, kind)).resolves.toMatchObject({items: [{worker_id: 'worker_one'}]});
+    await expect(search({...item, worker_id: 'legacy/worker'}, kind)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it.each([
+    {...jobItem, worker_id: 'w'.repeat(4096)},
+    {...jobItem, worker_id: '<'.repeat(700)},
+    {...jobItem, worker_id: null},
+    {...jobItem, id: 'legacy/job', worker_id: 'legacy/worker'},
+    {...jobItem, job_id: 'legacy/job', worker_id: 'legacy/worker'},
+  ])('refuses over-budget owners and still validates resource identifiers', async item => {
+    await expect(search(item)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+});
+
 describe('current Jobs list and detail responses', () => {
   it('keeps retained note offsets and the server cursor order in job detail', async () => {
     setupLocation();

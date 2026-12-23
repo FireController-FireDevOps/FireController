@@ -114,6 +114,60 @@ var latinFold = func() map[rune]rune {
 	return fold
 }()
 
+// unicode61 has the Unicode 6.1 simple fold, not today's lowercase map.
+// Keep its remaining case aliases and the code points whose newer lowercase
+// mapping it does not recognize. The ranges (first, last, stride) come from
+// comparing all cased letters/numbers with the actual pinned SQLite vocabulary
+// in TestWordFoldMatchesSQLiteUnicode61; mirror them in search-words.ts.
+var unicode61CaseOverrides = func() map[rune]rune {
+	fold := map[rune]rune{
+		'µ': 'μ',
+		'ς': 'σ',
+		'ϐ': 'β',
+		'ϑ': 'θ',
+		'ϕ': 'φ',
+		'ϖ': 'π',
+		'ϰ': 'κ',
+		'ϱ': 'ρ',
+		'ϵ': 'ε',
+		'ι': 'ι',
+		'Å': 'a',
+	}
+	for _, r := range [][3]rune{
+		{0x37f, 0x37f, 1},
+		{0x528, 0x52e, 2},
+		{0x1c89, 0x1c89, 1},
+		{0x1c90, 0x1cba, 1},
+		{0x1cbd, 0x1cbf, 1},
+		{0x2c2f, 0x2c2f, 1},
+		{0xa698, 0xa69a, 2},
+		{0xa796, 0xa79e, 2},
+		{0xa7ab, 0xa7ae, 1},
+		{0xa7b0, 0xa7b4, 1},
+		{0xa7b6, 0xa7c4, 2},
+		{0xa7c5, 0xa7c7, 1},
+		{0xa7c9, 0xa7cb, 2},
+		{0xa7cc, 0xa7dc, 2},
+		{0xa7f5, 0xa7f5, 1},
+		{0x104b0, 0x104d3, 1},
+		{0x10570, 0x1057a, 1},
+		{0x1057c, 0x1058a, 1},
+		{0x1058c, 0x10592, 1},
+		{0x10594, 0x10595, 1},
+		{0x10c80, 0x10cb2, 1},
+		{0x10d50, 0x10d65, 1},
+		{0x118a0, 0x118bf, 1},
+		{0x16e40, 0x16e5f, 1},
+		{0x16ea0, 0x16eb8, 1},
+		{0x1e900, 0x1e921, 1},
+	} {
+		for ch := r[0]; ch <= r[1]; ch += r[2] {
+			fold[ch] = ch
+		}
+	}
+	return fold
+}()
+
 // The unicode61 tokenizer consumes these combining diacritics within a
 // token and skips them otherwise. Other marks act as separators.
 func searchDiacritic(r rune) bool {
@@ -131,8 +185,8 @@ func foldSearchWord(text string) string {
 		}
 		if to, ok := latinFold[r]; ok {
 			r = to
-		} else if r == 'ς' {
-			r = 'σ'
+		} else if to, ok := unicode61CaseOverrides[r]; ok {
+			r = to
 		} else if !unicode.Is(unicode.Cherokee, r) {
 			// Cherokee acquired lowercase forms after Unicode 6.1. SQLite
 			// unicode61 preserves their original case.

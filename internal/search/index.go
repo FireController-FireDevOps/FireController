@@ -312,6 +312,10 @@ func progressVersion(title string) sourceVersion {
 	return sourceVersion{revision: 1, titleHash: hex.EncodeToString(sum[:])}
 }
 
+// Import events identify only their own project's new job mappings. The
+// project-prefixed primary key scopes the lookup, without reading item_json.
+const importedJobRefsSQL = `SELECT project_id,job_id,0 FROM coordination_import_records WHERE project_id=? AND import_revision=?`
+
 const (
 	sourceJob      = "job"
 	sourceProgress = "progress"
@@ -415,7 +419,7 @@ func (x *Index) follow(ctx context.Context) error {
 					return err
 				}
 				read++
-				if strings.HasPrefix(e.kind, "job.") || strings.HasPrefix(e.kind, "note.") || e.kind == "review.observed" {
+				if strings.HasPrefix(e.kind, "job.") || strings.HasPrefix(e.kind, "note.") || e.kind == "review.observed" || e.kind == core.CoordinationImportedEvent {
 					events = append(events, e)
 				}
 			}
@@ -431,13 +435,21 @@ func (x *Index) follow(ctx context.Context) error {
 				case e.kind == "review.observed":
 					// The event's revision is the snapshot its runs start at.
 					err = readRefs(ctx, tx, sourceRun, changed, `SELECT project_id,id,0 FROM review_run_memberships WHERE project_id=? AND start_revision=?`, e.project, e.revision)
-				default:
-					job := ref{e.project, sourceJob, e.resource}
-					if _, done := changed[job]; done {
-						continue
+				case e.kind == core.CoordinationImportedEvent:
+					// Prepared imports write native jobs and progress without
+					// individual job events. The event revision identifies the
+					// exact batch in this project, not every historical import.
+					imported := map[ref]sourceVersion{}
+					if err = readRefs(ctx, tx, sourceJob, imported, importedJobRefsSQL, e.project, e.revision); err != nil {
+						return err
 					}
-					changed[job] = sourceVersion{}
-					err = readRefs(ctx, tx, sourceProgress, changed, `SELECT p.project_id,p.sequence,j.title FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id WHERE p.project_id=? AND p.job_id=?`, e.project, e.resource)
+					for job := range imported {
+						if err = readJobRefs(ctx, tx, changed, job); err != nil {
+							return err
+						}
+					}
+				default:
+					err = readJobRefs(ctx, tx, changed, ref{e.project, sourceJob, e.resource})
 				}
 				if err != nil {
 					return err
@@ -472,6 +484,16 @@ func (x *Index) follow(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// readJobRefs gathers a job and its retained progress once per event page.
+// The project/job index bounds the progress read to this job.
+func readJobRefs(ctx context.Context, tx *sql.Tx, into map[ref]sourceVersion, job ref) error {
+	if _, done := into[job]; done {
+		return nil
+	}
+	into[job] = sourceVersion{}
+	return readRefs(ctx, tx, sourceProgress, into, `SELECT p.project_id,p.sequence,j.title FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id WHERE p.project_id=? AND p.job_id=?`, job.project, job.key)
 }
 
 func readRefs(ctx context.Context, tx *sql.Tx, source string, into map[ref]sourceVersion, query string, args ...any) error {
