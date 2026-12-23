@@ -26,6 +26,8 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	for _, domain := range executionDomains {
 		var steps [][]string
 		switch domain {
+		case "review_execution":
+			steps = [][]string{core.AttemptStartedAheadStep}
 		case "review_scheduling":
 			steps = [][]string{core.AutoEnrollStep}
 		case "review_route_policy":

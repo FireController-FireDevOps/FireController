@@ -3757,6 +3757,7 @@ export class Api {
             value.observed_at !== first.observed_at ||
             value.recorded_at !== first.recorded_at ||
             value.pull_number !== first.pull_number ||
+            String(value.started_ahead_of) !== String(first.started_ahead_of) ||
             !sameRetainedRun(value.run, first.run) ||
             value.run.found !== first.run.found ||
             value.run.complete !== first.run.complete ||

@@ -889,7 +889,7 @@ var baselineSchema = []string{
 	`CREATE TABLE review_cli_preflight(attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),project_id TEXT NOT NULL REFERENCES projects(id),body_json TEXT NOT NULL)`,
 	`CREATE TABLE review_hosted_preflight(attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),project_id TEXT NOT NULL REFERENCES projects(id),body_json TEXT NOT NULL)`,
 	`CREATE TABLE review_hosted_allowance_queries(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),operation_id TEXT NOT NULL REFERENCES review_operations(id),capability_fingerprint TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision IN (1,2)),body_json TEXT NOT NULL)`,
-	`CREATE TABLE "review_execution_attempts"(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL)`,
+	`CREATE TABLE "review_execution_attempts"(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL, ` + reviewAttemptStartedAheadColumn + `)`,
 	`CREATE TABLE review_operation_waits(operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),baseline_attempt_id TEXT REFERENCES review_execution_attempts(id),retry_not_before TEXT NOT NULL DEFAULT '',paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN(0,1)),CHECK((baseline_attempt_id IS NULL AND retry_not_before='') OR (baseline_attempt_id IS NOT NULL AND retry_not_before<>'')))`,
 	`CREATE TABLE "review_execution_reservations"(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id), execution_ended_at TEXT NOT NULL DEFAULT '',PRIMARY KEY(provider,repository_id,pull_number,action_class))`,
 	`CREATE TABLE review_execution_evidence(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),operation_id TEXT NOT NULL REFERENCES review_operations(id),body_json TEXT NOT NULL,fingerprint TEXT NOT NULL)`,
@@ -1367,7 +1367,7 @@ var baselineDomainVersions = map[string]int{
 	"review_cli_capture_releases":       1,
 	"review_comparison":                 2,
 	"review_evidence":                   6,
-	"review_execution":                  13,
+	"review_execution":                  14,
 	"review_execution_indexes":          9,
 	"review_fronts":                     1,
 	"review_hosted_capture_releases":    1,
@@ -1470,6 +1470,14 @@ const reviewAutoEnrollTableSQL = `CREATE TABLE review_auto_enroll(project_id TEX
 // AutoEnrollStep upgrades review_scheduling v2 to v3 by adding automatic
 // enrollment rules. Remove it after it is live.
 var AutoEnrollStep = []string{reviewAutoEnrollTableSQL}
+
+// started_ahead_json lists the PRs ahead in the queue that a review started
+// before because their check took longer than the two-minute limit.
+const reviewAttemptStartedAheadColumn = `started_ahead_json TEXT NOT NULL DEFAULT '[]' CHECK(length(CAST(started_ahead_json AS BLOB))<=512)`
+
+// AttemptStartedAheadStep upgrades review_execution v13 to v14. Remove it after
+// it is live.
+var AttemptStartedAheadStep = []string{`ALTER TABLE review_execution_attempts ADD COLUMN ` + reviewAttemptStartedAheadColumn}
 
 // RouteEntriesStep upgrades review_route_policy v2 to v3 by adding route
 // entries. Remove it after it is live.

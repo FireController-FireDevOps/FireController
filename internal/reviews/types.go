@@ -305,4 +305,7 @@ type RunDetailResponse struct {
 	Run        RunSummary    `json:"run"`
 	Findings   []FindingView `json:"findings"`
 	Cursor     string        `json:"cursor,omitempty"`
+	// StartedAheadOf lists PRs that were ahead in the queue but could not be
+	// checked within two minutes, so this review started before them.
+	StartedAheadOf []int64 `json:"started_ahead_of,omitempty"`
 }
