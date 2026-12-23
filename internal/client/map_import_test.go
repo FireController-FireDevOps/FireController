@@ -319,6 +319,84 @@ func TestMapImportClientActualServiceReplayHistoryAndManualConflict(t *testing.T
 	}
 }
 
+func TestMapImportClientLargeConflictDetailsRemainKnown(t *testing.T) {
+	doc := preparedMapDocument()
+	doc.Entries = make([]client.MapImportItem, 21)
+	for i := range doc.Entries {
+		doc.Entries[i] = preparedMapDocument().Entries[0]
+		doc.Entries[i].SourceKey = fmt.Sprintf("key-%03d-%s", i, strings.Repeat("a", 120))
+	}
+	raw := preparedMapJSON(t, doc)
+	var response atomic.Value
+	var status atomic.Int64
+	var calls atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(status.Load()))
+		_, _ = io.WriteString(w, response.Load().(string))
+	}))
+	defer s.Close()
+	c := newClient(t, s)
+	makeDetails := func() map[string]any {
+		items := make([]map[string]any, 20)
+		for i := range items {
+			items[i] = map[string]any{"source_key": doc.Entries[i].SourceKey, "reason": "source_content_changed", "current_revision": 123456789}
+		}
+		return map[string]any{"conflicts": 21, "items": items, "has_more": true}
+	}
+	cases := []struct {
+		name, code string
+		status     int
+		edit       func(map[string]any)
+		known      bool
+	}{
+		{"valid", "map_import_conflict", 409, func(d map[string]any) {}, true},
+		{"maximum revision", "map_import_conflict", 409, func(d map[string]any) {
+			d["items"].([]map[string]any)[0]["current_revision"] = int64(9223372036854775807)
+		}, true},
+		{"generic detail budget", "revision_conflict", 409, func(d map[string]any) {}, false},
+		{"wrong status", "map_import_conflict", 400, func(d map[string]any) {}, false},
+		{"invalid count", "map_import_conflict", 409, func(d map[string]any) { d["conflicts"] = 101 }, false},
+		{"inconsistent continuation", "map_import_conflict", 409, func(d map[string]any) { d["has_more"] = false }, false},
+		{"unknown field", "map_import_conflict", 409, func(d map[string]any) { d["extra"] = "invalid" }, false},
+		{"duplicate source", "map_import_conflict", 409, func(d map[string]any) {
+			items := d["items"].([]map[string]any)
+			items[1]["source_key"] = items[0]["source_key"]
+		}, false},
+		{"invalid reason", "map_import_conflict", 409, func(d map[string]any) { d["items"].([]map[string]any)[0]["reason"] = "not_a_supported_reason" }, false},
+		{"invalid revision", "map_import_conflict", 409, func(d map[string]any) { d["items"].([]map[string]any)[0]["current_revision"] = -123456789 }, false},
+		{"oversized details", "map_import_conflict", 409, func(d map[string]any) { d["items"].([]map[string]any)[0]["source_key"] = strings.Repeat("a", 8<<10) }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			details := makeDetails()
+			tc.edit(details)
+			b, _ := json.Marshal(details)
+			if len(b) <= 4096 {
+				t.Fatalf("fixture did not exceed detail budget: %d", len(b))
+			}
+			t.Logf("details bytes: %d", len(b))
+			envelope, _ := json.Marshal(map[string]any{"error": map[string]any{"code": tc.code, "message": "safe", "details": details}, "request_id": "request-one"})
+			response.Store(string(envelope))
+			status.Store(int64(tc.status))
+			before := calls.Load()
+			_, err := c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
+			var failure *client.Error
+			if !errors.As(err, &failure) || calls.Load() != before+1 || failure.OutcomeUnknown == tc.known {
+				t.Fatal("wrong refusal certainty", err)
+			}
+			if tc.known && (failure.Code != "map_import_conflict" || failure.Status != 409 || !strings.Contains(failure.Action, "Preview")) {
+				t.Fatal("lost known refusal guidance", err)
+			}
+		})
+	}
+}
+
 func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	f := newMutationFixture(t)
 	if e := projectmap.EnsureSchema(t.Context(), f.store); e != nil {
@@ -367,8 +445,9 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Preview explicit positive-revision updates before the intervening edits.
-	// The longest supported refusal details include revision_changed and the
-	// actual current revisions; all source keys use the maximum 128 bytes.
+	// The refusal includes revision_changed and actual current revisions;
+	// all source keys use the maximum 128 bytes. Larger modeled details are
+	// qualified separately in TestMapImportClientLargeConflictDetailsRemainKnown.
 	doc.Source.Snapshot = "new source version"
 	for i := range doc.Entries {
 		doc.Entries[i].ExpectedRevision = 1
