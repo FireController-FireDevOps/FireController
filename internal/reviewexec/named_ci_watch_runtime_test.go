@@ -285,14 +285,18 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	}
 
 	// A queue edit is a new configuration revision with the same reader.
+	// A sweep looks at one watch, soonest expiry first: the refused old one, then
+	// the current one.
 	f.configure(t, attemptProject, capability.ID, revision, false)
 	restart(reader)
+	step()
 	step()
 	if fake.observations != 5 {
 		t.Fatal("an ordinary configuration revision ended the retained watch")
 	}
 	f.configure(t, attemptProject, capability.ID, revision+1, true)
 	restart(reader)
+	step()
 	step()
 	if fake.observations != 5 {
 		t.Fatal("project configuration changed; retained watch must not poll")
