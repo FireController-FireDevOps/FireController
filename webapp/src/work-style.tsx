@@ -142,10 +142,13 @@ function WorkStyleForm({
   const edited = style === 'jobs' ? [] : shown.filter(isEdited);
   const range = roundRange(view, wanted);
   const mainPicked = style === 'develop' && view.branch === view.main_branch;
-  const valid = !mainPicked && Object.entries(edits).every(([name, value]) => {
-    if (name === workKeys.rounds || name === workKeys.tiers) return !range || range.bySize || validRounds(range.rounds);
-    return value === '' || validSettingValue(descriptors.get(name)!, value);
-  });
+  const valid =
+    !mainPicked &&
+    Object.entries(edits).every(([name, value]) => {
+      if (name === workKeys.rounds || name === workKeys.tiers)
+        return !range || range.bySize || validRounds(range.rounds);
+      return value === '' || validSettingValue(descriptors.get(name)!, value);
+    });
   const save = () =>
     void action.run({
       worker: selected || worker,
@@ -290,7 +293,7 @@ function WorkStyleForm({
           <span className="work-note" role="status">
             {same
               ? `You work: ${chosen.name}${amountText(view, style, amount)}${editedText(edited.length)}.`
-              : changed.length > 0 && !setUp
+              : changed.length > 0 && !setUp && style !== 'jobs'
                 ? 'Crossed-out values are what you have now.'
                 : ''}
           </span>

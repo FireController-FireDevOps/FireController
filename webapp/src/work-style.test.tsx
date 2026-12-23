@@ -141,7 +141,7 @@ describe('the How you work page', () => {
   it('explains what is missing instead of offering it', () => {
     const html = page(view('jobs', 'standard', {}, { reviews: 'unavailable' }));
     expect(html).toContain('has to connect them');
-    expect(html.match(/name="work-style" disabled=""/gu)).toHaveLength(3);
+    expect(html.match(/<input(?=[^>]*name="work-style")[^>]*disabled=""/gu)).toHaveLength(3);
     expect(page(view('simple', 'light'), false)).toContain('it needs a project manager');
     expect(save(page(view('simple', 'light'), false))).toBeUndefined();
   });

@@ -93,7 +93,7 @@
   max-width: 260px;
 }
 .browser-action-form .work-round {
-  width: 110px;
+  width: 124px;
 }
 .work-row .operator-setting-line h4 {
   flex: 1 0 auto;
@@ -148,4 +148,7 @@
     width: 76px;
     height: 54px;
   }
+}
+.work-block select {
+  max-width: 320px;
 }

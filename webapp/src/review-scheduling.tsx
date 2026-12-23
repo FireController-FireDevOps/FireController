@@ -353,11 +353,12 @@ function ProjectSchedulingEditor({
           This control changes Hosted scheduling only. CLI scheduling is preserved; use CLI or MCP to change it.
           Existing grants and review limits still apply.
         </p>
-        {choose && needsAuthorizer && !selected && (
+        {needsAuthorizer && !selected && (
           <AuthorizingWorker
             value={action.retained?.input.worker ?? worker}
             change={setWorker}
             disabled={action.locked}
+            load={choose}
           />
         )}
         {needsAuthorizer && selected && <p>Authorizing worker: {session.worker?.name}</p>}

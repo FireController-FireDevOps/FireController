@@ -233,18 +233,23 @@ func TestExistingSettingsStayUntilSomeoneSaves(t *testing.T) {
 	start := count()
 	view := f.view("")
 	left := edits(view)
-	if view.Current.Style != model.Develop || view.Current.Amount != model.Light || len(left) != 2 || left[settingsmodel.MaxReviewFiles][1] != "80" || left[settingsmodel.RoundDefaults][1] == "" {
+	if view.Current.Style != model.Develop || view.Current.Amount != model.Standard || len(left) != 2 || left[settingsmodel.MaxReviewFiles][1] != "80" || left[settingsmodel.RoundDefaults][1] == "" {
 		t.Fatal(view.Current, left)
 	}
 	changes := map[string]string{}
 	for key, value := range left {
 		changes[key] = value[1]
 	}
-	if got := f.save(model.SetRequest{Style: model.Develop, Amount: model.Light, Changes: changes}); len(got.Changed) != 0 || count() != start {
+	if got := f.save(model.SetRequest{Style: model.Develop, Amount: model.Standard, Changes: changes}); len(got.Changed) != 0 || count() != start {
 		t.Fatal("saving what is already there changed something", got)
 	}
+	f.set(settingsmodel.RoundDefaults, `{"hosted":{"minimum":2,"maximum":4},"cli":{"minimum":2,"maximum":5}}`)
+	if got := f.view("").Current.Amount; got != model.Thorough {
+		t.Fatal("two or more rounds of each kind read as", got)
+	}
+	f.set(settingsmodel.RoundDefaults, changes[settingsmodel.RoundDefaults])
 	delete(changes, settingsmodel.MaxReviewFiles)
-	if got := f.save(model.SetRequest{Style: model.Develop, Amount: model.Light, Changes: changes}); len(got.Changed) != 1 || got.Changed[0].Key != settingsmodel.MaxReviewFiles {
+	if got := f.save(model.SetRequest{Style: model.Develop, Amount: model.Standard, Changes: changes}); len(got.Changed) != 1 || got.Changed[0].Key != settingsmodel.MaxReviewFiles {
 		t.Fatal(got)
 	}
 }

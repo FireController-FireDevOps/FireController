@@ -196,15 +196,38 @@ func Closest(values map[string]string, reviewsReady bool) (style, amount string)
 	default:
 		style = Stacked
 	}
-	switch {
-	case values[settingsmodel.RoundDefaults] != "":
-		amount = Light
-	case values[settingsmodel.RoundSizeTiers] != "":
-		amount = Thorough
-	default:
-		amount = Standard
+	return style, closestAmount(values)
+}
+
+// closestAmount goes by the rounds a project really gets, so its own numbers
+// land next to the amount they resemble.
+func closestAmount(values map[string]string) string {
+	low, high := int64(1), int64(3)
+	if fixed := values[settingsmodel.RoundDefaults]; fixed != "" {
+		type rounds struct {
+			Minimum int64 `json:"minimum"`
+			Maximum int64 `json:"maximum"`
+		}
+		var r struct{ Hosted, CLI rounds }
+		if json.Unmarshal([]byte(fixed), &r) == nil {
+			low, high = min(r.Hosted.Minimum, r.CLI.Minimum), max(r.Hosted.Maximum, r.CLI.Maximum)
+		}
+	} else if sizes := values[settingsmodel.RoundSizeTiers]; sizes != "" {
+		var table reviewtiers.Table
+		if json.Unmarshal([]byte(sizes), &table) == nil {
+			low, high = table[0].CLIMin, table[0].CLIMax
+			for _, tier := range table {
+				low, high = min(low, tier.CLIMin, tier.HostedMin), max(high, tier.CLIMax, tier.HostedMax)
+			}
+		}
 	}
-	return style, amount
+	switch {
+	case high <= 1:
+		return Light
+	case low >= 2:
+		return Thorough
+	}
+	return Standard
 }
 
 // Same compares two values of one setting: lists in any order, JSON by content.

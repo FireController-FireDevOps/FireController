@@ -19,7 +19,7 @@ How much review is a separate choice for the three with PRs: `light`, `standard`
 ## What saving does
 
 - **Reading or picking changes nothing.** A project's settings stay as they are until someone saves. Updating FireController doesn't change them either.
-- **The preset isn't stored.** The current one is worked out from the settings: paused or never set up is `jobs`, independent mode is `simple`, stacked mode is `develop` with an integration branch and `stacked` without. Values that differ from the closest preset show as "Changed by you".
+- **The preset isn't stored.** The current one is worked out from the settings: paused or never set up is `jobs`, independent mode is `simple`, stacked mode is `develop` with an integration branch and `stacked` without. The review amount goes by the rounds in force: never more than one is `light`, always two or more is `thorough`, and the rest is `standard`. Values that differ from the closest preset show as "Changed by you".
 - **Only what differs is written**, in one step: every change is saved, or none. Settings outside the preset, such as queue sorting or the coordinator feed, are never touched. An existing PR keeps its own rounds; new amounts are for PRs added later.
 - **A save must match its preview.** Each read returns a `basis`. If a setting, or the main branch, changed since then, the save is refused with `work_style_changed`.
 - **Automatic reviews need a worker** to start as. The website asks for one if none is selected, and only when it turns automatic reviews on.

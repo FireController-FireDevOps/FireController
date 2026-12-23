@@ -9,10 +9,13 @@ export function AuthorizingWorker({
   value,
   change,
   disabled,
+  load = true,
 }: {
   value: string;
   change(worker: string): void;
   disabled: boolean;
+  /** False puts off reading the workers, for an editor that is still closed. */
+  load?: boolean;
 }) {
   const { session, key } = useWorkspace();
   const [cursor, setCursor] = useState('');
@@ -21,6 +24,7 @@ export function AuthorizingWorker({
     queryKey: [...key, 'scheduling-workers', cursor],
     queryFn: ({ signal }) =>
       session.api.workers({ limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
+    enabled: load,
     staleTime: 30_000,
     retry: retryOverloaded,
   });
