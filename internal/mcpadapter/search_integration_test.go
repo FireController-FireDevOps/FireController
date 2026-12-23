@@ -28,7 +28,7 @@ func TestSearchAndWhatChangedMCP(t *testing.T) {
 	session := connect(t, adapter(t, path, "chosen"), "")
 	var job client.JobReceipt
 	decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": "search-setup", "title": "Quokka searchable"}), &job)
-	request := map[string]any{"job_id": job.ID, "idempotency_key": "note-once", "expected_revision": 1, "what_changed": map[string]any{"title": "Shipped", "body": "Private draft not copied"}}
+	request := map[string]any{"job_id": job.ID, "idempotency_key": "note-once", "expected_revision": 1, "what_changed": map[string]any{"expected_revision": 0, "title": "Shipped", "body": "Private draft not copied"}}
 	var first, replay client.JobReceipt
 	decodeResult(t, call(t, session, "job_update", request), &first)
 	decodeResult(t, call(t, session, "job_update", request), &replay)

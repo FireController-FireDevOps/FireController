@@ -338,6 +338,7 @@ LIMIT 1`).Scan(&bad)
  WHERE c.job_id IS NULL OR e.last_revision>c.revision
  OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.first_revision AND (h.title<>e.title OR h.created_at<>e.original_at))
  OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.last_revision AND (h.title<>e.title OR h.body<>e.body))
+ OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.title=e.title AND h.revision>e.last_revision)
  OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision>=e.first_revision AND h.revision<=c.revision AND h.title='')
  LIMIT 1`).Scan(&bad)
 	if err == nil {

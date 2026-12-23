@@ -32,7 +32,7 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		}
 		return out.Items
 	}
-	note := map[string]any{"title": "Backups finish sooner", "body": "They take 5 minutes instead of 50."}
+	note := map[string]any{"expected_revision": 0, "title": "Backups finish sooner", "body": "They take 5 minutes instead of 50."}
 
 	if got := edit("first", 1, map[string]any{"what_changed": note}); got.Revision != 2 || got.Outcome != "updated" {
 		t.Fatalf("note-only edit = %+v", got)
@@ -42,9 +42,9 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		t.Fatalf("first = %+v", first)
 	}
 	// The same title corrects the text and keeps its date.
-	fixed := map[string]any{"title": "Backups finish sooner", "body": "They take 6 minutes instead of 50."}
+	fixed := map[string]any{"expected_revision": 1, "title": "Backups finish sooner", "body": "They take 6 minutes instead of 50."}
 	edit("correct", 2, map[string]any{"what_changed": fixed})
-	if got := edit("same", 3, map[string]any{"what_changed": fixed}); got.Outcome != "unchanged" || got.Revision != 3 {
+	if got := edit("same", 3, map[string]any{"what_changed": map[string]any{"expected_revision": 2, "title": fixed["title"], "body": fixed["body"]}}); got.Outcome != "unchanged" || got.Revision != 3 {
 		t.Fatalf("repeated note = %+v", got)
 	}
 	if items := read(); len(items) != 1 || items[0].At != first[0].At || items[0].Body != fixed["body"] {
@@ -60,14 +60,14 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		t.Fatalf("stale new key = %d %s", r.Code, r.Body)
 	}
 	// A new title is a further change from the same job; the first one stays.
-	edit("second", 3, map[string]any{"status": "completed", "what_changed": map[string]any{"title": "Backups retry", "body": "A failed one runs again."}})
+	edit("second", 3, map[string]any{"status": "completed", "what_changed": map[string]any{"expected_revision": 2, "title": "Backups retry", "body": "A failed one runs again."}})
 	if items := read(); len(items) != 2 || items[0].Title != "Backups retry" || items[1].Body != fixed["body"] {
 		t.Fatalf("second = %+v", items)
 	}
 	if s := summaryRead(t, a, base, token); s.Revision != 3 || s.JobRevision != 4 || s.Title != "Backups retry" {
 		t.Fatalf("summary = %+v", s)
 	}
-	edit("withdraw", 4, map[string]any{"what_changed": map[string]any{"title": "", "body": ""}})
+	edit("withdraw", 4, map[string]any{"what_changed": map[string]any{"expected_revision": 3, "title": "", "body": ""}})
 	if items := read(); len(items) != 0 {
 		t.Fatalf("withdrawn notes listed: %+v", items)
 	}
