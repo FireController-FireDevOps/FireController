@@ -205,6 +205,18 @@ func TestMapImportClientStrictPreviewReceiptsAndBoundPaths(t *testing.T) {
 	if _, e := c.PreviewMapImport(t.Context(), raw); e != nil {
 		t.Fatal(e)
 	}
+	compact, _ := json.Marshal(map[string]any{"ready": true, "preview_sha256": preview.PreviewSHA256, "plan": preview.Plan, "conflicts": 0})
+	response.Store(string(compact))
+	if v, e := c.PreviewMapImportCompact(t.Context(), raw); e != nil || v.Document.Version != 0 || v.PreviewSHA256 != preview.PreviewSHA256 {
+		t.Fatal("compact preview", v, e)
+	}
+	if _, e := c.PreviewMapImport(t.Context(), raw); e == nil {
+		t.Fatal("full preview accepted a response without its document")
+	}
+	response.Store(string(data))
+	if _, e := c.PreviewMapImportCompact(t.Context(), raw); e == nil {
+		t.Fatal("compact preview accepted an echoed document")
+	}
 	for _, edit := range []func(map[string]any){func(v map[string]any) { delete(v, "ready") }, func(v map[string]any) { v["ready"] = nil }, func(v map[string]any) { v["ready"] = false }, func(v map[string]any) { v["conflicts"] = 1 }, func(v map[string]any) { v["preview_sha256"] = "" }, func(v map[string]any) { v["extra"] = true }, func(v map[string]any) { v["plan"].([]any)[0].(map[string]any)["source_key"] = "other" }, func(v map[string]any) { v["document"].(map[string]any)["source"].(map[string]any)["repository_id"] = 2 }} {
 		var v map[string]any
 		json.Unmarshal(data, &v)

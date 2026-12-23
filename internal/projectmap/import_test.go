@@ -156,6 +156,26 @@ func TestMapImportPreviewConservationNormalizationAndBinding(t *testing.T) {
 	wrong := doc
 	wrong.Source.RepositoryID = 2
 	expect(t, f.call("POST", f.importPath()+"/preview", f.admin, "", wrong), 400)
+
+	// The compact preview returns the same plan and binding without the document.
+	w := f.call("POST", f.importPath()+"/preview?compact=true", f.admin, "", doc)
+	expect(t, w, 200)
+	var fields map[string]json.RawMessage
+	decode(t, w, &fields)
+	if _, echoed := fields["document"]; echoed || len(fields) != 4 {
+		t.Fatal("compact preview fields", fields)
+	}
+	var compact projectmap.ImportPreview
+	decode(t, w, &compact)
+	if compact.PreviewSHA256 != preview.PreviewSHA256 || !compact.Ready || !reflect.DeepEqual(compact.Plan, preview.Plan) {
+		t.Fatal("compact preview differs from the full plan", compact)
+	}
+	for _, query := range []string{"compact=false", "compact=", "compact=true&compact=true", "other=true"} {
+		expect(t, f.call("POST", f.importPath()+"/preview?"+query, f.admin, "", doc), 400)
+	}
+	if !reflect.DeepEqual(before, f.importState()) {
+		t.Fatal("compact preview mutated state")
+	}
 }
 func TestMapImportStableMappingProvenanceOmissionReplayAndHistory(t *testing.T) {
 	f := setup(t)

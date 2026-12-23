@@ -150,7 +150,11 @@ func TestPackagedMapImportSmoke(t *testing.T) {
 	preview := func(file string) client.MapImportPreview {
 		t.Helper()
 		var out client.MapImportPreview
-		decode(t, call("map", "import-preview", "--file", file), &out)
+		raw := call("map", "import-preview", "--file", file)
+		if bytes.Contains(raw, []byte(`"document"`)) {
+			t.Fatal("compact preview echoed document")
+		}
+		decode(t, raw, &out)
 		return out
 	}
 	applyArgs := func(file, hash, key string) []string {

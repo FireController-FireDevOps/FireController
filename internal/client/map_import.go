@@ -269,18 +269,39 @@ func canonicalMapImportDocument(d MapImportDocument) bool {
 	return bytes.Equal(raw, b)
 }
 func (c *Client) PreviewMapImport(ctx context.Context, raw []byte) (MapImportPreview, error) {
+	return c.previewMapImport(ctx, raw, false)
+}
+
+// PreviewMapImportCompact asks for the plan only; the result has no document.
+func (c *Client) PreviewMapImportCompact(ctx context.Context, raw []byte) (MapImportPreview, error) {
+	return c.previewMapImport(ctx, raw, true)
+}
+
+func (c *Client) previewMapImport(ctx context.Context, raw []byte, compact bool) (MapImportPreview, error) {
 	d, err := DecodeMapImportDocument(raw)
 	if err != nil {
 		return MapImportPreview{}, err
 	}
 	body, _ := json.Marshal(d)
 	var v MapImportPreview
-	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("map", "import", "preview"), nil, true, "", body, http.StatusOK, false, &v, 512<<10, decodeReviewResponse); err != nil {
+	path := c.projectPath("map", "import", "preview")
+	if compact {
+		var plan struct {
+			Ready         bool            `json:"ready"`
+			PreviewSHA256 string          `json:"preview_sha256"`
+			Plan          []MapImportPlan `json:"plan"`
+			Conflicts     int64           `json:"conflicts"`
+		}
+		if err = c.requestBounded(ctx, http.MethodPost, path, url.Values{"compact": {"true"}}, true, "", body, http.StatusOK, false, &plan, 512<<10, decodeReviewResponse); err != nil {
+			return v, err
+		}
+		v.Ready, v.PreviewSHA256, v.Plan, v.Conflicts = plan.Ready, plan.PreviewSHA256, plan.Plan, plan.Conflicts
+	} else if err = c.requestBounded(ctx, http.MethodPost, path, nil, true, "", body, http.StatusOK, false, &v, 512<<10, decodeReviewResponse); err != nil {
 		return v, err
 	}
 	a, _ := json.Marshal(d)
 	b, _ := json.Marshal(v.Document)
-	if !bytes.Equal(a, b) || !canonicalMapImportDocument(v.Document) || v.Plan == nil || len(v.Plan) != len(d.Entries) || v.Conflicts < 0 || v.Conflicts > int64(len(v.Plan)) {
+	if !compact && (!bytes.Equal(a, b) || !canonicalMapImportDocument(v.Document)) || v.Plan == nil || len(v.Plan) != len(d.Entries) || v.Conflicts < 0 || v.Conflicts > int64(len(v.Plan)) {
 		return MapImportPreview{}, invalidResponse()
 	}
 	var conflicts int64
