@@ -33,6 +33,7 @@ const labels: Record<string, string> = {
   'settings.health.restore_proof_max_age_days': 'Restore proof age',
   'settings.inbox.reminder_first_seconds': 'First reminder',
   'settings.inbox.reminder_second_seconds': 'Later reminders',
+  'settings.inbox.friction_review_days': 'Mistakes log review',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.coordinator.feed': 'Coordinator feed',

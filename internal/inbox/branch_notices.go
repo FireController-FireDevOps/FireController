@@ -21,6 +21,8 @@ const (
 	NoticeQueuedMerge = "queued_merge"
 	// NoticeCIUnchanged is a CI notice that waits in the inbox without waking.
 	NoticeCIUnchanged = "ci_unchanged"
+	// NoticeFrictionReview asks for a mistakes log review. It names no branch.
+	NoticeFrictionReview = "friction_review"
 )
 
 // CoordinatorFeedRecipient resolves the current role when a producer has a new fact.
@@ -39,7 +41,7 @@ func CoordinatorFeedRecipient(ctx context.Context, tx *sql.Tx, project string) (
 
 // PublishBranchNotice registers the branch fact in the producer's transaction.
 func PublishBranchNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key, worker, body, kind, branch string, pull int64, checks string, quiet bool) error {
-	if !core.ValidBranchName(branch) || !utf8.ValidString(branch) || !utf8.ValidString(checks) {
+	if (kind == NoticeFrictionReview) != (branch == "") || branch != "" && !core.ValidBranchName(branch) || !utf8.ValidString(branch) || !utf8.ValidString(checks) {
 		return core.Fail("validation_failed", "Branch notice facts are invalid.", 400)
 	}
 	id, err := PublishControllerMessage(ctx, tx, scope, key, worker, body)
