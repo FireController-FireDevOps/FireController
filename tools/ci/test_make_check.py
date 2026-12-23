@@ -22,7 +22,7 @@ class MakeGatePreviewTest(unittest.TestCase):
                 env.pop(name, None)
             # If make attempts any real command instead of showing the preview,
             # record it and fail; the recursive make process itself is real.
-            for name in ("python3", "go", "gofmt", "npm", "actionlint", "fixture-lock"):
+            for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "fixture-lock"):
                 command = root / name
                 command.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> calls\nexit 99\n")
                 command.chmod(0o755)
@@ -95,6 +95,8 @@ SELECTION_FIXTURES = (
 SELECTION_STEPS = (
     *(marker for _, _, marker in SELECTION_FIXTURES),
     "coverage-selection",
+    "node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs"
+    " tools/pageshot/retention-and-failures.test.mjs",
 )
 
 
@@ -150,7 +152,7 @@ class MakeCheckTest(unittest.TestCase):
                 + "        with Path('calls').open('a') as calls:\n"
                 f"            calls.write({(marker + chr(10))!r})\n"
             )
-        for name in ("go", "gofmt", "actionlint", "npm"):
+        for name in ("go", "gofmt", "actionlint", "npm", "node"):
             command = self.root / name
             script = f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> calls\n'
             if name == "go":
