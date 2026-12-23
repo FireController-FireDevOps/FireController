@@ -192,6 +192,7 @@ var agentOnlyRoutes = map[string]string{
 	"GET outbox/{worker_id}":                          "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}/delivery":              "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}":                       "by design: the conversation page shows the message",
+	"GET jobs/{job_id}/progress/history":              "by design: the job's History shows the same updates",
 	"GET jobs/{job_id}/history":                       "gap: who wrote a job's instructions, and its earlier versions",
 	"GET jobs/{job_id}/history/{revision}":            "gap: who wrote a job's instructions, and its earlier versions",
 	"GET vars/{key}":                                  "gap: operator variables",

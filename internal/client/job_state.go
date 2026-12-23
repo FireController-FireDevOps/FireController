@@ -157,6 +157,10 @@ func nonnullJobPatch(data []byte) bool {
 					return false
 				}
 			}
+			// A missing verdict would otherwise read as "doesn't match".
+			if name == "check" && nested["matches"] == nil {
+				return false
+			}
 		}
 	}
 	return true
