@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
@@ -49,13 +50,22 @@ const results = (value: Partial<SearchResults> = {}): SearchResults => ({
 });
 const page = (path: string) =>
   renderToStaticMarkup(
-    <MemoryRouter initialEntries={[path]}>
-      <WorkspaceContext.Provider
-        value={{ session: {}, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
-      >
-        <SearchPage />
-      </WorkspaceContext.Provider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <WorkspaceContext.Provider
+          value={
+            {
+              session: { project: { id: 'project_one' } },
+              key: [],
+              home: '/projects/project_one',
+              fail: vi.fn(),
+            } as never
+          }
+        >
+          <SearchPage />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 
 describe('search page', () => {
@@ -90,6 +100,27 @@ describe('search page', () => {
     expect(page('/projects/project_one/search')).not.toContain('Nothing matches');
   });
 
+  it('does not render retained data from another query or project', () => {
+    fixture.query.data = results({ project_id: 'project_two' });
+    expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
+    fixture.query.data = results({ query: 'other words' });
+    expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
+  });
+
+  it('distinguishes too many UTF-8 bytes from an invalid word count', () => {
+    fixture.query.data = results({ query: 'é'.repeat(100), items: [], counts: { job: 0, note: 0, finding: 0 } });
+    const exact = page('/projects/project_one/search?q=' + encodeURIComponent('é'.repeat(100)));
+    expect(exact).toContain('Nothing matches these words.');
+    expect(exact).not.toContain('UTF-8 bytes');
+    const over = page('/projects/project_one/search?q=' + encodeURIComponent('é'.repeat(101)));
+    expect(over).toContain('Search text must be at most 200 UTF-8 bytes.');
+    expect(over).not.toContain('Search for 1 to 12 words.');
+    expect(over).not.toContain('Nothing matches these words.');
+    const words = page('/projects/project_one/search?q=' + encodeURIComponent('a b c d e f g h i j k l m'));
+    expect(words).toContain('Search for 1 to 12 words.');
+    expect(words).not.toContain('UTF-8 bytes');
+  });
+
   it('offers a retry while search starts up', () => {
     fixture.query.error = new ApiError('search_unavailable', 'later', 503);
     const html = page('/projects/project_one/search?q=backup');
@@ -114,6 +145,125 @@ describe('search words', () => {
       { words: ['backup'], phrase: false },
       { words: ['lo'], phrase: false },
     ]);
+  });
+
+  it('highlights unicode61 accent variants and sigma without altering source offsets', () => {
+    expect(marked('caf\u00e9 closes', 'cafe')).toEqual(['caf\u00e9']);
+    expect(marked('cafe closes', 'caf\u00e9')).toEqual(['cafe']);
+    expect(marked('cafe\u0301 closes', 'cafe')).toEqual(['cafe\u0301']);
+    expect(marked('Study e\u0301tude', '\u00e9tude')).toEqual(['e\u0301tude']);
+    expect(marked('e \u00e9tude e\u0301', 'e\u0301')).toEqual(['e', 'e\u0301']);
+    expect(marked('\u039f\u03a3\u0391', '\u039f\u03a3')).toEqual(['\u039f\u03a3\u0391']);
+    expect(marked('\u039f\u03a3', '\u03bf\u03c2')).toEqual(['\u039f\u03a3']);
+    expect(marked('\u1ed9', 'o')).toEqual([]);
+    expect(marked('o\u0323\u0302', 'o')).toEqual(['o\u0323\u0302']);
+    const text = 'Start caf\u00e9, \u039f\u03a3\u0391 and e\u0301tude.';
+    expect(
+      highlightParts(text, 'cafe \u039f\u03a3 etude')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
+  });
+
+  it('uses the unicode61 aliases for Greek letters, micro sign and Angstrom sign', () => {
+    const pairs = [
+      ['\u00b5', '\u03bc'],
+      ['\u03d0', '\u03b2'],
+      ['\u03d1', '\u03b8'],
+      ['\u03d5', '\u03c6'],
+      ['\u03d6', '\u03c0'],
+      ['\u03f0', '\u03ba'],
+      ['\u03f1', '\u03c1'],
+      ['\u03f5', '\u03b5'],
+      ['\u1fbe', '\u03b9'],
+      ['\u212b', 'a'],
+    ];
+    for (const [source, folded] of pairs) {
+      expect(searchTerms(source)).toEqual([{ words: [folded], phrase: false }]);
+      expect(marked(source, folded)).toEqual([source]);
+      expect(marked(folded, source)).toEqual([folded]);
+    }
+    expect(marked('\u00b5s \u03bcs', '\u03bcs')).toEqual(['\u00b5s', '\u03bcs']);
+    expect(marked('\u212bngstr\u00f6m', 'angstrom')).toEqual(['\u212bngstr\u00f6m']);
+  });
+
+  it('preserves the case of letters whose newer lowercase mappings unicode61 lacks', () => {
+    // One representative of each independently observed SQLite identity range.
+    const samples = [
+      '\u{37f}',
+      '\u{528}',
+      '\u{1c89}',
+      '\u{1c90}',
+      '\u{1cbd}',
+      '\u{2c2f}',
+      '\u{a698}',
+      '\u{a796}',
+      '\u{a7ab}',
+      '\u{a7b0}',
+      '\u{a7b6}',
+      '\u{a7c5}',
+      '\u{a7c9}',
+      '\u{a7cc}',
+      '\u{a7f5}',
+      '\u{104b0}',
+      '\u{10570}',
+      '\u{1057c}',
+      '\u{1058c}',
+      '\u{10594}',
+      '\u{10c80}',
+      '\u{10d50}',
+      '\u{118a0}',
+      '\u{16e40}',
+      '\u{16ea0}',
+      '\u{1e900}',
+    ];
+    for (const source of samples) {
+      expect(searchTerms(source)).toEqual([{ words: [source], phrase: false }]);
+      expect(marked(source, source)).toEqual([source]);
+      const lower = source.toLowerCase();
+      if (lower !== source) expect(marked(source, lower)).toEqual([]);
+    }
+  });
+
+  it('keeps Cherokee case distinct as unicode61 does', () => {
+    expect(searchTerms('Ꭰ')).toEqual([{ words: ['Ꭰ'], phrase: false }]);
+    expect(searchTerms('ꭰ')).toEqual([{ words: ['ꭰ'], phrase: false }]);
+    expect(marked('Ꭰ ꭰ', 'Ꭰ')).toEqual(['Ꭰ']);
+    expect(marked('Ꭰ ꭰ', 'ꭰ')).toEqual(['ꭰ']);
+    expect(marked('Ᏸ ᏸ', 'Ᏸ')).toEqual(['Ᏸ']);
+    expect(marked('ᎠꭰᏰ', 'Ꭰꭰ')).toEqual(['ᎠꭰᏰ']);
+  });
+
+  it('treats emoji as separators without changing original display offsets', () => {
+    const text = '🤔retry🚀deploy';
+    expect(searchTerms('🤔🚀')).toEqual([]);
+    expect(searchTerms('🤔retry')).toEqual(searchTerms('retry'));
+    expect(marked(text, 'retr')).toEqual(['retry']);
+    expect(marked(text, '🤔retry')).toEqual(['retry']);
+    expect(marked(text, '"retry deploy"')).toEqual(['retry🚀deploy']);
+    expect(marked(text, '"deploy retry"')).toEqual([]);
+    expect(
+      highlightParts(text, 'retry')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
+  });
+
+  it('joins overlapping exact phrases without duplicating or omitting source text', () => {
+    const text = 'Before backup, lock held tight; after';
+    const query = '"backup lock" "lock held" "held tight"';
+    expect(highlightParts(text, query)).toEqual([
+      { text: 'Before ', match: false },
+      { text: 'backup, lock held tight', match: true },
+      { text: '; after', match: false },
+    ]);
+    expect(marked('a b a b a', '"a b a"')).toEqual(['a b a b a']);
+    expect(marked('backup lock', 'backup lock')).toEqual(['backup', 'lock']);
+    expect(
+      highlightParts(text, query)
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('marks whole words, longer words and exact phrases only', () => {
@@ -152,17 +302,29 @@ describe('search request', () => {
 
   it('sends the words and kind, and accepts matching results', async () => {
     const { result, url } = await searched(
-      results({ kind: 'job', items: [job], has_more: true, cursor: 'next' }),
+      results({ query: 'two words', kind: 'job', items: [job], has_more: true, cursor: 'next' }),
       'job',
     );
     expect(url).toContain('/projects/project_one/search?q=two+words&kind=job');
     expect(result.items).toHaveLength(1);
   });
 
+  // From #230: finding zero is a real finding, and a finding whose original
+  // time was never observed keeps an empty time rather than an invented one.
+  it('keeps finding zero and an unknown finding time', async () => {
+    const { result } = await searched(results({ query: 'two words', items: [{ ...finding, finding: 0, at: '' }] }));
+    expect(result.items[0]).toMatchObject({ finding: 0, at: '' });
+  });
+
   it.each([
-    results({ project_id: 'project_two' }),
-    results({ items: [{ ...finding, finding: undefined }] }),
-    results({ has_more: true }),
+    results({ query: 'two words', project_id: 'project_two' }),
+    results({ query: 'two words', items: [{ ...finding, finding: undefined }] }),
+    results({ query: 'two words', has_more: true }),
+    results({ query: 'wrong words' }),
+    results({ query: 'two words', counts: { job: 0, note: 0, finding: 1 } }),
+    results({ query: 'two words', items: [{ ...finding, id: 'wrong_run' }] }),
+    results({ query: 'two words', items: [{ ...finding, pull_number: 0 }] }),
+    results({ query: 'two words', items: [{ ...job, at: 'not-a-date' }] }),
   ])('refuses results that do not fit the request', async (value) => {
     await expect(searched(value)).rejects.toMatchObject({ code: 'invalid_response' });
   });

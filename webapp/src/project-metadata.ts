@@ -161,6 +161,7 @@ export async function refreshProjectMetadata(
       'jobs',
       'job',
       'job-summary',
+      'changes',
       'workers',
       'worker-retirement',
       'worker',
@@ -228,6 +229,7 @@ export async function refreshProjectMetadata(
     } else if (type === 'job.summary_replaced') {
       add('delivery');
       add('job-summary', id);
+      add('changes');
     } else if (type === 'job.workstream_changed') {
       add('job-workstream', id);
       add('job-workstream-history', id);

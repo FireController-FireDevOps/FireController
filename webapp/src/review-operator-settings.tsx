@@ -5,11 +5,12 @@ import { Link } from 'react-router';
 import { ApiError, validSettingValue } from './api';
 import type { BrowserCapabilities, SettingDescriptor, SettingDetail, SettingScope } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
+import { NumberField } from './number-field';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
 const hostedDispatch = 'settings.review.hosted_dispatch';
 const cliDispatch = 'settings.review.cli_dispatch';
-const labels: Record<string, string> = {
+export const settingLabels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
   'settings.review.integration_branch': 'Integration branch',
   'settings.review.integration_report_workflow': 'Integration report workflow',
@@ -37,7 +38,6 @@ const labels: Record<string, string> = {
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.coordinator.feed': 'Coordinator feed',
-  'settings.alerts.quiet_until': 'Quiet time',
   'settings.pages.pictures': 'Page pictures for agents',
   'settings.review.paused': 'Pause reviews',
   'settings.review.mode': 'Review mode',
@@ -104,7 +104,9 @@ export function DispatchHoldNotice() {
             : `${label} dispatch on hold (${query.data?.scope}).`,
         )
         .join(' ')}{' '}
-      {session.api.browserCapabilities.allow_writes && <Link to={`${home}/settings`}>Review settings</Link>}
+      {session.api.browserCapabilities.allow_writes && (
+        <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
+      )}
     </p>
   );
 }
@@ -145,7 +147,7 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   const { session } = useWorkspace();
   const query = useReviewSetting(descriptor.key);
   const [open, setOpen] = useState(false);
-  const title = labels[descriptor.key] ?? descriptor.key;
+  const title = settingLabels[descriptor.key] ?? descriptor.key;
   const detail = query.data;
   const action = open ? 'Close' : editRefusal(descriptor, session.api.browserCapabilities) ? 'View' : 'Change';
   const conflict = collision(query.error);
@@ -189,7 +191,6 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
 // editRefusal says why this sign-in cannot change the project value, using the
 // write authority the descriptor names; undefined means it can.
 export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
-  if (descriptor.key === 'settings.alerts.quiet_until') return 'Switch quiet time on and off from the project menu.';
   if (!descriptor.scopes.includes('project'))
     return `Instance-wide: an instance administrator changes it with fc settings set ${descriptor.key}.`;
   if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";
@@ -260,40 +261,43 @@ function SettingControls({
         {refusal && <p className="field-note">{refusal}</p>}
         {canEdit && (
           <div className="recipient-actions">
-            <label>
-              This project
-              {detail.descriptor.type === 'integer' ? (
-                <input
-                  aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
-                  type="number"
-                  min={detail.descriptor.minimum}
-                  max={detail.descriptor.maximum}
-                  value={proposed.value}
-                  disabled={action.locked}
-                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-                />
-              ) : detail.descriptor.type === 'text' ? (
-                <input
-                  aria-label={`${title} project value`}
-                  type="text"
-                  maxLength={2048}
-                  value={proposed.value}
-                  disabled={action.locked}
-                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-                />
-              ) : (
-                <select
-                  aria-label={`${title} project value`}
-                  value={proposed.value}
-                  disabled={action.locked}
-                  onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
-                >
-                  {detail.descriptor.values.map((value) => (
-                    <option key={value}>{value}</option>
-                  ))}
-                </select>
-              )}
-            </label>
+            {detail.descriptor.type === 'integer' ? (
+              <NumberField
+                label="This project"
+                aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
+                min={detail.descriptor.minimum}
+                max={detail.descriptor.maximum}
+                value={proposed.value}
+                disabled={action.locked}
+                onChange={(value) => setDraft({ value, revision: detail.project.revision })}
+                shown={open}
+              />
+            ) : (
+              <label>
+                This project
+                {detail.descriptor.type === 'text' ? (
+                  <input
+                    aria-label={`${title} project value`}
+                    type="text"
+                    maxLength={2048}
+                    value={proposed.value}
+                    disabled={action.locked}
+                    onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                  />
+                ) : (
+                  <select
+                    aria-label={`${title} project value`}
+                    value={proposed.value}
+                    disabled={action.locked}
+                    onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                  >
+                    {detail.descriptor.values.map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                )}
+              </label>
+            )}
             <button
               type="button"
               disabled={

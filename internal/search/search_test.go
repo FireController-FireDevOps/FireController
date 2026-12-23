@@ -2,6 +2,7 @@ package search
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,9 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
@@ -81,7 +85,8 @@ func (f *fixture) call(method, path, token string, body any) *httptest.ResponseR
 	r := httptest.NewRequest(method, "/api/v1/projects/"+path, strings.NewReader(string(raw)))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Idempotency-Key", core.NewID("key"))
-	r.Header.Set("X-FireController-Worker", "worker_"+strings.TrimPrefix(strings.Split(path, "/")[0], "project_"))
+	r.Header.Set("X-FC-Instance", f.store.InstanceID())
+	r.Header.Set("X-FC-Worker", "worker_"+strings.TrimPrefix(strings.Split(path, "/")[0], "project_"))
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
 	return w
@@ -185,6 +190,35 @@ func TestSearchFindsEachKindAndFollowsChanges(t *testing.T) {
 	}
 }
 
+func TestSearchUsesModernSeparatorsForIndexedAndCurrentText(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "Emoji-bound words", "🤔retry🚀deploy then café and Ꭰ, ᎠꭰᏰ, 雪山路")
+	note := f.note("one", "Current note\nretry deploy")
+	f.must(f.index.follow(t.Context()))
+	for _, query := range []string{"retry", "🤔retry", "retr", `"retry deploy"`, `"🤔retry🚀deploy"`, "deploy cafe", "Ꭰ", "Ꭰꭰ", "雪山"} {
+		got := f.search("one", query, "&kind=job")
+		if got.Counts.Job != 1 || len(got.Items) != 1 || got.Items[0].ID != job || !strings.Contains(got.Items[0].Snippet, "🤔retry🚀deploy") {
+			t.Errorf("indexed %q: %+v", query, got)
+		}
+	}
+	if got := f.search("one", `"deploy retry"`, "&kind=job"); got.Counts.Job != 0 {
+		t.Errorf("wrong phrase order matched: %+v", got)
+	}
+	if w := f.call("GET", "project_one/search?q="+url.QueryEscape("🤔🚀"), readerToken("one"), nil); w.Code != http.StatusBadRequest {
+		t.Errorf("emoji-only query: %d %s", w.Code, w.Body)
+	}
+	// The candidate comes from the old indexed text. The current read must
+	// still find the same phrase in the changed body, without index following.
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 1, "body": "Current note\n🤔retry🚀deploy"})
+	if got := f.search("one", `"retry deploy"`, "&kind=note"); got.Counts.Note != 1 || len(got.Items) != 1 || got.Items[0].ID != note || got.Items[0].Snippet != "🤔retry🚀deploy" {
+		t.Errorf("stale candidate revalidation: %+v", got)
+	}
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 2, "body": "retry\n🤔deploy"})
+	if got := f.search("one", `"retry deploy"`, "&kind=note"); got.Counts.Note != 1 || len(got.Items) != 0 {
+		t.Errorf("phrase crossed indexed columns: %+v", got)
+	}
+}
+
 func TestSearchStaysInsideTheProject(t *testing.T) {
 	f := newFixture(t)
 	mine := f.job("one", "Shared word", "Mine")
@@ -199,12 +233,23 @@ func TestSearchStaysInsideTheProject(t *testing.T) {
 	if w := f.call("GET", path, readerToken("one"), nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Theirs") {
 		t.Fatalf("another project's reader: %d %s", w.Code, w.Body)
 	}
+	// A previously admitted scope must still recheck current access, even when
+	// the index supplies no hits.
+	request := httptest.NewRequest("GET", "/api/v1/projects/project_two/search", nil)
+	request.SetPathValue("project_id", "project_two")
+	request.Header.Set("Authorization", "Bearer "+readerToken("two"))
+	scope, err := f.store.Scope(request, "read")
+	f.must(err)
 	// Access is checked again at the read, after the index answers.
 	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id='credential_two'`); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.call("GET", path, readerToken("two"), nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked reader: %d %s", w.Code, w.Body)
+	}
+
+	if out, err := f.index.Search(t.Context(), scope, "absentword", "", 0, ""); err == nil || len(out.Items) != 0 || out.Counts != (Counts{}) {
+		t.Fatalf("revoked zero-hit scope: %+v, %v", out, err)
 	}
 
 	seen, cursor := map[string]bool{}, ""
@@ -259,6 +304,11 @@ func TestIndexNeverShowsRemovedTextAndRepairsItself(t *testing.T) {
 
 	// Another instance's file, and a damaged one, are rebuilt.
 	for name, spoil := range map[string]func() error{
+		"old tokenizer version": func() error {
+			_, err := f.index.writer.Exec(`UPDATE state SET value=? WHERE key='identity'`, "2:"+f.store.InstanceID())
+			f.index.close()
+			return err
+		},
 		"other instance": func() error {
 			_, err := f.index.writer.Exec(`UPDATE state SET value='1:instance_other' WHERE key='identity'`)
 			f.index.close()
@@ -319,6 +369,297 @@ func TestSnippetShowsTheBestStretch(t *testing.T) {
 	}
 	if got, held = snippetFor("Nothing here", terms); held != 0 || got != "Nothing here" {
 		t.Fatalf("%d %q", held, got)
+	}
+}
+
+// Compare the folded tokens with the actual pinned SQLite tokenizer, not a
+// second hand-maintained expectation. Check every mapped Latin form and mark
+// alongside tricky cases, including default mode's multi-accent exception,
+// and every cased letter/number in the current Go Unicode table.
+func TestWordFoldMatchesSQLiteUnicode61(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`CREATE VIRTUAL TABLE words USING fts5(body,tokenize='unicode61')`,
+		`CREATE VIRTUAL TABLE vocabulary USING fts5vocab(words,instance)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs := []string{"café", "café", "étude", "ộ", "ộ", "ά", "ά", "ΟΣΑ", "ΟΣ", "ος", "ς", "a̸b", "́a", "á1́b", "雪", "a-b", "Ꭰ", "ꭰ", "Ᏸ", "ᏸ", "Ꭰꭰ", "µs", "μs", "ϐ", "ϑ", "ϕ", "ϖ", "ϰ", "ϱ", "ϵ", "ι", "Å"}
+	for _, group := range latinFoldGroups {
+		for _, r := range group {
+			inputs = append(inputs, string(r))
+		}
+	}
+	for r := rune(0x300); r <= 0x36f; r++ {
+		inputs = append(inputs, "a"+string(r)+"b")
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if (unicode.IsLetter(r) || unicode.IsNumber(r)) && (unicode.SimpleFold(r) != r || unicode.ToLower(r) != r || unicode.ToUpper(r) != r) {
+			inputs = append(inputs, string(r))
+		}
+	}
+	for i, input := range inputs {
+		if _, err := db.Exec(`INSERT INTO words(rowid,body) VALUES (?,?)`, i+1, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := db.Query(`SELECT doc,term FROM vocabulary ORDER BY doc,offset`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	actual := make(map[int][]string)
+	for rows.Next() {
+		var doc int
+		var token string
+		if err := rows.Scan(&doc, &token); err != nil {
+			t.Fatal(err)
+		}
+		actual[doc] = append(actual[doc], token)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for i, input := range inputs {
+		var folded []string
+		for _, word := range splitWords(input) {
+			folded = append(folded, word.text)
+		}
+		if !slices.Equal(folded, actual[i+1]) {
+			t.Errorf("%q: Go %q, SQLite %q", input, folded, actual[i+1])
+		}
+	}
+}
+
+// Verify the actual FTS token stream, not just the prepared string. Exercise
+// every ASCII byte (the no-copy fast path) and mixed text, including all cased
+// letters and numbers supported by the current Go Unicode table.
+func TestPreparedIndexWordsMatchQueryAndSnippetTokens(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`CREATE VIRTUAL TABLE words USING fts5(body,` + ftsTokenizer + `)`,
+		`CREATE VIRTUAL TABLE vocabulary USING fts5vocab(words,instance)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs := []string{"", "🤔🚀", "🤔retry🚀deploy", "café🤔Ꭰ", "café", "ộ", "a̸b", "́a", "Ångström", "µs", "ι", "Ꭰꭰ", "A雪🤔B", "A\ue000B", "a\u200db", "a\ufe0fb", "a\U0001f3ffb"}
+	for r := rune(0); r < 128; r++ {
+		text := "Ab" + string(r) + "Cd"
+		if got := indexText(text); got != text {
+			t.Fatalf("ASCII fast path changed %q into %q", text, got)
+		}
+		inputs = append(inputs, text, "雪"+text+"🤔Z")
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if (unicode.IsLetter(r) || unicode.IsNumber(r)) && (unicode.SimpleFold(r) != r || unicode.ToLower(r) != r || unicode.ToUpper(r) != r) {
+			inputs = append(inputs, "🤔"+string(r)+"🚀")
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i, input := range inputs {
+		if _, err := tx.Exec(`INSERT INTO words(rowid,body) VALUES (?,?)`, i+1, indexText(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`SELECT doc,term FROM vocabulary ORDER BY doc,offset`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	actual := make(map[int][]string)
+	for rows.Next() {
+		var doc int
+		var token string
+		if err := rows.Scan(&doc, &token); err != nil {
+			t.Fatal(err)
+		}
+		actual[doc] = append(actual[doc], token)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for i, input := range inputs {
+		var want []string
+		for _, word := range splitWords(input) {
+			want = append(want, word.text)
+		}
+		if !slices.Equal(actual[i+1], want) {
+			t.Errorf("%q: index %q, query/snippet %q", input, actual[i+1], want)
+		}
+	}
+}
+
+func TestUnicode61AliasSnippetMatchesFTSWords(t *testing.T) {
+	for _, fixture := range []struct{ text, query string }{
+		{"µs", "μs"}, {"μs", "µs"}, {"ι", "ι"}, {"ι", "ι"}, {"Ångström", "angstrom"},
+	} {
+		terms, ok := parseQuery(fixture.query)
+		if !ok {
+			t.Fatal(fixture.query)
+		}
+		got, held := snippetFor(strings.Repeat("padding words ", 40)+fixture.text, terms)
+		if held != 1 || !strings.Contains(got, fixture.text) {
+			t.Errorf("query %q did not find text %q: %q (%d)", fixture.query, fixture.text, got, held)
+		}
+	}
+}
+
+func TestCherokeeSearchPreservesUnicode61Case(t *testing.T) {
+	f := newFixture(t)
+	upper := f.job("one", "Upper Ꭰ", "")
+	lower := f.job("one", "Lower ꭰ", "")
+	f.must(f.index.follow(t.Context()))
+	for _, query := range []struct{ word, want string }{{"Ꭰ", upper}, {"ꭰ", lower}} {
+		got := f.search("one", query.word, "")
+		if len(got.Items) != 1 || got.Items[0].ID != query.want {
+			t.Errorf("search %q: got %+v, want only %s", query.word, got.Items, query.want)
+		}
+	}
+}
+
+func TestAccentSnippetAndSingleFoldedLetter(t *testing.T) {
+	for _, input := range []string{"café closes", "café closes"} {
+		terms, ok := parseQuery("cafe")
+		if !ok {
+			t.Fatal("query refused")
+		}
+		got, held := snippetFor(strings.Repeat("padding ", 60)+input, terms)
+		if held != 1 || !strings.Contains(got, input) {
+			t.Fatalf("lost original accent match: %q", got)
+		}
+	}
+	for _, query := range []string{"é", "é"} {
+		terms, ok := parseQuery(query)
+		if !ok || len(terms) != 1 || terms[0].prefix() || match(terms) != `"e"` {
+			t.Fatalf("folded letter enabled prefix: %q %+v", query, terms)
+		}
+	}
+	terms, _ := parseQuery("étude")
+	if got, held := snippetFor("Study étude now", terms); held != 1 || got != "Study étude now" {
+		t.Fatal(got)
+	}
+}
+
+func TestPlainTextOnlyRemovesCompleteLeadingTitle(t *testing.T) {
+	for _, fixture := range []struct{ text, title, want string }{
+		{"Deployment failed", "Deploy", "Deployment failed"},
+		{"Deploy now", "Deploy", "now"},
+		{"Deploy\nnow", "Deploy", "now"},
+		{"Deploy", "Deploy", ""},
+		{"Deployments", "Deploy", "Deployments"},
+	} {
+		if got := plainText(fixture.text, fixture.title); got != fixture.want {
+			t.Errorf("%q / %q: got %q, want %q", fixture.text, fixture.title, got, fixture.want)
+		}
+	}
+}
+
+func TestRelativeIndexOpensTheCreatedFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("relative-data", "search-index")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "words.sqlite")
+	reader, writer, err := openIndexFile(t.Context(), path, "relative-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	value, err := readState(t.Context(), reader, "identity")
+	if err != nil || value != indexVersion+":relative-test" {
+		t.Fatalf("identity %q: %v", value, err)
+	}
+	var seq int
+	var name, file string
+	if err := reader.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SQLite may canonicalize a platform temp symlink, so compare actual inodes.
+	gotInfo, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInfo, err := os.Stat(want)
+	if err != nil || !os.SameFile(gotInfo, wantInfo) {
+		t.Fatal("SQLite did not open the relative file created by the index")
+	}
+}
+
+func TestSnippetWindowMeasuresRunes(t *testing.T) {
+	terms, _ := parseQuery("alpha beta")
+	got, held := snippetFor("alpha "+strings.Repeat("雪", 65)+" beta", terms)
+	if held != 2 || !strings.Contains(got, "alpha") || !strings.Contains(got, "beta") {
+		t.Fatalf("unicode snippet holds %d: %q", held, got)
+	}
+}
+
+func TestStaleSearchRevalidatesAllTermsAndCurrentColumns(t *testing.T) {
+	f := newFixture(t)
+	note := f.write("POST", "project_one/notes", map[string]any{
+		"worker_id": "worker_one", "job_id": "", "phase": "phasemarker", "kind": "source", "body": "Heading\nalpha beta café"})
+	job := f.job("one", "Oldtitle", "Private brief")
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "retainedkeyword"}})
+	f.write("POST", "project_one/reviews/observations", review(0, "run", "alpha beta"))
+	f.must(f.index.follow(t.Context()))
+
+	// Do not follow the index after writes. Counts intentionally describe its old view.
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 1, "body": "# alpha\nbeta café"})
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 2, "title": "Newtitle", "status": "parked"})
+	f.write("POST", "project_one/reviews/observations", review(1, "run", "alpha gamma"))
+	for _, query := range []string{note, "worker_one", "phasemarker", "cafe beta", "caf bet", "alpha beta"} {
+		got := f.search("one", query, "&kind=note")
+		if len(got.Items) != 1 || got.Items[0].ID != note {
+			t.Fatalf("current note %q: %+v", query, got)
+		}
+	}
+	if got := f.search("one", `"alpha beta"`, "&kind=note"); len(got.Items) != 0 || got.Counts.Note != 1 {
+		t.Fatalf("phrase no longer in one indexed column: %+v", got)
+	}
+	if got := f.search("one", job, "&kind=job"); len(got.Items) != 1 || got.Items[0].ID != job || got.Items[0].Status != "parked" {
+		t.Fatalf("unchanged job ID after edit: %+v", got)
+	}
+	if got := f.search("one", "oldtitle retainedkeyword", "&kind=job"); len(got.Items) != 0 {
+		t.Fatalf("old indexed progress title still matched: %+v", got)
+	}
+	if got := f.search("one", "retainedkeyword", "&kind=job"); len(got.Items) != 1 || got.Items[0].ID != job {
+		t.Fatalf("retained progress lost: %+v", got)
+	}
+	if got := f.search("one", "alpha beta", "&kind=finding"); len(got.Items) != 0 {
+		t.Fatalf("finding lost query term: %+v", got)
+	}
+	if got := f.search("one", "3438 guard", "&kind=finding"); len(got.Items) != 1 || got.Items[0].PullNumber != 3438 {
+		t.Fatalf("unchanged finding metadata after edit: %+v", got)
+	}
+	f.write("PATCH", "project_one/notes/"+note, map[string]any{"expected_revision": 2, "body": "# alpha\ncafé gamma"})
+	if got := f.search("one", "alpha beta", "&kind=note"); len(got.Items) != 0 || got.Counts.Note != 1 {
+		t.Fatalf("note lost query term: %+v", got)
 	}
 }
 
@@ -390,5 +731,111 @@ func TestSearchStaysSmallAtRealSize(t *testing.T) {
 		if records > read.records || words > read.words {
 			t.Errorf("%s read %d database and %d index pages; its budget is %d and %d. It probably reads a whole table.", read.name, records, words, read.records, read.words)
 		}
+	}
+}
+
+func TestIndexRefusesUnsafeFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode and symlink test")
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		t.Run("symlink"+suffix, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "search-index")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "words.sqlite")
+			target := filepath.Join(t.TempDir(), "unrelated")
+			if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path+suffix); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := openIndexFile(t.Context(), path, "fixture"); err == nil {
+				t.Fatal("opened a symlink")
+			}
+			x := &Index{path: path}
+			if err := x.remove(); err == nil {
+				t.Fatal("disposed an unsafe path")
+			}
+			if value, err := os.ReadFile(target); err != nil || string(value) != "keep" {
+				t.Fatal("unrelated target changed")
+			}
+		})
+	}
+	dir := filepath.Join(t.TempDir(), "search-index")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "words.sqlite")
+	if err := os.WriteFile(path, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openIndexFile(t.Context(), path, "fixture"); err == nil {
+		t.Fatal("opened shared index")
+	}
+	if err := (&Index{path: path}).remove(); err == nil {
+		t.Fatal("removed shared index")
+	}
+}
+
+func TestSearchRetainsRankedAlternatesForCurrentOwner(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "First job", "Kept platypus brief "+strings.Repeat("noise ", 250))
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "platypus platypus platypus platypus"}})
+	other := f.job("one", "Second job", "Other platypus brief")
+	f.note("one", "Platypus note")
+	f.must(f.index.follow(t.Context()))
+	var counts Counts
+	terms, _ := parseQuery("platypus")
+	hits, err := f.index.find(t.Context(), "project_one", match(terms), "job", 0, 1, &counts)
+	f.must(err)
+	if len(hits) != 2 || hits[0].owner != job || hits[0].source != sourceProgress || hits[1].owner != job || hits[1].source != sourceJob || counts != (Counts{Job: 2, Note: 1}) {
+		t.Fatalf("expected matching progress to outrank the brief, preserving alternate: %+v %+v", hits, counts)
+	}
+	before := f.search("one", "platypus", "&kind=job&limit=1")
+	if len(before.Items) != 1 || before.Items[0].ID != job || before.Items[0].Field != "progress" || !before.HasMore || before.Cursor == "" {
+		t.Fatalf("owner rank or pagination changed: %+v", before)
+	}
+	_, err = f.store.DB().Exec("DELETE FROM job_progress_history WHERE project_id=? AND job_id=?", "project_one", job)
+	f.must(err)
+	// No event or compare: both documents are still indexed, but the best
+	// document's authoritative progress row has been pruned.
+	after := f.search("one", "platypus", "&kind=job&limit=1")
+	if len(after.Items) != 1 || after.Items[0].ID != job || after.Items[0].Field != "brief" || !strings.Contains(after.Items[0].Snippet, "platypus") || after.Counts != before.Counts || after.Cursor != before.Cursor || !after.HasMore {
+		t.Fatalf("alternate brief or owner cursor/count was lost: %+v", after)
+	}
+	next := f.search("one", "platypus", "&kind=job&limit=1&cursor="+url.QueryEscape(after.Cursor))
+	if len(next.Items) != 1 || next.Items[0].ID != other || next.HasMore || next.Counts != after.Counts {
+		t.Fatalf("alternate candidates consumed an owner page: %+v", next)
+	}
+}
+
+func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *testing.T) {
+	f := newFixture(t)
+	// A stale index can retain many matching documents for one owner even
+	// when the authoritative history has shrunk. Populate only synthetic
+	// index metadata; no main-store writes or text can be returned from it.
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	const series = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) "
+	_, err = tx.Exec(series+"INSERT INTO sources(id,project,source,key,revision,title_hash) SELECT i,'project_one','progress',CAST(i AS TEXT),0,'' FROM n", maxCandidates+1)
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO docs(id,source_id,project,kind,owner,part) SELECT id,id,project,'job','synthetic-job',0 FROM sources")
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO words(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
+	f.must(err)
+	f.must(tx.Commit())
+	// Ranking this many rows can pass the time limit under the race detector,
+	// and that refusal would hide the one tested here.
+	f.index.limit = time.Minute
+	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
+		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
 	}
 }

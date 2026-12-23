@@ -15,7 +15,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // When FireController is down it cannot tell anybody, so the helper tells the
@@ -39,9 +38,8 @@ type outageChat struct {
 
 // outageState is saved, so a restart neither repeats a notice nor forgets one.
 type outageState struct {
-	Chats      []outageChat `json:"chats,omitempty"`
-	QuietUntil time.Time    `json:"quiet_until,omitzero"`
-	DownSince  time.Time    `json:"down_since,omitzero"`
+	Chats     []outageChat `json:"chats,omitempty"`
+	DownSince time.Time    `json:"down_since,omitzero"`
 	// Told holds the chats that know about the outage and not yet of its end.
 	Told []outageChat `json:"told,omitempty"`
 }
@@ -53,7 +51,7 @@ type outageWatch struct {
 	now      func() time.Time
 	ready    func(context.Context) bool
 	online   func(context.Context) bool
-	lookup   func(context.Context) ([]outageChat, time.Time, error)
+	lookup   func(context.Context) ([]outageChat, error)
 	send     func(context.Context, *Config, client.WakeLocation, string) error
 
 	state     outageState
@@ -95,7 +93,7 @@ func outageWatches(config *Config, store *cursorStore) []*outageWatch {
 			config: config, instance: id, store: store, now: time.Now, send: deliver, gaveUp: map[outageChat]bool{},
 			ready:  func(ctx context.Context) bool { return serviceReady(ctx, own[0].Context.ServerURL) },
 			online: func(ctx context.Context) bool { return answers(ctx, outsideSite) },
-			lookup: func(ctx context.Context) ([]outageChat, time.Time, error) { return coordinatorChats(ctx, own) },
+			lookup: func(ctx context.Context) ([]outageChat, error) { return coordinatorChats(ctx, own) },
 		}
 		if store != nil {
 			_ = json.Unmarshal([]byte(store.get(o.key())), &o.state)
@@ -169,14 +167,14 @@ func (o *outageWatch) check(ctx context.Context) {
 func (o *outageWatch) up(ctx context.Context) {
 	ending := !o.state.DownSince.IsZero()
 	if ending || o.refreshed.IsZero() || o.now().Sub(o.refreshed) >= outageRefresh {
-		chats, quiet, err := o.lookup(ctx)
+		chats, err := o.lookup(ctx)
 		if err != nil {
 			log.Printf("outage notice: coordinators not read, keeping the saved ones: %s", describe(err))
 			return
 		}
 		o.refreshed = o.now()
-		if !slices.Equal(chats, o.state.Chats) || !quiet.Equal(o.state.QuietUntil) {
-			o.state.Chats, o.state.QuietUntil = chats, quiet
+		if !slices.Equal(chats, o.state.Chats) {
+			o.state.Chats = chats
 			o.save()
 		}
 	}
@@ -199,11 +197,8 @@ func (o *outageWatch) up(ctx context.Context) {
 	}
 }
 
-// held reports whether quiet hours or the last known quiet time hold wakes.
-func (o *outageWatch) held() bool {
-	now := o.now()
-	return !o.config.quietUntil(now).IsZero() || now.Before(o.state.QuietUntil)
-}
+// held reports whether this machine's quiet hours hold wakes.
+func (o *outageWatch) held() bool { return !o.config.quietUntil(o.now()).IsZero() }
 
 // tell sends one notice. A chat that can't be reached for good is not tried
 // again; any other failure is tried at the next check.
@@ -263,14 +258,13 @@ func serviceReady(ctx context.Context, server string) bool {
 }
 
 // coordinatorChats reads where the coordinator of every project these logins
-// can see lives, leaving out paused ones, and until when quiet time runs. A
-// login the service refuses is passed over; any other failure ends the read,
-// so a half-read list never replaces the saved one.
-func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outageChat, time.Time, error) {
+// can see lives, leaving out paused ones. A login the service refuses is
+// passed over; any other failure ends the read, so a half-read list never
+// replaces the saved one.
+func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outageChat, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var chats []outageChat
-	var quiet time.Time
 	var refusal error
 	seen := map[string]bool{}
 	read := func(binding profile.Binding) error {
@@ -295,13 +289,6 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 			if err != nil {
 				return err
 			}
-			if len(seen) == 0 {
-				detail, err := pc.Setting(ctx, settingsmodel.QuietUntil)
-				if err != nil {
-					return err
-				}
-				quiet, _ = time.Parse(time.RFC3339, detail.Value) // the typed client validates the value
-			}
 			seen[project.ID] = true
 			if chat.Target != "" && !slices.Contains(chats, chat) {
 				chats = append(chats, chat)
@@ -313,16 +300,16 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 		if err := read(binding); err != nil {
 			var ce *client.Error
 			if !errors.As(err, &ce) || ce.Status != 401 && ce.Status != 403 && ce.Status != 404 {
-				return nil, quiet, err
+				return nil, err
 			}
 			refusal = err
 		}
 	}
 	if len(seen) == 0 && refusal != nil {
-		return nil, quiet, refusal
+		return nil, refusal
 	}
 	slices.SortFunc(chats, func(a, b outageChat) int { return strings.Compare(a.Kind+a.Target, b.Kind+b.Target) })
-	return chats, quiet, nil
+	return chats, nil
 }
 
 // coordinatorChat returns an empty chat for a project whose coordinator is

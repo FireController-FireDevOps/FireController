@@ -15,6 +15,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). The user wants full rounds.
 - A delay or quiet period before `develop` CI starts after a push (Dec 2026).
 - Before v1, support for old versions beyond what our own setup needs (12 Dec 2026). Reject review findings that ask for it.
+- One switch that holds every wake and phone alert for a while (built 22 Dec, removed 23 Dec 2026). [Pausing a worker](worker-pause.md) stays.
 
 ## Entries
 
@@ -340,6 +341,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 22 Dec 2026, as a four-week trial that ends if nothing useful comes in.
 - **Pinned by.** `TestFrictionReviewReminder`.
 
+### B43 Pausing asks a working chat to finish up
+
+- **Rule:** when a worker is paused, a chat that is working gets one message saying FireController is asking it to pause: finish up and stop. The message is the same for every provider and nothing is stopped by force. A sleeping chat is not woken for it. Later messages wait, and wake the worker after it is resumed ([details](worker-pause.md#what-the-paused-worker-is-told)).
+- **Why:** pausing only stopped new wake-ups, so a chat in the middle of a task carried on and used credits without knowing.
+- **Origin:** the user, 23 Dec 2026.
+- **Pinned by:** `tools/wake/pause_message_test.go`: `TestAskToPauseTellsAWorkingChatOnce`, `TestDeliverIfWorkingNeverStartsAChat`; `internal/jobs/host_wake_test.go`: `TestPauseAndResumeReachTheWakeFeed`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
@@ -454,6 +462,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
 
+### One question sets a project up, and nothing changes until it is saved
+
+- **Rule.** Settings opens on ["How do you want to work?"](work-styles.md): Jobs and messages only, Simple PRs, Stacked PRs or Develop first, with how much review as a separate choice. It can suggest one from the repository, shows every setting it would change, crosses out what the project has now, and gives the lines for `AGENTS.md`. Agents ask the same question during setup. A project keeps its settings until someone saves.
+- **Origin.** The user, 23 Dec 2026 (approved the mockup: "it looks fantastic"). Setting reviews up on a new project, asking for a worker when automatic reviews turn on, and the number boxes for rounds were our additions.
+- **Pinned by.** `internal/workstyle/workstyle_test.go`; `webapp/src/work-style.test.tsx`.
+
 ### The website's pages stay plain
 
 - **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a menu, with one line per setting. Notes stay out of the navigation.
@@ -465,12 +479,6 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
 - **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
-
-### One press holds every wake and phone alert, and loses none
-
-- **Rule.** [Quiet time](alerts.md#quiet-time) stops all agent wake-ups and phone alerts on the instance, critical ones included. It ends by itself. What was sent meanwhile is kept, and what still matters is delivered afterwards. Agents already working carry on.
-- **Origin.** The user, 22 Dec 2026 (approved the quiet switch). The length, who can press it and holding critical alerts were our choices.
-- **Pinned by.** `internal/opvars/quiet_test.go`; `tools/wake/quiet_test.go`; `internal/instancehealth/quiet_test.go`; `internal/jobs/question_push_test.go`: `TestQuietTimeHoldsQuestionNotifications`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`; `webapp/src/quiet-time.test.tsx`.
 
 ### Coordinators hear about an outage from the PC, once down and once back
 
@@ -520,3 +528,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Updates, questions and answers, state, assignee, waits, "Done when", the result, the check, and an agent that went quiet, couldn't be reached or didn't answer are [one list on the job](job-history.md), newest first.
 - **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
 - **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.
+
+### Phones set small numbers without the keyboard
+
+- **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
+- **Pinned by.** `webapp/src/number-field.test.tsx`.

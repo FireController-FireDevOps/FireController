@@ -133,11 +133,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, settingStores ...Store
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
 	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store, false))
-	kept := stores{}
-	for _, s := range settingStores {
-		kept[s.Name] = s
-	}
-	registerSettings(mux, store, kept)
+	registerSettings(mux, store, byName(settingStores))
 }
 
 func respond(w http.ResponseWriter, v any, err error) {

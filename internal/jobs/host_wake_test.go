@@ -149,6 +149,11 @@ func TestHostWakeAttention(t *testing.T) {
 	}
 	progressOK(t, a.call("PUT", pausePath(p, scout), writer, "resume-host", pauseRequest(1, false, "")), 200)
 	check("BenDesktop", generation, 200)
+	// Resuming makes the worker's active job ready again.
+	resumed := feed(p, manager, "BenDesktop", paused.NextCursor, 10, 200)
+	if len(resumed.Items) != 1 || resumed.Items[0].WorkerID != scout || resumed.Items[0].EventType != "job.ready" {
+		t.Fatalf("resumed page %+v", resumed)
+	}
 	progressOK(t, a.callWorker("POST", base+"/messages/"+oldScout+"/ack", manager, scout, "ack-old", struct{}{}), 200)
 	if cleared := backlog(manager, "BenDesktop", 200); len(cleared.Items) != 0 {
 		t.Fatalf("acknowledged message still in backlog: %+v", cleared)
@@ -166,7 +171,7 @@ func TestHostWakeAttention(t *testing.T) {
 	if quiet := backlog(manager, "BenDesktop", 200); len(quiet.Items) != 0 {
 		t.Fatalf("quiet-only inbox woke the host on restart: %+v", quiet)
 	}
-	if quiet := feed(p, manager, "BenDesktop", paused.NextCursor, 10, 200); len(quiet.Items) != 0 {
+	if quiet := feed(p, manager, "BenDesktop", resumed.NextCursor, 10, 200); len(quiet.Items) != 0 {
 		t.Fatalf("quiet notice reached host arrivals: %+v", quiet)
 	}
 	msg("discard-on-clear", scout)
@@ -385,4 +390,70 @@ func TestHostWakeFiltersObsoleteJobsBeforePaging(t *testing.T) {
 	if page := feed(page2.NextCursor); len(page.Items) != 0 || page.HasMore {
 		t.Fatalf("legacy cursor replayed entries: %+v", page)
 	}
+}
+
+// Pausing asks a working chat to finish up, through a feed that otherwise holds
+// everything for a paused worker. Resuming brings the waiting work back.
+func TestPauseAndResumeReachTheWakeFeed(t *testing.T) {
+	a, p, writer, scout, dispatch, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	inbox.Register(a.mux, a.store)
+	base := "/api/v1/projects/" + p
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+scout+"/wake-location", writer, scout, "claim", map[string]any{"kind": "codex", "host": "desk", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
+	feed := func(cursor string, optIn bool) (kinds []string, next string) {
+		t.Helper()
+		request := httptest.NewRequest("GET", base+"/wake/attention?host=desk&cursor="+url.QueryEscape(cursor), nil)
+		request.Header.Set("Authorization", "Bearer "+a.admin)
+		if optIn {
+			request.Header.Set(core.WakePauseHeader, "1")
+		}
+		response := httptest.NewRecorder()
+		a.mux.ServeHTTP(response, request)
+		progressOK(t, response, 200)
+		var page client.HostWakeAttentionPage
+		decodeResponse(t, response, &page)
+		for _, item := range page.Items {
+			if item.WorkerID != scout {
+				t.Fatalf("unexpected worker: %+v", item)
+			}
+			kinds = append(kinds, item.EventType)
+		}
+		return kinds, page.NextCursor
+	}
+	expect := func(step, cursor string, optIn bool, want ...string) string {
+		t.Helper()
+		got, next := feed(cursor, optIn)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("%s: got %v, want %v", step, got, want)
+		}
+		return next
+	}
+	pause := func(actor string, revision int64, paused bool, reason string) {
+		t.Helper()
+		progressOK(t, a.callWorker("PUT", pausePath(p, scout), writer, actor, "pause-"+strconv.FormatInt(revision, 10), pauseRequest(revision, paused, reason)), 200)
+	}
+	_, cursor := feed("", true)
+
+	pause(dispatch, 0, true, "Saving credits")
+	expect("older helper", cursor, false)
+	cursor = expect("pause", cursor, true, "worker.pause_requested")
+	pause(dispatch, 1, true, "New reason")
+	progressOK(t, a.callWorker("POST", base+"/messages", writer, dispatch, "waits", map[string]any{"recipient_worker_id": scout, "body": "later"}), 201)
+	progressOK(t, a.callWorker("POST", base+"/jobs", writer, dispatch, "job-waits", map[string]any{"worker_id": scout, "title": "Later"}), 201)
+	cursor = expect("while paused", cursor, true)
+	pause(dispatch, 2, false, "")
+	expect("resume, older helper", cursor, false, "job.ready")
+	cursor = expect("resume", cursor, true, "worker.resumed", "job.ready")
+
+	pause(scout, 3, true, "")
+	cursor = expect("own pause", cursor, true)
+	pause(scout, 4, false, "")
+	cursor = expect("own resume", cursor, true, "worker.resumed")
+
+	// A pause that ended before the helper looked asks nothing.
+	pause(dispatch, 5, true, "")
+	pause(dispatch, 6, false, "")
+	expect("short pause", cursor, true, "worker.resumed", "job.ready")
 }

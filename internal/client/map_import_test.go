@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,37 @@ func preparedMapJSON(t *testing.T, d client.MapImportDocument) []byte {
 		t.Fatal(e)
 	}
 	return b
+}
+
+func TestMapImportClientCollectedAtUTCYearParity(t *testing.T) {
+	for _, tc := range []struct {
+		stamp string
+		want  string
+	}{
+		{"0000-12-31T23:30:00-01:00", "0001-01-01T00:30:00Z"},
+		{"0000-12-31T23:00:00-01:00", ""}, // exact zero instant
+		{"0001-01-01T00:30:00+01:00", ""}, // UTC year zero
+		{"9999-12-31T23:30:00+01:00", "9999-12-31T22:30:00Z"},
+		{"9999-12-31T23:30:00-01:00", ""},  // UTC year 10000
+		{"10000-01-01T00:30:00+01:00", ""}, // invalid input year syntax
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			input := preparedMapDocument()
+			input.Source.CollectedAt = tc.stamp
+			raw := preparedMapJSON(t, input)
+			serverDoc, serverErr := projectmap.DecodeImportDocument(raw)
+			clientDoc, clientErr := client.DecodeMapImportDocument(raw)
+			if tc.want == "" {
+				if serverErr == nil || clientErr == nil {
+					t.Fatalf("invalid timestamp accepted: service=%v client=%v", serverErr, clientErr)
+				}
+				return
+			}
+			if serverErr != nil || clientErr != nil || serverDoc.Source.CollectedAt != tc.want || clientDoc.Source.CollectedAt != tc.want {
+				t.Fatalf("want %s: service=%s (%v), client=%s (%v)", tc.want, serverDoc.Source.CollectedAt, serverErr, clientDoc.Source.CollectedAt, clientErr)
+			}
+		})
+	}
 }
 
 func TestMapImportClientLocalStrictPreflightAndNormalization(t *testing.T) {
@@ -205,6 +237,29 @@ func TestMapImportClientStrictPreviewReceiptsAndBoundPaths(t *testing.T) {
 	if _, e := c.PreviewMapImport(t.Context(), raw); e != nil {
 		t.Fatal(e)
 	}
+	compact, _ := json.Marshal(map[string]any{"ready": true, "preview_sha256": preview.PreviewSHA256, "plan": preview.Plan, "conflicts": 0})
+	response.Store(string(compact))
+	if v, e := c.PreviewMapImportCompact(t.Context(), raw); e != nil || v.Document.Version != 0 || v.PreviewSHA256 != preview.PreviewSHA256 {
+		t.Fatal("compact preview", v, e)
+	}
+	if _, e := c.PreviewMapImport(t.Context(), raw); e == nil {
+		t.Fatal("full preview accepted a response without its document")
+	}
+	// The service leaves the hash out of a compact plan that has a conflict.
+	compact, _ = json.Marshal(map[string]any{"ready": false, "plan": []client.MapImportPlan{{SourceKey: "track-one", Action: "conflict", Reason: "unmapped_source_item"}}, "conflicts": 1})
+	response.Store(string(compact))
+	if v, e := c.PreviewMapImportCompact(t.Context(), raw); e != nil || v.Ready || v.Conflicts != 1 || v.PreviewSHA256 != "" {
+		t.Fatal("compact conflict preview", v, e)
+	}
+	compact, _ = json.Marshal(map[string]any{"ready": true, "plan": preview.Plan, "conflicts": 0})
+	response.Store(string(compact))
+	if _, e := c.PreviewMapImportCompact(t.Context(), raw); e == nil {
+		t.Fatal("ready compact preview accepted without its hash")
+	}
+	response.Store(string(data))
+	if _, e := c.PreviewMapImportCompact(t.Context(), raw); e == nil {
+		t.Fatal("compact preview accepted an echoed document")
+	}
 	for _, edit := range []func(map[string]any){func(v map[string]any) { delete(v, "ready") }, func(v map[string]any) { v["ready"] = nil }, func(v map[string]any) { v["ready"] = false }, func(v map[string]any) { v["conflicts"] = 1 }, func(v map[string]any) { v["preview_sha256"] = "" }, func(v map[string]any) { v["extra"] = true }, func(v map[string]any) { v["plan"].([]any)[0].(map[string]any)["source_key"] = "other" }, func(v map[string]any) { v["document"].(map[string]any)["source"].(map[string]any)["repository_id"] = 2 }} {
 		var v map[string]any
 		json.Unmarshal(data, &v)
@@ -238,11 +293,23 @@ func TestMapImportClientStrictPreviewReceiptsAndBoundPaths(t *testing.T) {
 	if v, e := c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw); e != nil || v.Created != 1 {
 		t.Fatal(v, e)
 	}
+	response.Store(`{"source_key":"prepared-map","revision":1,"outcome":"imported","created":1,"updated":0,"unchanged":0}` + strings.Repeat(" ", 4<<10))
+	before = calls.Load()
+	_, err = c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != before+1 {
+		t.Fatal("oversized success receipt lost the 4 KiB bound", err)
+	}
 	response.Store(`{"error":{"code":"revision_conflict","message":"safe","details":{"current_revision":2}},"request_id":"request-one"}`)
 	status.Store(409)
 	_, err = c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
 	if !errors.As(err, &failure) || failure.OutcomeUnknown {
 		t.Fatal("known refusal marked uncertain", err)
+	}
+	response.Store(`{"error":{"code":"map_import_conflict","message":"safe"},"request_id":"request-one"}` + strings.Repeat(" ", 64<<10))
+	before = calls.Load()
+	_, err = c.ApplyMapImport(t.Context(), "exact-key", strings.Repeat("b", 64), raw)
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || calls.Load() != before+1 {
+		t.Fatal("oversized error receipt lost the bounded refusal budget", err)
 	}
 }
 
@@ -314,14 +381,32 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	projectmap.Register(mux, f.store)
-	s := httptest.NewServer(mux)
+	var conflictBytes atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/map/import") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, r)
+		if response.Code == http.StatusConflict {
+			conflictBytes.Store(int64(response.Body.Len()))
+		}
+		for name, values := range response.Header() {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		w.WriteHeader(response.Code)
+		_, _ = w.Write(response.Body.Bytes())
+	}))
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)
 	doc := preparedMapDocument()
 	doc.Entries = make([]client.MapImportItem, 100)
 	for i := range doc.Entries {
 		doc.Entries[i] = preparedMapDocument().Entries[0]
-		doc.Entries[i].SourceKey = strings.Repeat("a", i+1)
+		doc.Entries[i].SourceKey = fmt.Sprintf("key-%03d-%s", i, strings.Repeat("a", 120))
 	}
 	raw := preparedMapJSON(t, doc)
 	preview, err := c.PreviewMapImport(t.Context(), raw)
@@ -335,12 +420,37 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := doc.Entries[0].Entry
-	entry.Title = "Manual update"
-	if _, err = c.ReplaceProjectMapEntry(t.Context(), "manual-change", record.Mappings[0].EntryID, client.ReplaceProjectMapEntryRequest{ExpectedRevision: 1, Entry: entry}); err != nil {
-		t.Fatal(err)
+	// Preview explicit positive-revision updates before the intervening edits.
+	// The longest supported refusal details include revision_changed and the
+	// actual current revisions; all source keys use the maximum 128 bytes.
+	doc.Source.Snapshot = "new source version"
+	for i := range doc.Entries {
+		doc.Entries[i].ExpectedRevision = 1
+		doc.Entries[i].Entry.Title = "Approved update"
+	}
+	raw = preparedMapJSON(t, doc)
+	preview, err = c.PreviewMapImport(t.Context(), raw)
+	if err != nil || !preview.Ready {
+		t.Fatal(preview, err)
+	}
+	// Several entries changed since the preview.
+	for i := range 21 {
+		entry := doc.Entries[i].Entry
+		entry.Title = "Manual update"
+		if _, err = c.ReplaceProjectMapEntry(t.Context(), fmt.Sprintf("manual-change-%d", i), record.Mappings[i].EntryID, client.ReplaceProjectMapEntryRequest{ExpectedRevision: 1, Entry: entry}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, err = c.ApplyMapImport(t.Context(), "large-map-new-key", preview.PreviewSHA256, raw)
+	// This service refuses with only the conflict count, so the refusal stays
+	// small; the client's larger error budget is a margin, not a need. (#228's
+	// server listed up to twenty conflicting entries and its test required a
+	// refusal over 4 KiB; develop kept the count-only refusal.)
+	if n := conflictBytes.Load(); n == 0 || n > 4<<10 {
+		t.Fatalf("actual conflict response %d bytes, want a count-only refusal", n)
+	} else {
+		t.Logf("actual HTTP 409 conflict response: %d bytes", n)
+	}
 	var failure *client.Error
 	if !errors.As(err, &failure) || failure.Code != "map_import_conflict" || failure.OutcomeUnknown || failure.Status != 409 || !strings.Contains(failure.Action, "Preview") {
 		t.Fatal("bounded known refusal lost", err)
@@ -401,7 +511,9 @@ func TestMapImportClientPositiveRevisionDocumentRetryAndStaleRefusals(t *testing
 	}
 	_, err = c.ApplyMapImport(t.Context(), "stale-changed-document", retryPreview.PreviewSHA256, staleRaw)
 	var failure *client.Error
-	if !errors.As(err, &failure) || failure.Code != "import_preview_mismatch" || failure.OutcomeUnknown {
+	if !errors.As(err, &failure) || failure.Code != "import_preview_mismatch" || failure.OutcomeUnknown || failure.Status != 409 ||
+		!strings.Contains(failure.Action, "Recover any earlier uncertain apply using its original request, key and binding.") ||
+		!strings.Contains(failure.Action, "Preview the selected map document again and inspect its plan before applying.") {
 		t.Fatal("stale changed apply", err)
 	}
 	manual := doc.Entries[0].Entry
@@ -415,7 +527,9 @@ func TestMapImportClientPositiveRevisionDocumentRetryAndStaleRefusals(t *testing
 		t.Fatal("retained retry overwrote manual change", conflict, err)
 	}
 	_, err = c.ApplyMapImport(t.Context(), "manual-conflict-new-key", retryPreview.PreviewSHA256, raw)
-	if !errors.As(err, &failure) || failure.Code != "map_import_conflict" || failure.OutcomeUnknown {
+	if !errors.As(err, &failure) || failure.Code != "map_import_conflict" || failure.OutcomeUnknown || failure.Status != 409 ||
+		!strings.Contains(failure.Action, "Recover any earlier uncertain apply using its original request, key and binding.") ||
+		!strings.Contains(failure.Action, "Preview the selected map document again and inspect its plan before applying.") {
 		t.Fatal("manual change not refused", err)
 	}
 	if _, err = c.ReplaceProjectMapEntry(t.Context(), "manual-revert", id, client.ReplaceProjectMapEntryRequest{ExpectedRevision: 3, Entry: doc.Entries[0].Entry}); err != nil {
@@ -453,5 +567,93 @@ func TestMapImportClientRetainedReasonNeverWidensUpdateOrOtherStalePlan(t *testi
 		if (err == nil) != test.valid {
 			t.Fatal(test, err)
 		}
+	}
+}
+
+func TestMapImportTimePreflightPreservesServerGuard(t *testing.T) {
+	for _, stamp := range []string{"2026-10-17T00:00:00+24:00", "2026-10-17T00:00:00+11:60", "2026-10-17T00:00:00.1234567891Z"} {
+		d := preparedMapDocument()
+		d.Source.CollectedAt = stamp
+		if client.ValidateMapImportDocument(preparedMapJSON(t, d)) == nil {
+			t.Fatalf("accepted %s", stamp)
+		}
+	}
+	d := preparedMapDocument()
+	d.Source.CollectedAt = "2026-10-17T00:00:00.123456789000Z"
+	out, err := client.DecodeMapImportDocument(preparedMapJSON(t, d))
+	if err != nil || out.Source.CollectedAt != "2026-10-17T00:00:00.123456789Z" {
+		t.Fatal(out, err)
+	}
+}
+
+func TestMapImportReceiptRespectsSubmittedRevisionGuards(t *testing.T) {
+	var response atomic.Value
+	var calls atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, response.Load().(string))
+	}))
+	defer s.Close()
+	c := newClient(t, s)
+	for _, tc := range []struct {
+		name                        string
+		guards                      []int64
+		revision                    int64
+		outcome                     string
+		created, updated, unchanged int64
+		valid                       bool
+	}{
+		{"zero guard cannot update", []int64{0}, 1, "imported", 0, 1, 0, false},
+		{"zero guard cannot update later", []int64{0}, 2, "imported", 0, 1, 0, false},
+		{"positive guard cannot create", []int64{1}, 2, "imported", 1, 0, 0, false},
+		{"first import cannot have positive guard", []int64{1}, 1, "imported", 0, 1, 0, false},
+		{"first replay cannot have positive guard", []int64{1}, 1, "unchanged", 0, 0, 1, false},
+		{"first import must create all", []int64{0, 0}, 1, "imported", 1, 0, 1, false},
+		{"mixed receipt too many creates", []int64{0, 1}, 2, "imported", 2, 0, 0, false},
+		{"mixed receipt too many updates", []int64{0, 1}, 2, "imported", 0, 2, 0, false},
+		{"first import", []int64{0, 0}, 1, "imported", 2, 0, 0, true},
+		{"first replay", []int64{0}, 1, "unchanged", 0, 0, 1, true},
+		{"mixed import", []int64{0, 1, 2}, 2, "imported", 1, 1, 1, true},
+		{"provenance only zero guard", []int64{0}, 2, "imported", 0, 0, 1, true},
+		{"provenance only positive guard", []int64{1}, 2, "imported", 0, 0, 1, true},
+		{"positive guard replay", []int64{1}, 2, "unchanged", 0, 0, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := preparedMapDocument()
+			template := doc.Entries[0]
+			doc.Entries = nil
+			for i, guard := range tc.guards {
+				item := template
+				item.SourceKey = fmt.Sprintf("track-%d", i)
+				item.ExpectedRevision = guard
+				doc.Entries = append(doc.Entries, item)
+			}
+			want := client.MapImportReceipt{SourceKey: doc.Source.Key, Revision: tc.revision, Outcome: tc.outcome, Created: tc.created, Updated: tc.updated, Unchanged: tc.unchanged}
+			b, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Store(string(b))
+			before := calls.Load()
+			got, err := c.ApplyMapImport(t.Context(), "receipt-key", strings.Repeat("b", 64), preparedMapJSON(t, doc))
+			if calls.Load() != before+1 {
+				t.Fatal("unexpected retry or missing request", err)
+			}
+			if tc.valid {
+				if err != nil || got != want {
+					t.Fatal(got, err)
+				}
+				return
+			}
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || got != (client.MapImportReceipt{}) {
+				t.Fatal("inconsistent receipt not marked unknown", got, err)
+			}
+		})
 	}
 }

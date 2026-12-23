@@ -89,7 +89,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "workers pause", "workers resume":
 		out.Usage = "<bound launcher> " + operation + " --expect-revision N --key KEY"
 		out.Required = []string{"--expect-revision N (current worker-pause revision, including 0)", "--key KEY"}
-		out.Semantics = []string{"Read workers pause-state for the current revision. Targets only the bound worker; the pause revision is independent of job and primary-focus revisions.", "Changes coordination state only; does not start/stop a chat, deny mutations, edit jobs or change review execution. Same-state no-op preserves its revision.", recovery}
+		out.Semantics = []string{"Read workers pause-state for the current revision. Targets only the bound worker; the pause revision is independent of job and primary-focus revisions.", "Pausing asks a chat that is working to finish up and stop, unless the worker pauses itself; nothing is stopped by force. Resuming wakes the worker for messages that waited. Does not deny mutations, edit jobs or change review execution. Same-state no-op preserves its revision.", recovery}
 		out.Example = "<bound launcher> workers resume --expect-revision 2 --key resume-1"
 		if operation == "workers pause" {
 			out.Usage += " --reason TEXT"
@@ -652,7 +652,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Required = []string{"MESSAGE_ID"}
 		out.Semantics = []string{"Reads one current recipient receipt (seen/acknowledged) under the bound project, without the message body or a different worker’s inbox. No writes or provider work.", "Discover outgoing handoffs with inbox sent; use --all there to include already handled history."}
 		out.Example = "<bound launcher> inbox delivery msg_0123456789abcdef0123456789abcdef"
-		out.Documentation = "docs/message-events.md"
+		out.Documentation = "skills/firecontroller-use/references/coordination.md"
 	case "inbox read":
 		out.Usage = "<bound launcher> inbox read MESSAGE_ID"
 		out.Required = []string{"MESSAGE_ID"}

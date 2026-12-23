@@ -195,6 +195,76 @@ describe('retained finding titles', () => {
   });
 });
 
+describe('retained Changes timestamps', () => {
+  it('orders retained Changes through nanosecond precision and allows equal offset-normalized instants', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = { job_id: 'job_one', title: 'First', body: 'What changed.' };
+    const read = (times: string[]) => {
+      const response = { project_id: 'project_one', days: 14, items: times.map((at) => ({ ...change, at })) };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(response)),
+      );
+      return { response, promise: client.changes() };
+    };
+    const good = read([
+      '2026-12-23T9:30:00,000000002Z',
+      '2026-12-24T09:30:00.000000002+24:00',
+      '2026-12-23T10:30:00.000000001+01:00',
+      '2026-12-23T09:30:00.0000000019Z',
+      '2026-12-23T09:30:00Z',
+    ]);
+    await expect(good.promise).resolves.toEqual(good.response);
+    for (const times of [
+      ['2026-12-23T09:30:00.000000001Z', '2026-12-23T09:30:00.000000002Z'],
+      ['2026-12-23T10:30:00.000000001+01:00', '2026-12-23T9:30:00,000000002Z'],
+      ['2026-12-23T09:30:00Z', '2026-12-24T09:30:00.000000001+24:00'],
+    ])
+      await expect(read(times).promise).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('accepts original Go RFC3339Nano spellings and checks chronological order', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = { job_id: 'job_one', title: 'First', body: 'What changed.' };
+    const items = [
+      { ...change, at: '2026-12-23T9:30:00,123Z' },
+      { ...change, at: '2026-12-23T10:30:00+02:00' },
+      { ...change, at: '2026-12-24T08:30:00+24:00' },
+    ];
+    const response = { project_id: 'project_one', days: 14, items };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(response)),
+    );
+    await expect(client.changes()).resolves.toEqual(response);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...response, items: [items[2], items[0]] })),
+    );
+    await expect(client.changes()).rejects.toMatchObject({ code: 'invalid_response' });
+    for (const at of [
+      '2026-02-30T9:30:00,1Z',
+      '2026-12-23T24:30:00Z',
+      '2026-12-23T9:60:00Z',
+      '2026-12-23T9:30:60Z',
+      '2026-12-23T9:30:00,1+25:00',
+      '2026-12-23T9:30:00,1+01:61',
+      '2026-12-23T9:30:00,1',
+      '2026-12-23T9:30:00.' + '1'.repeat(64) + 'Z',
+    ]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...response, items: [{ ...change, at }] })),
+      );
+      await expect(client.changes()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+});
+
 describe('retained merge timestamps', () => {
   it.each(['recent', 'merged'] as const)(
     'normalizes timestamps in the %s live queue slice without changing position or observation selection',
@@ -1494,6 +1564,35 @@ describe('Api binding and bounded reads', () => {
     expect((await client.thread('conv_one')).items[0].body).toBe(content);
     expect((await client.inbox('worker_one')).items[0].preview).toBe(content);
     expect((await client.snapshot('worker_one')).inbox.items[0].preview).toBe(content);
+    client.close();
+  });
+
+  it('keeps the imported-sender marker and refuses malformed ones', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const imported = { ...inboxItem, historical_import: true };
+    const importedMessage = { ...message, historical_import: true };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(json({ items: [imported], has_more: false }))
+        .mockResolvedValueOnce(
+          json({ conversation_id: 'conv_one', root_message_id: 'msg_one', items: [importedMessage], has_more: false }),
+        )
+        .mockResolvedValueOnce(json({ items: [{ ...inboxItem, historical_import: false }], has_more: false }))
+        .mockResolvedValueOnce(
+          json({
+            items: [{ ...inboxItem, origin_kind: 'controller', sender_worker_id: '', historical_import: true }],
+            has_more: false,
+          }),
+        ),
+    );
+    expect((await client.inbox('worker_one')).items).toEqual([imported]);
+    expect((await client.thread('conv_one')).items).toEqual([importedMessage]);
+    await expect(client.inbox('worker_one')).rejects.toThrow();
+    await expect(client.inbox('worker_one')).rejects.toThrow();
     client.close();
   });
 

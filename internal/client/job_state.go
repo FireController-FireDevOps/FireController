@@ -253,7 +253,7 @@ func (c *Client) validJobState(v JobState) bool {
 }
 
 func validJobBlockers(entries []jobblocker.Entry, timeout int) bool {
-	if len(entries) > jobblocker.MaxEntries+1 || timeout < 0 || timeout > jobblocker.MaxQuietSeconds {
+	if len(entries) > jobblocker.MaxReadableEntries || timeout < 0 || timeout > jobblocker.MaxQuietSeconds {
 		return false
 	}
 	seen := map[string]bool{}

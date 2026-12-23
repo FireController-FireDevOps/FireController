@@ -17,7 +17,12 @@ export function canonicalProjectLocation(
   const prefix = /^\/projects\/([^/]+)(?=\/|$)/u.exec(location.pathname);
   // Only the completed connection may attest an extra initial address alias.
   // Do not retain arbitrary aliases in caches or weaken resumed ID binding.
-  const selector = prefix && decodeURIComponent(prefix[1]);
+  let selector: string | undefined;
+  try {
+    if (prefix) selector = decodeURIComponent(prefix[1]);
+  } catch {
+    return projectHome(project);
+  }
   const suffix =
     prefix &&
     (projectMatches(project, selector ?? undefined) ||

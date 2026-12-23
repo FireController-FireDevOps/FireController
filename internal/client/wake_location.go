@@ -188,7 +188,7 @@ func (c *Client) HostWakeAttention(ctx context.Context, host, cursor string, lim
 // Old servers omit job IDs. No non-job event may carry one.
 func validHostWakeJobIdentity(item HostWakeAttentionItem) bool {
 	switch item.EventType {
-	case "message.sent":
+	case "message.sent", "worker.pause_requested", "worker.resumed":
 		return item.JobID == ""
 	case "job.ready":
 		return item.JobID == "" || validID(item.JobID)

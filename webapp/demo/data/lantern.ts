@@ -554,7 +554,7 @@ export const lantern: DemoProject = {
   reads: {
     changes: {
       project_id: own.id,
-      days: 7,
+      days: 14,
       items: [
         {
           job_id: id('job', `${at}/search`),

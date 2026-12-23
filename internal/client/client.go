@@ -445,6 +445,12 @@ func (c *Client) requestWithTimeout(ctx context.Context, method string, segments
 }
 
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
+	return c.requestWithResponseBudgets(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, min(maxBytes, 64<<10), decode, wait, timeout, facts)
+}
+
+// Distinguish an endpoint's success receipt budget from its structured refusal
+// budget. Callers opt in explicitly; ordinary response limits are unchanged.
+func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes, maxErrorBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
 	operation := requestOperation(method, segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
@@ -672,8 +678,8 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
-	if !success && responseLimit > 64<<10 {
-		responseLimit = 64 << 10
+	if !success {
+		responseLimit = maxErrorBytes
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if err != nil {
@@ -774,6 +780,13 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	}
 	if status == http.StatusConflict && result.Code == "review_conflict" {
 		reviewConflictDiagnostic(result)
+	}
+	if status == http.StatusConflict {
+		switch result.Code {
+		case "coordination_import_conflict", "import_preview_mismatch", "map_import_conflict":
+			result.Message = "The selected content, destination or retained mapping differs from the preview."
+			result.Action = "Read the current destination and obtain a fresh preview of the selected input. Inspect it before applying with a new key. Recover any earlier uncertain apply using its original request, key and binding."
+		}
 	}
 	if status == http.StatusServiceUnavailable && result.Code == "overloaded" {
 		result.Message = "The controller temporarily could not complete this request."

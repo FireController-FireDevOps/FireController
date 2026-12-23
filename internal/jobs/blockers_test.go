@@ -3,6 +3,7 @@ package jobs_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -197,5 +198,67 @@ func TestTypedBlockerFanoutReleasesOnlyReadyDependents(t *testing.T) {
 	var waitingReady int
 	if err := a.store.DB().QueryRow(`SELECT count(*) FROM events WHERE project_id=? AND event_type='job.ready' AND resource_id=? AND revision>1`, project, waiting).Scan(&waitingReady); err != nil || waitingReady != 0 {
 		t.Fatalf("still-blocked job emitted a ready event: %d %v", waitingReady, err)
+	}
+}
+
+func TestRetainedBlockersCanBeClearedWithoutIncreasingWriteLimit(t *testing.T) {
+	for _, initial := range []int{22, jobblocker.MaxReadableEntries, jobblocker.MaxReadableEntries + 1} {
+		t.Run(fmt.Sprint(initial), func(t *testing.T) {
+			a := setupAPI(t)
+			project := a.createProject("retained", "example/retained")
+			base := "/api/v1/projects/" + project + "/jobs"
+			id := createBlockedTestJob(t, a, base, "compatibility waits", "")
+			path := base + "/" + id
+			// Simulate already retained compatibility rows, not newly admitted
+			// writes. The ordinary API still limits additions to twenty.
+			for i := 0; i < initial; i++ {
+				key := fmt.Sprintf("retained-%02d", i)
+				if _, err := a.store.DB().Exec(`INSERT INTO job_typed_blockers
+					(project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail)
+					VALUES(?,?,?,'text','',0,'',0,?)`, project, id, key, "wait "+key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := a.store.DB().Exec(`UPDATE jobs SET status='blocked' WHERE project_id=? AND id=?`, project, id); err != nil {
+				t.Fatal(err)
+			}
+			read := func(revision int64, count int) {
+				t.Helper()
+				r := a.call("GET", path, a.admin, "", nil)
+				progressOK(t, r, 200)
+				var current client.Job
+				decodeResponse(t, r, &current)
+				if current.Revision != revision || len(current.Blockers) != count || current.Status != "blocked" {
+					t.Fatalf("retained waits: revision=%d count=%d status=%s", current.Revision, len(current.Blockers), current.Status)
+				}
+			}
+			if initial > jobblocker.MaxReadableEntries {
+				progressOK(t, a.call("GET", path, a.admin, "", nil), 500)
+				return
+			}
+			read(1, initial)
+			refuseAdd := func(rev int64) {
+				t.Helper()
+				progressOK(t, a.call("PATCH", path, a.admin, fmt.Sprintf("add-refused-%d", rev),
+					map[string]any{"expected_revision": rev, "add_blocker": jobblocker.Input{Kind: jobblocker.Text, Text: "one additional wait"}}), 400)
+			}
+			refuseAdd(1)
+			for i := 0; i < 2; i++ {
+				rev := int64(i + 1)
+				key := fmt.Sprintf("retained-%02d", i)
+				clear := map[string]any{"expected_revision": rev, "clear_blocker": jobblocker.Clear{ID: key, Reason: "Confirmed resolved"}}
+				progressOK(t, a.call("PATCH", path, a.admin, "clear-"+key, clear), 200)
+				progressOK(t, a.call("PATCH", path, a.admin, "clear-"+key, clear), 200)
+				read(rev+1, initial-i-1)
+				refuseAdd(rev + 1)
+				var entry client.JobHistoryEntry
+				history := a.call("GET", fmt.Sprintf("%s/history/%d", path, rev+1), a.admin, "", nil)
+				progressOK(t, history, 200)
+				decodeResponse(t, history, &entry)
+				if entry.State.ClearedBlocker == nil || entry.State.ClearedBlocker.Blocker.ID != key {
+					t.Fatalf("recovery history missing cleared wait: %+v", entry.State.ClearedBlocker)
+				}
+			}
+		})
 	}
 }

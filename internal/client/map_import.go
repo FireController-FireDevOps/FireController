@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 )
 
 const maxMapImportDocument = 256 << 10
+
+var mapImportTimeZone = regexp.MustCompile(`(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 type MapImportSource struct {
 	Key                   string `json:"key"`
@@ -149,8 +152,19 @@ func DecodeMapImportDocument(raw []byte) (MapImportDocument, error) {
 	if !ValidMapImportSourceKey(s.Key) || s.RepositoryID < 1 || s.Kind != "prepared" || !noteText(s.Snapshot, 512, true, true) || !noteText(s.Scope, 1024, true, true) || s.TransformationVersion != 1 || len(s.CollectedAt) > 64 {
 		return d, mapImportValidation()
 	}
+	zone := mapImportTimeZone.FindStringIndex(s.CollectedAt)
+	if zone == nil {
+		return d, mapImportValidation()
+	}
+	local := s.CollectedAt[:zone[0]]
+	if separator := strings.IndexAny(local, ".,"); separator >= 0 {
+		fraction := local[separator+1:]
+		if len(fraction) > 9 && strings.Trim(fraction[9:], "0") != "" {
+			return d, mapImportValidation()
+		}
+	}
 	at, e := time.Parse(time.RFC3339Nano, s.CollectedAt)
-	if e != nil || at.IsZero() || at.Year() < 1 || at.Year() > 9999 {
+	if e != nil || at.IsZero() {
 		return d, mapImportValidation()
 	}
 	s.CollectedAt = at.UTC().Format(time.RFC3339Nano)
@@ -255,18 +269,39 @@ func canonicalMapImportDocument(d MapImportDocument) bool {
 	return bytes.Equal(raw, b)
 }
 func (c *Client) PreviewMapImport(ctx context.Context, raw []byte) (MapImportPreview, error) {
+	return c.previewMapImport(ctx, raw, false)
+}
+
+// PreviewMapImportCompact asks for the plan only; the result has no document.
+func (c *Client) PreviewMapImportCompact(ctx context.Context, raw []byte) (MapImportPreview, error) {
+	return c.previewMapImport(ctx, raw, true)
+}
+
+func (c *Client) previewMapImport(ctx context.Context, raw []byte, compact bool) (MapImportPreview, error) {
 	d, err := DecodeMapImportDocument(raw)
 	if err != nil {
 		return MapImportPreview{}, err
 	}
 	body, _ := json.Marshal(d)
 	var v MapImportPreview
-	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("map", "import", "preview"), nil, true, "", body, http.StatusOK, false, &v, 512<<10, decodeReviewResponse); err != nil {
+	path := c.projectPath("map", "import", "preview")
+	if compact {
+		var plan struct {
+			Ready         bool            `json:"ready"`
+			PreviewSHA256 string          `json:"preview_sha256,omitempty"`
+			Plan          []MapImportPlan `json:"plan"`
+			Conflicts     int64           `json:"conflicts"`
+		}
+		if err = c.requestBounded(ctx, http.MethodPost, path, url.Values{"compact": {"true"}}, true, "", body, http.StatusOK, false, &plan, 512<<10, decodeReviewResponse); err != nil {
+			return v, err
+		}
+		v.Ready, v.PreviewSHA256, v.Plan, v.Conflicts = plan.Ready, plan.PreviewSHA256, plan.Plan, plan.Conflicts
+	} else if err = c.requestBounded(ctx, http.MethodPost, path, nil, true, "", body, http.StatusOK, false, &v, 512<<10, decodeReviewResponse); err != nil {
 		return v, err
 	}
 	a, _ := json.Marshal(d)
 	b, _ := json.Marshal(v.Document)
-	if !bytes.Equal(a, b) || !canonicalMapImportDocument(v.Document) || v.Plan == nil || len(v.Plan) != len(d.Entries) || v.Conflicts < 0 || v.Conflicts > int64(len(v.Plan)) {
+	if !compact && (!bytes.Equal(a, b) || !canonicalMapImportDocument(v.Document)) || v.Plan == nil || len(v.Plan) != len(d.Entries) || v.Conflicts < 0 || v.Conflicts > int64(len(v.Plan)) {
 		return MapImportPreview{}, invalidResponse()
 	}
 	var conflicts int64
@@ -312,16 +347,27 @@ func (c *Client) ApplyMapImport(ctx context.Context, key, hash string, raw []byt
 		return MapImportReceipt{}, err
 	}
 	var v MapImportReceipt
-	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("map", "import"), nil, true, key, body, http.StatusOK, true, &v, 4<<10, decodeReviewResponse); err != nil {
+	if err = c.requestWithResponseBudgets(ctx, http.MethodPost, c.projectPath("map", "import"), nil, true, key, body, http.StatusOK, true, &v, 4<<10, 64<<10, decodeReviewResponse, nil, requestTimeout, readFacts{}); err != nil {
 		var refusal *Error
 		if errors.As(err, &refusal) && !refusal.OutcomeUnknown && refusal.Status == http.StatusConflict && (refusal.Code == "import_preview_mismatch" || refusal.Code == "map_import_conflict") {
 			safe := *refusal
-			safe.Action = "Preview the selected map document again and inspect its plan before applying."
+			safe.Action += " Preview the selected map document again and inspect its plan before applying."
 			return MapImportReceipt{}, &safe
 		}
 		return v, err
 	}
-	if v.SourceKey != d.Source.Key || v.Revision < 1 || v.Created < 0 || v.Updated < 0 || v.Unchanged < 0 || v.Created > 100 || v.Updated > 100 || v.Unchanged > 100 || v.Created+v.Updated+v.Unchanged != int64(len(d.Entries)) || v.Outcome != "imported" && v.Outcome != "unchanged" || v.Outcome == "unchanged" && (v.Created != 0 || v.Updated != 0) {
+	var creationEligible, updateEligible int64
+	for _, item := range d.Entries {
+		if item.ExpectedRevision == 0 {
+			creationEligible++
+		} else {
+			updateEligible++
+		}
+	}
+	total := int64(len(d.Entries))
+	if v.SourceKey != d.Source.Key || v.Revision < 1 || v.Created < 0 || v.Created > creationEligible || v.Updated < 0 || v.Updated > updateEligible || v.Unchanged < 0 || v.Unchanged != total-v.Created-v.Updated ||
+		v.Revision == 1 && (creationEligible != total || v.Outcome == "imported" && v.Created != total) ||
+		v.Outcome != "imported" && v.Outcome != "unchanged" || v.Outcome == "unchanged" && (v.Created != 0 || v.Updated != 0) {
 		return MapImportReceipt{}, unknownMutation("invalid_response", "The service returned an invalid map import receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return v, nil

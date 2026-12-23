@@ -1,7 +1,7 @@
 import type { HostedAttemptDiagnostic } from './review-hosted-attempt';
 import { validReviewSize } from './review-size';
 import { conforms } from './shape';
-import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
+import { retainedTimestampMillis, retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewSourceReadiness } from './review-source-readiness';
 import { githubRepositoryURL } from './github-links';
 import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
@@ -102,6 +102,7 @@ import type {
   SearchItem,
   SearchResults,
 } from './types';
+import type { WorkStyleReceipt, WorkStyleView } from './types';
 import type { QuestionPage } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
@@ -115,6 +116,8 @@ const maxItems = 100;
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const jobStatuses = new Set(['active', 'parked', 'blocked', 'completed']);
 const serverErrorCodes = new Set([
+  'work_style_changed',
+  'work_style_reviews_unavailable',
   'bootstrap_failed',
   'configuration_invalid',
   'credential_already_configured',
@@ -194,6 +197,14 @@ export type ProjectCredential = {
   yours?: boolean;
   other_projects?: string[];
 };
+
+export interface WorkStyleSave {
+  style: WorkStyleView['current']['style'];
+  amount?: WorkStyleView['current']['amount'];
+  branch?: string;
+  changes?: Record<string, string>;
+  basis: string;
+}
 
 export class ApiError extends Error {
   readonly code: string;
@@ -507,6 +518,14 @@ function timestamp(value: unknown, maxLength = maxTimestampLength): value is str
     calendar.getUTCDate() === day &&
     Number(value.slice(11, 13)) < 24
   );
+}
+// Compare already-validated retained instants with Go's nanosecond precision.
+// The parse copy normalizes offsets, and Go truncates fractions beyond nine digits.
+function compareRetainedInstants(a: string, b: string): number {
+  const millis = retainedTimestampMillis(a) - retainedTimestampMillis(b);
+  if (millis !== 0) return millis;
+  const subMillis = (value: string) => Number((/[.,](\d+)/u.exec(value)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
+  return subMillis(a) - subMillis(b);
 }
 function validRetainedDecisionTimestamp(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > maxTimestampLength) return false;
@@ -1200,6 +1219,9 @@ function validMessage(value: unknown, conversation: string): value is Message {
   return conforms(value, 'Message') && value.conversation_id === conversation && validMessageKind(value);
 }
 function validMessageKind(value: InboxItem | Message): boolean {
+  // Present only as true, and never on a Controller notice.
+  if (value.historical_import !== undefined && (value.historical_import !== true || value.origin_kind === 'controller'))
+    return false;
   if (value.kind === 'report') return value.question_state === undefined && value.close_reason === undefined;
   if (value.kind !== 'question' || value.origin_kind === 'controller') return false;
   if (value.question_state === 'closed')
@@ -1943,26 +1965,26 @@ export class Api {
     );
   }
 
-  /** Starts quiet time for a length such as 8h, or ends it with null. */
-  async replaceQuietTime(
-    value: string | null,
-    revision: number,
+  /** Saves a way of working: every setting it changes, or none. */
+  async saveWorkStyle(
+    worker: string,
+    input: WorkStyleSave,
     mutation: string,
     signal?: AbortSignal,
-  ): Promise<SettingReceipt> {
-    const key = 'settings.alerts.quiet_until';
+  ): Promise<WorkStyleReceipt> {
+    if ((worker !== '' && !id(worker)) || !mutationKey(mutation))
+      throw new ApiError('invalid_request', 'Use the selected worker and the values shown.');
     return this.browserMutation(
-      this.projectRoute(`settings/${encodeURIComponent(key)}`),
+      this.projectRoute('work-style'),
       'PUT',
-      '',
+      worker,
       mutation,
-      { scope: 'instance', value, expected_revision: revision },
+      input,
       200,
-      (v): v is SettingReceipt =>
-        record(v) && v.key === key && v.scope === 'instance' && (v.outcome === 'updated' || v.outcome === 'unchanged'),
+      (value): value is WorkStyleReceipt => conforms(value, 'WorkStyleReceipt') && value.style === input.style,
       signal,
-      false,
-      { showRefusalMessage: true },
+      true,
+      { budgetMs: 15_000 },
     );
   }
 
@@ -3412,7 +3434,17 @@ export class Api {
     if (
       !conforms(value, 'JobChanges') ||
       value.project_id !== this.projectId ||
-      !value.items.every((item) => idPattern.test(item.job_id))
+      value.days !== 14 ||
+      value.items.length > 300 ||
+      (value.truncated === true && value.items.length !== 300) ||
+      !value.items.every(
+        (item, index) =>
+          idPattern.test(item.job_id) &&
+          contentText(item.title, 240) &&
+          contentText(item.body, 2000, true) &&
+          validRetainedDecisionTimestamp(item.at) &&
+          (index === 0 || compareRetainedInstants(item.at, value.items[index - 1].at) <= 0),
+      )
     )
       throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
     return value;
@@ -3421,20 +3453,33 @@ export class Api {
     options: PageOptions & { query: string; kind?: SearchItem['kind'] },
     signal?: AbortSignal,
   ): Promise<SearchResults> {
+    if (!options.kind && options.cursor !== undefined)
+      throw new ApiError('invalid_request', 'Choose a search kind before requesting another page.');
     const query = pageOptions(options);
+    const limit = options.limit ?? (options.kind ? 20 : 5);
     query.set('q', options.query);
     if (options.kind) query.set('kind', options.kind);
     const value = await this.finiteGet(withQuery(this.projectRoute('search'), query), signal);
     if (
       !conforms(value, 'SearchResults') ||
       value.project_id !== this.projectId ||
+      value.query !== options.query ||
       value.kind !== options.kind ||
-      (value.has_more ? !cursor(value.cursor) : value.cursor !== undefined) ||
+      (value.has_more ? !options.kind || !cursor(value.cursor) : value.cursor !== undefined) ||
+      !(['job', 'note', 'finding'] as const).every(
+        (kind) =>
+          nonnegative(value.counts[kind]) &&
+          value.items.filter((item) => item.kind === kind).length <= Math.min(limit, value.counts[kind]),
+      ) ||
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
           idPattern.test(item.id) &&
-          (item.kind === 'finding') === nonnegative(item.finding),
+          (item.kind === 'finding'
+            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number)
+            : item.finding === undefined) &&
+          (validRetainedDecisionTimestamp(item.at) || (item.kind === 'finding' && item.at === '')) &&
+          (item.pull_number === undefined || pullNumber(item.pull_number)),
       )
     )
       throw new ApiError('invalid_response', 'The service returned invalid search results.');
@@ -3827,6 +3872,13 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned an invalid inbox snapshot.');
     return value as unknown as InboxSnapshot;
+  }
+
+  async workStyle(branch: string, signal?: AbortSignal): Promise<WorkStyleView> {
+    const query = new URLSearchParams(branch ? { branch } : {});
+    const value = await this.finiteGet(withQuery(this.projectRoute('work-style'), query), signal);
+    if (!conforms(value, 'WorkStyleView')) throw new ApiError('invalid_response', 'Invalid ways of working.');
+    return value as unknown as WorkStyleView;
   }
 
   async settings(signal?: AbortSignal): Promise<SettingDescriptor[]> {

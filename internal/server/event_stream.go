@@ -107,6 +107,7 @@ func (a *api) eventStream(w http.ResponseWriter, r *http.Request, project bool) 
 	if project && !query.Has("limit") {
 		limit = 25
 	}
+	r = r.WithContext(core.WithWakePause(r.Context(), r.Header))
 	controller := http.NewResponseController(w)
 	// Clear fcd's ordinary whole-response WriteTimeout. Every actual stream
 	// frame has its own short deadline; idle streams have no write in flight.

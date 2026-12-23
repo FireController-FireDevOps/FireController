@@ -9,6 +9,7 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
 import { SettingGroup, settingGroup, settingGroups, useSettingsCatalog } from './review-operator-settings';
+import { WorkStylePanel } from './work-style';
 import { validPresentationConfig } from './presentation';
 import type { Presentation, ReviewGroup } from './types';
 
@@ -97,6 +98,7 @@ function SettingsSections({ manager }: { manager: boolean }) {
   const [params, setParams] = useSearchParams();
   const catalog = useSettingsCatalog();
   const sections: Section[] = [
+    { slug: 'how-you-work', title: 'How you work', body: <WorkStylePanel /> },
     ...settingGroups
       .filter(({ slug }) => !catalog.data || catalog.data.some(({ key }) => settingGroup(key) === slug))
       .map(({ slug, title }) => ({ slug, title, body: <SettingGroup slug={slug} title={title} /> })),
