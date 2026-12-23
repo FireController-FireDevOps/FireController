@@ -437,6 +437,17 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 		}
 		sequence := 1
 		if previous != nil {
+			// The reader refuses a retry chain whose credential group
+			// changes. Keep later retries in the original group; a changed
+			// group settles as an ordinary preparation hold instead.
+			var previousGroup string
+			if err := tx.QueryRowContext(ctx, `SELECT source_group FROM review_source_retries WHERE operation_id=? AND attempt_id=? AND sequence=?`,
+				o.ID, previous.AttemptID, previous.Sequence).Scan(&previousGroup); err != nil {
+				return err
+			}
+			if previousGroup != group {
+				return nil
+			}
 			sequence = previous.Sequence + 1
 		}
 		lineage, err := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
