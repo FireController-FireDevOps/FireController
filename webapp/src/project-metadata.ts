@@ -5,9 +5,9 @@ import { refreshEventQueries, type EventQueryFailure } from './queries';
 import { ApiError, type Api } from './api';
 import { terminalBrowserSession } from './browser-session';
 
-export function isCurrentProjectView(project: string, pathname: string, lifetime: AbortController, current: AbortController | undefined): boolean {
-  const path = `/projects/${encodeURIComponent(project)}`;
-  return lifetime === current && !lifetime.signal.aborted && (pathname === path || pathname.startsWith(`${path}/`));
+export function isCurrentProjectView(project: string, pathname: string, lifetime: AbortController, current: AbortController | undefined, handle?: string): boolean {
+  const paths = [project, ...(handle ? [handle] : [])].map(value => `/projects/${encodeURIComponent(value)}`);
+  return lifetime === current && !lifetime.signal.aborted && paths.some(path => pathname === path || pathname.startsWith(`${path}/`));
 }
 
 // Only affected stored-data views are invalidated. The shared helper cancels

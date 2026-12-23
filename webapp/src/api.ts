@@ -1,3 +1,5 @@
+import { conforms } from './shape';
+import type { BrowserSession as GeneratedBrowserSession, BrowserSessionProject as GeneratedBrowserSessionProject } from './generated/api-types';
 import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
 import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewRoutedFindingsOptions, ReviewRoutedFindingsPage, ReviewRoutedFindingDetail } from './review-routed-findings';
@@ -112,13 +114,13 @@ export function withBrowserCookieLock<T>(
 }
 
 export interface BrowserCapabilities { allow_writes: boolean; can_edit_presentation: boolean }
-export interface BrowserProjectOption { id: string; handle: string; name: string }
-export interface BrowserSessionView extends BrowserCapabilities { projects?: BrowserProjectOption[]; session_id: string; instance_id: string; project_id: string; expires_at: string }
+export type BrowserProjectOption = GeneratedBrowserSessionProject;
+export type BrowserSessionView = GeneratedBrowserSession;
 export type BrowserPresentationConfig = PresentationConfig;
 export interface BrowserMessageReceipt { id: string; conversation_id: string; outcome: 'sent' | 'seen' | 'acknowledged' | 'unchanged' }
 export interface BrowserPresentationReceipt { project_id: string; revision: number; outcome: 'updated' | 'unchanged' }
 function browserSessionView(value: unknown, selector: string, instance: string, project: string): value is BrowserSessionView {
-  return record(value) && keys(value, ['session_id', 'instance_id', 'project_id', 'expires_at', 'allow_writes', 'can_edit_presentation'], ['projects']) && validBrowserProjects(value.projects, project) && value.session_id === selector && value.instance_id === instance && value.project_id === project && sessionExpiry(value.expires_at) && Date.parse(value.expires_at) > Date.now() && typeof value.allow_writes === 'boolean' && typeof value.can_edit_presentation === 'boolean' && (!value.can_edit_presentation || value.allow_writes);
+  return record(value) && keys(value, ['session_id', 'instance_id', 'project_id', 'expires_at', 'allow_writes', 'can_edit_presentation'], ['projects']) && validBrowserProjects(value.projects, project) && value.session_id === selector && value.instance_id === instance && value.project_id === project && sessionExpiry(value.expires_at) && Date.parse(value.expires_at) > Date.now() && typeof value.allow_writes === 'boolean' && typeof value.can_edit_presentation === 'boolean' && (!value.can_edit_presentation || value.allow_writes) && conforms(value, 'BrowserSession');
 }
 function validBrowserProjects(value: unknown, current: string): boolean {
   if (value === undefined) return true;
@@ -263,10 +265,10 @@ async function readFailure(response: Response, signal: AbortSignal): Promise<Api
 }
 
 function validProject(value: unknown): value is Project {
-  return record(value) && keys(value, ['id', 'name', 'github_repository_id', 'repository'], ['handle']) && sessionProjectIdentity(value.id) && (!Object.hasOwn(value, 'handle') || projectHandle(value.handle)) && contentText(value.name, 4096) && Number.isSafeInteger(value.github_repository_id) && Number(value.github_repository_id) > 0 && text(value.repository, 300);
+  return record(value) && keys(value, ['id', 'name', 'github_repository_id', 'repository'], ['handle']) && sessionProjectIdentity(value.id) && (!Object.hasOwn(value, 'handle') || projectHandle(value.handle)) && contentText(value.name, 4096) && Number.isSafeInteger(value.github_repository_id) && Number(value.github_repository_id) > 0 && text(value.repository, 300) && conforms(value, 'Project');
 }
 function validWorker(value: unknown, projectId: string, historical = false): value is Worker {
-  return record(value) && keys(value, ['id', 'project_id', 'name'], historical ? ['retired'] : []) && workerIdentity(value.id) && value.project_id === projectId && displayName(value.name) && (!Object.hasOwn(value, 'retired') || typeof value.retired === 'boolean');
+  return record(value) && keys(value, ['id', 'project_id', 'name'], historical ? ['retired'] : []) && workerIdentity(value.id) && value.project_id === projectId && displayName(value.name) && (!Object.hasOwn(value, 'retired') || typeof value.retired === 'boolean') && conforms(value, 'Worker');
 }
 // Job owners can be retained opaque IDs. This is a response bound, not a
 // selector: match Go's stored assignment-recipient JSON, including escapes.
@@ -471,7 +473,7 @@ export function projectMapURL(value: unknown): value is string {
 const mapKind = (v: unknown): v is ProjectMapKind => v === 'workstream' || v === 'return_point' || v === 'section';
 const mapPosition = (v: unknown): boolean => v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 1000000);
 function validMapSummary(value: unknown): value is ProjectMapSummary {
-  return record(value) && keys(value, ['id', 'kind', 'title', 'state', 'archived', 'revision']) && id(value.id) && mapKind(value.kind) && mapName(value.title, 240) && mapText(value.state, 240) && typeof value.archived === 'boolean' && positive(value.revision);
+  return record(value) && keys(value, ['id', 'kind', 'title', 'state', 'archived', 'revision']) && id(value.id) && mapKind(value.kind) && mapName(value.title, 240) && mapText(value.state, 240) && typeof value.archived === 'boolean' && positive(value.revision) && conforms(value, 'ProjectMapSummary');
 }
 function validMapEntry(value: unknown, project: string, expected: string): value is ProjectMapEntry {
   if (!record(value) || !keys(value, ['id', 'kind', 'title', 'state', 'archived', 'revision', 'project_id', 'description', 'where', 'next', 'trigger', 'phases', 'links', 'created_at', 'updated_at'], ['position']) || value.id !== expected || !id(value.id) || value.project_id !== project || !mapKind(value.kind) || !mapPosition(value.position) || !mapName(value.title, 240) || !mapText(value.state, 240) || typeof value.archived !== 'boolean' || !positive(value.revision) || !assessmentTime(value.created_at) || !assessmentTime(value.updated_at) || !mapText(value.description, 8192, true) || !mapText(value.where, 8192, true) || !mapText(value.next, 8192, true) || !mapText(value.trigger, 8192, true) || !Array.isArray(value.phases) || value.phases.length > 64 || !Array.isArray(value.links) || value.links.length > 12) return false;
@@ -485,7 +487,7 @@ function validMapEntry(value: unknown, project: string, expected: string): value
   if (value.kind !== 'workstream' && (value.where !== '' || value.next !== '' || value.phases.length !== 0)) return false;
   const editable = { kind: value.kind, title: value.title, description: value.description, state: value.state, where: value.where, next: value.next, trigger: value.trigger, phases: value.phases, links: value.links, archived: value.archived, ...(value.position ? { position: value.position } : {}) };
   // Match the service's encoded editable budget, including Go's HTML escapes.
-  return new TextEncoder().encode(JSON.stringify(editable).replace(/[<>&\u2028\u2029]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)).byteLength <= 64 << 10;
+  return new TextEncoder().encode(JSON.stringify(editable).replace(/[<>&\u2028\u2029]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)).byteLength <= 64 << 10 && conforms(value, 'ProjectMapEntry');
 }
 function mapPageQuery(options: PageOptions): URLSearchParams { return pageOptions({ ...options, limit: options.limit ?? 25 }); }
 function validMapHistory(value: unknown): value is ProjectMapHistorySummary {
@@ -827,6 +829,9 @@ export class Api {
   private expectedInstanceID?: string;
   private currentSession?: BrowserSessionView;
   private switching = false;
+  private renewal?: Promise<BrowserSessionView>;
+  private renewalProjectCeiling: ReadonlySet<string> | undefined;
+  private readonly streamConnections = new Set<AbortController>();
   private capabilities: BrowserCapabilities = { allow_writes: false, can_edit_presentation: false };
 
   constructor(token: string, projectId: string) {
@@ -883,6 +888,7 @@ export class Api {
         const current = await this.getJson(this.projectRoute('browser-session'), value.instance_id, budget.signal, undefined, browserProjectSessionBytes, assessmentJSON);
         if (!browserSessionView(current, this.browserSessionID, value.instance_id, this.projectId)) throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
         this.currentSession = current;
+        this.renewalProjectCeiling = current.projects ? new Set(current.projects.map(project => project.id)) : undefined;
         capabilities = { allow_writes: current.allow_writes, can_edit_presentation: current.can_edit_presentation };
       }
       if (budget.signal.aborted) throw new ApiError('cancelled', 'The browser connection was cancelled.');
@@ -925,10 +931,64 @@ export class Api {
       this.pendingBrowserSessionID = undefined;
       this.token = '';
       this.currentSession = value;
+      this.renewalProjectCeiling = value.projects ? new Set(value.projects.map(project => project.id)) : undefined;
       this.capabilities = { allow_writes: value.allow_writes, can_edit_presentation: value.can_edit_presentation };
       return value;
     } catch (error) { throw this.transportError(error, budget.expired(), budget.signal); }
     finally { budget.close(); }
+  }
+
+  renewBrowserSession(signal?: AbortSignal): Promise<BrowserSessionView> {
+    if (this.closed) return Promise.reject(new ApiError('cancelled', 'This service session is closed.'));
+    if (!this.browserSessionID || !this.verifiedInstanceId || !this.currentSession)
+      return Promise.reject(new ApiError('not_connected', 'Verify the browser session before renewing it.'));
+    if (this.renewal) return this.renewal;
+    const lifetime = signal ? AbortSignal.any([signal, this.session.signal]) : this.session.signal;
+    const pending = withBrowserCookieLock(lifetime, () => this.renewSession(signal)).finally(() => {
+      if (this.renewal === pending) this.renewal = undefined;
+    });
+    this.renewal = pending;
+    return pending;
+  }
+
+  private async renewSession(signal?: AbortSignal): Promise<BrowserSessionView> {
+    this.ensureOpen();
+    const before = this.currentSession;
+    const selector = this.browserSessionID, instance = this.verifiedInstanceId;
+    if (!before || !selector || !instance || Date.parse(before.expires_at) <= Date.now())
+      throw new ApiError('unauthorized', 'The browser session has expired; connect again.', 401);
+    const budget = requestBudget([signal, this.session.signal], 5000);
+    let dispatched = false, knownRefusal = false;
+    try {
+      const headers = this.headers(instance);
+      headers.set('Content-Type', 'application/json');
+      if (budget.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      dispatched = true;
+      const response = await fetch(urlFor(this.projectRoute('browser-session/renew')), {
+        method: 'POST', headers, body: '{}', redirect: 'error',
+        credentials: 'same-origin', cache: 'no-store', signal: budget.signal,
+      });
+      knownRefusal = !response.ok && response.status < 500;
+      if (!response.ok) throw await readFailure(response, budget.signal);
+      const value = await readJson(response, budget.signal, browserProjectSessionBytes, assessmentJSON);
+      if (!browserSessionView(value, selector, instance, this.projectId) ||
+          value.expires_at !== before.expires_at ||
+          value.projects?.some(project => !this.renewalProjectCeiling?.has(project.id)))
+        throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
+      if (budget.signal.aborted || this.closed || this.currentSession !== before)
+        throw new DOMException('Aborted', 'AbortError');
+      this.capabilities = { allow_writes: value.allow_writes, can_edit_presentation: value.can_edit_presentation };
+      this.currentSession = value;
+      this.retireStreamConnections();
+      return value;
+    } catch (error) {
+      if (dispatched && !knownRefusal) this.retireStreamConnections();
+      throw this.transportError(error, budget.expired(), budget.signal);
+    } finally { budget.close(); }
+  }
+
+  private retireStreamConnections(): void {
+    for (const connection of this.streamConnections) connection.abort(new ApiError('stream_retired', 'The event connection was replaced.'));
   }
 
   async switchBrowserSession(
@@ -1659,22 +1719,25 @@ export class Api {
     if (worker) value.set('X-FC-Worker', worker);
     return value;
   }
-  private async openEventStream(feed: string, after: string, limit: number, signal: AbortSignal, worker?: string): Promise<{ response: Response; close: () => void }> {
+  private async openEventStream(feed: string, after: string, limit: number, signal: AbortSignal, worker?: string): Promise<{ response: Response; close: () => void; signal: AbortSignal }> {
     if (worker !== undefined && !workerIdentity(worker) || !cursor(after) || !Number.isInteger(limit) || limit < 1 || limit > maxItems) throw new ApiError('invalid_request', 'The event stream request is invalid.');
     if (!this.verifiedInstanceId) throw new ApiError('not_connected', 'Connect to the selected project before watching messages.');
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal.aborted) controller.abort(); else signal.addEventListener('abort', abort, { once: true });
+    this.streamConnections.add(controller);
     let expired = false;
     const timer = setTimeout(() => { expired = true; controller.abort(); }, 5000);
     try {
       const query = new URLSearchParams({ cursor: after, limit: String(limit) });
       const response = await fetch(urlFor(`${this.projectRoute(`${feed}/stream`)}?${query}`), { method: 'GET', headers: this.headers(this.verifiedInstanceId, worker), redirect: 'error', credentials: this.browserSessionID ? 'same-origin' : 'omit', cache: 'no-store', signal: controller.signal });
       clearTimeout(timer);
-      return { response, close: () => { signal.removeEventListener('abort', abort); controller.abort(); } };
+      return { response, signal: controller.signal, close: () => { signal.removeEventListener('abort', abort); this.streamConnections.delete(controller); controller.abort(); } };
     } catch (error) {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
+      this.streamConnections.delete(controller);
+      if (controller.signal.reason instanceof ApiError && controller.signal.reason.code === 'stream_retired') throw controller.signal.reason;
       throw this.transportError(error, expired, controller.signal);
     }
   }

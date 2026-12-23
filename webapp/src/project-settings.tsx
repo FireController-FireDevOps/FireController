@@ -51,12 +51,12 @@ export function ProjectSettings({ metadataStatus }: { metadataStatus?: LiveStatu
       metadataStatus={metadataStatus} allowsWrites={session.api.browserCapabilities.allow_writes} />
     <ReviewEnrollmentDefaultsPanel />
     <div className="page-heading project-workspace-appearance"><h3>Appearance</h3><p>Private workspace appearance is separate from public website approvals.</p></div>
-    {canEdit ? <ReadState error={query.error} loading={query.isPending} empty={false}>{query.data && <PresentationEditor key={`${session.nonce}:${reload}`} initial={query.data.presentation} reload={async () => { const fresh = await query.refetch(); if (!fresh.error && !session.controller.signal.aborted) setReload(value => value + 1); }} />}</ReadState>
+    {(canEdit || query.data) ? <ReadState error={query.error} loading={query.isPending} empty={false}>{query.data && <PresentationEditor allowed={canEdit} key={`${session.nonce}:${reload}`} initial={query.data.presentation} reload={async () => { const fresh = await query.refetch(); if (!fresh.error && !session.controller.signal.aborted) setReload(value => value + 1); }} />}</ReadState>
       : <p className="notice">This connection does not permit project appearance changes.</p>}
   </>;
 }
 
-function PresentationEditor({ initial, reload }: { initial: Presentation; reload(): Promise<void> }) {
+function PresentationEditor({ initial, reload, allowed }: { initial: Presentation; reload(): Promise<void>; allowed: boolean }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
   const worker = session.worker?.id ?? '';
@@ -71,20 +71,20 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
     async receipt => { setRevision(receipt.revision); await queryClient.invalidateQueries({ queryKey: [...key, 'settings', 'presentation'] }); });
   const change = (field: AppearanceField, value: string) => { setDraft(current => ({ ...current, [field]: value })); setLocalError(undefined); action.clearNotice(); };
   const submit = (event: FormEvent) => {
-    event.preventDefault(); setLocalError(undefined);
+    event.preventDefault(); if (!allowed) return; setLocalError(undefined);
     try { void action.run({ worker, config: decodePresentationDraft(draft), revision }); } catch (error) { setLocalError(error); }
   };
   return <section className="panel"><form className="browser-action-form appearance-editor" onSubmit={submit}>
-    <p className="field-note">Observed revision {revision}. Saving replaces the complete appearance record.</p>
+    {!allowed && <p className="notice">Appearance changes are no longer permitted. Your draft and recovery details remain here.</p>}<p className="field-note">Observed revision {revision}. Saving replaces the complete appearance record.</p>
     {!worker && <p className="notice">Choose a worker before saving appearance changes.</p>}
-    <label>Project name<input value={draft.name} maxLength={200} required disabled={action.locked} onChange={event => change('name', event.target.value)} /></label>
-    <label>Brand name<input value={draft.brand_name} maxLength={120} required disabled={action.locked} onChange={event => change('brand_name', event.target.value)} /></label>
-    <label>Tagline<input value={draft.tagline} maxLength={120} required disabled={action.locked} onChange={event => change('tagline', event.target.value)} /></label>
-    <label>Headings JSON<textarea value={draft.headings} rows={6} spellCheck={false} disabled={action.locked} onChange={event => change('headings', event.target.value)} /></label>
+    <label>Project name<input value={draft.name} maxLength={200} required disabled={!allowed || action.locked} onChange={event => change('name', event.target.value)} /></label>
+    <label>Brand name<input value={draft.brand_name} maxLength={120} required disabled={!allowed || action.locked} onChange={event => change('brand_name', event.target.value)} /></label>
+    <label>Tagline<input value={draft.tagline} maxLength={120} required disabled={!allowed || action.locked} onChange={event => change('tagline', event.target.value)} /></label>
+    <label>Headings JSON<textarea value={draft.headings} rows={6} spellCheck={false} disabled={!allowed || action.locked} onChange={event => change('headings', event.target.value)} /></label>
     <p className="field-note">An empty object keeps the default headings. Values render as literal text.</p>
-    <label>Theme JSON<textarea value={draft.theme} rows={6} spellCheck={false} disabled={action.locked} onChange={event => change('theme', event.target.value)} /></label>
+    <label>Theme JSON<textarea value={draft.theme} rows={6} spellCheck={false} disabled={!allowed || action.locked} onChange={event => change('theme', event.target.value)} /></label>
     <p className="field-note">An empty object restores the default fire theme. Supported semantic colors and contrast are validated before saving.</p>
-    <div className="action-buttons"><button className="primary" type="submit" disabled={!worker || action.busy || reloading}>{action.busy ? 'Saving…' : action.locked ? 'Retry exact appearance save' : 'Save appearance'}</button><button type="button" disabled={action.locked || reloading} onClick={() => { setReloading(true); void reload().finally(() => setReloading(false)); }}>{reloading ? 'Reloading…' : 'Reload current settings'}</button></div>
+    <div className="action-buttons"><button className="primary" type="submit" disabled={!allowed || !worker || action.busy || reloading}>{action.busy ? 'Saving…' : action.locked ? 'Retry exact appearance save' : 'Save appearance'}</button><button type="button" disabled={!allowed || action.locked || reloading} onClick={() => { setReloading(true); void reload().finally(() => setReloading(false)); }}>{reloading ? 'Reloading…' : 'Reload current settings'}</button></div>
     <ActionNotice error={localError ?? action.error} done={action.done}>Appearance saved.</ActionNotice>
     {action.retained?.uncertain && <p className="field-note">Recovery key: <code>{action.retained.key}</code>. The displayed complete configuration, revision and selected worker are retained for exact retry. Keep this connection open until resolved.</p>}
   </form></section>;

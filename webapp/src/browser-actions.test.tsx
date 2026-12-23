@@ -148,3 +148,20 @@ it('keeps the reload guard on a collapsed unsent draft without retaining a guard
   expect(collapsed('', '', '')).not.toContain('data-browser-dirty');
   expect(api.sendMessage).not.toHaveBeenCalled();
 });
+
+it('retains a possible committed action when a later exact retry is refused after permission downgrade', async () => {
+  const actions = new BrowserActionMemory(() => 'original_key');
+  const slot = JSON.stringify(['worker_one','send','new']);
+  const input = {worker:'worker_one',recipient:'worker_two',body:'Original draft',replyTo:''};
+  const signal = new AbortController().signal;
+  await actions.run(slot,input,async()=>{throw new ApiError('connection_failed','lost',0,true);},signal).catch(()=>{});
+  await actions.run(slot,{...input,body:'replace'},async()=>{throw new ApiError('forbidden','denied',403);},signal).catch(()=>{});
+  expect(actions.get(slot)).toMatchObject({key:'original_key',input,uncertain:true});
+  const api = workspace(false,'worker_one',actions);
+  const html = render(<MessageComposer />);
+  expect(html).toContain('Original draft');
+  expect(html).toContain('original_key');
+  expect(html).toContain('disabled=""');
+  expect(html).toContain('no longer permits sending');
+  expect(api.sendMessage).not.toHaveBeenCalled();
+});

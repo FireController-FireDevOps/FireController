@@ -18,7 +18,7 @@ HOSTED_POLLING_SCALE_TEST := TestHostedCompletionUnchangedPollingSurvivesJournal
 ORDINARY_BUDGET_TESTS := $(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(COORDINATION_IMPORT_EXISTING_MIXED_TEST)|$(COORDINATION_IMPORT_EXISTING_SCALE_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)|$(ADOPTION_OBLIGATIONS_BUDGET_TEST)
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-budgets test-changed vet build docs-check browser-check browser-build smoke browser-smoke
+.PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-budgets test-changed vet build docs-check browser-check browser-build browser-types smoke browser-smoke
 
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
 # GNU Make runs recursive recipe lines even with -n. Keep the submake for its
@@ -99,6 +99,9 @@ build: browser-build
 
 browser-build:
 	npm --prefix webapp run build
+
+browser-types:
+	$(GO) run ./tools/browsertypes
 
 # Requires the actual outputs from make build; no implicit rebuild.
 smoke:

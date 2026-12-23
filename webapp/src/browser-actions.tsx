@@ -38,7 +38,7 @@ export class BrowserActionMemory {
       retained.running = false; this.actions.delete(slot); this.changed(); return value;
     }, error => {
       retained.running = false; retained.error = error;
-      retained.uncertain = !(error instanceof ApiError) || error.outcomeUnknown;
+      retained.uncertain = retained.uncertain || !(error instanceof ApiError) || error.outcomeUnknown;
       if (!retained.uncertain) this.actions.delete(slot);
       this.changed();
       throw error;
@@ -109,18 +109,20 @@ export function MessageComposer({ reply }: { reply?: Message }) {
   const action = useBrowserAction<SendInput, { id: string; conversation_id: string; outcome: 'sent' }>(slot,
     (input, actionKey, signal) => session.api.sendMessage(input.worker, input.recipient, input.body, input.replyTo, actionKey, signal),
     async receipt => { setOpen(true); setBody(''); setSentRecipient(recipient); setSentConversation(receipt.conversation_id); await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] }); if (reply) await queryClient.invalidateQueries({ queryKey: [...key, 'thread', reply.conversation_id] }); });
-  if (!worker || session.worker?.retired || !session.api.browserCapabilities.allow_writes || reply && reply.sender_worker_id !== worker && reply.recipient_worker_id !== worker) return null;
-  const input = action.retained?.input;
-  const submit = (event: FormEvent) => { event.preventDefault(); void action.run({ worker, recipient: replyRecipient || recipient, body, replyTo: reply?.id ?? '' }); };
   const dirty = body !== '' || (!reply && recipient !== '' && recipient !== sentRecipient);
+  const allowed = session.api.browserCapabilities.allow_writes && !session.worker?.retired;
+  if (!worker || reply && reply.sender_worker_id !== worker && reply.recipient_worker_id !== worker ||
+      !allowed && !action.locked && !dirty) return null;
+  const input = action.retained?.input;
+  const submit = (event: FormEvent) => { event.preventDefault(); if (allowed) void action.run({ worker, recipient: replyRecipient || recipient, body, replyTo: reply?.id ?? '' }); };
   return <section className="browser-composer" data-browser-dirty={dirty ? 'true' : undefined} aria-label={reply ? 'Reply composer' : 'New message composer'}>
     <button type="button" aria-expanded={open || action.locked} onClick={() => setOpen(value => !value)}>{reply ? 'Reply' : 'New message'}</button>
-    {(open || action.locked) && <form className="browser-action-form" onSubmit={submit}>
-      <p className="field-note">Send as {worker}.{reply && <> Reply stays in this conversation.</>}</p>
-      {!reply && <label>Recipient worker ID<input value={input?.recipient ?? recipient} onChange={event => setRecipient(event.target.value)} disabled={action.locked} required maxLength={128} spellCheck={false} /></label>}
+    {(open || action.locked || !allowed && dirty) && <form className="browser-action-form" onSubmit={submit}>
+      {!allowed && <p className="notice">This connection no longer permits sending. Keep your draft or exact recovery details until access returns.</p>}<p className="field-note">Send as {worker}.{reply && <> Reply stays in this conversation.</>}</p>
+      {!reply && <label>Recipient worker ID<input value={input?.recipient ?? recipient} onChange={event => setRecipient(event.target.value)} disabled={action.locked || !allowed} required maxLength={128} spellCheck={false} /></label>}
       {reply && <p>To {input?.recipient ?? replyRecipient}</p>}
-      <label>{reply ? 'Reply message' : 'Message'}<textarea value={input?.body ?? body} onChange={event => setBody(event.target.value)} disabled={action.locked} required maxLength={16384} rows={4} /></label>
-      <button className="primary" type="submit" disabled={action.busy}>{action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}</button>
+      <label>{reply ? 'Reply message' : 'Message'}<textarea value={input?.body ?? body} onChange={event => setBody(event.target.value)} disabled={action.locked || !allowed} required maxLength={16384} rows={4} /></label>
+      <button className="primary" type="submit" disabled={action.busy || !allowed}>{action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}</button>
       <ActionNotice error={action.error} done={action.done}>Message sent.</ActionNotice>
       {!reply && action.done && sentConversation && <Link to={`${home}/inbox/${encodeURIComponent(sentConversation)}`}>Open sent conversation</Link>}
       {action.retained?.uncertain && <p className="field-note">Recovery key: <code>{action.retained.key}</code>. Keep the displayed recipient and message with this key if you need manual recovery.</p>}
@@ -136,10 +138,11 @@ export function RecipientActions({ item }: { item: InboxItem }) {
   const refresh = async () => { await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] }); };
   const seen = useBrowserAction<{ worker: string; id: string }, unknown>(JSON.stringify([worker, 'seen', item.id]), (input, actionKey, signal) => session.api.markMessageSeen(input.worker, input.id, actionKey, signal), refresh);
   const ack = useBrowserAction<{ worker: string; id: string }, unknown>(JSON.stringify([worker, 'ack', item.id]), (input, actionKey, signal) => session.api.acknowledgeMessage(input.worker, input.id, actionKey, signal), refresh);
-  if (!worker || !session.api.browserCapabilities.allow_writes || item.recipient_worker_id !== worker) return null;
+  const allowed = session.api.browserCapabilities.allow_writes;
+  if (!worker || item.recipient_worker_id !== worker || !allowed && !seen.locked && !ack.locked) return null;
   return <div className="recipient-actions">
-    {(!item.seen || seen.locked) && <button type="button" disabled={seen.busy || seen.done} onClick={() => void seen.run({ worker, id: item.id })}>{seen.busy ? 'Recording…' : seen.locked ? 'Retry exact seen' : 'Mark seen'}</button>}
-    {(!item.acknowledged || ack.locked) && <button type="button" disabled={ack.busy || ack.done} onClick={() => void ack.run({ worker, id: item.id })}>{ack.busy ? 'Recording…' : ack.locked ? 'Retry exact acknowledgement' : 'Acknowledge'}</button>}
+    {(allowed && !item.seen || seen.locked) && <button type="button" disabled={!allowed || seen.busy || seen.done} onClick={() => void seen.run({ worker, id: item.id })}>{seen.busy ? 'Recording…' : seen.locked ? 'Retry exact seen' : 'Mark seen'}</button>}
+    {(allowed && !item.acknowledged || ack.locked) && <button type="button" disabled={!allowed || ack.busy || ack.done} onClick={() => void ack.run({ worker, id: item.id })}>{ack.busy ? 'Recording…' : ack.locked ? 'Retry exact acknowledgement' : 'Acknowledge'}</button>}
     <ActionNotice error={seen.error || ack.error} done={seen.done || ack.done}>Message state recorded.</ActionNotice>
     {seen.retained?.uncertain && <p className="field-note">Seen recovery key: <code>{seen.retained.key}</code></p>}
     {ack.retained?.uncertain && <p className="field-note">Acknowledgement recovery key: <code>{ack.retained.key}</code></p>}
