@@ -13,7 +13,7 @@ const restack: SettingDescriptor = {
   default: 'off',
   values: ['on', 'off'],
   scopes: ['instance', 'project'],
-  write_authority: { instance: 'instance_admin', project: 'project_admin' },
+  write_authority: { instance: 'operations_manager', project: 'project_admin' },
 };
 const paused: SettingDescriptor = {
   ...restack,
@@ -35,7 +35,11 @@ describe('operator setting edit authority', () => {
   });
   it('explains read-only sign-ins and instance-only settings', () => {
     expect(editRefusal(paused, { allow_writes: false, can_edit_presentation: false })).toMatch(/can only read/u);
-    expect(editRefusal(slots, { allow_writes: true, can_edit_presentation: true })).toMatch(/fc settings set/u);
+    const manager = { allow_writes: true, can_edit_presentation: true };
+    expect(editRefusal(slots, manager)).toMatch(/manager of the operations home project.*fc settings set/u);
+    expect(editRefusal({ ...slots, write_authority: { instance: 'instance_admin' } }, manager)).toMatch(
+      /instance administrator/u,
+    );
   });
 });
 

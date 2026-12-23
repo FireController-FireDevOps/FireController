@@ -150,10 +150,14 @@ func setSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 			return
 		}
 		// Quiet time is one person's switch: whoever manages the operations home
-		// may press it from the website, where nobody is an instance administrator.
+		// may press it from the website, where no other site-wide setting changes.
 		person := key == settingsmodel.QuietUntil && scope.BrowserSession()
 		if body.Scope == opvarsmodel.ScopeInstance && !person {
-			scope, err = apiroutes.PinInstanceAdmin(r, scope, permissions.InstanceSetting)
+			pin := apiroutes.PinSiteSettings
+			if desc.WriteAuthority[body.Scope] == settingsmodel.InstanceAdministrator {
+				pin = apiroutes.PinInstanceAdmin
+			}
+			scope, err = pin(r, scope, permissions.InstanceSetting)
 			if err != nil {
 				core.WriteError(w, err)
 				return

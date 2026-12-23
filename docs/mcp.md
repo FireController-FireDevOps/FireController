@@ -51,8 +51,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `setting_list` | Discovers every registered operator setting and its descriptor, including `store` for settings kept in their own record. |
 | `setting_read` | Required `key`; optional `target_project`. Reads a typed setting, its effective value and both scope revisions. |
 | `setting_history` | Required `key` and `scope`. Reads one audit page with optional `limit` and `cursor`; settings with a `store` refuse with `setting_history_unavailable`. |
-| `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Optional `target_project`. Requires administrator permission for the selected scope, or project write for settings marked `project_write`. Review mode, channels, pause, queue sort, scheduling, policy, watched branches and health routing are set here. See [operator settings](settings.md). |
-| `setting_reset` | Required `key`, `scope`, `expected_revision` and `idempotency_key`; optional `target_project`. Clears one override with administrator permission for the selected scope. |
+| `setting_set` | Required `key`, `scope`, `value`, `expected_revision` and `idempotency_key`. Optional `target_project`. Requires the [write authority](settings.md#access-and-tools) of the selected scope. Review mode, channels, pause, queue sort, scheduling, policy, watched branches and health routing are set here. See [operator settings](settings.md). |
+| `setting_reset` | Required `key`, `scope`, `expected_revision` and `idempotency_key`; optional `target_project`. Clears one override, with the same authority as setting it. |
 | `health_issues_list` | Optional `all` and `limit`; open [instance health](instance-health.md) issues, or recent issues of every state. `page` or `cursor` reads one page at a time. Read-only. |
 | `health_stuck_work_list` | No input; this project's [stuck work](instance-health.md#stuck-work), as in the website's banner. Any project reader. Read-only. |
 | `backup_health_read` | No input; the recorded [backup status](backups.md#website-status): local, offsite copies and last restore test. Read-only. |

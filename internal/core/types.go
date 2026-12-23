@@ -20,6 +20,7 @@ type Scope struct {
 	instanceID       string
 	admin            bool
 	instanceAdmin    bool
+	siteSettings     bool
 	readOnly         bool
 	expiresAt        time.Time
 	sessionProject   string
