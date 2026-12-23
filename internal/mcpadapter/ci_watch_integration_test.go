@@ -40,7 +40,14 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-one/reviews/ci/watch" || r.URL.RawQuery != "" || r.Header.Get("X-FC-Worker") != identity.WorkerID || r.Header.Get("Idempotency-Key") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Targets, pins) {
 			t.Error("watch read lost exact route/targets or became a keyed mutation")
 		}
-		if wait, parseErr := strconv.Atoi(strings.TrimPrefix(r.Header.Get("Prefer"), "wait=")); parseErr == nil && wait > 0 && wait <= 180 && !terminalForLongWait.Load() {
+		rawWait, hasWait := strings.CutPrefix(r.Header.Get("Prefer"), "wait=")
+		wait, parseErr := strconv.Atoi(rawWait)
+		cappedPositiveWait := hasWait && parseErr == nil && wait > 0 && wait <= 180
+		if terminalForLongWait.Load() {
+			if !cappedPositiveWait {
+				t.Error("terminal long CI wait did not send a positive wait capped at 180 seconds")
+			}
+		} else if cappedPositiveWait {
 			entered <- struct{}{}
 			select {
 			case <-r.Context().Done():
