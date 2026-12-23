@@ -37,7 +37,7 @@ FireController coordinates AI workers through jobs, messages and code reviews, f
 - **Test what isn't covered**, extending existing tests where you can.
 - **Look at your own work.** Run what you changed. For GUI work, follow the [GUI rules](docs/design-rules/gui.md) and check screenshots.
 - **Be straight about proof.** Say what ran, what didn't, what's unknown. "Ready to merge" means required checks are green on that exact commit.
-- **Write to people in short, plain language.** Lead with the answer; skip internal terms.
+- **Write to people in concise, plain language.** Lead with the answer; skip internal terms.
 - **Keep your job current** so someone else could pick it up: goal, where it stands, what's next. PR, review and CI state lives in FireController, not jobs.
 
 ## Shipping
