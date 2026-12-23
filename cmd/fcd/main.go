@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/benhook1013/FireController/internal/jobs"
 	"github.com/benhook1013/FireController/internal/mcpadapter"
 	"github.com/benhook1013/FireController/internal/oauth"
+	"github.com/benhook1013/FireController/internal/pagepicture"
 	"github.com/benhook1013/FireController/internal/presentation"
 	"github.com/benhook1013/FireController/internal/projectmap"
 	"github.com/benhook1013/FireController/internal/publicsite"
@@ -83,6 +85,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	dataDir := flags.String("data-dir", "", "private local data directory (required)")
 	listen := flags.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
 	var remoteMCP mcpadapter.RemoteConfig
+	var pictures pagepicture.Config
+	flags.BoolVar(&pictures.Enabled, "page-pictures-enabled", false, "enable view-only page pictures at startup")
+	flags.StringVar(&pictures.Service, "page-picture-service", "", "private page capture service origin")
+	flags.StringVar(&pictures.Origin, "page-picture-origin", "", "site origin for page capture")
 	flags.StringVar(&remoteMCP.Origin, "remote-mcp-origin", "", "canonical HTTPS origin for worker-bound Streamable HTTP")
 	flags.Func("remote-mcp-allowed-origin", "additional permitted HTTPS Origin header (repeatable)", func(origin string) error {
 		remoteMCP.AllowedOrigins = append(remoteMCP.AllowedOrigins, origin)
@@ -119,6 +125,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnostic(stderr, "configuration_invalid", "Provide --data-dir and a loopback --listen address.")
 		return 2
 	}
+	remoteMCP.PagePictures = pictures.Enabled
 	if err := remoteMCP.Validate(); err != nil {
 		diagnostic(stderr, "configuration_invalid", err.Error())
 		return 2
@@ -134,6 +141,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	storeOption := core.WithSchemaMigrationTimeout(migrationTimeout)
 	providedBackupFlags := map[string]bool{}
+	if err := pictures.Validate(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	flags.Visit(func(f *flag.Flag) { providedBackupFlags[f.Name] = true })
 	hasSchedule := providedBackupFlags["backup-destination"] || providedBackupFlags["backup-interval"] || providedBackupFlags["backup-keep"]
 	if hasSchedule && (!providedBackupFlags["backup-destination"] || !providedBackupFlags["backup-interval"] || !providedBackupFlags["backup-keep"] || *backupDestination == "" || *backupInterval <= 0 || *backupKeep <= 0) || providedBackupFlags["backup-timeout"] && (!hasSchedule || *backupTimeout <= 0) || providedBackupFlags["backup-phase-lease"] && (!hasSchedule || *backupPhaseLease == "") {
@@ -330,7 +341,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		oauthServer = oauth.New(store, remoteMCP.Origin)
 		acceptsOAuthHost = oauthServer.AcceptsHost
 	}
-	mux := newDaemonRoutes(ctx, store, execution, monitor, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
+	mux := newDaemonRoutesWithPagePictures(ctx, store, execution, monitor, pictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
 	collection.Register(mux)
 	searchIndex := search.New(store, *dataDir)
 	searchIndex.Register(mux)
@@ -518,7 +529,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 
 // newDaemonRoutes composes the daemon's existing live routes and discovery index.
 func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, monitor *instancehealth.Monitor, options ...server.Option) *apiroutes.Recorder {
+	return newDaemonRoutesWithPagePictures(ctx, store, execution, monitor, pagepicture.Config{}, options...)
+}
+func newDaemonRoutesWithPagePictures(ctx context.Context, store *core.Store, execution *reviewexec.Engine, monitor *instancehealth.Monitor, pictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
+	pagepicture.Register(mux, store, pictures, ctx)
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
 	jobs.Register(mux, store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project string, changedJobs []string) error {

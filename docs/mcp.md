@@ -94,6 +94,7 @@ Startup validates configuration without opening the credential or contacting the
 | `note_list` | Optional worker_id/all_workers/direct_only/job_id/phase/kind/status/limit/cursor; compact notes for the bound worker and its currently assigned jobs by default. An explicit `job_id` selects that exact job instead of the worker or assignment default. |
 | `note_history` | Required note_id and optional limit/cursor; one compact revision page. |
 | `note_revision_read` | Required note_id/revision; one full immutable note revision. |
+| `page_picture` | Fixed page kind, ID for item pages, optional size desktop or phone. Returns a view-only picture and visible words. Requires [daemon startup enablement](page-pictures.md). |
 | `health_issues_list` | Bounded open or recent instance health issues for instance administrators and authorized operators or managers in the operations home. |
 | `health_issue_read` | Read one visible issue by ID. |
 | `health_issue_resolve` | Resolve one visible issue with a note and key. |

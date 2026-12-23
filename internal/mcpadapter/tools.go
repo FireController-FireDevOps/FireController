@@ -11,6 +11,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/buildinfo"
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/pagepicturemodel"
 	"github.com/benhook1013/FireController/internal/profile"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,6 +24,7 @@ func actionsReadTool(name string) bool {
 const maxToolWaitSeconds = 900
 
 type arguments struct {
+	pagePicture                pagepicturemodel.Request
 	search                     client.SearchOptions
 	changesDays                int
 	actionsDiagnostic          client.ActionsDiagnosticOptions
@@ -105,7 +107,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, queueEditDefinition())
 	definitions = append(definitions, queueChangeDefinitions()...)
 	definitions = append(definitions, jobProgressDefinitions()...)
-	definitions = append(definitions, searchDefinition(), jobChangesDefinition())
+	definitions = append(definitions, searchDefinition(), jobChangesDefinition(), pagePictureDefinition())
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
 	definitions = append(definitions, wakeLocationDefinitions()...)
@@ -257,6 +259,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
 			timeout := 5 * time.Second
+			if tool.name == pagePictureTool {
+				timeout = pagepicturemodel.RequestBudget
+			}
 			if tool.name == "wait_for_ci" {
 				timeout = toolCallBudget(args)
 			}
@@ -311,6 +316,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				return finishNative(value, err), nil
 			}
 			switch tool.name {
+			case pagePictureTool:
+				picture, err := service.PagePicture(ctx, args.pagePicture)
+				if err != nil {
+					return resultFailure(err), nil
+				}
+				return pagePictureResult(picture), nil
 			case "health_issues_list", "health_issue_read", "health_issue_resolve", "health_settings_read", "health_settings_replace", "health_test_push", "health_issue_report":
 				value, err = executeHealthTool(ctx, service, args.health)
 			case "review_start":
@@ -506,7 +517,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "The requested tool is unavailable."}
 				}
 			}
-			return next(ctx, method, request)
+			response, err := next(ctx, method, request)
+			if method == "tools/list" && err == nil && remote != nil && remote.store != nil {
+				hidePagePictures(remote.pagePictures, response)
+			}
+			return response, err
 		}
 	})
 	return s

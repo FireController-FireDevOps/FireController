@@ -1,0 +1,166 @@
+// The page picture browser service. FireController asks it for one picture at a
+// time; it holds no credential, keeps nothing and opens one configured site.
+// The browser starts for the first request and closes once the line is empty.
+import { createServer } from 'node:http';
+import { capture, launch, SIZES } from './capture.mjs';
+
+const number = (name, fallback) => {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isInteger(value) || value < 1) throw new Error(`${name} must be a positive whole number.`);
+  return value;
+};
+const site = new URL(process.env.FC_PAGE_PICTURE_ORIGIN ?? '');
+const port = number('FC_PAGE_PICTURE_PORT', 8090);
+const host = process.env.FC_PAGE_PICTURE_HOST || '127.0.0.1';
+// Optional address that serves the site inside a private network.
+const connectTo = process.env.FC_PAGE_PICTURE_CONNECT_TO || '';
+const idle = number('FC_PAGE_PICTURE_IDLE_MS', 15000);
+const limit = number('FC_PAGE_PICTURE_LIMIT_MS', 30000);
+const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(site.hostname);
+if (process.env.FC_PAGE_PICTURE_ORIGIN !== site.origin || !(site.protocol === 'https:' || (site.protocol === 'http:' && loopback)))
+  throw new Error('FC_PAGE_PICTURE_ORIGIN must be the FireController https origin without a path.');
+if (connectTo && !/^[A-Za-z0-9.-]+:\d{1,5}$/u.test(connectTo))
+  throw new Error('FC_PAGE_PICTURE_CONNECT_TO must be HOST:PORT.');
+
+const PATH = /^\/projects\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*$/u;
+const COOKIE = /^(?:__Host-fc-browser|fc-local-browser)-[0-9a-f]{32}$/u;
+const MAX_IMAGE = 2 << 20;
+const MAX_TEXT = 64 << 10;
+
+// Nothing but the site resolves, so the browser cannot look up another host.
+const sitePort = site.port || (site.protocol === 'https:' ? '443' : '80');
+const rules = connectTo
+  ? `MAP ${site.hostname}:${sitePort} ${connectTo}, MAP * ~NOTFOUND`
+  : `MAP * ~NOTFOUND, EXCLUDE ${site.hostname}`;
+
+let browser = null;
+let closing = null;
+let line = Promise.resolve();
+let waiting = 0;
+
+async function closeBrowser() {
+  clearTimeout(closing);
+  const old = browser;
+  browser = null;
+  await soon(old?.close());
+}
+
+// Cleaning up after a stuck browser may not hold up the next picture; the
+// driver kills a browser that ignores the request to close.
+const soon = (work) =>
+  Promise.race([Promise.resolve(work).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3000))]);
+
+async function take(request, response) {
+  if (response.destroyed) return;
+  clearTimeout(closing);
+  let timer;
+  let over = false;
+  const abandoned = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), limit);
+    response.once('close', () => reject(new Error('gone')));
+  });
+  abandoned.catch(() => undefined);
+  const work = async () => {
+    if (!browser?.isConnected()) {
+      const started = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage'], limit / 2);
+      if (over) {
+        void started.close().catch(() => undefined);
+        throw new Error('late');
+      }
+      browser = started;
+    }
+    // Phone text is unreadable at one pixel per point; desktop is not.
+    return capture(browser, {
+      origin: site.origin,
+      target: request.path,
+      size: request.size,
+      scale: request.size === 'phone' ? 2 : 1,
+      cookie: { name: request.cookie_name, value: request.cookie_value },
+      binding: {version:1, projectID:request.project_id, instanceID:request.instance_id, sessionID:request.session_id, expiresAt:request.expires_at, selectedworkerID:request.worker_id},
+      settleBudget: Math.max(1000, limit - 8000),
+    });
+  };
+  const running = work();
+  running.catch(() => undefined);
+  try {
+    const { image, text, state, page_height, cut_off, failed_requests } = await Promise.race([running, abandoned]);
+    if (image.length > MAX_IMAGE) throw new Error('size');
+    let words = Buffer.from(text).subarray(0, MAX_TEXT).toString('utf8');
+    while (Buffer.byteLength(words) > MAX_TEXT) words = words.slice(0, -1);
+    answer(response, 200, {
+      state: state === 'ready' ? 'ready' : 'still_loading',
+      page_height,
+      cut_off,
+      failed_requests,
+      text: words,
+      image: image.toString('base64'),
+    });
+  } catch {
+    over = true;
+    // Start the next picture with a fresh browser: this one may be stuck.
+    answer(response, 502, { error: 'capture_failed' });
+    await closeBrowser();
+    await soon(running);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function answer(response, status, body) {
+  if (response.destroyed || response.headersSent) return;
+  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+async function read(request) {
+  const parts = [];
+  let size = 0;
+  for await (const part of request) {
+    size += part.length;
+    if (size > 16 << 10) return null;
+    parts.push(part);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
+    const valid =
+      body.origin === site.origin &&
+      PATH.test(body.path) &&
+      Object.hasOwn(SIZES, body.size) &&
+      COOKIE.test(body.cookie_name) &&
+      /^[a-f0-9]{32}$/u.test(body.session_id) && body.cookie_name.endsWith("-"+body.session_id) &&
+      /^[A-Za-z0-9_-]{1,128}$/u.test(body.instance_id) && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(body.project_id) &&
+      (body.path === "/projects/"+body.project_id || body.path.startsWith("/projects/"+body.project_id+"/")) &&
+      typeof body.expires_at === "string" && Number.isFinite(Date.parse(body.expires_at)) && Date.parse(body.expires_at) > Date.now() && Date.parse(body.expires_at) <= Date.now()+125000 &&
+      typeof body.worker_id === "string" && /^[A-Za-z0-9_-]{0,128}$/u.test(body.worker_id) &&
+      /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
+    return valid ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+const server = createServer(async (request, response) => {
+  try {
+    if (request.method === 'GET' && request.url === '/healthz') return answer(response, 200, { status: 'ok' });
+    if (request.method !== 'POST' || request.url !== '/capture') return answer(response, 404, { error: 'not_found' });
+    const wanted = await read(request);
+    if (!wanted) return answer(response, 400, { error: 'invalid_request' });
+    // FireController sends one at a time; this only guards against overlap.
+    if (waiting >= 4) return answer(response, 429, { error: 'busy' });
+    waiting += 1;
+    line = line.then(() => take(wanted, response)).catch(() => answer(response, 502, { error: 'capture_failed' }));
+    await line;
+    waiting -= 1;
+    if (waiting === 0) closing = setTimeout(closeBrowser, idle);
+  } catch {
+    answer(response, 400, { error: 'invalid_request' });
+  }
+});
+server.requestTimeout = 10000;
+server.listen(port, host, () => console.log(`Page picture service ready on ${host}:${port}`));
+for (const signal of ['SIGTERM', 'SIGINT'])
+  process.once(signal, async () => {
+    server.close();
+    await closeBrowser();
+    process.exit(0);
+  });

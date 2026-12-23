@@ -117,7 +117,7 @@ class DeployCiSeamTest(unittest.TestCase):
                 options = SimpleNamespace(
                     dry_run=False, recover_crashloop=recover, confirm_prior_outcome=confirm,
                     managed_coderabbit_cli=managed, retention_mode=None, backup_max_bytes=None,
-                    remote_mcp_mode=None, instance_health_mode=None, merge_gate_mode=None,
+                    remote_mcp_mode=None, page_picture_mode=None, instance_health_mode=None, merge_gate_mode=None,
                     tmp_size_limit=None, detach_coderabbit_mount=None,
                 )
                 if recover or confirm or managed:

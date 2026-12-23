@@ -1,0 +1,261 @@
+package pagepicture
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/core"
+	"github.com/benhook1013/FireController/internal/pagepicturemodel"
+)
+
+const site = "http://127.0.0.1:9"
+
+type fixture struct {
+	store   *core.Store
+	mux     *http.ServeMux
+	handler *handler
+	// asked receives each capture request; reply answers it.
+	asked chan map[string]any
+	reply chan int
+	// stop ends the daemon's lifetime.
+	stop context.CancelFunc
+}
+
+// setup gives "agent" read access to project-a only, as a connector bound to
+// its worker, and turns the setting on.
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	sum := sha256.Sum256([]byte(agentToken))
+	for _, statement := range []string{
+		`INSERT INTO projects VALUES('project-a','A',1,'synthetic/a'),('project-b','B',2,'synthetic/b')`,
+		`INSERT INTO workers VALUES('project-a','worker','Worker'),('project-a','other','Other'),('project-b','worker','Worker')`,
+		`INSERT INTO credentials VALUES('agent','agent-principal','` + hex.EncodeToString(sum[:]) + `',0,0)`,
+		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent','project-a',1,1,0)`,
+		`INSERT INTO connector_credentials VALUES('agent','project-a','worker')`,
+	} {
+		if _, err := store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Further keys with the same access, for the line's per-key limit.
+	for i := range 3 {
+		id := fmt.Sprint("agent-", i)
+		sum := sha256.Sum256([]byte(agentToken + id))
+		if _, err := store.DB().Exec(`INSERT INTO credentials VALUES(?,?,?,0,0)`, id, id, hex.EncodeToString(sum[:])); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,'project-a',1,0,0)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fixture{store: store, mux: http.NewServeMux(), asked: make(chan map[string]any, 32), reply: make(chan int, 32)}
+	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		f.asked <- body
+		select {
+		case status := <-f.reply:
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "text": "words", "image": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrest"))})
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(browser.Close)
+	lifetime, stop := context.WithCancel(t.Context())
+	f.stop = stop
+	t.Cleanup(stop)
+	f.handler = &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: Config{Enabled: true, Service: browser.URL, Origin: site}, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: 5 * time.Second, client: browser.Client()}
+	f.handler.register(f.mux)
+	return f
+}
+
+const agentToken = "synthetic-agent-token-1234567890123456"
+
+func (f *fixture) get(ctx context.Context, project, worker, query string) *httptest.ResponseRecorder {
+	return f.getAs(ctx, agentToken, project, worker, query)
+}
+
+func (f *fixture) getAs(ctx context.Context, token, project, worker, query string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+project+"/page-picture?"+query, nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("X-FC-Worker", worker)
+	w := httptest.NewRecorder()
+	f.mux.ServeHTTP(w, r)
+	return w
+}
+
+func code(t *testing.T, w *httptest.ResponseRecorder, status int, want string) {
+	t.Helper()
+	if w.Code != status || !strings.Contains(w.Body.String(), `"`+want+`"`) {
+		t.Fatalf("got %d %s, want %d %s", w.Code, w.Body, status, want)
+	}
+}
+
+const jobsPage = "page=jobs&size=desktop"
+
+func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
+	f := setup(t)
+	f.reply <- 200
+	w := f.get(t.Context(), "project-a", "worker", "page=job&id=job_1&size=phone")
+	var picture pagepicturemodel.Picture
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &picture) != nil || picture.Path != "/projects/project-a/jobs/job_1" || picture.Text != "words" || len(picture.Image) == 0 {
+		t.Fatalf("picture: %d %s", w.Code, w.Body)
+	}
+	asked := <-f.asked
+	if asked["origin"] != site || asked["path"] != picture.Path || asked["size"] != "phone" || strings.Contains(fmt.Sprint(asked["cookie_value"]), agentToken) {
+		t.Fatalf("browser was asked for %v", asked)
+	}
+
+	// Refused before the browser is asked for anything.
+	code(t, f.get(t.Context(), "project-b", "worker", jobsPage), 403, "forbidden")
+	code(t, f.get(t.Context(), "project-a", "other", jobsPage), 403, "forbidden")
+	for _, query := range []string{"page=job&size=desktop", "page=job&id=../../project-b&size=desktop", "page=https://example.invalid&size=desktop", "page=jobs&size=desktop&url=https://example.invalid", ""} {
+		code(t, f.get(t.Context(), "project-a", "worker", query), 400, "validation_failed")
+	}
+	if len(f.asked) != 0 {
+		t.Fatal("a refused request reached the browser")
+	}
+
+	// Access that ends while the browser works gets no picture.
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- f.get(t.Context(), "project-a", "worker", jobsPage) }()
+	<-f.asked
+	if _, err := f.store.DB().Exec(`UPDATE grants SET can_read=0,can_write=0 WHERE credential_id='agent'`); err != nil {
+		t.Fatal(err)
+	}
+	f.reply <- 200
+	code(t, <-done, 401, "unauthorized")
+}
+
+func TestOffUnavailableAndFailedAnswers(t *testing.T) {
+	f := setup(t)
+	f.reply <- 502
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 502, pagepicturemodel.CodeFailed)
+	<-f.asked
+	f.handler.config.Enabled = false
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 409, pagepicturemodel.CodeOff)
+	f.handler.config = Config{Enabled: true}
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 503, pagepicturemodel.CodeUnavailable)
+	if len(f.asked) != 0 {
+		t.Fatal("the browser was asked while pictures were off")
+	}
+}
+
+func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
+	f := setup(t)
+	type answer struct {
+		page string
+		w    *httptest.ResponseRecorder
+	}
+	done := make(chan answer, 32)
+	ask := func(agent int, page string) {
+		held := len(f.handler.waiting)
+		go func() {
+			done <- answer{page, f.getAs(t.Context(), fmt.Sprint(agentToken, "agent-", agent), "project-a", "worker", "page="+page+"&size=desktop")}
+		}()
+		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) == held; {
+			if time.Now().After(deadline) {
+				t.Fatal("request never joined the line")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(20 * time.Millisecond) // Let it block on its turn before the next.
+	}
+	pages := []string{"delivery", "settings", "jobs", "changes", "health", "workers", "notes", "inbox", "reviews"}
+	for i, page := range pages {
+		if i == callerLimit { // The first key has its share; others still fit.
+			code(t, f.getAs(t.Context(), agentToken+"agent-0", "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
+		}
+		ask(i/callerLimit, page)
+	}
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
+	for i, page := range pages {
+		if len(f.asked) > 1 {
+			t.Fatal("two pictures at once")
+		}
+		<-f.asked
+		status := 200
+		if i == 1 {
+			status = 502 // A failed picture does not stop the line.
+		}
+		f.reply <- status
+		if got := <-done; got.page != page || got.w.Code != status {
+			t.Fatalf("turn %d went to %s (%d), want %s", i, got.page, got.w.Code, page)
+		}
+	}
+
+	// A wait that would outlast the tool's time gets a busy answer.
+	f.handler.wait = 30 * time.Millisecond
+	f.handler.turn <- struct{}{}
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
+	if len(f.asked) != 0 {
+		t.Fatal("a request that gave up reached the browser")
+	}
+}
+
+// Turning the setting off, or stopping the daemon, also ends requests that are
+// already waiting; a stop ends the picture being taken too.
+func TestWaitingRequestsEndWithTheDaemon(t *testing.T) {
+	f := setup(t)
+	done := make(chan *httptest.ResponseRecorder, 2)
+	ask := func() { done <- f.get(t.Context(), "project-a", "worker", jobsPage) }
+	joined := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the line never reached", n)
+			}
+		}
+	}
+	go ask()
+	<-f.asked
+	go ask()
+	joined(2)
+	f.stop()
+	for range 2 {
+		select {
+		case w := <-done:
+			if w.Code == 200 {
+				t.Fatal("a stopped daemon returned a picture")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a picture outlived the daemon")
+		}
+	}
+	if len(f.asked) != 0 {
+		t.Fatal("the browser was asked after the daemon stopped")
+	}
+}
+
+func TestConfigNamesOneSite(t *testing.T) {
+	for _, tc := range []struct {
+		config Config
+		ok     bool
+	}{
+		{Config{}, true}, {Config{true, "http://pictures:8090", "https://fc.example.net"}, true}, {Config{true, "http://pictures:8090", "http://127.0.0.1:8081"}, true},
+		{Config{true, "http://pictures:8090", ""}, false}, {Config{true, "", "https://fc.example.net"}, false}, {Config{true, "http://pictures:8090/x", "https://fc.example.net"}, false},
+		{Config{true, "http://pictures:8090", "http://fc.example.net"}, false}, {Config{true, "http://pictures:8090", "https://fc.example.net/"}, false},
+	} {
+		if err := tc.config.Validate(); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc.config, err)
+		}
+	}
+}

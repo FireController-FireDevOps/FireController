@@ -233,6 +233,33 @@ def merge_gate_args(current, mode):
     return result
 
 
+def page_picture_args(current, mode):
+    """Set or remove only the dedicated page picture endpoint and enable flag."""
+    if mode is None:
+        return current
+    if not isinstance(current, list) or not all(isinstance(x, str) for x in current) or mode not in ("enable","disable") or "--" in current:
+        raise ValueError("invalid page picture arguments")
+    flags={"--page-picture-service":"http://firecontroller-page-pictures:8090","--page-picture-origin":"http://127.0.0.1","--page-pictures-enabled":"true"}
+    result=[]; index=0; seen=set()
+    while index < len(current):
+        value=current[index]; index+=1
+        name, eq, inline=value.partition("=")
+        canonical="--"+name.lstrip("-")
+        if name not in (canonical,canonical[1:]) or canonical not in flags:
+            result.append(value); continue
+        if canonical in seen: raise ValueError("duplicate page picture option")
+        seen.add(canonical)
+        if canonical == "--page-pictures-enabled":
+            if eq and inline not in ("true","false"): raise ValueError("invalid page picture enable value")
+        elif not eq:
+            if index == len(current) or current[index].startswith("-"): raise ValueError("missing page picture endpoint")
+            index+=1
+    if mode=="enable":
+        if "--" in result: raise ValueError("cannot enable page pictures after an argument terminator")
+        result.extend([f"{k}={v}" for k,v in flags.items()])
+    return result
+
+
 MAX_BACKUP_BUDGET = 1 << 40
 
 
@@ -278,13 +305,13 @@ def instance_health_args(current, mode):
             result.append(current[index - 1])
         elif not equals:
             if index == len(current):
-                raise ValueError("missing existing instance health value")
+                raise ValueError("missing value of an existing Controller option")
             index += 1
     if mode == "enable":
         if "--" in result:
-            raise ValueError("cannot enable instance health after an argument terminator")
-        for flag, path in HEALTH_FLAGS.items():
-            result.extend([flag, path])
+            raise ValueError("cannot enable a Controller option after an argument terminator")
+        for flag, value in HEALTH_FLAGS.items():
+            result.extend([flag, value])
     return result
 
 
@@ -292,6 +319,9 @@ def managed_option_preflight(desired_args):
     """Parse requested managed options on the target without passing real configuration."""
     probes = {
         "--backup-max-bytes": "1",
+        "--page-picture-service":"http://127.0.0.1:8090",
+        "--page-picture-origin":"http://127.0.0.1",
+        "--page-pictures-enabled":"true",
         "--health-push-url-file": "/preflight",
         "--restore-proof-health-file": "/preflight",
         "--merge-gate-config": "/preflight",
@@ -457,6 +487,7 @@ def main():
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--backup-max-bytes", type=int, help="managed local backup byte budget; omit to preserve current args")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="enable or disable page pictures at startup; provision the private service first")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
@@ -525,12 +556,13 @@ def main():
     replacements = (detached_coderabbit_bindings(deployment["spec"]["template"]["spec"], args.container, args.detach_coderabbit_mount)
                     if args.detach_coderabbit_mount is not None else None)
     desired_args = remote_mcp_args(selected.get("args", []), args.remote_mcp_mode, args.url)
+    desired_args = page_picture_args(desired_args,args.page_picture_mode)
     desired_args = retention_args(desired_args, args.retention_mode)
     desired_args = instance_health_args(desired_args, args.instance_health_mode)
     desired_args = backup_max_bytes_args(desired_args, args.backup_max_bytes)
     desired_args = merge_gate_args(desired_args, args.merge_gate_mode)
     change_args = (args.backup_max_bytes is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
-                   or args.instance_health_mode is not None or args.merge_gate_mode is not None)
+                   or args.instance_health_mode is not None or args.merge_gate_mode is not None or args.page_picture_mode is not None)
     if not args.recover_crashloop:
         if api("GET", "/api/v1/instance").get("instance_id") != args.instance_id:
             p.error("unexpected service instance")

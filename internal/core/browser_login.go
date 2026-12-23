@@ -42,7 +42,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) ([]browserCookieCandida
 			continue
 		}
 		var claims browserSessionClaims
-		if codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserSessionExpiryValid(claims.ExpiresAt, now) || claims.SignInSubsecond < 0 || claims.SignInSubsecond > int32(time.Second) {
+		if codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || claims.Picture || !browserSessionExpiryValid(claims.ExpiresAt, now) || claims.SignInSubsecond < 0 || claims.SignInSubsecond > int32(time.Second) {
 			continue
 		}
 		if duplicate {

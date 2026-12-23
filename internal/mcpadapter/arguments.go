@@ -74,6 +74,8 @@ const maxJobEditArguments = 6*((32<<10)+(16<<10)+240+2000) + (8 << 10)
 
 func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	switch name {
+	case pagePictureTool:
+		return pagePictureArguments(data)
 	case "actions_liveness_read":
 		return actionsDiagnosticArguments(data)
 	case "actions_run_read":

@@ -1,0 +1,148 @@
+// The part that opens one page and takes its picture, shared by the PC command
+// (pageshot.mjs) and the browser service (service.mjs).
+import { readFile } from 'node:fs/promises';
+
+const modules = new URL('../../webapp/node_modules/', import.meta.url);
+export const MAX_FULL_HEIGHT = 8000;
+export const SIZES = {
+  desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
+  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+};
+
+// A Stop's message is safe to print. Never print another error: browser
+// messages can quote request headers.
+export class Stop extends Error {}
+export const stop = (message) => {
+  throw new Stop(message);
+};
+
+export async function launch(args = [], timeout = 30000) {
+  let chromium;
+  try {
+    ({ chromium } = await import(new URL('@playwright/test/index.mjs', modules)));
+  } catch {
+    stop('The browser tools are missing. Run "npm --prefix webapp ci" in this checkout first.');
+  }
+  try {
+    return await chromium.launch({
+      args: ['--font-render-hinting=none', ...args],
+      timeout,
+      executablePath: process.env.FC_BROWSER_EXECUTABLE || undefined,
+    });
+  } catch {
+    return stop('The browser could not start. Run "npx --no-install playwright install chromium" in webapp first.');
+  }
+}
+
+// The site asks for Inter and otherwise falls back to the machine's own font.
+// Linux fallbacks are wider and lack middle weights, which shows false wraps.
+async function installFont(context) {
+  const file = new URL('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', modules);
+  const data = (await readFile(file)).toString('base64');
+  await context.addInitScript((encoded) => {
+    const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+    for (const family of ['Inter', 'ui-sans-serif']) {
+      const face = new FontFace(family, bytes, { weight: '100 900' });
+      document.fonts.add(face);
+      void face.load();
+    }
+  }, data);
+}
+
+// Live pages keep an event stream open, so "network idle" never comes. Wait
+// until nothing on screen says it is loading and the layout stopped moving.
+// The sign-in form also flashes up while the site picks up the cookie, so it
+// only counts once the server refused the cookie or the form stayed.
+async function settle(page, budget, refused) {
+  const deadline = Date.now() + budget;
+  let previous = '';
+  let still = 0;
+  let formSince = 0;
+  while (Date.now() < deadline) {
+    const now = await page.evaluate(() => {
+      const visible = (node) => {
+        const box = node.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0;
+      };
+      const waiting = [
+        ...document.querySelectorAll(
+          '.page-skeleton, .public-project-skeleton, .review-round-placeholder, [aria-busy="true"]',
+        ),
+      ].some(visible);
+      const signedIn = Boolean(document.querySelector('nav.navigation'));
+      const signInForm = Boolean(document.querySelector('#project-credential'));
+      const root = document.documentElement;
+      return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
+    });
+    formSince = now.signInForm ? formSince || Date.now() : 0;
+    if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
+    still = now.signedIn && !now.waiting && now.shape === previous ? still + 1 : 0;
+    previous = now.shape;
+    if (still >= 4) return 'ready';
+    await page.waitForTimeout(250);
+  }
+  return 'still-loading';
+}
+
+// Each picture gets its own browser context, so no cookie, storage or cache
+// carries over to the next one. Requests to any other site are refused.
+export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, settleBudget = 25000 }) {
+  const context = await browser.newContext({
+    ...SIZES[size],
+    ...(scale ? { deviceScaleFactor: scale } : {}),
+    reducedMotion: 'reduce',
+    serviceWorkers: 'block',
+    acceptDownloads: false,
+  });
+  try {
+    await context.route(
+      (url) => url.origin !== origin && !['data:', 'blob:'].includes(url.protocol),
+      (route) => route.abort(),
+    );
+    await context.routeWebSocket(/.*/u, (socket) => socket.close());
+    if (cookie)
+      await context.addCookies([
+        { ...cookie, url: origin, secure: origin.startsWith('https:'), httpOnly: true, sameSite: 'Strict' },
+      ]);
+    if (binding) await context.addInitScript(({origin, binding}) => {
+      if (location.origin === origin && !sessionStorage.getItem('firecontroller.browser-session.v1'))
+        sessionStorage.setItem('firecontroller.browser-session.v1', JSON.stringify(binding));
+    }, {origin,binding});
+    await installFont(context);
+    const page = await context.newPage();
+    const failed = new Set();
+    let signInRefused = false;
+    page.on('response', (response) => {
+      if (response.status() < 400) return;
+      const { pathname } = new URL(response.url());
+      if (pathname.endsWith('/browser-session')) signInRefused = true;
+      // Asked behind the sign-in form; 404 only means the project is unpublished.
+      if (!pathname.startsWith('/api/v1/public/project-locations/')) failed.add(`${response.status()} ${pathname}`);
+    });
+    const response = await page
+      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
+      .catch(() => null);
+    if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
+    const state = await settle(page, settleBudget, () => signInRefused);
+    if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    const { viewport } = SIZES[size];
+    const image = await page.screenshot(
+      full
+        ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } }
+        : {},
+    );
+    return {
+      image,
+      text: await page.evaluate(() => document.body.innerText),
+      page: new URL(page.url()).pathname,
+      state,
+      page_height: height,
+      cut_off: height > (full ? MAX_FULL_HEIGHT : viewport.height),
+      failed_requests: [...failed].slice(0, 10),
+    };
+  } finally {
+    await context.close();
+  }
+}

@@ -975,3 +975,15 @@ class ArtifactLeaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PagePictureArgumentTests(unittest.TestCase):
+    def test_page_picture_args(self):
+        original=["--other","value"]
+        enabled=deployment.page_picture_args(original,"enable")
+        self.assertEqual(enabled,original+["--page-picture-service=http://firecontroller-page-pictures:8090","--page-picture-origin=http://127.0.0.1","--page-pictures-enabled=true"])
+        self.assertEqual(deployment.page_picture_args(enabled,"enable"),enabled)
+        self.assertEqual(deployment.page_picture_args(enabled,"disable"),original)
+        self.assertIs(deployment.page_picture_args(enabled,None),enabled)
+        with self.assertRaises(ValueError):
+            deployment.page_picture_args(["--page-picture-service","--other"],"enable")

@@ -42,6 +42,7 @@ var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", 
 // RemoteConfig selects the externally visible HTTPS origin and any accepted
 // Origin header values. The zero value leaves remote MCP disabled.
 type RemoteConfig struct {
+	PagePictures   bool
 	Origin         string
 	AllowedOrigins []string
 }
@@ -167,6 +168,7 @@ type connectorRequest struct {
 }
 
 type remoteMCP struct {
+	pagePictures bool
 	store        *core.Store
 	destination  string
 	pool         *client.TransportPool
@@ -188,7 +190,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 	publicHost := strings.TrimPrefix(c.Origin, "https://")
 	allowedOrigins := append([]string{c.Origin}, c.AllowedOrigins...)
 	remote := &remoteMCP{
-		store: store, destination: "http://" + address,
+		pagePictures: c.PagePictures, store: store, destination: "http://" + address,
 		pool: client.NewTransportPool(), waits: make(chan struct{}, remoteWaits),
 		actionsReads: make(chan struct{}, remoteActionsReads),
 		events:       newEventDispatcher(lifetime, store),
