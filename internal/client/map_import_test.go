@@ -214,6 +214,17 @@ func TestMapImportClientStrictPreviewReceiptsAndBoundPaths(t *testing.T) {
 	if _, e := c.PreviewMapImport(t.Context(), raw); e == nil {
 		t.Fatal("full preview accepted a response without its document")
 	}
+	// The service leaves the hash out of a compact plan that has a conflict.
+	compact, _ = json.Marshal(map[string]any{"ready": false, "plan": []client.MapImportPlan{{SourceKey: "track-one", Action: "conflict", Reason: "unmapped_source_item"}}, "conflicts": 1})
+	response.Store(string(compact))
+	if v, e := c.PreviewMapImportCompact(t.Context(), raw); e != nil || v.Ready || v.Conflicts != 1 || v.PreviewSHA256 != "" {
+		t.Fatal("compact conflict preview", v, e)
+	}
+	compact, _ = json.Marshal(map[string]any{"ready": true, "plan": preview.Plan, "conflicts": 0})
+	response.Store(string(compact))
+	if _, e := c.PreviewMapImportCompact(t.Context(), raw); e == nil {
+		t.Fatal("ready compact preview accepted without its hash")
+	}
 	response.Store(string(data))
 	if _, e := c.PreviewMapImportCompact(t.Context(), raw); e == nil {
 		t.Fatal("compact preview accepted an echoed document")
@@ -391,7 +402,7 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	if err != nil || !preview.Ready {
 		t.Fatal(preview, err)
 	}
-	// Twenty details are retained, with has_more when another conflict exists.
+	// Several entries changed since the preview.
 	for i := range 21 {
 		entry := doc.Entries[i].Entry
 		entry.Title = "Manual update"
@@ -400,8 +411,12 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 		}
 	}
 	_, err = c.ApplyMapImport(t.Context(), "large-map-new-key", preview.PreviewSHA256, raw)
-	if n := conflictBytes.Load(); n <= 4<<10 || n > 64<<10 {
-		t.Fatalf("actual conflict response %d bytes did not exercise the separate budget", n)
+	// This service refuses with only the conflict count, so the refusal stays
+	// small; the client's larger error budget is a margin, not a need. (#228's
+	// server listed up to twenty conflicting entries and its test required a
+	// refusal over 4 KiB; develop kept the count-only refusal.)
+	if n := conflictBytes.Load(); n == 0 || n > 4<<10 {
+		t.Fatalf("actual conflict response %d bytes, want a count-only refusal", n)
 	} else {
 		t.Logf("actual HTTP 409 conflict response: %d bytes", n)
 	}
