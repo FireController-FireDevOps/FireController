@@ -386,7 +386,8 @@ func TestWalkWaitsForGitHubLimitThenContinues(t *testing.T) {
 	}
 }
 
-// A walk that a restart resumes during a GitHub limit does not ask GitHub.
+// A queued walk stays queued during a GitHub limit, and one that was already
+// claimed when the limit was recorded ends without asking GitHub.
 func TestResumedWalkKeepsGitHubLimit(t *testing.T) {
 	f := newTurnFixture(t, "hosted", 2, 4)
 	f.e.planNow.Store(true)
@@ -400,9 +401,21 @@ func TestResumedWalkKeepsGitHubLimit(t *testing.T) {
 		t.Error("GitHub was asked during its limit")
 		return reviewprovider.Repository{}, context.DeadlineExceeded
 	}
-	selectionNext(t, f.attemptFixture, f.reader)
-	if got := schedulingLatest(t, f.attemptFixture); got.State != "held" || got.Reason != "source_rate_limited" {
-		t.Fatal(got)
+	worked, err := f.e.runNext(t.Context(), map[string]TargetReader{"test-capability": f.reader})
+	r := schedulingLatest(t, f.attemptFixture)
+	if err != nil || worked || r.State != "queued" {
+		t.Fatal("the walk was claimed during the limit", worked, r, err)
+	}
+	var c Configuration
+	var repo int64
+	if err := f.store.BackgroundRead(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
+		c, repo, _, err = f.e.runBinding(ctx, tx, r)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.e.chooseRun(t.Context(), r, repo, c, f.reader); err != nil || got.state != "held" || got.reason != "source_rate_limited" {
+		t.Fatal("a claimed walk did not end on the limit", got.state, got.reason, err)
 	}
 }
 
