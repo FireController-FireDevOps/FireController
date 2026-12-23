@@ -55,9 +55,10 @@ type JobReceipt struct {
 }
 
 type MessageReceipt struct {
-	ID             string `json:"id"`
-	ConversationID string `json:"conversation_id"`
-	Outcome        string `json:"outcome"`
+	RecipientWorkerID string `json:"recipient_worker_id,omitempty"`
+	ID                string `json:"id"`
+	ConversationID    string `json:"conversation_id"`
+	Outcome           string `json:"outcome"`
 }
 
 type PageOptions struct {

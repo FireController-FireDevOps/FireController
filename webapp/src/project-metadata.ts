@@ -223,6 +223,10 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     } else if (type === 'workers.created' || type === 'workers.retired' || type === 'workers.renamed') {
       add('workers'); add('worker', id);
       if (type === 'workers.retired') add('worker-delivery-console', id);
+    } else if (type === 'worker.role_brief_changed') {
+      add('worker-role-brief', id);
+    } else if (type === 'project.role_changed') {
+      add('project-roles'); add('project-role-history', id);
     } else if (type === 'worker.pause_changed') {
       add('worker-pause', id); add('worker-pause-history', id); add('worker-delivery-console', id);
     } else if (type === 'worker.primary_job_changed') {

@@ -1,0 +1,34 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ActionNotice, useBrowserAction } from './browser-actions';
+import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import type { ProjectRole } from './generated/api-types';
+
+type MoveInput={actor:string; role:string; revision:number; worker:string};
+export function ProjectRolesPanel({workerId,editable}:{workerId:string;editable:boolean}){
+ const {session,key}=useWorkspace(),client=useQueryClient();
+ const queryKey=[...key,'project-roles'];
+ const roles=useQuery({queryKey,queryFn:({signal})=>session.api.projectRoles(signalFor(session,signal)),staleTime:Infinity});
+ const [name,setName]=useState(''),[history,setHistory]=useState('');
+ const actor=session.worker?.id??'';
+ const action=useBrowserAction<MoveInput,ProjectRole>(JSON.stringify(['project-roles',workerId]),(input,originalKey,signal)=>session.api.setProjectRole(input.actor,input.role,input.worker,input.revision,originalKey,signal),
+ async()=>{setName('');await client.invalidateQueries({queryKey});await client.invalidateQueries({queryKey:[...key,'project-role-history']});});
+ const move=(role:string,revision:number,worker:string)=>{if(editable&&!action.locked) void action.run({actor,role,revision,worker});};
+ const submit=(e:FormEvent)=>{e.preventDefault();if(!/^[a-z][a-z0-9-]{0,62}$/u.test(name)||!roles.data)return;move(name,roles.data.items.find(r=>r.role===name)?.revision??0,workerId);};
+ return <section aria-label="Project roles"><h3>Project roles</h3>
+ <p>Named responsibilities route messages, not permissions. This project's built-in contact role is <code>contact</code>.</p>
+ <ReadState error={roles.error} loading={roles.isPending} empty={false}>{roles.data&&<><ul>{roles.data.items.map(role=><li key={role.role}><strong>{role.role}</strong> · {role.state==='held'?role.worker_id:role.state==='vacant_holder_retired'?'Vacant (holder retired)':'Vacant'}{' '}
+ {editable&&<button type="button" disabled={action.locked} onClick={()=>move(role.role,role.revision,role.worker_id===workerId?'':workerId)}>{role.worker_id===workerId?'Vacate':'Move to this worker'}</button>}
+ <button type="button" onClick={()=>setHistory(history===role.role?'':role.role)}>{history===role.role?'Hide history':'Role history'}</button>
+ </li>)}</ul>{editable&&<form className="browser-action-form" data-browser-dirty={name!==''?'true':undefined} onSubmit={submit}><label>Give this worker a role<input value={name} disabled={action.locked} onChange={e=>setName(e.target.value)} pattern="[a-z][a-z0-9\\-]{0,62}" required /></label><button type="submit" disabled={action.locked||!name}>Assign role</button></form>}</>}</ReadState>
+ {history&&<ProjectRoleHistory key={history} role={history}/>}
+ {action.retained&&<div data-browser-busy={action.busy}><p>Retained action: {action.retained.input.role} → {action.retained.input.worker||'vacant'}, revision {action.retained.input.revision}. Recovery key: <code>{action.retained.key}</code>.</p><button type="button" disabled={!editable||action.busy} onClick={()=>{const input=action.retained?.input;if(input)void action.run(input);}}>Retry exact role change</button></div>}
+ <ActionNotice error={action.error} done={action.done}>Role updated.</ActionNotice>
+ </section>;
+}
+function ProjectRoleHistory({role}:{role:string}){
+ const {session,key}=useWorkspace(),paging=usePaging();
+ const q=useQuery({queryKey:[...key,'project-role-history',role,paging.cursor],queryFn:({signal})=>session.api.projectRoleHistory(role,{limit:20,...(paging.cursor?{cursor:paging.cursor}:{})},signalFor(session,signal)),staleTime:Infinity});
+ return <section aria-label={role+' role history'}><ReadState error={q.error} loading={q.isPending} empty={!q.data?.items.length}><ol>{q.data?.items.map(row=><li key={row.revision}>Revision {row.revision}: {row.worker_id||'vacant'} · {new Date(row.created_at).toLocaleString()}</li>)}</ol></ReadState><Pager paging={paging} page={q.data} label="Role history" busy={q.isFetching}/></section>;
+}

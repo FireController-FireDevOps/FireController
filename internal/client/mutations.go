@@ -87,7 +87,9 @@ func (c *Client) SendMessage(ctx context.Context, key string, request SendMessag
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("messages"), key, request, http.StatusCreated, &result); err != nil {
 		return MessageReceipt{}, err
 	}
-	if !validID(result.ID) || !validID(result.ConversationID) || result.Outcome != "sent" {
+	if !validID(result.ID) || !validID(result.ConversationID) || result.Outcome != "sent" ||
+		((strings.HasPrefix(request.RecipientWorkerID, "role:") || strings.HasPrefix(request.RecipientWorkerID, "job:")) != (result.RecipientWorkerID != "")) ||
+		(result.RecipientWorkerID != "" && !validID(result.RecipientWorkerID)) {
 		return MessageReceipt{}, unknownMutation("invalid_response", "The service returned an invalid message receipt; its outcome is unknown.", http.StatusCreated)
 	}
 	return result, nil

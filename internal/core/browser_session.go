@@ -433,7 +433,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	// credentials. Only these explicit mutation routes can widen to write.
 	permission := "read"
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !claims.AllowWrites || !browserMutationAllowed(r, projectReference) || r.Method == http.MethodPut && !claims.CanEditPresentation {
+		if !claims.AllowWrites || !browserMutationAllowed(r, projectReference) || browserMutationRequiresPresentation(r, projectReference) && !claims.CanEditPresentation {
 			return Scope{}, browserSessionClaims{}, Fail("forbidden", "The browser session does not permit this operation.", 403)
 		}
 		if err = BrowserSessionOrigin(r, true); err != nil {

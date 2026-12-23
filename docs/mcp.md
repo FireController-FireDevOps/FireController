@@ -68,6 +68,11 @@ Startup validates configuration without opening the credential or contacting the
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
 | `doctor` | No fields; verified instance/project/worker identity. |
 | `workers_list` | Optional limit/cursor/include_retired; one compact active or explicitly historical worker page. |
+| `worker_role_read` | Optional worker_id; read exact revision and role brief. |
+| `worker_role_replace` | Expected revision, body, explicit idempotency key and optional worker_id. Context only, never authorization. |
+| `project_roles_list` | Current bounded project role roster. |
+| `project_role_set` | Role, expected revision, exact active worker ID or empty vacancy, explicit key. |
+| `project_role_history` | Role and optional limit/cursor; one retained newest-first page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
 | `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |

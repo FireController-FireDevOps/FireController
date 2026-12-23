@@ -100,7 +100,7 @@ A changed progress value advances the job revision and records history atomicall
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?}`; compact `{id, conversation_id, outcome}` receipt. |
+| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?}`; compact `{id, conversation_id, outcome}` receipt; indirect `role:NAME` or `job:JOB_ID` addresses also return the resolved `recipient_worker_id`. |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters. `attention=true` includes Controller notices and their recorded subjects other than review-round subjects. `attention_rounds=true` works on its own and includes both kinds of subjects. With either option, retired subject notices stay in unfiltered history but are excluded by either `unread=true` or `unacknowledged=true`, even when unseen. Boolean filters accept a single `true` or `false`; malformed or repeated values return `validation_failed` (400). MCP `inbox_list` supports `attention`, not `attention_rounds`. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body; only the selected actual recipient can mark seen. |
@@ -135,6 +135,10 @@ The [source refresh contract](review-source.md) owns its explicit POST, operatio
 ## Worker primary job
 
 [Worker primary focus](worker-focus.md) owns the scoped current, guarded replacement and explicit history routes. Focus is optional and independent of job status; reassignment clears the old worker’s selection atomically. These reads do not load the selected brief or a resume packet automatically.
+
+## Worker responsibilities and contact
+
+[Worker role briefs](worker-role.md), [project roles and addressing](project-roles.md), and [bounded worker contact](worker-presence.md) specify the scoped routes, read authority, write revisions and mutation receipts. Worker creation and rename are project-write operations; see [worker setup](project-lifecycle.md#registering-a-project).
 
 ## Worker pause
 

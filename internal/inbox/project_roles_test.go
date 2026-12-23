@@ -1,0 +1,82 @@
+package inbox_test
+
+import (
+	"encoding/json"
+	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/benhook1013/FireController/internal/jobs"
+	"net/http"
+	"net/url"
+	"testing"
+)
+
+func TestProjectRoleAddressesPreserveNativeReceiptAndScope(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, project, path, token, actor, key string, body any, want int) map[string]any {
+		t.Helper()
+		w := f.request(method, f.path(project, path), token, actor, key, body)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d: %s", method, path, w.Code, w.Body.String())
+		}
+		var o map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &o) != nil {
+			t.Fatal(w.Body.String())
+		}
+		return o
+	}
+	set := func(role, worker, key string, rev int64, want int) map[string]any {
+		return call(http.MethodPut, f.a, "roles/"+role, f.clientA, f.sender, key, map[string]any{"expected_revision": rev, "worker_id": worker}, want)
+	}
+	send := func(to, key string, want int) map[string]any {
+		return call(http.MethodPost, f.a, "messages", f.clientA, f.sender, key, map[string]any{"recipient_worker_id": to, "body": "test address"}, want)
+	}
+	send("role:contact", "vacant", 409)
+	set("contact", f.bRecipient, "foreign", 0, 404)
+	call(http.MethodPut, f.a, "roles/contact", f.readonly, f.sender, "readonly", map[string]any{"expected_revision": 0, "worker_id": f.recipient}, 403)
+	set("contact", f.recipient, "first", 0, 200)
+	first := send("role:contact", "same-key", 201)
+	if first["recipient_worker_id"] != f.recipient {
+		t.Fatal(first)
+	}
+	set("contact", f.sender, "move", 1, 200)
+	replay := send("role:contact", "same-key", 201)
+	if replay["id"] != first["id"] || replay["recipient_worker_id"] != f.recipient {
+		t.Fatalf("receipt re-resolved: %v / %v", first, replay)
+	}
+	if got := send("role:contact", "new-key", 201); got["recipient_worker_id"] != f.sender {
+		t.Fatal(got)
+	}
+	if got := send(f.recipient, "direct", 201); got["recipient_worker_id"] != nil {
+		t.Fatal("direct receipt changed")
+	}
+	var n int
+	if err := f.store.DB().QueryRow("SELECT count(*) FROM inbox_worker_creation WHERE message_sequence IN (SELECT sequence FROM inbox_messages WHERE project_id=?)", f.a).Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	list := call(http.MethodGet, f.a, "roles", f.clientA, f.sender, "", nil, 200)
+	if list["project_id"] != f.a {
+		t.Fatal(list)
+	}
+	h := call(http.MethodGet, f.a, "roles/contact/history?limit=1", f.clientA, f.sender, "", nil, 200)
+	cursor, ok := h["cursor"].(string)
+	if !ok || cursor == "" || h["has_more"] != true {
+		t.Fatal(h)
+	}
+	call(http.MethodGet, f.a, "roles/contact/history?limit=1&cursor="+url.QueryEscape(cursor), f.clientA, f.sender, "", nil, 200)
+	call(http.MethodGet, f.a, "roles/other/history?limit=1&cursor="+url.QueryEscape(cursor), f.clientA, f.sender, "", nil, 400)
+	call(http.MethodGet, f.b, "roles", f.clientA, f.sender, "", nil, 403)
+	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec("INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,'job_roles','T','',?,'active',1,'2026-12-05T00:00:00Z','2026-12-05T00:00:00Z')", f.a, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	if got := send("job:job_roles", "job-address", 201); got["recipient_worker_id"] != f.recipient {
+		t.Fatal(got)
+	}
+	send("job:missing", "unknown-job", 404)
+	set("contact", "", "vacate", 2, 200)
+	send("role:contact", "vacated", 409)
+}

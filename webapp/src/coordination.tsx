@@ -6,6 +6,7 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 import type { Note, NoteHistorySummary, NoteOptions, NoteRevision, NoteSummary, WorkerPause, WorkerPrimary } from './types';
 import { useProjectHeading } from './presentation-context';
 import { WorkerDeliveryConsole } from './worker-delivery-console';
+import { WorkerManagement } from './worker-management';
 import './coordination.css';
 
 const pageSize = 20;
@@ -42,7 +43,7 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
     worker.isSuccess && !worker.isStale && !worker.isPlaceholderData && worker.data.id === workerId && worker.data.project_id === projectId && !worker.data.retired
     ? worker.data : undefined;
   return <div className="coordination"><section className="panel"><ReadState error={worker.error} loading={worker.isPending} empty={false}>{worker.data && <><p className="eyebrow">Worker details</p><h2>{worker.data.name}</h2><p className="item-meta">{worker.data.id}</p><Link to={notesPath(home, { worker_id: workerId })}>Notes for this worker</Link></>}</ReadState></section>
-    {exactWorker && <div className="panel"><WorkerDeliveryConsole workerId={exactWorker.id} /></div>}
+    {exactWorker && <><div className="panel"><WorkerDeliveryConsole workerId={exactWorker.id} /></div><WorkerManagement worker={exactWorker}/></>}
     <section className="panel"><ReadState error={pause.error} loading={pause.isPending} empty={false}>{pause.data && <PauseContent value={pause.data} />}</ReadState><button type="button" aria-expanded={pauseHistory} onClick={() => setPauseHistory(value => !value)}>{pauseHistory ? 'Hide pause history' : 'Show pause history'}</button>{pauseHistory && <PauseHistory workerId={workerId} />}</section>
     <section className="panel"><ReadState error={primary.error} loading={primary.isPending} empty={false}>{primary.data && <PrimaryContent value={primary.data} home={home} />}</ReadState><button type="button" aria-expanded={primaryHistory} onClick={() => setPrimaryHistory(value => !value)}>{primaryHistory ? 'Hide focus history' : 'Show focus history'}</button>{primaryHistory && <PrimaryHistory workerId={workerId} />}</section>
   </div>;

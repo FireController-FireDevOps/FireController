@@ -25,6 +25,7 @@ type mutationInvocation struct {
 	itemID                   string
 	primary                  client.ReplacePrimaryJobRequest
 	pause                    client.ReplaceWorkerPauseRequest
+	roleBrief                client.ReplaceRoleBriefRequest
 	reviewRoute              client.ReviewRouteRequest
 	reviewRouteDecision      client.ReviewRouteDecisionRequest
 	reviewRouteFix           client.ReviewRouteFixRequest
@@ -37,6 +38,9 @@ type mutationInvocation struct {
 }
 
 func isMutation(command, operation string) bool {
+	if command == "workers" && operation == "role-set" {
+		return true
+	}
 	if command == "workers" && (operation == "pause" || operation == "resume") {
 		return true
 	}
@@ -57,6 +61,9 @@ func isMutation(command, operation string) bool {
 // keys make retries recoverable across separate CLI processes without a global
 // retry identity or silently regenerated key.
 func parseMutation(command, operation string, args []string) (*mutationInvocation, bool) {
+	if command == "workers" && operation == "role-set" {
+		return parseWorkerRoleSet(args)
+	}
 	if command == "jobs" && operation == "summary-set" {
 		return parseJobSummary(args)
 	}
@@ -189,6 +196,8 @@ func validMutationKey(key string) bool {
 
 func executeMutation(ctx context.Context, service *client.Client, call *mutationInvocation) (any, error) {
 	switch call.operation {
+	case "workers role-set":
+		return service.ReplaceRoleBrief(ctx, call.key, call.roleBrief, call.targetWorker)
 	case "workers pause", "workers resume":
 		return service.ReplaceWorkerPause(ctx, call.key, call.pause)
 	case "jobs primary-set", "jobs primary-clear":

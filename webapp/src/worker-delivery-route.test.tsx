@@ -50,7 +50,7 @@ function screen(project = 'project_one', worker = 'worker_one', ready = false, e
   if (ended === 'session') controller.abort();
   const workspace = {
     session: {
-      api: { workerDeliveryConsole: fixture.consoleRead },
+      api: { workerDeliveryConsole: fixture.consoleRead, browserCapabilities: { allow_writes:false, can_edit_presentation:false } },
       project: { id: 'project_one' },
       controller,
       worker: null,

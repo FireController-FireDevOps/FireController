@@ -1,3 +1,4 @@
+import type { WorkerPresence, WorkerRoleBrief, ProjectRole, ProjectRoles, ProjectRoleHistory } from './generated/api-types';
 import { conforms } from './shape';
 import type { BrowserSession as GeneratedBrowserSession, BrowserSessionProject as GeneratedBrowserSessionProject } from './generated/api-types';
 import type { SearchItem, SearchResults, JobChanges } from './types';
@@ -120,7 +121,7 @@ export interface BrowserCapabilities { allow_writes: boolean; can_edit_presentat
 export type BrowserProjectOption = GeneratedBrowserSessionProject;
 export type BrowserSessionView = GeneratedBrowserSession;
 export type BrowserPresentationConfig = PresentationConfig;
-export interface BrowserMessageReceipt { id: string; conversation_id: string; outcome: 'sent' | 'seen' | 'acknowledged' | 'unchanged' }
+export interface BrowserMessageReceipt { id: string; conversation_id: string; recipient_worker_id?: string; outcome: 'sent' | 'seen' | 'acknowledged' | 'unchanged' }
 export interface BrowserPresentationReceipt { project_id: string; revision: number; outcome: 'updated' | 'unchanged' }
 function browserSessionView(value: unknown, selector: string, instance: string, project: string): value is BrowserSessionView {
   return record(value) && keys(value, ['session_id', 'instance_id', 'project_id', 'expires_at', 'allow_writes', 'can_edit_presentation'], ['projects']) && validBrowserProjects(value.projects, project) && value.session_id === selector && value.instance_id === instance && value.project_id === project && sessionExpiry(value.expires_at) && Date.parse(value.expires_at) > Date.now() && typeof value.allow_writes === 'boolean' && typeof value.can_edit_presentation === 'boolean' && (!value.can_edit_presentation || value.allow_writes) && conforms(value, 'BrowserSession');
@@ -174,6 +175,15 @@ function text(value: unknown, max: number, empty = false): value is string {
 }
 function contentText(value: unknown, max: number, empty = false): value is string {
   return typeof value === 'string' && (empty || value.length > 0) && !/[\uD800-\uDFFF]/u.test(value) && new TextEncoder().encode(value).byteLength <= max;
+}
+const projectRoleName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value);
+const validRoleBriefText = (value: unknown): value is string => contentText(value,8192,true) && !/[^\P{Cc}\t\n]/u.test(value);
+const indirectRecipient = (value: string): boolean => value.startsWith('role:') || value.startsWith('job:');
+const validRecipient = (value: string): boolean => value.startsWith('role:') && projectRoleName(value.slice(5)) || value.startsWith('job:') && id(value.slice(4)) || workerIdentity(value);
+function validProjectRole(value:unknown): value is ProjectRole {
+ if(!record(value)||!conforms(value,'ProjectRole')||!projectRoleName(value.role)||!nonnegative(value.revision))return false;
+ return (value.revision===0?value.updated_at===undefined:coordinationTime(value.updated_at)) &&
+ (value.state==='vacant'?value.worker_id==='': ['held','vacant_holder_retired'].includes(value.state)&&value.revision>0&&workerIdentity(value.worker_id));
 }
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
@@ -1099,9 +1109,9 @@ export class Api {
   }
 
   async sendMessage(worker: string, recipient: string, body: string, replyTo: string, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
-    if (!workerIdentity(worker) || !workerIdentity(recipient) || !contentText(body, 16 << 10) || body.trim() === '' || replyTo !== '' && !id(replyTo) || !mutationKey(key)) throw new ApiError('invalid_request', 'Use a selected worker, recipient, bounded message and original action key.');
+    if (!workerIdentity(worker) || !validRecipient(recipient) || !contentText(body, 16 << 10) || body.trim() === '' || replyTo !== '' && !id(replyTo) || !mutationKey(key)) throw new ApiError('invalid_request', 'Use a selected worker, recipient, bounded message and original action key.');
     return this.browserMutation(this.projectRoute('messages'), 'POST', worker, key, { recipient_worker_id: recipient, body, reply_to_message_id: replyTo }, 201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } => record(value) && keys(value, ['id', 'conversation_id', 'outcome']) && id(value.id) && id(value.conversation_id) && value.outcome === 'sent', signal);
+      (value): value is BrowserMessageReceipt & { outcome: 'sent' } => record(value) && keys(value, ['id', 'conversation_id', 'outcome'], ['recipient_worker_id']) && id(value.id) && id(value.conversation_id) && value.outcome === 'sent' && (indirectRecipient(recipient) ? workerIdentity(value.recipient_worker_id) : value.recipient_worker_id === undefined), signal);
   }
   async markMessageSeen(worker: string, messageId: string, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt> {
     return this.messageTransition(worker, messageId, key, false, signal);
@@ -1167,6 +1177,47 @@ export class Api {
     const value = await this.finiteGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}`), signal, undefined, 4096, assessmentJSON);
     if (!validWorker(value, this.projectId, true) || value.id !== workerId) throw new ApiError('invalid_response', 'The service returned an invalid worker.');
     return value;
+  }
+  async workerPresence(ids: string[], signal?: AbortSignal): Promise<WorkerPresence> {
+    if(ids.length<1 || ids.length>100 || new Set(ids).size!==ids.length || !ids.every(workerIdentity)) throw new ApiError('invalid_request','Select 1–100 distinct workers.');
+    const value=await this.finiteGet(withQuery(this.projectRoute('workers/presence'),new URLSearchParams({worker_ids:ids.join(',')})),signal,undefined,64<<10,assessmentJSON);
+    if(!record(value)||!conforms(value,'WorkerPresence')||value.project_id!==this.projectId||!coordinationTime(value.evaluated_at)||!coordinationTime(value.observed_since)||value.items.length!==ids.length||!value.items.every((item,i)=>item.worker_id===ids[i]&&(item.last_seen_at===null?!item.attached:coordinationTime(item.last_seen_at))))throw new ApiError('invalid_response','The service returned invalid worker contact.');
+    return value;
+  }
+  async workerRoleBrief(worker: string, signal?: AbortSignal): Promise<WorkerRoleBrief> {
+    if(!workerIdentity(worker))throw new ApiError('invalid_request','Select a worker.');
+    const value=await this.finiteGet(this.projectRoute(`workers/${encodeURIComponent(worker)}/role-brief`),signal,undefined,64<<10,assessmentJSON);
+    if(!record(value)||!conforms(value,'WorkerRoleBrief')||value.worker_id!==worker||!nonnegative(value.revision)||!validRoleBriefText(value.body)||(value.revision===0?value.body!==''||value.updated_at!==undefined:!coordinationTime(value.updated_at)))throw new ApiError('invalid_response','The service returned invalid worker role brief.');
+    return value;
+  }
+  async replaceWorkerRoleBrief(worker: string, actor: string, revision:number, body:string, key:string, signal?:AbortSignal):Promise<{id:string;revision:number;outcome:string}>{
+    if(!workerIdentity(worker)||!workerIdentity(actor)||!nonnegative(revision)||revision>=Number.MAX_SAFE_INTEGER||!validRoleBriefText(body)||!mutationKey(key))throw new ApiError('invalid_request','Select a worker, exact role brief, observed revision and key.');
+    return this.browserMutation(this.projectRoute(`workers/${encodeURIComponent(worker)}/role-brief`),'PUT',actor,key,{expected_revision:revision,body},200,(v):v is {id:string;revision:number;outcome:string}=>record(v)&&keys(v,['id','revision','outcome'])&&v.id===worker&&(v.outcome==='updated'&&v.revision===revision+1||v.outcome==='unchanged'&&v.revision===revision),signal);
+  }
+  async projectRoles(signal?:AbortSignal):Promise<ProjectRoles>{
+    const value=await this.finiteGet(this.projectRoute('roles'),signal,undefined,64<<10,assessmentJSON);
+    if(!record(value)||!conforms(value,'ProjectRoles')||value.project_id!==this.projectId||value.items.length>64||!value.items.every(validProjectRole)||new Set(value.items.map(r=>r.role)).size!==value.items.length)throw new ApiError('invalid_response','The service returned invalid roles.');
+    return value;
+  }
+  async projectRoleHistory(role:string, options:PageOptions={},signal?:AbortSignal):Promise<ProjectRoleHistory>{
+    if(!projectRoleName(role))throw new ApiError('invalid_request','Select a valid role.');
+    const value=await this.finiteGet(withQuery(this.projectRoute(`roles/${role}/history`),coordinationQuery(options)),signal,undefined,64<<10,assessmentJSON);
+    if(!record(value)||!conforms(value,'ProjectRoleHistory')||value.role!==role||!coordinationPage({items:value.items,has_more:value.has_more,cursor:value.cursor},defaultLimit(options)))throw new ApiError('invalid_response','The service returned invalid role history.');
+    let previous=Infinity;
+    for(const item of value.items){if(!positive(item.revision)||item.revision>=previous||item.worker_id!==''&&!workerIdentity(item.worker_id)||!id(item.actor_id)||item.actor_worker_id!==''&&!workerIdentity(item.actor_worker_id)||!coordinationTime(item.created_at))throw new ApiError('invalid_response','The service returned invalid role history.');previous=item.revision;}
+    return value;
+  }
+  async setProjectRole(actor:string,role:string,worker:string,revision:number,key:string,signal?:AbortSignal):Promise<ProjectRole>{
+    if(!workerIdentity(actor)||!projectRoleName(role)||worker!==''&&!workerIdentity(worker)||!nonnegative(revision)||revision>=Number.MAX_SAFE_INTEGER||!mutationKey(key))throw new ApiError('invalid_request','Use a project role, exact worker or vacancy, observed revision, and key.');
+    return this.browserMutation(this.projectRoute(`roles/${role}`),'PUT',actor,key,{expected_revision:revision,worker_id:worker},200,(v):v is ProjectRole=>validProjectRole(v)&&v.role===role&&v.worker_id===worker&&(v.revision===revision||v.revision===revision+1),signal);
+  }
+  async renameWorker(worker:string,actor:string,expectedName:string,name:string,key:string,signal?:AbortSignal):Promise<{id:string;name:string}>{
+    if(!workerIdentity(worker)||!workerIdentity(actor)||!displayName(expectedName)||!displayName(name)||!mutationKey(key))throw new ApiError('invalid_request','Use the exact worker, current name, new name and action key.');
+    return this.browserMutation(this.projectRoute(`workers/${encodeURIComponent(worker)}/rename`),'POST',actor,key,{expected_name:expectedName,name},200,(v):v is {id:string;name:string}=>record(v)&&keys(v,['id','name'])&&v.id===worker&&v.name===name,signal);
+  }
+  async createWorker(actor:string,name:string,key:string,signal?:AbortSignal):Promise<{id:string;revision:number;outcome:string}>{
+    if(!workerIdentity(actor)||!displayName(name)||!mutationKey(key))throw new ApiError('invalid_request','Use a bounded new worker name and original key.');
+    return this.browserMutation(this.projectRoute('workers'),'POST',actor,key,{name},200,(v):v is {id:string;revision:number;outcome:string}=>record(v)&&keys(v,['id','revision','outcome'])&&workerIdentity(v.id)&&v.revision===1&&v.outcome==='created',signal);
   }
   async workerPrimary(workerId: string, signal?: AbortSignal): Promise<WorkerPrimary> {
     if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');

@@ -1,12 +1,34 @@
 # Project roles
 
-Do not infer access or delivery from a role name. A recognized complete retained
-role ledger can affect eligible current notice routing. See the [current PR
-notice contract](review-notifications.md#one-owner-per-notice) for follower selection.
+A role names a responsibility in one project and points at an active worker. Role
+names are lowercase slugs, at most 63 characters; a project has at most 64.
+This checkout retains the existing v1 role storage and the built-in `contact`
+role used by notice routing. Roles never grant access or review authority.
+
+## API and clients
+
+- `GET /api/v1/projects/{project_id}/roles`: project read access, returns the
+  project ID and its current items (role, worker ID, state, revision and update time).
+  A retired holder is reported as `vacant_holder_retired`.
+- `PUT /api/v1/projects/{project_id}/roles/{role}`: project write access and
+  an explicit Idempotency-Key; supply `{expected_revision,worker_id}`. New roles
+  start at revision 0, empty worker ID vacates a role, conflict returns current revision.
+- `GET /api/v1/projects/{project_id}/roles/{role}/history`: read access, one
+  bounded newest-first page with a role and project-bound opaque cursor.
+
+Use bound `fc roles list`, `fc roles set NAME WORKER_ID --expect-revision N --key KEY`
+(or `fc roles set NAME --vacate --expect-revision N --key KEY`), and
+`fc roles history NAME [--limit N] [--cursor CURSOR]`. MCP exposes
+`project_roles_list`, `project_role_set` and `project_role_history`.
+The private worker management panel permits role moves and vacancies under the
+same revision and write authorization, and shows history.
 
 ## Addressing
 
-Send authorized messages to the exact active `recipient_worker_id` in the
-selected project, as documented in [Durable messages](local-api.md#durable-messages).
-Read a job's current assignee before addressing that worker. Attaching a
-note to a job does not send a message or wake a worker.
+The [durable messages API](local-api.md#durable-messages) also accepts
+`role:NAME` and `job:JOB_ID` as recipient addresses; an indirect send resolves
+the exact active worker within the authorized mutation and its receipt names
+that worker. A vacant or retired role, an unassigned or absent job, or an
+ambiguous retained worker identity refuses the send. Replaying an original key
+does not resolve the address again. Direct worker receipts are unchanged.
+Attaching a note to a job does not send a message or wake a worker.

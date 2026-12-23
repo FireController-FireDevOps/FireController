@@ -10,7 +10,8 @@ A project manager holds the selected project's `manage` grant. That grant is not
 | --- | --- | --- |
 | Register or list projects | Instance administrator | `POST /api/v1/projects` or `GET /api/v1/projects` |
 | Read a selected project | Project read | `GET /api/v1/projects/{project_id}` |
-| Create a worker separately | Project write | `POST /api/v1/projects/{project_id}/workers` or bound `fc workers create` |
+| Create a worker separately | Project write | `POST /api/v1/projects/{project_id}/workers`, bound `fc workers create`, private project settings |
+| Rename a worker | Project write | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename`, private worker details |
 | Archive or restore a project | Project manager or instance administrator | The scoped archive and restore HTTP routes below |
 | List or label access | Project manager or instance administrator | Scoped credential list and label HTTP routes |
 | Add an existing credential to a project | Project manager or instance administrator | Scoped credential add HTTP route |
@@ -21,7 +22,7 @@ A project manager holds the selected project's `manage` grant. That grant is not
 
 An instance administrator uses `POST /api/v1/projects` with `{name, repository, handle?, watched_branches?}`. The server verifies stable GitHub repository identity, then returns `{id, handle, revision, outcome}`. The request does not take `worker_name` and the receipt does not include a worker or manager credential. Optional watched branches start the project's [watched branch CI](instance-health.md#watched-branch-ci) list. Only one project can own the same repository within an instance. If `repository_already_configured` is returned, verify the existing project and request access rather than creating a duplicate.
 
-Create the worker in a separate request: `POST /api/v1/projects/{project_id}/workers` with `{name}`, or `fc workers create --name WORKER_NAME --key KEY` from a profile already bound to that project with write access. The [setup API contract](local-api.md#project-and-worker-setup) describes the remaining request guards. Keep the exact request and idempotency key on uncertain outcomes.
+Create the worker in a separate request: `POST /api/v1/projects/{project_id}/workers` with `{name}`, or `fc workers create --name WORKER_NAME --key KEY` from a profile already bound to that project with write access. The [setup API contract](local-api.md#project-and-worker-setup) describes the remaining request guards. Keep the exact request and idempotency key on uncertain outcomes. The private project settings page can create the worker record without launching an agent or granting a credential. Rename an active worker with `{expected_name,name}` and an explicit key; it never changes the worker ID or existing assignments. The private worker management panel shows the exact current name and permits a guarded rename. Project deletion and changing credential authority remain outside these browser controls.
 
 ## Adding an existing login or connector
 

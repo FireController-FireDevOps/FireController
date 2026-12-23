@@ -16,6 +16,8 @@ export const projectEventTypes = [
   'workers.retired',
   'worker.pause_changed',
   'worker.primary_job_changed',
+  'worker.role_brief_changed',
+  'project.role_changed',
   'note.created',
   'note.updated',
   'review.observed',
