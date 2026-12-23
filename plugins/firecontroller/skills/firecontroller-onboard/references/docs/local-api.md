@@ -99,10 +99,10 @@ Routes below are relative to `/api/v1/projects/{project_id}`.
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /jobs` | `{title, brief, worker_id?, status?}`; returns `{id, revision, outcome}`. |
+| `POST /jobs` | `{title, brief, worker_id?, status?}`; returns `{id, revision, outcome}`, plus `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the worker [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
 | `GET /jobs` | Compact page; optional `worker_id` and `status` filters. |
 | `GET /jobs/{job_id}` | Full current brief/progress, remaining checklist/counts and compact pending exact-job notes. |
-| `PATCH /jobs/{job_id}` | Required `expected_revision` plus selected `title`, `brief`, `worker_id`, `status` or partial `progress`; compact receipt. |
+| `PATCH /jobs/{job_id}` | Required `expected_revision` plus selected `title`, `brief`, `worker_id`, `status` or partial `progress`; compact receipt, with `worker_notice` as for `POST /jobs` when the worker or status changes. |
 | `GET /jobs/{job_id}/history` | Explicit bounded revision history with retained full job state. |
 | `GET /jobs/{job_id}/history/{revision}` | One exact retained full job state, including its original brief, or not_found. No current context or history paging. |
 | `GET /jobs/{job_id}/progress/history` | Explicit bounded history of progress changes. |
@@ -125,7 +125,7 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt. |
+| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt, plus `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. Preserve filters/order with the cursor. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
@@ -184,6 +184,8 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 ## Page questions
 
 [Page questions](page-questions.md) owns `GET /page-questions` (project read) and `POST /page-questions` (project write): questions asked from a PR or job page, and their replies.
+
+[Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 
 ## Project search
 

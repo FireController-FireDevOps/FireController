@@ -10,7 +10,7 @@ Assigned jobs in active, blocked or parked state and pending notes attached to t
 
 ## Forward pending messages
 
-The retirement transaction moves each unacknowledged incoming message to the acting worker's inbox. If the caller has no worker identity or is retiring itself, the destination is the active project contact addressed as `project`. When forwarding requires a contact, select a different active worker for that role before retiring the worker. A missing destination leaves the worker and its messages in place.
+The retirement transaction moves each unacknowledged incoming message to the acting worker's inbox. If the caller has no worker identity or is retiring itself, the destination is the active project coordinator. When forwarding requires a coordinator, select a different active worker for that role before retiring the worker. A missing destination leaves the worker and its messages in place.
 
 Each message keeps its ID, sender, body, conversation, reply link, original time and kind. Moving the recipient on the existing message preserves conversation roots, replies and direct references. The new recipient gets an unread receipt and a normal `message.sent` event for that delivery. Replaying retirement with the same key returns the original receipt. Each forwarding event retains the former recipient and the retiring principal, with the worker identity when present. The inbox, selected message read and conversation show the latest transfer as `forwarded_on_retirement`. Controller notices retain their origin and existing HTTP opt-in. Forwarded messages follow the [usual pending rules](local-api.md#durable-messages), including notices previously suppressed by the Controller attention rules. Handled messages stay with the retired worker. Original delivery and receipt events remain available through the retained history.
 
@@ -20,7 +20,7 @@ An installed `fc-wake` with an existing manager profile and a configured project
 
 ## Chat lifecycle notice
 
-FireController and the host helper use the wake location kind and host-wake enrollment to determine who handles chat archives. For other wake locations, FireController sends one Controller inbox notice to the active [project contact](project-roles.md#contract) in the retirement or restore transaction. The notice includes the worker name and ID and the exact wake location kind and target. It asks the contact to archive or restore the chat if their client allows. FireController skips the notice when the worker has no wake location or the contact role is vacant or held by that worker. This delivery is independent of the project contact feed setting.
+FireController and the host helper use the wake location kind and host-wake enrollment to determine who handles chat archives. For other wake locations, FireController sends one Controller inbox notice to the active [project coordinator](project-roles.md#contract) in the retirement or restore transaction. The notice includes the worker name and ID and the exact wake location kind and target. It asks the coordinator to archive or restore the chat if their client allows. FireController skips the notice when the worker has no wake location or the coordinator role is vacant or held by that worker. This delivery is independent of the project coordinator feed setting.
 
 ## Agent and browser operations
 
@@ -30,4 +30,4 @@ The API uses `GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement` 
 
 ## Proof
 
-The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project contact, a missing contact, rollback and replay, retained snapshot validation, and transactional chat lifecycle notices. Installed notice delivery and the contact's client action are qualified with the deployment.
+The behaviour register links the local scenario proving forwarding with project-write permission, retained acknowledgements and the incoming event. Focused checks cover a workerless caller using the project coordinator, a missing coordinator, rollback and replay, retained snapshot validation, and transactional chat lifecycle notices. Installed notice delivery and the coordinator's client action are qualified with the deployment.

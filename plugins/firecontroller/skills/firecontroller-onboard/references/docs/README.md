@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -33,6 +33,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
 - [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
+- [Demo website](demo.md): the real website on made-up data that never moves, with one example of every state, and how a view-only public copy is hosted.
 - [Browser coordination views](browser-coordination.md): explicit note/history and worker pause/focus views over the existing read contracts.
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
 - [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.
@@ -55,7 +56,9 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project management](local-api.md): explicit project-scoped management grants, bound credential administration and supported operation discovery; [architecture](architecture.md#projects-and-actors) keeps instance administration separate.
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
 - [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
-- [Page questions](page-questions.md): "Ask about this" on PR and job pages, answered by the project contact through the inbox.
+- [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
+- [Page questions](page-questions.md): "Ask about this" on PR and job pages, answered by the project coordinator through the inbox.
+- [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
 - [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
 - [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
 - [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.
@@ -79,7 +82,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Worker retirement](worker-retirement.md): guarded retirement, pending-message forwarding and retained history.
 - [Worker pause state](worker-pause.md): explicit coordination pause independent of job status, focus and execution.
 - [Worker wake-ups](worker-wake.md): where each worker's agent lives, and the local helper that wakes it.
-- [Project roles](project-roles.md): named responsibilities (contact, review-queue-owner, any slug) that each point at one worker; message a role or a job.
+- [Project roles](project-roles.md): named responsibilities (coordinator, review-queue-owner, any slug) that each point at one worker; message a role or a job.
 - [Worker role brief](worker-role.md): one standing free-text 'who I am and how I work' per worker, loaded by doctor.
 - [Worker primary job](worker-focus.md): selected optional resume-focus contract, independent of concurrent jobs and status.
 - [Deferred notes](notes.md): scoped reminder/source records, compact reads and guarded history; the owning contract records validation status.

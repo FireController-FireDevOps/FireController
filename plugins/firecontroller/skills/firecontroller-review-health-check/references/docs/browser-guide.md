@@ -1,6 +1,6 @@
 # Embedded Browser Guide
 
-**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
+**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
 
 ## Implemented boundary
 
@@ -10,7 +10,7 @@ Anonymous `/public/{slug}` routes load only approved content, without a private 
 
 ## Home Screen icons
 
-The shared flame is supplied as an Apple touch PNG and 192/512-pixel manifest icons for mobile Home Screen shortcuts. Both project URLs use the same artwork. The manifest deliberately omits `start_url`, `id`, `scope` and `display`: it supplies icons without replacing the saved project URL or changing launch/navigation mode. No service worker, offline cache or push subscription is introduced. Existing saved shortcuts may need to be re-added to pick up new artwork.
+The shared flame is supplied as an Apple touch PNG and 192/512-pixel manifest icons for mobile Home Screen shortcuts. Both project URLs use the same artwork. The manifest deliberately omits `start_url`, `id`, `scope` and `display`: it supplies icons without replacing the saved project URL or changing launch/navigation mode. There is no service worker or offline cache. A user can turn on [notifications for job questions](job-questions.md#on-a-phone) from the Home Screen app. Existing saved shortcuts may need to be re-added to pick up new artwork.
 
 Source PNGs are generated from `webapp/src/flame-ember.svg` with `node webapp/generate-home-icons.mjs` using the existing Playwright Chromium tooling, then included by the ordinary browser build.
 
@@ -48,13 +48,13 @@ Selecting **Sign out**, expired or revoked access, an instance mismatch, or leav
 
 Anonymous routes are `/public/{slug}` and `/public/{slug}/history/{revision}?generation={generation}`. Review drill-down links retain an optional `snapshot` query for historical consistency. Entry and note revision histories open from their detail views; they are not separate history-list routes.
 
-The worker picker and incoming-feed sidebar belong to Inbox and conversation views. Selecting a roster worker opens its inbox; worker changes cancel the previous inbox requests/subscription and clear their cache without changing credentials, assignments or server state. Jobs defaults to Open and All workers, with its own worker/status filters independent of the inbox selection. Delivery and other project-wide pages do not gain that inbox sidebar. Project-scoped read access permits conversation reads within the project, as documented by the API.
+Inbox opens on the user's own [questions from agents](job-questions.md), with a number on the tab for those that need an answer. Agents' inboxes are listed below. The worker picker and incoming-feed sidebar belong to an agent's inbox and conversation views. Selecting a roster worker opens its inbox; worker changes cancel the previous inbox requests/subscription and clear their cache without changing credentials, assignments or server state. Jobs defaults to Open and All workers, with its own worker/status filters independent of the inbox selection. Delivery and other project-wide pages do not gain that inbox sidebar. Project-scoped read access permits conversation reads within the project, as documented by the API.
 
 What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. See [job summaries](job-summaries.md#what-changed).
 
 Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 
-A PR page and a job page have **Ask about this**. The question goes to the project's contact, and the replies show on the same page. See [page questions](page-questions.md).
+A PR page and a job page have **Ask about this**. The question goes to the project's coordinator, and the replies show on the same page. See [page questions](page-questions.md).
 
 Jobs retains the selected status and optional worker filter in its URL. Opening a job and choosing **Back to jobs**, using browser Back/Forward, or reloading preserves those filters. Direct job links without filters return to the default open-jobs view for all workers; inbox actor selection does not filter that list.
 
@@ -96,9 +96,9 @@ npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
 make check build
 ```
 
-Use Node.js 22.22 or newer for development. `make check` type-checks the app and runs focused API/SSE tests alongside Go race/vet and documentation checks. `make build` (or `make browser-build`) writes the browser build to `internal/webui/assets`, which `fcd` embeds. That output is generated, not committed: only a `.gitkeep` placeholder is tracked, and the build restores it. The [Dockerfile](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/Dockerfile) builds the browser from the locked `webapp` sources in a Node stage, so images and deployments never depend on a local build, and CI builds it before checks and native packaging that need it. Renovate webapp updates therefore need no asset regeneration. Source maps and package manifests are not served. Bundled notices are available at `/third-party-licenses.txt`.
+Use Node.js 22.22 or newer for development. `make check` type-checks the app and runs focused API/SSE tests alongside Go race/vet and documentation checks. `make build` (or `make browser-build`) writes the browser build to `internal/webui/assets`, which `fcd` embeds. That output is generated, not committed: only a `.gitkeep` placeholder is tracked, and the build restores it. The [Dockerfile](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/Dockerfile) builds the browser from the locked `webapp` sources in a Node stage, so images and deployments never depend on a local build, and CI builds it before checks and native packaging that need it. Renovate webapp updates therefore need no asset regeneration. Source maps and package manifests are not served. Bundled notices are available at `/third-party-licenses.txt`.
 
-A direct `go build ./cmd/fcd` or `go install` without a browser build still compiles; that `fcd` answers browser routes with `503 browser_unavailable` until it is rebuilt after `make browser-build`. `npm --prefix webapp run dev` starts the Vite development server, whose proxy targets `127.0.0.1:8080` and keeps the browser's host so sign-in passes the same-origin check; [CONTRIBUTING](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/CONTRIBUTING.md#run-the-web-app-locally) has the full local setup. Vite results do not substitute for embedded-service browser proof.
+A direct `go build ./cmd/fcd` or `go install` without a browser build still compiles; that `fcd` answers browser routes with `503 browser_unavailable` until it is rebuilt after `make browser-build`. `npm --prefix webapp run dev` starts the Vite development server, whose proxy targets `127.0.0.1:8080` and keeps the browser's host so sign-in passes the same-origin check; [CONTRIBUTING](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/CONTRIBUTING.md#run-the-web-app-locally) has the full local setup. Vite results do not substitute for embedded-service browser proof.
 
 ## Browser coordination views
 

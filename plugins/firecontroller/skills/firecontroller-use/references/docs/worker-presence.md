@@ -24,4 +24,4 @@ Delivery requests contact for up to 100 loaded workers in stable ID order, share
 
 ## Proof records
 
-Executed proof, QA and validation records for this contract are in [records/worker-presence.md](records/worker-presence.md).
+The verification plan and remaining qualification requirements are in [records/worker-presence.md](records/worker-presence.md). That page is a plan, not a record of executed checks. The implementation-status section above reports the results.

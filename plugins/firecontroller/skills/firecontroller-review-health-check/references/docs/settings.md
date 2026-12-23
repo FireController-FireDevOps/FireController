@@ -1,6 +1,6 @@
 # Operator settings
 
-Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and contact notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
+Every operator setting lives in this one registry: review admission, review execution and policy, scheduling, watched branches, health routing, job quiet checks, launch receipt deadlines and coordinator notifications. There is no second write path for any of them. A descriptor names the key, value type and bounds, default, valid scopes, effect boundary and required authority. Current values include their effective source, whether an instance veto applies, and each scope's stored value and revision.
 
 | Key | Values | Default | Scopes | Effect |
 | --- | --- | --- | --- | --- |
@@ -27,6 +27,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.health.stuck_work_seconds` | 600–604800 seconds | 7200 | instance | Age of queued review work with no progress that is reported as stuck. |
 | `settings.health.hosted_stuck_seconds` | 600–604800 seconds | 3600 | instance | Age of a running Hosted review with no progress that is reported as stuck. |
 | `settings.health.restore_proof_max_age_days` | 1–60 days | 8 | instance | Age at which a missing restore proof raises a health issue. |
+| `settings.pages.pictures` | `off`, `on` | `off` | instance | Lets agents take [pictures of FireController's own pages](page-pictures.md) they can already read. Mainly for working on those pages; needs the page picture service. |
 | `settings.inbox.reminder_first_seconds` | 300–604800 seconds | 3600 | instance, project | First reminder for an owned condition or pending inbox. The wake helper receives the project's cadence with each digest. |
 | `settings.inbox.reminder_second_seconds` | 300–604800 seconds | 14400 | instance, project | Spacing of later reminders. |
 | `settings.jobs.quiet_timeout_seconds` | 1–2592000 seconds | 7200 | instance, project | Default age for active work to become quiet. A per-job setting takes precedence. |
@@ -46,7 +47,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.ci.watched_branches` | branch names, comma separated, at most ten | none | project | Branches whose CI failures raise a [health alert](instance-health.md#watched-branch-ci). Store `branches`. |
 | `settings.health.operations_home` | project id | none | instance | Project that receives instance health issues. Changing it clears the operators. Store `health`. |
 | `settings.health.operators` | worker ids, comma separated, at most 16 | none | instance | Active workers in the operations home project who receive health issues. Store `health`. |
-| `settings.contact.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [contact feed](project-roles.md#contact-feed). `on` wakes the contact. `quiet` delivers merges to the inbox without a wake; a red branch still wakes. |
+| `settings.coordinator.feed` | `off`, `on`, `quiet` | `off` | project | Project-only [coordinator feed](project-roles.md#coordinator-feed). `on` wakes the coordinator. `quiet` delivers merges to the inbox without a wake; a red branch still wakes. |
 
 Integer descriptors carry `minimum`, `maximum` and `unit`. Text descriptors (`type: text`) take at most 2048 bytes of printable UTF-8. Timing and threshold settings read an unreadable stored value as the built-in default and log it; holds treat an unreadable value as held.
 

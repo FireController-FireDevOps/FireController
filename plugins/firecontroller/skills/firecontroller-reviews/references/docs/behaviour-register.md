@@ -50,7 +50,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** ordinary timestamps in the website show relative ages ("5m ago", "Requested 3m"), never clock times; the precise time is on hover or in source details. Raw kinds, IDs and timestamps stay out of the banner.
 - **Why:** a relative age answers "how long has this been waiting" at a glance, in any time zone.
 - **Origin:** 70b0f57c (19 Oct 2026, shared `relativeAge`); banner and issue text b8bb19a6 (6 Dec 2026). Contract: [browser experience](browser-experience.md).
-- **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps".
+- **Pinned by:** `webapp/src/relative-time.test.tsx`: "distinguishes unknown, future, recent and older dates"; `webapp/src/health-banner.test.tsx`: "shows plain labels and relative times, never raw kinds, IDs or timestamps"; `webapp/src/controller-inbox.test.tsx`: "shows how long ago a message was sent, with the exact time on hover".
 - **Gap:** no test checks that other pages (queue cards, lanes, jobs) use relative ages rather than clock times.
 
 ### B06 "More" review rounds count beyond pending work
@@ -125,7 +125,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -145,7 +145,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B19 A person-facing job blocker alerts the job creator
 
-- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project contact. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
+- **Rule:** a newly recorded person or text blocker on actionable work sends one inbox notice to the creator or, if the creator cannot be notified, the project coordinator. The worker who set the blocker is excluded. Dependency-only waits stay quiet. Repeated edits share the owned-condition schedule in B02. Clearing the last person-facing blocker, parking or completing the job withdraws its pending notice.
 - **Why:** a worker waiting for a decision can go idle while the person who can unblock it remains unaware.
 - **Origin:** the user, 12 Dec 2026.
 - **Pinned by:** `internal/instancehealth/job_blocker_test.go`: `TestJobBlockerNotices`.
@@ -159,10 +159,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
-- **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project contact when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
+- **Rule.** Retirement transfers pending incoming messages to the acting worker, or to the project coordinator when the caller has no worker. Unread and seen-but-unacknowledged messages arrive unread and each emits a new incoming event. Acknowledged history stays with the retired worker. Retirement requires project write.
 - **Why.** Pending coordination needs a new owner when a worker retires.
 - **Origin.** The user selected option B on 12 Dec 2026.
-- **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectContact`.
+- **Pinned by.** `TestWorkerRetirementForwardsPendingMessagesAndWakesRetirer` and `TestWorkerRetirementForwardsControllerNoticeToProjectCoordinator`.
 
 ### B22 Restore proof and offsite batch wait for each other
 
@@ -217,7 +217,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Deploy requests a safe stop for running backups
 
-- **Rule.** A deploy that needs [backup custody](backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Only when deploys have starved an offsite destination (last attempt cancelled by deploy and no verified copy in the last 6 hours) does deploy wait for the scheduled batch to try all destinations within its ordinary bounds. Deploy proceeds only after acquiring both custody locks.
+- **Rule.** A deploy that needs [backup custody](backups.md#coordinated-storage-phases) requests cooperative cancellation by default. A stopped backup records `cancelled_by_deploy` and keeps verified copies and its next scheduled run. Only when deploys have starved an offsite destination (last attempt cancelled by deploy and no verified copy in the last 2 hours) does deploy wait for the scheduled batch to try all destinations within its ordinary bounds. Deploy proceeds only after acquiring both custody locks.
 - **Origin.** The user, 13 Dec 2026. `89eeb000b` moved custody before bulk receipt and image import. `0c9d023c7` separated the earlier finite custody waits, and `69beb6b4c` removed the deadline from the host deploy queue.
 - **Pinned by.** `TestDeployCancelsOffsiteAtSafePoint`, `TestDeployCancelsManagedCreationAndKeepsPreviousSuccess` and `test_deploy_requests_cooperative_cancellation_before_bulk_receipt`.
 
@@ -247,15 +247,15 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 13 Dec 2026. Job dependencies originated in `c737523da`, creator notices in `3a8fdd6f9`, stuck-work visibility in `a375cfd00` and worker launches in `9a57d1a98`.
 - **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.
 
-### B32 The contact feed covers watched-branch CI and verified queued merges
+### B32 The coordinator feed covers watched-branch CI and verified queued merges
 
-- **Rule.** The project contact receives red and changed watched-branch CI and verified queued merges into watched branches when the [contact feed](project-roles.md#contact-feed) is enabled. Quiet delivers merges to the inbox without starting or re-arming a wake; a red watched branch still wakes the contact. Existing recipients take precedence for the same event.
-- **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestContactMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietContactFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
+- **Rule.** The project coordinator receives red and changed watched-branch CI and verified queued merges into watched branches when the [coordinator feed](project-roles.md#coordinator-feed) is enabled. Quiet delivers merges to the inbox without starting or re-arming a wake; a red watched branch still wakes the coordinator. Existing recipients take precedence for the same event.
+- **Pinned by.** `TestWatchedBranchCIAlertsOperators`, `TestCoordinatorMergeUsesVerifiedBaseAndPreservesExistingDelivery`, `TestQuietCoordinatorFeedIsReadableWithoutWakeDebtAndDoesNotHideUrgentTraffic`, `TestHostWakeAttention` and `TestRemoteConnectorEvents`.
 
-### Chat lifecycle notices go to the project contact
+### Chat lifecycle notices go to the project coordinator
 
-- **Rule.** When a retiring or restoring worker has a wake location outside the host helper's chat archive support, FireController [notifies the active project contact](worker-retirement.md#chat-lifecycle-notice) with the exact wake kind and target. A worker never receives this notice about its own transition.
-- **Pinned by.** `TestWorkerChatLifecycleNotifiesContact`.
+- **Rule.** When a retiring or restoring worker has a wake location outside the host helper's chat archive support, FireController [notifies the active project coordinator](worker-retirement.md#chat-lifecycle-notice) with the exact wake kind and target. A worker never receives this notice about its own transition.
+- **Pinned by.** `TestWorkerChatLifecycleNotifiesCoordinator`.
 
 ### Retiring a worker archives its local Codex chat
 
@@ -307,17 +307,24 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B38 A PR queued by its author passes unreviewed only on the author's own commits
 
-- **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project contact hears once and the setting shows it.
+- **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project coordinator (or operations, with no coordinator) hears once and the setting shows it.
 - **Why:** skipping review is safe only while the PR is exactly what the trusted account produced.
 - **Origin:** the user, 22 Dec 2026.
-- **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestForeignCommit`.
+- **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestAutoEnrollStoppedAlertReachesOperationsWithoutCoordinator`, `TestForeignCommit`.
 
 ### B39 Alerts reach someone who can act, once
 
-- **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the contact hears, then operations. So the last operator cannot retire, a retired contact's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
+- **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the coordinator hears, then operations. So the last operator cannot retire, a retired coordinator's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
 - **Why:** one failing review sent seven unread notices before its real alert, while several real faults reached nobody or only the chat that could not be woken.
 - **Origin:** the user, 22 Dec 2026, job_642ea685.
 - **Pinned by:** `internal/reviewexec/scheduling_cli_source_retry_test.go`: `TestAutomaticFaultStopRetriesUntilScheduleEnds`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeQuietReasonsAndPreferences`; `internal/instancehealth`: `TestFaultStopAlertsOnlyForRealFaults`, `TestStaleExplicitRequestTellsItsRequesterOnce`, `TestInstanceHealthLifecycle`, `TestCPUWarningNeedsSustainedSaturation`, `TestOverloadRefusalsNeedTwoBusyChecks`, `TestJobQuietAndLaunchAttention`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/mcpadapter/remote_events_test.go`: `TestRemoteConnectorEvents`.
+
+### B40 Senders hear when a worker is asleep
+
+- **Rule:** giving a job or message to a paused worker is accepted, never refused. The receipt says the worker is paused and why, and suggests another worker for a job. A worker that nothing can wake gets a similar notice. A person who asks a question from a page is told the same about the project's coordinator. Only clients that ask for the notice get it, because older ones would take the unknown field for a failed send and send again. When an active job stops moving on a paused worker, the project's coordinator is told instead of that worker.
+- **Why:** a job given to a paused worker sat untouched because nothing told the sender.
+- **Origin:** the user, 22 Dec 2026.
+- **Pinned by:** `internal/jobs/worker_pause_test.go`: `TestJobReceiptTellsSenderAboutUnreachableWorker`; `internal/inbox/roles_test.go`: `TestRolesRouteMessagesAndSurviveRetirement`; `internal/instancehealth/job_attention_test.go`: `TestQuietJobOnPausedWorkerReachesCoordinator`.
 
 ### Back from PR review history resumes the queue's reading position
 
@@ -327,8 +334,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The queue merge control follows GitHub state after reviews close
 
-- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available.
-- **Origin.** The user, 13 Dec 2026.
+- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026.
 - **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
@@ -372,3 +379,33 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.
 - **Origin.** The user, 20 Dec 2026 (new single PRs #3586 and #3587 sat below a stack frozen by its closed parent).
 - **Pinned by.** `internal/reviews/queue_topology_components_test.go`: `TestTopologySinglesLeadEveryStackWithoutPriority`.
+
+### Spawning a worker always names its model and effort
+
+- **Rule.** Every request that starts a new worker chat names the model and the effort, for Codex and Claude Code alike: the API, MCP `worker_spawn`, `workers spawn` and the wake helper's manual launch. A request without either is refused with a message asking for it. There is no default, and both go to the runtime as given; `not_applicable` is the explicit effort for a model without effort levels. When Codex opens the chat with other settings, no task is sent and the launch fails.
+- **Origin.** The user, 22 Dec 2026 (a worker meant for a cheap model opened on the host's more expensive default).
+- **Pinned by.** `internal/jobs/worker_spawn_test.go`: `TestWorkerSpawnProvisionClaimAndReplay`, `TestWorkerLaunchReportsStartedSettings`; `internal/mcpadapter/multiproject_remote_http_test.go`: `TestRemoteWorkerSpawnAdvertisedFields`; `internal/cli/project_owner_test.go`: `TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash`; `tools/wake/verified_launch_test.go`: `TestLaunchRefusesMissingSettings`, `TestCodexLaunchStopsOnOtherSettings`.
+
+### A wrong wake address doesn't cut a worker off
+
+- **Rule.** When a worker claims a chat that does not exist on its machine, its wakes keep going to the last chat that worked and its coordinator is told once. Wakes that keep failing for 10 minutes raise one health issue, whichever login follows the worker, and the next wake that gets through clears it. [Worker wakes](worker-wake.md#wake-rule) owns the details.
+- **Origin.** The user, 23 Dec 2026 (a worker mistyped its chat ID while claiming again and went quiet with no alert).
+- **Pinned by.** `tools/wake/last_chat_test.go`; `internal/jobs/wake_location_missing_test.go`: `TestMissingWakeChatTellsTheCoordinatorOncePerClaim`; `internal/cli/project_lifecycle_host_wake_test.go`: `TestWakeClaimReadsTheChatItRunsIn`.
+
+### Findings are listed by severity, then decision
+
+- **Rule.** An expanded review on a PR's page, and the single review page, list findings Critical, Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
+- **Origin.** The user, 22 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
+- **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
+
+### Agents' questions go to the user's own inbox
+
+- **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
+- **Origin.** The user, 23 Dec 2026.
+- **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
+
+### A new question can reach the user's phone
+
+- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
+- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
+- **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.

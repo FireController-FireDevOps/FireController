@@ -4,7 +4,7 @@
 
 ## Purpose and authority
 
-A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until an administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal belongs to the administrator controls.
+A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until a project manager or instance administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal requires a project manager or instance administrator.
 
 ## API
 
@@ -33,7 +33,7 @@ The website's What changed page is a daily digest built from these summaries. It
 - Both fields empty withdraw all of that job's entries. Entries stay in the job's summary history, so replacing the current summary does not remove earlier ones.
 - `job_summary_set` writes the same record and appears the same way.
 
-`GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}`, newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day.
+`GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}`, newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day. Agents read the same list with `fc jobs changes` or MCP `job_changes_list`.
 
 ## Publication and derived facts
 

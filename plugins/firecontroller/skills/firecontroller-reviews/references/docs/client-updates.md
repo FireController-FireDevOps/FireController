@@ -43,7 +43,7 @@ Each machine has its own installation, choice and state, so repeat this on each 
    ~/.local/bin/fctl --profile NAME clients auto-update on
    ```
 
-3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/tools/wake/README.md) then updates with the rest.
+3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/tools/wake/README.md) then updates with the rest.
 
 Automatic updates are off until a machine's user switches them on. Switching them on lets the followed service replace these programs, so follow only a service you trust. `fctl clients auto-update off` stops them.
 
@@ -58,6 +58,8 @@ The machine follows the service exactly, including back to an older release. Bef
 3. The new programs run from their temporary folder. `fc` must report its revision and complete `doctor` with the followed profile, `fcmcp` must complete an MCP handshake, and an installed wake helper's successor must accept this machine's wake configuration.
 
 Then `current` moves in one step. If a check fails, the machine stays on the release it has.
+
+On the deploying workstation, local bundle refresh defers normal pruning until launcher repinning and every configured skill install succeed. If that follow-up fails, the same refresh does not prune; retry the incomplete postflight. This is not a retention promise across independent automatic updates, which retain their normal newest-three and launcher-reference policy.
 
 Running programs keep the files they opened. An open chat uses its old `fcmcp` until it reconnects, and its next tool result carries the [`client_update` notice](agent-client.md).
 

@@ -22,7 +22,7 @@ Check-run totals can change between pages while GitHub publishes jobs. A changed
 
 ## Paging job-log excerpts
 
-The first diagnostic is a bounded excerpt, not the full log. In a paged result, continue only from the returned `next_offset`. Stop if it does not advance or if the tool reports `actions_job_log_line_exceeds_page_window`: the current page cannot prove another whole-line boundary and supplies no continuation. Do not guess an offset inside the line or treat the unread portion as evidence of a pass. If the log store ignores range requests, a later page may have to read the prefix again within the existing limits.
+The first diagnostic is a bounded excerpt, not the full log. In a paged result, continue only from the returned `next_offset`. Stop if it does not advance or if the tool reports `actions_job_log_line_exceeds_page_window`: the current page cannot prove another whole-line boundary and supplies no continuation. A line that does fit can still show only its first 400 bytes, marked with `…`; that cut does not stop paging. Do not guess an offset inside the line or treat the unread portion as evidence of a pass. If the log store ignores range requests, a later page may have to read the prefix again within the existing limits.
 
 ## Authority and candidate
 

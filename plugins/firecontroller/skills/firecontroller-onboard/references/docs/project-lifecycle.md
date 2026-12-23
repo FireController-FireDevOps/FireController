@@ -11,7 +11,7 @@ A manager is a credential with a `manage` grant on a project. The instance admin
 | Register a project | A personal credential (not a connector or browser session) that manages at least one active project | `projects create` | `project_create` |
 | List projects | Any bearer credential; it sees the projects it holds a grant in, the administrator sees all | `projects list [--archived]` | `project_list` |
 | Archive, restore | Manager of that project | `projects archive`, `projects restore` | `project_archive`, `project_restore` |
-| Follow a repository transfer or rename | Manager of that project | `projects repository-set --repository OWNER/REPO` | none |
+| Follow a repository transfer or rename | Manager of that project | `projects repository-set --repository OWNER/REPO` | `project_repository_set` |
 | Delete | Manager of that project, confirming its handle | `projects delete --confirm HANDLE` | `project_delete` |
 | List a project's credentials | Manager | `credentials list` | `project_credentials_list` |
 | Label a credential | Manager, for a credential with access to that project | `credentials label` | `project_credential_label` |

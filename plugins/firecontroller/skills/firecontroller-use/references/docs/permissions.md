@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/de9c1c970db01f484e2a24825a956eb64b311cd8/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/aa5506314c4e5b1c0fc2a1d78ab6545c89954346/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -80,17 +80,20 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/message-events/stream` | client | read | A host query parameter requires a native project-management bearer. |
 | `GET /api/v1/projects/{project_id}/messages/{message_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/messages/{message_id}/delivery` | client | read | |
+| `GET /api/v1/projects/{project_id}/my-questions` | private | read | |
 | `GET /api/v1/projects/{project_id}/notes` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/notes/{note_id}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/outbox/{worker_id}` | client | read | |
+| `GET /api/v1/projects/{project_id}/page-picture` | client | read | |
 | `GET /api/v1/projects/{project_id}/page-questions` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/project-events/stream` | client | read | |
 | `GET /api/v1/projects/{project_id}/publication` | private | manager | |
+| `GET /api/v1/projects/{project_id}/question-devices` | private | read | |
 | `GET /api/v1/projects/{project_id}/reviews/activity` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/adoption-obligations` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/adoption-obligations/{id}` | client | read | |
@@ -172,6 +175,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/public/projects/{slug}/history/{revision}` | public | public | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}` | client | write | |
+| `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/notes/{note_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
@@ -198,6 +202,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
+| `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/import` | private | manager | |
 | `POST /api/v1/projects/{project_id}/map/import/preview` | private | manager | |
@@ -206,10 +211,14 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/messages/seen` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/ack` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/seen` | client | write | |
+| `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` | private | write | |
 | `POST /api/v1/projects/{project_id}/notes` | client | write | |
 | `POST /api/v1/projects/{project_id}/page-questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/publication/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/publication/unpublish` | private | manager | |
+| `POST /api/v1/projects/{project_id}/question-devices` | private | write | |
+| `POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove` | private | write | |
+| `POST /api/v1/projects/{project_id}/question-user` | private | manager | |
 | `POST /api/v1/projects/{project_id}/repository` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/restore` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/reviews/actions-job-log/observe` | client | read | |
@@ -272,9 +281,10 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |
-| `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | private | write | |
+| `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/restore` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/retire` | client | write | |
+| `POST /api/v1/projects/{project_id}/workers/{worker_id}/wake-location/missing` | client | write | |
 | `PUT /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers` | private | read | Requires a current browser sign-in and management of the selected project. |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` | private | manager | |
@@ -306,6 +316,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `actions_job_log_read` | read | |
 | `actions_liveness_read` | read | |
 | `actions_run_read` | read | |
+| `backup_health_read` | read | |
 | `batch` | public | Each selected tool enforces its own requirement, including argument-dependent checks. |
 | `connector_projects` | read | Only available on remote connectors with multiple project or worker choices. Lists current bindings. |
 | `context` | public | Stdio inspects local configuration. Remote transport requires an active connector. |
@@ -319,6 +330,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_issue_resolve` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_issues_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_stuck_work_list` | read | |
 | `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `history_collection_cancel` | write | |
 | `history_collection_capture_read` | write | |
@@ -342,6 +354,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `item_read` | read | |
 | `item_update` | write | |
 | `item_upsert` | write | |
+| `job_changes_list` | read | |
 | `job_checklist_history` | read | |
 | `job_checklist_item_update` | write | |
 | `job_checklist_read` | read | |
@@ -351,6 +364,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_primary_read` | read | |
 | `job_primary_replace` | write | |
 | `job_progress_history` | read | |
+| `job_question_ask` | write | |
+| `job_question_update` | write | |
 | `job_read` | read | |
 | `job_revision_read` | read | |
 | `job_status_read` | read | |
@@ -386,6 +401,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `note_revision_read` | read | |
 | `note_update` | write | |
 | `outbox_list` | read | |
+| `page_picture` | read | |
 | `presentation_history` | read | |
 | `presentation_read` | read | |
 | `presentation_replace` | manager | |
@@ -400,6 +416,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `project_credentials_list` | manager | |
 | `project_delete` | manager | May act on an archived project. An exact receipt replay uses the credential and deleted project ID without a current project grant. |
 | `project_list` | read | A native bearer lists its granted projects. Instance administrators can list all projects. |
+| `project_repository_set` | manager | May act on an archived project. |
 | `project_restore` | manager | May act on an archived project. |
 | `project_role_history` | read | |
 | `project_role_set` | write | |
@@ -438,6 +455,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_import_apply` | write | |
 | `review_import_preview` | write | |
 | `review_lane_diagnostic` | read | |
+| `review_next_read` | read | |
 | `review_obligation_read` | read | |
 | `review_obligation_resolve` | write | |
 | `review_obligation_retarget` | write | |
@@ -449,6 +467,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_operations_list` | read | |
 | `review_policy_assess` | read | |
 | `review_policy_read` | read | |
+| `review_progress_read` | read | |
 | `review_pull` | read | |
 | `review_pull_scheduling_read` | read | |
 | `review_pull_scheduling_update` | write | |
@@ -502,6 +521,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `worker_pause_history` | read | |
 | `worker_pause_read` | read | |
 | `worker_pause_replace` | write | |
+| `worker_rename` | write | |
 | `worker_restore` | write | |
 | `worker_retire` | write | |
 | `worker_retirement_read` | read | |
