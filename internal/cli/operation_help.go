@@ -22,6 +22,16 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		return emit(stdout, stderr, help)
 	}
 	switch operation {
+	case "search help":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> search help", Optional: []string{"search all --help", "search jobs --help", "search notes --help", "search findings --help"}, Semantics: []string{"Search discovers matching retained records through the bound project. Help is local."}, Example: "<bound launcher> search jobs --help", Documentation: "docs/search.md"})
+	case "search all", "search jobs", "search notes", "search findings":
+		usage := "<bound launcher> " + operation + " QUERY [--limit N]"
+		if operation != "search all" {
+			usage += " [--cursor CURSOR]"
+		}
+		return emit(stdout, stderr, operationHelpResponse{Usage: usage, Required: []string{"Query words or quoted phrase"}, Semantics: []string{"Read only the bound project; no provider access. Use the cursor only with the same query and selected kind."}, Example: "<bound launcher> " + operation + " backups", Documentation: "docs/search.md"})
+	case "jobs changes":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs changes [--days N]", Optional: []string{"--days N (1-30, default 14)"}, Semantics: []string{"Read explicitly authored What changed notes, newest first."}, Example: "<bound launcher> jobs changes --days 7", Documentation: "docs/job-summaries.md"})
 	case "jobs read":
 		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs read JOB_ID [--include-blockers]", Required: []string{"Exact current job ID"}, Semantics: []string{"Read current progress. Typed waits are an explicit expansion; no additional endpoint or provider call."}, Example: "<bound launcher> jobs read JOB_ID --include-blockers", Documentation: "docs/job-context.md"})
 	case "jobs history":

@@ -1,0 +1,73 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
+import { afterEach, expect, it, vi } from 'vitest';
+import { Api } from './api';
+import { changeDays, ChangesPage } from './changes-page';
+import type { JobChange, JobChanges } from './types';
+import { WorkspaceContext } from './workspace';
+
+const fixture = vi.hoisted(() => ({ query: { data: undefined as unknown, error: null, isPending: false } }));
+vi.mock('@tanstack/react-query', async (load) => ({
+  ...(await load<typeof import('@tanstack/react-query')>()),
+  useQuery: () => fixture.query,
+}));
+
+const change = (job_id: string, at: Date): JobChange => ({
+  job_id,
+  title: `Title <${job_id}>`,
+  body: 'What is different.',
+  at: at.toISOString(),
+});
+const page = (items: JobChange[]) => {
+  fixture.query.data = { project_id: 'project_one', days: 14, items } satisfies JobChanges;
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <WorkspaceContext.Provider value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/one', fail: vi.fn() } as never}>
+        <ChangesPage />
+      </WorkspaceContext.Provider>
+    </MemoryRouter>,
+  );
+};
+
+it("splits changes by the reader's own calendar day", () => {
+  const now = new Date(2026, 11, 22, 0, 30);
+  const days = changeDays(
+    [
+      change('a', new Date(2026, 11, 22, 0, 5)),
+      change('b', new Date(2026, 11, 21, 23, 55)),
+      change('c', new Date(2026, 11, 21, 1, 0)),
+      change('d', new Date(2026, 11, 20, 23, 0)),
+    ],
+    now,
+  );
+  expect(days.map((day) => [day.label, day.items.map((item) => item.job_id)])).toEqual([
+    ['Today', ['a']],
+    ['Yesterday', ['b', 'c']],
+    ['Sunday 20 December', ['d']],
+  ]);
+});
+
+it('shows each change with its job', () => {
+  const html = page([change('job_one', new Date())]);
+  expect(html).toContain('Title &lt;job_one&gt;');
+  expect(html).toContain('href="/projects/one/jobs/job_one"');
+  expect(page([])).toContain('Nothing in the last 14 days.');
+});
+
+afterEach(()=>vi.unstubAllGlobals());
+it('rejects changes with inconsistent truncation, content or newest-first ordering', async()=>{
+  vi.stubGlobal('location',{origin:'https://service.example'});
+  const json=(v:unknown)=>new Response(JSON.stringify(v),{headers:{'content-type':'application/json'}});
+  const api=new Api('synthetic-private-token','project_one');
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(json({instance_id:'instance_one'})).mockResolvedValueOnce(json({id:'project_one',name:'One',github_repository_id:1,repository:'owner/repo'})));
+  await api.connect();
+  const newer=change('new',new Date('2026-12-21T00:00:00Z')),older=change('old',new Date('2026-12-20T00:00:00Z'));
+  const value={project_id:'project_one',days:14,items:[newer,older]};
+  for(const invalid of [{...value,truncated:true},{...value,items:[older,newer]},{...value,items:[{...newer,title:' '}]}]){
+    vi.stubGlobal('fetch',vi.fn(async()=>json(invalid)));
+    await expect(api.changes()).rejects.toMatchObject({code:'invalid_response'});
+  }
+  vi.stubGlobal('fetch',vi.fn(async()=>json(value)));
+  await expect(api.changes()).resolves.toEqual(value);
+  api.close();
+});

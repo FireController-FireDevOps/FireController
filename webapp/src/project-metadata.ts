@@ -183,7 +183,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const prefix = [...key, ...parts]; prefixes.set(JSON.stringify(prefix), prefix);
   };
   if (all) {
-    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
+    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'changes', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
     add('settings', 'review-enrollment-defaults');
@@ -203,7 +203,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       // A dependency can release or reopen another job's wait without changing
       // that job's revision. Events name the changed dependency, not its waiters.
       if (type === 'job.updated') add('job-waits');
-      if (type === 'job.summary_replaced') add('job-authored-summary', id);
+      if (type === 'job.summary_replaced') { add('job-authored-summary', id); add('changes'); }
       // Captured revision labels must be compared with the new job revision.
       add('checklist-current', id); add('checkpoint-latest', id);
       // Job events identify the job, not its previous and current workers.
@@ -279,10 +279,12 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       const optionalJobPanel = (queryKey: QueryKey) =>
         (prefix[key.length] === 'job-waits' || prefix[key.length] === 'job-authored-summary')
         && queryKey.length === key.length + 3;
+      const optionalChangesPage = (queryKey: QueryKey) =>
+        prefix[key.length] === 'changes' && queryKey.length === key.length + 1;
       // Optional panels can vanish while the project watch stays active.
       // Leave their abandoned reads stale for a later visit.
       const remaining = failures.filter(({ queryKey, error }) =>
-        !((workerContinuation(queryKey) || deliveryView(queryKey) || optionalJobPanel(queryKey)) && isViewCancellation(error)
+        !((workerContinuation(queryKey) || deliveryView(queryKey) || optionalJobPanel(queryKey) || optionalChangesPage(queryKey)) && isViewCancellation(error)
           && !isTerminalMetadataFailure(error)
           && !client.getQueryCache().find({ queryKey, exact: true })?.isActive()));
       if (failures.length > 0 && remaining.length === 0) continue;

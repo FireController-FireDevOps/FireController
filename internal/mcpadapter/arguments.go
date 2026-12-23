@@ -70,7 +70,7 @@ func invalidArguments() *Diagnostic {
 // A JSON escape can take six bytes per decoded byte. A job edit permits
 // a 32 KiB brief and 16 KiB of progress text/references in the same request.
 // Reserve a fixed 8 KiB for the other bounded fields and JSON structure.
-const maxJobEditArguments = 6*((32<<10)+(16<<10)) + (8 << 10)
+const maxJobEditArguments = 6*((32<<10)+(16<<10)+240+2000) + (8 << 10)
 
 func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	switch name {
@@ -145,6 +145,12 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	}
 	if primaryJobTool(name) {
 		return primaryJobArguments(name, data)
+	}
+	if name == "project_search" {
+		return searchArguments(data)
+	}
+	if name == "job_changes_list" {
+		return jobChangesArguments(data)
 	}
 	if jobProgressTool(name) {
 		return jobProgressArguments(name, data)

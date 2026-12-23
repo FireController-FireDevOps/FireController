@@ -231,6 +231,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["worker_wake_location_read"], expected["worker_wake_location_claim"], expected["worker_wake_location_clear"] = true, true, true
 			expected["job_primary_read"], expected["job_primary_replace"], expected["job_primary_history"] = true, true, true
 			expected["job_progress_history"], expected["job_checklist_read"], expected["job_checklist_replace"], expected["job_checklist_history"] = true, true, true, true
+			expected["project_search"], expected["job_changes_list"] = true, true
 			expected["review_round_adoption_preview"] = true
 			expected["review_round_adoption_apply"] = true
 			expected["review_obligations_list"] = true

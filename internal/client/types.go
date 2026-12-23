@@ -22,7 +22,14 @@ type CreateJobRequest struct {
 	Status   string `json:"status"`
 }
 
+// WhatChanged is an explicitly authored summary update. Both values must be supplied.
+type WhatChanged struct {
+	Title *string `json:"title"`
+	Body  *string `json:"body"`
+}
+
 type UpdateJobRequest struct {
+	WhatChanged      *WhatChanged   `json:"what_changed,omitempty"`
 	ExpectedRevision int64          `json:"expected_revision"`
 	Title            *string        `json:"title,omitempty"`
 	Brief            *string        `json:"brief,omitempty"`

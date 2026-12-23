@@ -26,6 +26,16 @@ function FindingMarkdown({ children, literal, className }: { children: string; l
   );
 }
 
+export const severityLabels = {
+    critical: 'Critical',
+    high: 'Major',
+    medium: 'Minor',
+    low: 'Minor',
+    info: 'Trivial',
+    unknown: 'Severity unknown',
+  } as const;
+export const findingAnchor = (index: number) => `finding-${index}`;
+
 export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();
@@ -35,14 +45,7 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
   const decisionText = reviewProviderText(finding.decision_reason, '');
   const decision = reviewTextExcerpt(decisionText.rationale, 320);
   const severity = finding.severity;
-  const severityLabel = {
-    critical: 'Critical',
-    high: 'Major',
-    medium: 'Minor',
-    low: 'Minor',
-    info: 'Trivial',
-    unknown: 'Severity unknown',
-  }[severity];
+  const severityLabel = severityLabels[severity];
   const route = finding.route;
   const operational = finding.operational_proof;
   const commit = route?.fix_sha ?? finding.fix_sha;

@@ -19,6 +19,8 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
 - [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
+- [Project search](search.md): retained jobs, notes and findings with bounded, current-authority reads.
+- [Job summaries and What changed](job-summaries.md): explicit authored notes and private recent changes.
 - [Browser coordination views](browser-coordination.md): explicit note/history and worker pause/focus views over the existing read contracts.
 - [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
 - [Instance health](instance-health.md) covers instance faults, operator notices, settings and alert delivery.

@@ -36,6 +36,12 @@ const (
 )
 
 var roots = []root{
+	{TS: "JobChange", Pkg: "internal/jobs", Go: "Change"},
+	{TS: "JobChanges", Pkg: "internal/jobs", Go: "Changes"},
+	{TS: "SearchCounts", Pkg: "internal/search", Go: "Counts"},
+	{TS: "SearchItem", Pkg: "internal/search", Go: "Item", Fields: map[string]string{"kind": "'job'|'note'|'finding'"}},
+	{TS: "SearchResults", Pkg: "internal/search", Go: "Results", Fields: map[string]string{"kind": "?'job'|'note'|'finding'"}},
+
 	{TS: "BrowserSession", Pkg: "internal/core", Go: "BrowserSession"},
 	{TS: "BrowserSessionProject", Pkg: "internal/core", Go: "BrowserSessionProject"},
 	// Projects, workers and coordination.

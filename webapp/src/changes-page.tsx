@@ -1,0 +1,84 @@
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router';
+import { DetailJoin } from './detail-separator';
+import { RelativeTime, useMinuteRefresh } from './relative-time';
+import { retainedTimestampMillis } from './retained-timestamp';
+import type { JobChange } from './types';
+import { ReadState, signalFor, useWorkspace } from './workspace';
+import './changes-page.css';
+
+const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+
+/** Splits newest-first changes into the reader's own calendar days. */
+export function changeDays(items: JobChange[], now = new Date()): { label: string; items: JobChange[] }[] {
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const days: { label: string; items: JobChange[] }[] = [];
+  for (const item of items) {
+    const at = new Date(retainedTimestampMillis(item.at));
+    const same = (day: Date) => at.toDateString() === day.toDateString();
+    const label = same(now) ? 'Today' : same(yesterday) ? 'Yesterday' : dayName.format(at);
+    const last = days[days.length - 1];
+    if (last?.label === label) last.items.push(item);
+    else days.push({ label, items: [item] });
+  }
+  return days;
+}
+
+function ChangeRow({ item }: { item: JobChange }) {
+  const { home } = useWorkspace();
+  return (
+    <li>
+      <div>
+        <h4>{item.title}</h4>
+        <p className="change-body">{item.body}</p>
+        <p className="change-detail">
+          <DetailJoin
+            parts={[
+              <RelativeTime value={item.at} />,
+              <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>,
+            ]}
+          />
+        </p>
+      </div>
+    </li>
+  );
+}
+
+export function ChangesPage() {
+  const { session, key } = useWorkspace();
+  useMinuteRefresh(true);
+  const read = useQuery({
+    queryKey: [...key, 'changes'],
+    queryFn: ({ signal }) => session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
+    staleTime: 60_000,
+  });
+  const changes = read.data?.project_id === session.project.id ? read.data : undefined;
+  return (
+    <>
+      <div className="page-heading tab-heading">
+        <h2>What changed</h2>
+      </div>
+      <ReadState error={read.error} loading={read.isPending} empty={false}>
+        {changes && !changes.items.length && (
+          <section className="panel">
+            <p className="empty">Nothing in the last {changes.days} days.</p>
+          </section>
+        )}
+        {changes &&
+          changeDays(changes.items).map((day) => (
+            <section key={day.label} className="panel change-day" aria-label={day.label}>
+              <div className="section-heading">
+                <h3>{day.label}</h3>
+              </div>
+              <ul className="job-list">
+                {day.items.map((item) => (
+                  <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
+                ))}
+              </ul>
+            </section>
+          ))}
+        {changes?.truncated && <p className="notice">Older changes are left out.</p>}
+      </ReadState>
+    </>
+  );
+}

@@ -4,7 +4,7 @@
 
 ## Purpose and authority
 
-A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until a project manager or instance administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal requires a project manager or instance administrator.
+A summary is deliberately authored audience-facing prose alongside the private working brief. It remains private until a project manager or instance administrator selects its exact retained revision in a [publication manifest](public-site.md). It is optional; a missing summary never becomes an anonymous excerpt of the private brief. Ordinary job edits do not update it unless they explicitly include the authored What changed pair. Clear it explicitly with both title and body empty. Clearing the current summary does not withdraw a separately published older revision; publication withdrawal requires a project manager or instance administrator.
 
 ## API
 
@@ -24,6 +24,19 @@ fc jobs summary-set JOB_ID --expect-revision JOB_REVISION --expect-summary-revis
 ```
 
 `--body` is the alternative to `--body-file`; supply exactly one. Body files follow the [note input rules](notes.md#agent-interfaces), including owner-only permissions on POSIX (for example, mode `0600`). This checkout supports the API and bound CLI commands above; the later integrated `develop` donor also exposes MCP summary read and replacement tools. These calls neither publish content nor perform provider work. Keep the exact request and key for uncertain recovery, as with other guarded mutations.
+
+## What changed
+
+A normal guarded job update can explicitly include the what_changed object with both title and body. These are the same authored summary fields and limits described above, not an excerpt of the private brief or progress. Both fields must be supplied; explicit empty values clear the current summary and withdraw that job’s entries from the private recent changes view.
+
+```sh
+fc jobs update JOB_ID --expect-revision JOB_REVISION --key RETAINED_KEY --what-changed 'Fixed validation' --what-changed-detail 'Verified the selected checks.'
+fc jobs changes --days 7
+```
+
+The job update is one atomic revision-guarded mutation. Missing or null fields are refused, and original-key recovery retains the exact committed result. This path never automatically selects a public revision. The MCP `job_update` accepts the same what_changed object, and `job_changes_list` accepts optional days.
+
+`GET /api/v1/projects/{project_id}/changes` returns a private project read of up to 300 entries, newest first, for 1–30 days (14 by default). A different title creates a new entry for the job, a later identical title corrects its text while retaining the original date, and a clear withdraws the job's entries from this view. The response reports truncation when older entries are left out. The browser groups the entries by the reader's local calendar day. The immutable history and any separately approved public projection remain distinct.
 
 ## Publication and derived facts
 

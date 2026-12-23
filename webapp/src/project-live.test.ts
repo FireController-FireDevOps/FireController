@@ -111,10 +111,12 @@ describe('live private project views', () => {
     ['job-authored-summary', 'coordination.imported', 'project'],
     ['job-waits', undefined, 'project'],
     ['job-authored-summary', undefined, 'project'],
+    ['changes', 'job.summary_replaced', 'job_panel'],
+    ['changes', undefined, 'project'],
   ] as const)('settles %s cancellation during %s only after the panel becomes inactive', async (domain, event, id) => {
     for (const stillActive of [false, true]) {
       const f = fixture();
-      const queryKey = [...key, domain, 'job_panel', 3];
+      const queryKey = domain === 'changes' ? [...key, domain] : [...key, domain, 'job_panel', 3];
       const scope = new AbortController();
       let requests = 0;
       let resolveStarted!: (signal: AbortSignal) => void;
@@ -140,9 +142,9 @@ describe('live private project views', () => {
     }
   });
 
-  it.each(['job-waits', 'job-authored-summary'])('still propagates a terminal failure from %s refresh', async domain => {
+  it.each(['job-waits', 'job-authored-summary', 'changes'])('still propagates a terminal failure from %s refresh', async domain => {
     const f = fixture();
-    const queryKey = [...key, domain, 'job_panel', 3];
+    const queryKey = domain === 'changes' ? [...key, domain] : [...key, domain, 'job_panel', 3];
     f.client.setQueryData(queryKey, 'old');
     const refusal = new ApiError('forbidden', 'Access revoked', 403);
     const detach = new QueryObserver(f.client, { queryKey, queryFn: async () => { throw refusal; } }).subscribe(() => {});
@@ -602,4 +604,21 @@ it('accepts only a verified stable handle or canonical project within the curren
   expect(isCurrentProjectView('project_one','/projects/one/jobs/j',life,life,'one')).toBe(true);
   expect(isCurrentProjectView('project_one','/projects/one-other/jobs/j',life,life,'one')).toBe(false);
   expect(isCurrentProjectView('project_one','/projects/one/jobs/j',life,new AbortController(),'one')).toBe(false);
+});
+
+it('refreshes What changed from the exact current-project summary event and metadata recovery only', async()=>{
+  const f=fixture(), changes=f.add(['changes']), other=f.add(['changes'],true,['fc','session','instance','other','worker']), search=f.add(['search','word','','']);
+  const signal=new AbortController().signal;
+  try {
+    await refreshProjectMetadata(f.client,key,page([{event_type:'job.updated',resource_id:'job-one'}]),signal);
+    expect(changes.reads()).toBe(0);
+    await refreshProjectMetadata(f.client,key,page([{event_type:'job.summary_replaced',resource_id:'job-one'}]),signal);
+    expect(changes.reads()).toBe(1);
+    await refreshProjectMetadata(f.client,key,undefined,signal);
+    expect(changes.reads()).toBe(2);
+    expect(other.reads()).toBe(0);
+    // Search uses a derived index which may still be catching up; do not
+    // pretend the primary-source event proves its new index generation.
+    expect(search.reads()).toBe(0);
+  } finally {f.close();}
 });

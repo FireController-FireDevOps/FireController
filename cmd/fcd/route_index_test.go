@@ -9,6 +9,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/benhook1013/FireController/internal/search"
 )
 
 // The selected import boundary is installed but deliberately not advertised
@@ -44,6 +45,40 @@ func TestDaemonPrivateSelectedImportRoutes(t *testing.T) {
 		mux.ServeHTTP(out, req)
 		if out.Code != http.StatusUnauthorized && out.Code != http.StatusForbidden {
 			t.Fatalf("private route not installed or not authenticated: %s %s status=%d", route.method, route.path, out.Code)
+		}
+	}
+}
+
+// Mirror production registration after the base daemon routes. The local
+// index needs no provider to prove its route metadata and access refusal.
+func TestDaemonSearchAndChangesRouteIndex(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	execution, err := reviewexec.New(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newDaemonRoutes(t.Context(), store, execution, nil)
+	search.New(store, dir).Register(mux)
+	for _, suffix := range []string{"search", "changes"} {
+		path := "/api/v1/projects/{project_id}/" + suffix
+		count := 0
+		for _, route := range mux.Index().Routes {
+			if route.Method == http.MethodGet && route.Path == path {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("route %s count %d", path, count)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/projects/private-project/"+suffix, nil))
+		if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+			t.Fatalf("route %s not authenticated: %d", path, w.Code)
 		}
 	}
 }

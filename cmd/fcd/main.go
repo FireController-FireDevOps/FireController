@@ -34,6 +34,7 @@ import (
 	"github.com/benhook1013/FireController/internal/reviewexec"
 	"github.com/benhook1013/FireController/internal/reviewruntime"
 	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/benhook1013/FireController/internal/search"
 	"github.com/benhook1013/FireController/internal/server"
 	"github.com/benhook1013/FireController/internal/webui"
 )
@@ -331,6 +332,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	mux := newDaemonRoutes(ctx, store, execution, monitor, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
 	collection.Register(mux)
+	searchIndex := search.New(store, *dataDir)
+	searchIndex.Register(mux)
+	searchCtx, cancelSearch := context.WithCancel(ctx)
+	searchDone := searchIndex.Run(searchCtx)
+	defer func() {
+		cancelSearch()
+		<-searchDone
+	}()
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
 	if err != nil {

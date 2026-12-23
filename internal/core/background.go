@@ -104,3 +104,38 @@ func mutationErrorOrNil(ctx context.Context, err error) error {
 	}
 	return mutationError(ctx, err)
 }
+
+// backgroundReadTimeout bounds one trusted supervisor snapshot read. It holds
+// a reader connection, never the single writer.
+const backgroundReadTimeout = 10 * time.Second
+
+// BackgroundRead reads one consistent snapshot for a trusted in-process
+// supervisor without taking the writer. Like BackgroundWrite it authenticates
+// nobody; callbacks run local queries only and must not write.
+func (s *Store) BackgroundRead(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
+	ctx, cancel := context.WithTimeout(ctx, backgroundReadTimeout)
+	defer cancel()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		s.readerPool.observe(s.db, time.Now)
+		return storageError(err)
+	}
+	defer conn.Close()
+	// modernc's ReadOnly option selects a deferred transaction, but does
+	// not prohibit writing. Restore or discard this pooled connection on exit.
+	defer restorePreviewConnection(conn)
+	if _, err = conn.ExecContext(ctx, "PRAGMA query_only=ON"); err != nil {
+		return storageError(err)
+	}
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	s.readerPool.observe(s.db, time.Now)
+	if err != nil {
+		return storageError(err)
+	}
+	defer tx.Rollback()
+	err = fn(s.callbackContext(ctx), tx)
+	if ctx.Err() != nil {
+		return storageError(ctx.Err())
+	}
+	return mutationErrorOrNil(ctx, err)
+}

@@ -1,0 +1,199 @@
+package search
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/benhook1013/FireController/internal/apiroutes"
+	"github.com/benhook1013/FireController/internal/core"
+)
+
+// Kinds are the record kinds a search covers, in the order results list them.
+var Kinds = []string{"job", "note", "finding"}
+
+const (
+	defaultLimit = 20
+	overviewSize = 5
+	maxOffset    = 1000
+	queryTimeout = 2 * time.Second
+)
+
+// Counts are the matches of each kind in the whole project.
+type Counts struct {
+	Job     int64 `json:"job"`
+	Note    int64 `json:"note"`
+	Finding int64 `json:"finding"`
+}
+
+// Results is one page of a kind, or with no kind the best few of each.
+type Results struct {
+	ProjectID string `json:"project_id"`
+	Query     string `json:"query"`
+	Kind      string `json:"kind,omitempty"`
+	Counts    Counts `json:"counts"`
+	Items     []Item `json:"items"`
+	Cursor    string `json:"cursor,omitempty"`
+	HasMore   bool   `json:"has_more"`
+	// Indexing is set while the first pass over the records is still running,
+	// so matches may be missing.
+	Indexing bool `json:"indexing,omitempty"`
+}
+
+type hit struct {
+	kind, owner, source, key string
+	part, revision           int64
+}
+
+const hitsSQL = `WITH hits AS MATERIALIZED (SELECT rowid AS id,bm25(words,5.0,1.0,8.0) AS score FROM words WHERE words MATCH ?1),
+grouped AS (SELECT d.kind,d.owner,d.part,d.source_id,d.id,min(h.score) AS score FROM hits h JOIN docs d ON d.id=h.id WHERE d.project=?2 GROUP BY d.kind,d.owner,d.part),
+ranked AS (SELECT *,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,count(*) OVER (PARTITION BY kind) AS total FROM grouped)
+SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision FROM ranked r JOIN sources s ON s.id=r.source_id
+WHERE r.place=1 OR (?3='' OR r.kind=?3) AND r.place>?4 AND r.place<=?5 ORDER BY r.kind,r.place`
+
+func validation(message string) error {
+	return core.Fail("validation_failed", message, http.StatusBadRequest)
+}
+
+// Search reads matches from the index, then the records themselves under the
+// caller's current access. The index never supplies text.
+func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string, limit int, cursor string) (Results, error) {
+	out := Results{ProjectID: scope.ProjectID, Query: query, Kind: kind, Items: []Item{}, Indexing: !x.built.Load()}
+	terms, ok := parseQuery(query)
+	if !ok {
+		return out, validation("Search for 1 to 12 words, up to 200 bytes.")
+	}
+	if kind != "" && !slices.Contains(Kinds, kind) || limit < 0 || limit > 100 || kind == "" && cursor != "" {
+		return out, validation("Use kind job, note or finding, a limit from 1 to 100, and a cursor only with a kind.")
+	}
+	if limit == 0 {
+		if limit = defaultLimit; kind == "" {
+			limit = overviewSize
+		}
+	}
+	filter := "search:v1:" + kind + ":" + query
+	after, err := x.store.ParseCursor(scope, filter, cursor)
+	if err != nil {
+		return out, err
+	}
+	offset := int64(0)
+	if after != "" {
+		if offset, err = strconv.ParseInt(after, 10, 64); err != nil || offset < 0 || offset > maxOffset {
+			return out, validation("The cursor is invalid.")
+		}
+	}
+	hits, err := x.find(ctx, scope.ProjectID, match(terms), kind, offset, int64(limit), &out.Counts)
+	if err != nil {
+		return out, err
+	}
+	// Always read, even without hits: this is where current access is checked.
+	if err = x.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
+		for _, h := range hits {
+			item, found, err := h.read(ctx, tx, scope.ProjectID, terms)
+			if err != nil {
+				return err
+			}
+			if found {
+				out.Items = append(out.Items, item)
+			}
+		}
+		return nil
+	}); err != nil {
+		return Results{ProjectID: scope.ProjectID, Items: []Item{}}, err
+	}
+	next := offset + int64(limit)
+	total := map[string]int64{"job": out.Counts.Job, "note": out.Counts.Note, "finding": out.Counts.Finding}[kind]
+	if total > next && next <= maxOffset {
+		out.HasMore, out.Cursor = true, x.store.Cursor(scope, filter, strconv.FormatInt(next, 10))
+	}
+	return out, nil
+}
+
+func (x *Index) find(ctx context.Context, project, expression, kind string, offset, limit int64, counts *Counts) ([]hit, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	// Two at a time, so searching cannot take the server over.
+	select {
+	case x.slots <- struct{}{}:
+		defer func() { <-x.slots }()
+	case <-ctx.Done():
+		return nil, core.NormalizeStorageError(ctx.Err())
+	}
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	if x.reader == nil {
+		return nil, core.Fail("search_unavailable", "Search is starting up. Try again in a minute.", http.StatusServiceUnavailable)
+	}
+	rows, err := x.reader.QueryContext(ctx, hitsSQL, expression, project, kind, offset, offset+limit)
+	if err != nil {
+		return nil, searchError(ctx, err)
+	}
+	defer rows.Close()
+	byKind := map[string][]hit{}
+	for rows.Next() {
+		var h hit
+		var place, total int64
+		if err = rows.Scan(&h.kind, &h.owner, &h.part, &place, &total, &h.source, &h.key, &h.revision); err != nil {
+			return nil, searchError(ctx, err)
+		}
+		switch h.kind {
+		case "job":
+			counts.Job = total
+		case "note":
+			counts.Note = total
+		case "finding":
+			counts.Finding = total
+		}
+		if (kind == "" || h.kind == kind) && place > offset && place <= offset+limit {
+			byKind[h.kind] = append(byKind[h.kind], h)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, searchError(ctx, err)
+	}
+	var hits []hit
+	for _, name := range Kinds {
+		hits = append(hits, byKind[name]...)
+	}
+	return hits, nil
+}
+
+func searchError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
+	return core.NormalizeStorageError(err)
+}
+
+// Register mounts the search read.
+func (x *Index) Register(mux apiroutes.Registrar) {
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/search", func(w http.ResponseWriter, r *http.Request) {
+		scope, err := x.store.Scope(r, "read")
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		query, err := core.QueryKeys(r, "validation_failed", "q", "kind", "limit", "cursor")
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		limit := 0
+		if query.Has("limit") {
+			if limit, err = strconv.Atoi(query.Get("limit")); err != nil || limit < 1 {
+				core.WriteError(w, validation("Use a limit from 1 to 100."))
+				return
+			}
+		}
+		result, err := x.Search(r.Context(), scope, query.Get("q"), query.Get("kind"), limit, query.Get("cursor"))
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, result)
+	})
+}

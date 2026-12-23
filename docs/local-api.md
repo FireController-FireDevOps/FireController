@@ -175,3 +175,7 @@ A verified `closed_at` is source-only metadata, not a history-transfer input. Tr
 ## Private selected imports
 
 Prepared coordination import is explicitly authenticated at the private project paths `/api/v1/projects/{project_id}/coordination/imports`, `/api/v1/projects/{project_id}/coordination/imports/preview` and `/api/v1/projects/{project_id}/coordination/imports/apply`. These and the prepared map import paths are installed but excluded from the ordinary agent route index. Native administrative scope and explicit importing worker checks remain service-owned. The optional map preview query `compact=true` returns a bounded plan, readiness, conflict count and fingerprint without the normalized document. The full response remains available to existing explicit HTTP clients.
+
+## Search and recent job changes
+
+The authenticated project search and What changed reads use the same scoped current-authority checks. See [project search](search.md) for query and cursor bounds, and [job summaries](job-summaries.md#what-changed) for the explicit authoring and read contracts.

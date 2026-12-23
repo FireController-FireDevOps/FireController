@@ -1,0 +1,206 @@
+package search
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// The words of a job are its title and brief plus every retained progress
+// entry, each its own document so an old entry can be found and shown. Notes
+// count whoever they are addressed to, as every project reader can list them.
+// Inbox messages, credentials, settings and raw review captures are left out.
+
+const findingRow = `SELECT f.position,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
+FROM review_current_runs c
+JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
+JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision
+JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision
+JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
+WHERE c.project_id=? AND c.id=?`
+
+type finding struct {
+	position                                                                int64
+	title, detail, severity, disposition, reason, proof, fix, channel, head string
+	pull                                                                    int64
+	at                                                                      string
+	revision                                                                int64
+}
+
+func (f *finding) fields() []any {
+	return []any{&f.position, &f.title, &f.detail, &f.severity, &f.disposition, &f.reason, &f.proof, &f.fix, &f.pull, &f.channel, &f.head, &f.at, &f.revision}
+}
+
+func load(ctx context.Context, tx *sql.Tx, r ref) (revision int64, docs []doc, err error) {
+	switch r.source {
+	case sourceJob:
+		var title, brief, worker string
+		err = tx.QueryRowContext(ctx, `SELECT revision,title,brief,coalesce(worker_id,'') FROM jobs WHERE project_id=? AND id=?`, r.project, r.key).Scan(&revision, &title, &brief, &worker)
+		return revision, []doc{{owner: r.key, title: title, body: brief, ids: r.key + " " + worker}}, err
+	case sourceProgress:
+		var job, title, summary, next, blocker, evidence string
+		err = tx.QueryRowContext(ctx, `SELECT p.job_id,j.title,p.summary,p.next,p.blocker,p.evidence_json FROM job_progress_history p JOIN jobs j ON j.project_id=p.project_id AND j.id=p.job_id WHERE p.sequence=CAST(? AS INTEGER) AND p.project_id=?`, r.key, r.project).Scan(&job, &title, &summary, &next, &blocker, &evidence)
+		text := joinText(summary, next, blocker, evidenceText(evidence))
+		if err != nil || text == "" {
+			return 1, nil, err
+		}
+		// The title is repeated so a search can combine it with progress text.
+		return 1, []doc{{owner: job, title: title, body: text}}, nil
+	case sourceNote:
+		var body, job, worker, phase string
+		err = tx.QueryRowContext(ctx, `SELECT revision,body,coalesce(job_id,''),coalesce(worker_id,''),phase FROM notes WHERE project_id=? AND id=?`, r.project, r.key).Scan(&revision, &body, &job, &worker, &phase)
+		title, rest := noteTitle(body)
+		return revision, []doc{{owner: r.key, title: title, body: rest, ids: joinText(r.key, job, worker, phase)}}, err
+	case sourceRun:
+		// A run with no findings is recorded too, so it is not read again.
+		err = tx.QueryRowContext(ctx, `SELECT m.version_revision FROM review_current_runs c JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.id=?`, r.project, r.key).Scan(&revision)
+		if err != nil {
+			return 0, nil, err
+		}
+		rows, err := tx.QueryContext(ctx, findingRow, r.project, r.key)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var f finding
+			if err = rows.Scan(f.fields()...); err != nil {
+				return 0, nil, err
+			}
+			docs = append(docs, doc{owner: r.key, part: f.position, title: f.title, body: joinText(f.detail, f.reason, f.proof),
+				ids: joinText(r.key, "PR "+strconv.FormatInt(f.pull, 10), f.channel, f.severity, f.disposition, f.head, f.fix)})
+		}
+		return revision, docs, rows.Err()
+	}
+	return 0, nil, fmt.Errorf("unknown search source %q", r.source)
+}
+
+func evidenceText(stored string) string {
+	var entries []string
+	if json.Unmarshal([]byte(stored), &entries) != nil {
+		return stored
+	}
+	return strings.Join(entries, "\n")
+}
+
+func joinText(parts ...string) string {
+	kept := parts[:0:0]
+	for _, part := range parts {
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// noteTitle uses a note's first line as its title, since notes have none.
+func noteTitle(body string) (title, rest string) {
+	title, rest, _ = strings.Cut(strings.TrimSpace(body), "\n")
+	title = strings.TrimSpace(strings.TrimLeft(title, "# "))
+	if short := cutText(title, 160); short != title {
+		return short, body
+	}
+	return title, strings.TrimSpace(rest)
+}
+
+func cutText(text string, runes int) string {
+	count := 0
+	for i := range text {
+		if count == runes {
+			return strings.TrimSpace(text[:i]) + "…"
+		}
+		count++
+	}
+	return text
+}
+
+// Item is one job, note or finding that matches. Field says which part of the
+// record the snippet comes from; an earlier_progress match has its own time.
+type Item struct {
+	Kind       string `json:"kind"`
+	ID         string `json:"id"`
+	Finding    *int64 `json:"finding,omitempty"`
+	Title      string `json:"title"`
+	Snippet    string `json:"snippet"`
+	Field      string `json:"field"`
+	Status     string `json:"status"`
+	Severity   string `json:"severity,omitempty"`
+	PullNumber int64  `json:"pull_number,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+	JobID      string `json:"job_id,omitempty"`
+	WorkerID   string `json:"worker_id,omitempty"`
+	At         string `json:"at"`
+}
+
+type part struct{ name, text, at string }
+
+// read returns the hit as it is stored now. It is skipped when the record is
+// gone, or has changed and no longer holds the words.
+func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term) (Item, bool, error) {
+	item := Item{Kind: h.kind, ID: h.owner}
+	var parts []part
+	var err error
+	revision := h.revision
+	switch h.kind {
+	case "job":
+		var brief string
+		var current int64
+		err = tx.QueryRowContext(ctx, `SELECT j.title,j.brief,j.status,coalesce(j.worker_id,''),j.revision,j.updated_at,coalesce(p.job_revision,0) FROM jobs j LEFT JOIN job_progress p ON p.project_id=j.project_id AND p.job_id=j.id WHERE j.project_id=? AND j.id=?`, project, h.owner).
+			Scan(&item.Title, &brief, &item.Status, &item.WorkerID, &revision, &item.At, &current)
+		if err != nil {
+			break
+		}
+		if h.source == sourceProgress {
+			var summary, next, blocker, evidence, at string
+			var entry int64
+			err = tx.QueryRowContext(ctx, `SELECT summary,next,blocker,evidence_json,created_at,job_revision FROM job_progress_history WHERE sequence=CAST(? AS INTEGER) AND project_id=? AND job_id=?`, h.key, project, h.owner).Scan(&summary, &next, &blocker, &evidence, &at, &entry)
+			revision = h.revision
+			if entry == current {
+				at = ""
+				parts = append(parts, part{"progress", summary, at}, part{"next", next, at}, part{"blocker", blocker, at}, part{"evidence", evidenceText(evidence), at})
+			} else {
+				parts = append(parts, part{"earlier_progress", joinText(summary, next, blocker, evidenceText(evidence)), at})
+			}
+		}
+		parts = append(parts, part{"brief", brief, ""})
+	case "note":
+		var body string
+		err = tx.QueryRowContext(ctx, `SELECT body,status,coalesce(job_id,''),coalesce(worker_id,''),revision,updated_at FROM notes WHERE project_id=? AND id=?`, project, h.owner).
+			Scan(&body, &item.Status, &item.JobID, &item.WorkerID, &revision, &item.At)
+		var rest string
+		item.Title, rest = noteTitle(body)
+		parts = append(parts, part{"note", rest, ""})
+	case "finding":
+		var f finding
+		err = tx.QueryRowContext(ctx, findingRow+` AND f.position=?`, project, h.owner, h.part).Scan(f.fields()...)
+		revision = f.revision
+		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, f.severity
+		item.PullNumber, item.Channel, item.At = f.pull, f.channel, f.at
+		parts = append(parts, part{"finding", f.detail, ""}, part{"decision", f.reason, ""}, part{"fix", f.proof, ""})
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, false, nil
+	}
+	if err != nil {
+		return item, false, err
+	}
+	best, most := parts[0], 0
+	for _, p := range parts {
+		snippet, matched := snippetFor(plainText(p.text, item.Title), terms)
+		if matched > most || item.Snippet == "" && most == 0 {
+			best, most, item.Snippet = p, matched, snippet
+		}
+	}
+	item.Field, item.Title = best.name, cutText(item.Title, 200)
+	if best.at != "" {
+		item.At = best.at
+	}
+	if _, titled := snippetFor(item.Title, terms); most == 0 && titled == 0 && revision != h.revision {
+		return item, false, nil
+	}
+	return item, true, nil
+}

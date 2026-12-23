@@ -1,5 +1,8 @@
 import { conforms } from './shape';
 import type { BrowserSession as GeneratedBrowserSession, BrowserSessionProject as GeneratedBrowserSessionProject } from './generated/api-types';
+import type { SearchItem, SearchResults, JobChanges } from './types';
+import { searchTerms } from './search-words';
+import { retainedTimestampMillis } from './retained-timestamp';
 import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
 import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewRoutedFindingsOptions, ReviewRoutedFindingsPage, ReviewRoutedFindingDetail } from './review-routed-findings';
@@ -40,7 +43,7 @@ const serverErrorCodes = new Set([
   'idempotency_conflict', 'idempotency_key_required', 'instance_mismatch', 'internal_error', 'invalid_brief',
   'invalid_cursor', 'invalid_filter', 'invalid_query', 'invalid_revision', 'invalid_status', 'invalid_title',
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
-  'schema_unsupported', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
+  'schema_unsupported', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured',
   'project_presentation_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
@@ -1191,6 +1194,29 @@ export class Api {
       previous = item.revision;
     }
     return value as Page<WorkerPauseHistoryEntry>;
+  }
+
+  async changes(signal?: AbortSignal): Promise<JobChanges> {
+    const value = await this.finiteGet(this.projectRoute('changes'), signal, undefined, 5 << 20, assessmentJSON);
+    if (!record(value) || !keys(value, ['project_id', 'days', 'items'], ['truncated']) || value.project_id !== this.projectId || value.days !== 14 || value.truncated !== undefined && typeof value.truncated !== 'boolean' || !Array.isArray(value.items) || value.items.length > 300 || value.truncated === true && value.items.length !== 300 || !value.items.every(item => record(item) && keys(item, ['job_id', 'title', 'body', 'at']) && id(item.job_id) && contentText(item.title, 240) && item.title.trim() !== '' && !/\p{Cc}/u.test(item.title) && checkpointText(item.body, 2000, true) && timestamp(item.at)) || !conforms(value, 'JobChanges'))
+      throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
+    for (let i = 1; i < value.items.length; i++) if (retainedTimestampMillis(value.items[i].at) > retainedTimestampMillis(value.items[i-1].at)) throw new ApiError('invalid_response', 'The service returned changes out of order.');
+    return value;
+  }
+  async search(options: PageOptions & {query: string; kind?: SearchItem['kind']}, signal?: AbortSignal): Promise<SearchResults> {
+    const kinds = ['job', 'note', 'finding'];
+    if (!contentText(options.query, 200) || searchTerms(options.query).length < 1 || searchTerms(options.query).length > 12 || options.kind !== undefined && !kinds.includes(options.kind) || !options.kind && options.cursor !== undefined)
+      throw new ApiError('invalid_request', 'Select search words and a valid kind.');
+    const query = pageOptions(options);
+    query.set('q', options.query);
+    if (options.kind) query.set('kind', options.kind);
+    const limit = options.limit ?? (options.kind ? 20 : 5);
+    const value = await this.finiteGet(withQuery(this.projectRoute('search'), query), signal, undefined, 2 << 20, assessmentJSON);
+    if (!record(value) || !keys(value, ['project_id', 'query', 'counts', 'items', 'has_more'], ['kind', 'cursor', 'indexing']) || value.project_id !== this.projectId || value.query !== options.query || value.kind !== options.kind || typeof value.has_more !== 'boolean' || (value.has_more ? !options.kind || !cursor(value.cursor) : value.cursor !== undefined) || value.indexing !== undefined && typeof value.indexing !== 'boolean' || !record(value.counts) || !keys(value.counts, kinds) || !kinds.every(kind => nonnegative((value.counts as Record<string, unknown>)[kind])) || !Array.isArray(value.items) || value.items.length > (options.kind ? limit : 3 * limit) || !value.items.every(item => record(item) && keys(item, ['kind', 'id', 'title', 'snippet', 'field', 'status', 'at'], ['finding', 'severity', 'pull_number', 'channel', 'job_id', 'worker_id']) && typeof item.kind === 'string' && kinds.includes(item.kind) && (!options.kind || item.kind === options.kind) && (item.kind === 'finding' ? reviewRunID(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number) : id(item.id) && item.finding === undefined) && contentText(item.title, 1 << 20, true) && contentText(item.snippet, 8192, true) && text(item.field, 128) && contentText(item.status, 128, true) && (validRetainedDecisionTimestamp(item.at) || item.kind === 'finding' && item.at === '') && (item.severity === undefined || text(item.severity, 64)) && (item.channel === undefined || text(item.channel, 64)) && (item.pull_number === undefined || pullNumber(item.pull_number)) && (item.job_id === undefined || id(item.job_id)) && (item.worker_id === undefined || id(item.worker_id))))
+      throw new ApiError('invalid_response', 'The service returned invalid search results.');
+    if (!conforms(value, 'SearchResults')) throw new ApiError('invalid_response', 'The service returned invalid search results.');
+    for (const kind of kinds as SearchItem['kind'][]) { const count = value.items.filter(item => item.kind === kind).length; if (count > limit || count > value.counts[kind]) throw new ApiError('invalid_response', 'The service returned too many search results.'); }
+    return value;
   }
   async notes(options: NoteOptions = {}, signal?: AbortSignal): Promise<Page<NoteSummary>> {
     const query = coordinationQuery(options);
