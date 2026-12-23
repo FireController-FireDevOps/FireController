@@ -4,11 +4,11 @@ import { ApprovedWork, JobWorkLine } from './job-work';
 import type { JobWork } from './types';
 
 const job = (extra: Partial<JobWork>, worker_id = 'worker_one') => ({
-  status: 'active',
+  status: 'active' as const,
   worker_id,
   work: { state: 'nobody', reason: '', approved_work: '', last_moved_at: '2026-12-22T01:00:00Z', ...extra },
 });
-const text = (value: ReturnType<typeof job>) =>
+const text = (value: Parameters<typeof JobWorkLine>[0]['job']) =>
   renderToStaticMarkup(
     <>
       <JobWorkLine job={value} name="Builder" />
@@ -24,7 +24,7 @@ it('only says someone is working when FireController saw it move', () => {
   expect(text(job({ reason: 'parked' }))).toContain('Nobody is working on it');
   expect(text(job({ reason: 'unassigned' }, ''))).toContain('Nobody has it');
   expect(text(job({ state: 'waiting' }))).toContain('last moved');
-  expect(text({ ...job({}), status: 'completed' })).toContain('had it');
+  expect(text({ ...job({}), status: 'completed' as const })).toContain('had it');
 });
 
 it('calls out approved work that nobody is doing', () => {
