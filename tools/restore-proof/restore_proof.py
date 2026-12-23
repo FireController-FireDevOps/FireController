@@ -62,7 +62,9 @@ class ProofInterrupted(Exception):
 
 
 def interrupted(signum, frame):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    # Ignore the triggering signal first, then protect cleanup from either signal.
+    signal.signal(signum, signal.SIG_IGN)
+    signal.signal(signal.SIGINT if signum == signal.SIGTERM else signal.SIGTERM, signal.SIG_IGN)
     raise ProofInterrupted
 
 
@@ -378,6 +380,7 @@ def main(argv=None):
     report = {"state": "failed"}
     scratch = None
     try:
+        signal.signal(signal.SIGINT, interrupted)
         signal.signal(signal.SIGTERM, interrupted)
         write_mirror(a.mirror, a.mirror_uid, mirror)
         os.makedirs(a.work, mode=0o700, exist_ok=True)
@@ -418,7 +421,7 @@ def main(argv=None):
     except Failure as failure:
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
-    except ProofInterrupted:
+    except (ProofInterrupted, KeyboardInterrupt):
         mirror["state"], mirror["reason"] = "failed", "proof_interrupted"
         report.update(state="failed", reason="proof_interrupted")
     except Exception:  # noqa: BLE001 - every unexpected failure must still publish a failed state
@@ -426,6 +429,7 @@ def main(argv=None):
         report["reason"] = "unexpected_error"
     finally:
         # Custody is released only after synchronous cleanup and final publication.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if scratch is not None:
             try:

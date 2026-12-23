@@ -151,6 +151,7 @@ def main(argv=None):
     a.settings_values = settings
     a.remote_root = settings.get("deploy_root", REMOTE_ROOT)
     a.data_root = settings.get("data_root", DATA_ROOT)
+    a.data_root = a.data_root.rstrip("/") or a.data_root
     a.host_settings = {k: v for k, v in settings.items() if k in HOST_ONLY_SETTINGS}
     args = sys.argv[1:] if argv is None else argv
     if not pinned:
@@ -708,6 +709,7 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
     The heartbeat timer runs every five minutes but its service is skipped
     until the owner-private ping URL file exists on the host.
     """
+    data_root = data_root.rstrip("/") or data_root
     local = tmp / "restore-proof"
     local.mkdir()
     sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] + [("tools/heartbeat/", f) for f in HEARTBEAT]

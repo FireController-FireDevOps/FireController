@@ -453,26 +453,26 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         return status, json.loads(output.getvalue())
 
     def test_second_sigterm_does_not_interrupt_cleanup_or_final_mirror(self):
-        handler = None
+        handlers = {}
         clear = restore_proof.clear_scratch
 
         def install(sig, new_handler):
-            nonlocal handler
-            self.assertEqual(sig, signal.SIGTERM)
-            handler = new_handler
+            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
+            handlers[sig] = new_handler
 
-        def send_sigterm():
-            if callable(handler):
-                handler(signal.SIGTERM, None)
+        def send(sig):
+            if callable(handlers[sig]):
+                handlers[sig](sig, None)
 
         def interrupt_fetch(*_args, **_kwargs):
             (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
-            send_sigterm()
+            send(signal.SIGTERM)
             self.fail("the first signal did not interrupt proof work")
 
         def observe_cleanup(path):
-            self.assertEqual(handler, signal.SIG_IGN)
-            send_sigterm()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                self.assertEqual(handlers[sig], signal.SIG_IGN)
+                send(sig)
             clear(path)
 
         with (patch.object(restore_proof, "fcd", side_effect=interrupt_fetch),
@@ -482,6 +482,55 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         mirror = json.loads(self.mirror.read_text())
         self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
         self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_sigint_during_retry_sleep_publishes_failed_mirror_and_protects_cleanup(self):
+        handlers = {}
+        clear = restore_proof.clear_scratch
+        write = restore_proof.write_mirror
+
+        def install(sig, handler):
+            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
+            handlers[sig] = handler
+
+        def send(sig):
+            if callable(handlers[sig]):
+                handlers[sig](sig, None)
+
+        def failed_fetch(*_args, **_kwargs):
+            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
+            raise restore_proof.Failure("synthetic_fetch_failed")
+
+        def interrupt_sleep(_seconds):
+            send(signal.SIGINT)
+            self.fail("SIGINT did not interrupt retry sleep")
+
+        def repeated_signals():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                self.assertEqual(handlers[sig], signal.SIG_IGN)
+                send(sig)
+
+        def observe_cleanup(path):
+            if Path(path).name.startswith("run-"):
+                repeated_signals()
+            clear(path)
+
+        def observe_mirror(path, uid, body):
+            if body["state"] != "running":
+                repeated_signals()
+            write(path, uid, body)
+
+        with (patch.object(restore_proof, "fcd", side_effect=failed_fetch),
+              patch.object(restore_proof.time, "sleep", side_effect=interrupt_sleep),
+              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup),
+              patch.object(restore_proof, "write_mirror", side_effect=observe_mirror)):
+            status, report = self.run_proof(install)
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
+        self.assertEqual(mirror["completed_at"], mirror["observed_at"])
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
         self.assertEqual(list(self.work.iterdir()), [])
 
     def assert_cleanup_failure(self, status, report):

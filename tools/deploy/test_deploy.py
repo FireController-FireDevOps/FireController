@@ -1323,9 +1323,13 @@ class RestoreProofInstall(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "run", side_effect=stage) as run:
             root = Path(tmp)
-            deploy.install_restore_proof(["git"], NEW, root, ["ssh", "host"], "host", "/staged", "/custom")
+            deploy.install_restore_proof(["git"], NEW, root, ["ssh", "host"], "host", "/staged", "/custom/")
             proof = (root / "restore-proof" / "firecontroller-restore-proof.service").read_text()
             self.assertIn("/custom/operator-offsite-v1/helper_generation.py restore-proof", proof)
+            self.assertIn("--work /custom/restore-proof-work", proof)
+            self.assertNotIn("/custom//", proof)
+            heartbeat = (root / "restore-proof" / "firecontroller-heartbeat.service").read_text()
+            self.assertNotIn("/custom//", heartbeat)
             queue = (root / "restore-proof" / deploy.BATCH_QUEUE).read_text()
             self.assertIn("TimeoutStartSec=infinity", queue)
             self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
@@ -1337,6 +1341,8 @@ class RestoreProofInstall(unittest.TestCase):
         scp = run.call_args_list[-2].args[0]
         self.assertIn(str(root / "restore-proof" / deploy.BATCH_QUEUE), scp)
         install = run.call_args.args[0][-1]
+        self.assertIn("install -d -m 0700 /custom/restore-proof-work", install)
+        self.assertNotIn("/custom//", install)
         installed_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BATCH_QUEUE
         self.assertLess(install.index(installed_dropin), install.index("systemctl daemon-reload"))
         proof_dropin = "/etc/systemd/system/firecontroller-restore-proof.service.d/" + deploy.RESTORE_PROOF_TIMEOUT
