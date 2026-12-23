@@ -1,7 +1,7 @@
 import type { HostedAttemptDiagnostic } from './review-hosted-attempt';
 import { validReviewSize } from './review-size';
 import { conforms } from './shape';
-import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
+import { retainedTimestampMillis, retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
 import type { ReviewSourceReadiness } from './review-source-readiness';
 import { githubRepositoryURL } from './github-links';
 import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-obligations';
@@ -35,7 +35,7 @@ import type {
   LatestCheckpoint,
   JobSummary,
   JobPublicSummary,
-  JobProgressEntry,
+  JobLogEntry,
   JobUpdate,
   JobChecklist,
   ChecklistHistoryEntry,
@@ -132,6 +132,7 @@ const serverErrorCodes = new Set([
   'invalid_revision',
   'invalid_status',
   'invalid_title',
+  'login_worker_required',
   'method_not_allowed',
   'not_found',
   'note_not_found',
@@ -507,6 +508,14 @@ function timestamp(value: unknown, maxLength = maxTimestampLength): value is str
     Number(value.slice(11, 13)) < 24
   );
 }
+// Compare already-validated retained instants with Go's nanosecond precision.
+// The parse copy normalizes offsets, and Go truncates fractions beyond nine digits.
+function compareRetainedInstants(a: string, b: string): number {
+  const millis = retainedTimestampMillis(a) - retainedTimestampMillis(b);
+  if (millis !== 0) return millis;
+  const subMillis = (value: string) => Number((/[.,](\d+)/u.exec(value)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
+  return subMillis(a) - subMillis(b);
+}
 function validRetainedDecisionTimestamp(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > maxTimestampLength) return false;
   const parsed = retainedTimestampForParse(value);
@@ -751,9 +760,6 @@ function validJob(value: unknown, projectId: string): value is Job {
     validNotePage(value.notes, 5, projectId, { job_id: value.id }) &&
     (value.questions ?? []).every((question) => questionStates.has(question.state) && question.job_id === value.id)
   );
-}
-function validProgressEntry(value: unknown, project: string, job: string): value is JobProgressEntry {
-  return conforms(value, 'JobProgressEntry') && value.project_id === project && value.job_id === job;
 }
 function validCheckpoint(value: unknown, projectId: string, jobId: string): value is Checkpoint {
   return conforms(value, 'Checkpoint') && value.project_id === projectId && value.job_id === jobId;
@@ -1009,7 +1015,9 @@ function validHealthIssueList(value: unknown): value is HealthIssueList {
   );
 }
 
-function assessmentJSON(raw: string): unknown {
+// Counts and revisions must arrive as whole numbers. Reads whose shape has a
+// decimal field pass allowDecimals, and conforms still checks every count.
+function assessmentJSON(raw: string, allowDecimals = false): unknown {
   const value: unknown = JSON.parse(raw);
   const tokens = raw.match(/"(?:\\.|[^"\\])*"|[{}\[\]:,]|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu) ?? [];
   let position = 0;
@@ -1044,7 +1052,7 @@ function assessmentJSON(raw: string): unknown {
         if (next !== ',') throw new Error('Invalid assessment JSON');
       }
     }
-    if (token === undefined || (/^-?\d/u.test(token) && /[.eE]/u.test(token)))
+    if (token === undefined || (!allowDecimals && /^-?\d/u.test(token) && /[.eE]/u.test(token)))
       throw new Error('Invalid assessment JSON');
   }
   visit(0);
@@ -1052,7 +1060,8 @@ function assessmentJSON(raw: string): unknown {
   return value;
 }
 function reviewDisplayJSON(raw: string): unknown {
-  const value = assessmentJSON(raw);
+  // levelled_off.average_score is a decimal.
+  const value = assessmentJSON(raw, true);
   const normalize = (pull: unknown) => {
     if (!record(pull)) return;
     for (const key of ['merged_at', 'closed_at']) {
@@ -2612,6 +2621,9 @@ export class Api {
     credentialId: string,
     expected: string[],
     permissions: string[],
+    // Who a read-only login acts as once it can write: a worker ID, '*' for
+    // every worker, or '' when the change needs no choice.
+    actsAs: string,
     actingWorker: string,
     key: string,
     signal?: AbortSignal,
@@ -2626,6 +2638,7 @@ export class Api {
       !id(credentialId) ||
       !level(expected) ||
       !level(permissions) ||
+      (actsAs !== '' && actsAs !== '*' && !id(actsAs)) ||
       (actingWorker !== '' && !id(actingWorker)) ||
       !mutationKey(key)
     )
@@ -2636,7 +2649,11 @@ export class Api {
         'PUT',
         actingWorker,
         key,
-        { expected_permissions: expected, permissions },
+        {
+          expected_permissions: expected,
+          permissions,
+          ...(actsAs === '*' ? { any_worker: true } : actsAs ? { connector_worker_id: actsAs } : {}),
+        },
         200,
         (value): value is { id: string; outcome: 'updated' | 'unchanged'; permissions: string[] } =>
           record(value) &&
@@ -3129,23 +3146,18 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned a job outside this binding.');
     return value;
   }
-  async jobProgressHistory(
-    jobId: string,
-    options: PageOptions = {},
-    signal?: AbortSignal,
-  ): Promise<Page<JobProgressEntry>> {
+  async jobLog(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobLogEntry>> {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
-      withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/progress/history`), pageOptions(options)),
+      withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/log`), pageOptions(options)),
       signal,
       undefined,
       maxBytes,
       assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid progress history.');
-    if (!value.items.every((item) => validProgressEntry(item, this.projectId, jobId)))
-      throw new ApiError('invalid_response', 'The service returned invalid progress history.');
-    return value as Page<JobProgressEntry>;
+    if (!validPage(value) || !value.items.every((item) => conforms(item, 'JobLogEntry')))
+      throw new ApiError('invalid_response', 'The service returned an invalid job history.');
+    return value as Page<JobLogEntry>;
   }
   async checkpointLatest(jobId: string, signal?: AbortSignal): Promise<LatestCheckpoint> {
     if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
@@ -3373,6 +3385,7 @@ export class Api {
           include_queued_since: 'true',
           include_deployment_draining: 'true',
           include_hosted_cooldown: 'true',
+          include_chat_limit: 'true',
         }),
       ),
       signal,
@@ -3407,7 +3420,17 @@ export class Api {
     if (
       !conforms(value, 'JobChanges') ||
       value.project_id !== this.projectId ||
-      !value.items.every((item) => idPattern.test(item.job_id))
+      value.days !== 14 ||
+      value.items.length > 300 ||
+      (value.truncated === true && value.items.length !== 300) ||
+      !value.items.every(
+        (item, index) =>
+          idPattern.test(item.job_id) &&
+          contentText(item.title, 240) &&
+          contentText(item.body, 2000, true) &&
+          validRetainedDecisionTimestamp(item.at) &&
+          (index === 0 || compareRetainedInstants(item.at, value.items[index - 1].at) <= 0),
+      )
     )
       throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
     return value;
@@ -3416,20 +3439,33 @@ export class Api {
     options: PageOptions & { query: string; kind?: SearchItem['kind'] },
     signal?: AbortSignal,
   ): Promise<SearchResults> {
+    if (!options.kind && options.cursor !== undefined)
+      throw new ApiError('invalid_request', 'Choose a search kind before requesting another page.');
     const query = pageOptions(options);
+    const limit = options.limit ?? (options.kind ? 20 : 5);
     query.set('q', options.query);
     if (options.kind) query.set('kind', options.kind);
     const value = await this.finiteGet(withQuery(this.projectRoute('search'), query), signal);
     if (
       !conforms(value, 'SearchResults') ||
       value.project_id !== this.projectId ||
+      value.query !== options.query ||
       value.kind !== options.kind ||
-      (value.has_more ? !cursor(value.cursor) : value.cursor !== undefined) ||
+      (value.has_more ? !options.kind || !cursor(value.cursor) : value.cursor !== undefined) ||
+      !(['job', 'note', 'finding'] as const).every(
+        (kind) =>
+          nonnegative(value.counts[kind]) &&
+          value.items.filter((item) => item.kind === kind).length <= Math.min(limit, value.counts[kind]),
+      ) ||
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
           idPattern.test(item.id) &&
-          (item.kind === 'finding') === nonnegative(item.finding),
+          (item.kind === 'finding'
+            ? /^review_run_[a-f0-9]{32}$/u.test(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number)
+            : item.finding === undefined) &&
+          (validRetainedDecisionTimestamp(item.at) || (item.kind === 'finding' && item.at === '')) &&
+          (item.pull_number === undefined || pullNumber(item.pull_number)),
       )
     )
       throw new ApiError('invalid_response', 'The service returned invalid search results.');
@@ -4083,7 +4119,12 @@ export class Api {
   private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
-    if (path.startsWith(this.projectRoute('jobs/'))) headers.set('X-FC-Job-Questions', '1');
+    if (path.startsWith(this.projectRoute('jobs/'))) {
+      headers.set('X-FC-Job-Questions', '1');
+      headers.set('X-FC-Job-Finish', '1');
+    }
+    if (path === this.projectRoute('jobs') || path.startsWith(this.projectRoute('jobs') + '?'))
+      headers.set('X-FC-Job-Finish', '1');
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
     if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {
       headers.set('X-FC-Queue-Topology', 'v1');

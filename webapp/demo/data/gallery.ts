@@ -149,6 +149,19 @@ add('Rate limited, with a retry time', (n) => {
     },
   };
 });
+add('Stopped by CodeRabbit’s chat limit', () => ({
+  hosted: {
+    ...queued,
+    queued_since: ago(15),
+    queue: { ahead_count: 1, ahead: [101] },
+    wait: {
+      paused: false,
+      baseline_attempt_id: `review_attempt_${'c'.repeat(32)}`,
+      retry_not_before: minutes(19),
+    },
+    wait_chat_limit: true,
+  },
+}));
 add('Rate limited, retry due now', (n) => {
   const item = attempt(at, n, 'hosted', 'rate_limited', {
     minutesAgo: 60,
@@ -536,6 +549,12 @@ const issues = [
     last_push_at: ago(50),
   }),
   issue('backup_local', 'warning', 'The last local backup failed.'),
+  issue(
+    'coderabbit_chat_limit',
+    'critical',
+    'CodeRabbit’s chat limit stopped the Hosted review of Demo #111 at 05:08 UTC. Every Hosted review on the CodeRabbit account demo waits until 05:27 UTC (19 minutes), then starts again by itself.',
+    { subject: 'demo 2026-12-23T05:08:31Z' },
+  ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
   issue('overload', 'warning', 'Some reads were refused.'),

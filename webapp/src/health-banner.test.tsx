@@ -337,6 +337,9 @@ describe('health banner', () => {
     expect(healthIssueLabel({ kind: 'backup_offsite', subject: 'b2' })).toBe('Offsite backup (b2)');
     expect(healthIssueLabel({ kind: 'wake_failed', subject: 'project_x/worker_y' })).toBe('Worker wake failed');
     expect(healthIssueLabel({ kind: 'overload', subject: 'webhooks' })).toBe('GitHub webhooks refused');
+    expect(healthIssueLabel({ kind: 'coderabbit_chat_limit', subject: 'account 2026-12-23T05:08:31Z' })).toBe(
+      'CodeRabbit chat limit',
+    );
     expect(healthIssueLabel({ kind: 'something_new', subject: '' })).toBe('Instance issue');
   });
 

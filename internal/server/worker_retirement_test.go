@@ -526,6 +526,9 @@ func TestWorkerRetirementNoteBlockersDeduplicateAndKeepScope(t *testing.T) {
 	directOtherJob := note(target, unrelated)
 	note(other, unrelated)
 	note("", unassigned)
+	for _, job := range []string{"", owned} {
+		retirementJSON(t, f, "POST", base+"/notes", f.admin, actor, map[string]any{"worker_id": target, "job_id": job, "phase": inbox.NoteFriction, "kind": "reminder", "body": "Mistakes log entry"}, 201)
+	}
 	dismissed := note(target, owned)
 	retirementJSON(t, f, "PATCH", base+"/notes/"+dismissed, f.admin, actor, map[string]any{"expected_revision": 1, "status": "consumed"}, 200)
 

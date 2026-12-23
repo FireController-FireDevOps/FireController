@@ -19,7 +19,7 @@ func knownGapsInstructions(gaps []reviewexec.KnownRouteGap) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("# Known gaps recorded in FireController\n\nThese items are already recorded for this pull request: deferred, routed to another pull request, or open as tracked work. Do not report them again. Report one only if this change makes it worse or adds a new case of it.\n\n")
+	b.WriteString("# Known gaps recorded in FireController\n\nThese items are already recorded for this pull request: rejected, deferred, routed to another pull request, or open as tracked work. Do not report them again. Report one only if this change makes it worse or adds a new case of it.\n\n")
 	for _, gap := range gaps {
 		title := strings.Join(strings.Fields(gap.Title), " ")
 		b.WriteString("- " + title + " (" + gap.Status + ")\n")

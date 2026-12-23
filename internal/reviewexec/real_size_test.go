@@ -178,7 +178,7 @@ func TestRepeatedReviewReadsStaySmallAtRealSize(t *testing.T) {
 		{"queue page", 1000, func() { page("queue?limit=20&view=recent&include_merge_status=true") }},
 		{"one pull request's round history", 500, func() { page("pulls/2001/runs?limit=20&view=timeline") }},
 		{"routed findings", 500, func() { _, err := f.e.ReadRoutedFindings(t.Context(), scope, 0, 20, ""); must(err) }},
-		{"deferred findings", 1000, func() {
+		{"deferred findings", 500, func() {
 			page, err := reviews.ReadDeferredFindings(t.Context(), f.store, scope, 0, 1, "")
 			must(err)
 			if page.Total != 9 {

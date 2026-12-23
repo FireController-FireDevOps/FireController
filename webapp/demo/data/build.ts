@@ -52,6 +52,13 @@ export type DemoJob = {
   checklist?: [text: string, done: boolean][];
   evidence?: string[];
   updates?: [minutesAgo: number, body: string][];
+  finish?: {
+    doneWhen: [minutesAgo: number, text: string, worker: string][];
+    needsCheck?: boolean;
+    result?: { at: number; delivered: string; howChecked: string };
+    check?: { at: number; by: string; matches: boolean; note: string };
+  };
+  approved?: string;
   published?: string;
   workstream?: string;
   created: number;
@@ -334,6 +341,10 @@ export function run(at: string, number: number, channel: ReviewRunSummary['chann
     finalized: !undecided,
     fixed: accepted - unfixed,
     coverage_limits: [],
+    // Only FireController's own Hosted and CLI rounds know the size they reviewed.
+    ...(source || (channel !== 'hosted' && channel !== 'cli')
+      ? {}
+      : { files: 12 + (number % 30), lines: { additions: 240 + minutesAgo, deletions: 61 + number } }),
     ...(undecided ? {} : { current_accepted: accepted, current_pending_fixes: unfixed, current_routed: routed }),
     ...summary,
     findings,

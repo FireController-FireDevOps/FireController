@@ -63,6 +63,9 @@ type OperationWait struct {
 	BaselineAttemptID    string                `json:"baseline_attempt_id,omitempty"`
 	RetryNotBefore       string                `json:"retry_not_before,omitempty"`
 	Paused               bool                  `json:"paused"`
+	// chatLimit marks a wait for CodeRabbit's chat limit. Round progress shows
+	// it as wait_chat_limit; the versioned wait itself stays as clients know it.
+	chatLimit bool
 }
 
 func (w *OperationWait) hostedRetryNotBefore() string {
@@ -153,13 +156,14 @@ func readOperationWait(ctx context.Context, q EvidenceQuery, o Operation) (*Oper
 		if latest.Provider != a.Provider || o.Channel == "hosted" && latest.Account != a.Account {
 			return nil, waitUnavailable()
 		}
-		due, err := retainedCooldownDeadline(ctx, q, o, latest)
+		due, chat, err := retainedCooldownDeadline(ctx, q, o, latest)
 		if err != nil {
 			return nil, err
 		}
 		if due.UTC().Format(time.RFC3339Nano) != result.RetryNotBefore {
 			return nil, waitUnavailable()
 		}
+		result.chatLimit = chat
 	}
 	result.SourceRetry, err = readSourceRetry(ctx, q, o)
 	if err != nil {

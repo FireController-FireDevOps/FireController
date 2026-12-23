@@ -33,6 +33,7 @@ type BranchCIReader interface {
 	BranchHead(ctx context.Context, repository, branch string) (string, error)
 	CIResults(ctx context.Context, repository, head string) (reviewprovider.CIResultInventory, error)
 	ActionsRunsForHead(ctx context.Context, repository string, repositoryID int64, head string) (reviewprovider.ActionsHeadInventory, error)
+	ActionsRunAttempt(ctx context.Context, run reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error)
 	FirstParent(ctx context.Context, repository, sha string) (string, error)
 	ScheduledRuns(ctx context.Context, repository string, repositoryID int64, branch string) (reviewprovider.ScheduledRunPage, error)
 	ScheduleSettled(ctx context.Context, repository string, repositoryID int64, branch, file string, failedAt time.Time) (bool, error)
@@ -45,11 +46,48 @@ type BranchCIReader interface {
 // 4ee4c8580 while the alert stayed open for ten hours).
 const branchCIRecoveryDepth = 8
 
-// watchedPushChecks attributes only exact push evidence for this branch. A
-// same-suite rerun cannot be joined to the reference check feed: that feed
-// may still carry old jobs. Keep such workflows unresolved, independently of
-// exact failures from other workflows and commit-status contexts.
-func watchedPushChecks(inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory, watch core.ProjectBranchWatch, branch, head string) (reviewprovider.CIResultInventory, bool) {
+// branchAttempt names one finished attempt of a push run. Its jobs never
+// change, so they are read once and kept for as long as a watched head needs
+// them: a red branch costs no extra read on every check.
+type branchAttempt struct {
+	repository   string
+	run, attempt int64
+}
+
+// branchReader answers from the attempts the last pass read before it asks
+// GitHub, and records what this pass used.
+type branchReader struct {
+	BranchCIReader
+	known, used map[branchAttempt]reviewprovider.ActionsAttempt
+}
+
+func (r branchReader) ActionsRunAttempt(ctx context.Context, run reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error) {
+	key := branchAttempt{strings.ToLower(run.Repository), run.ID, run.RunAttempt}
+	for _, kept := range []map[branchAttempt]reviewprovider.ActionsAttempt{r.used, r.known} {
+		if attempt, ok := kept[key]; ok {
+			r.used[key] = attempt
+			return attempt, nil
+		}
+	}
+	attempt, err := r.BranchCIReader.ActionsRunAttempt(ctx, run)
+	if err == nil && finishedAttempt(attempt, run) {
+		r.used[key] = attempt
+	}
+	return attempt, err
+}
+
+func finishedAttempt(attempt reviewprovider.ActionsAttempt, run reviewprovider.ActionsHeadRun) bool {
+	return attempt.State == "complete" && attempt.Status == "completed" && attempt.RunAttempt == run.RunAttempt && attempt.Conclusion == run.Conclusion
+}
+
+// watchedPushChecks attributes only exact push evidence for this branch. The
+// check feed carries every attempt's jobs under one suite, so a rerun cannot be
+// judged by it. A rerun that passed is proved by the run itself, and one that
+// failed by its own attempt's jobs (main stayed "red" for an hour after its
+// rerun passed, 23 Dec 2026). A run that only lacked a machine, or whose jobs
+// cannot be read, stays unresolved, independently of exact failures from other
+// workflows and commit-status contexts.
+func watchedPushChecks(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory, watch core.ProjectBranchWatch, branch, head string) (reviewprovider.CIResultInventory, bool) {
 	invChecks := inv.Checks
 	inv.Checks = nil
 	if watch.RepositoryID <= 0 || runs.RepositoryID != watch.RepositoryID ||
@@ -89,13 +127,32 @@ func watchedPushChecks(inv reviewprovider.CIResultInventory, runs reviewprovider
 	}
 	selected := map[int64]bool{}
 	for wf, run := range latest {
-		if anomalousWorkflow[wf] || suites[run.CheckSuiteID] != 1 || run.RunAttempt != 1 ||
+		if anomalousWorkflow[wf] || suites[run.CheckSuiteID] != 1 ||
 			run.Status != "completed" || run.Conclusion == "cancelled" || run.Conclusion == "stale" {
 			incomplete = true
 			continue
 		}
 		if run.Conclusion == "skipped" || run.Conclusion == "neutral" {
 			continue
+		}
+		if run.Conclusion == "success" && run.RunAttempt > 1 {
+			inv.Checks = append(inv.Checks, reviewprovider.CICheckRun{ID: run.ID, SuiteID: run.CheckSuiteID, HeadSHA: head, Status: run.Status, Conclusion: run.Conclusion})
+			continue
+		}
+		if run.Conclusion != "success" && (run.RunAttempt > 1 || mayLackMachine(invChecks, run.CheckSuiteID)) {
+			attempt, err := reader.ActionsRunAttempt(ctx, run)
+			if err != nil || !finishedAttempt(attempt, run) || len(attempt.JobsWithoutMachine()) > 0 {
+				incomplete = true
+				continue
+			}
+			if run.RunAttempt > 1 {
+				incomplete = true
+				for _, job := range attempt.Jobs {
+					inv.Checks = append(inv.Checks, reviewprovider.CICheckRun{ID: job.CheckRunID, SuiteID: run.CheckSuiteID, HeadSHA: head, Name: job.Name,
+						Status: job.Status, Conclusion: job.Conclusion, StartedAt: job.StartedAt, CompletedAt: job.CompletedAt})
+				}
+				continue
+			}
 		}
 		// A failed workflow can fail before any jobs report. We do not
 		// manufacture a job label, but its successful siblings alone cannot
@@ -117,6 +174,23 @@ func watchedPushChecks(inv reviewprovider.CIResultInventory, runs reviewprovider
 		incomplete = incomplete || !found
 	}
 	return inv, incomplete
+}
+
+// mayLackMachine spares the jobs read for an ordinary failure: a job without a
+// machine ends cancelled, and at most one job fails because of it.
+func mayLackMachine(checks []reviewprovider.CICheckRun, suite int64) bool {
+	cancelled, failed := 0, 0
+	for _, check := range checks {
+		if check.SuiteID == suite {
+			switch check.Conclusion {
+			case "cancelled":
+				cancelled++
+			case "failure", "timed_out", "startup_failure":
+				failed++
+			}
+		}
+	}
+	return cancelled > 0 && failed <= 1
 }
 
 // branchVerdict is one head's CI: red names the failed checks; pending means
@@ -289,8 +363,15 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 		problem int
 	}
 	var judged []judgedHead
+	m.mu.Lock()
+	known := m.branchAttempts
+	m.mu.Unlock()
+	used := map[branchAttempt]reviewprovider.ActionsAttempt{}
 	for _, w := range watches {
 		reader := m.config.BranchCI(ctx, w.ProjectID)
+		if reader != nil {
+			reader = branchReader{reader, known, used}
+		}
 		for _, branch := range w.Branches {
 			subject := branchSubject(w.ProjectID, branch)
 			if reader == nil || ctx.Err() != nil {
@@ -353,6 +434,9 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			}
 		}
 	}
+	m.mu.Lock()
+	m.branchAttempts = used
+	m.mu.Unlock()
 	// Late fail-closed check: a branch that moved while later branches were
 	// read keeps its issue and state as they were; the next pass judges its
 	// new head. This narrows the window; it is not provider atomicity.
@@ -418,7 +502,7 @@ func headVerdict(ctx context.Context, reader BranchCIReader, w core.ProjectBranc
 		if err != nil {
 			runs = reviewprovider.ActionsHeadInventory{}
 		}
-		filtered, incomplete := watchedPushChecks(inv, runs, w, branch, head)
+		filtered, incomplete := watchedPushChecks(ctx, reader, inv, runs, w, branch, head)
 		v = verdictOf(filtered)
 		v.pending = v.pending || incomplete
 	}

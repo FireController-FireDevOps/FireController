@@ -567,6 +567,23 @@ func TestCIResultsProvenEmptyAndLifecycleFacts(t *testing.T) {
 	}
 }
 
+// A skipped job keeps its unevaluated name expression, 361 bytes on FireMUD's
+// develop, 23 Dec 2026. It must not hide the head's other checks.
+func TestCIResultsShortensALongCheckName(t *testing.T) {
+	first, second, plain := ciCheckFixture(1), ciCheckFixture(2), ciCheckFixture(3)
+	long := strings.Repeat("é", 200)
+	first["name"], second["name"], plain["name"] = long+" && 'a'", long+" && 'b'", strings.Repeat("x", 255)
+	g, _ := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{first, second, plain}, 3)), `[]`)
+	got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
+	if err != nil || len(got.Checks) != 3 {
+		t.Fatal("a long name hid the checks", got, err)
+	}
+	a, b := got.Checks[0].Name, got.Checks[1].Name
+	if !validRequiredContext(a) || !validRequiredContext(b) || a == b || !strings.HasPrefix(a, strings.Repeat("é", 100)) || got.Checks[2].Name != plain["name"] {
+		t.Fatal("names", a, b, got.Checks[2].Name)
+	}
+}
+
 func TestCIResultsInvalidCheckFactsFailWholeInventory(t *testing.T) {
 	cases := map[string]func(map[string]any){
 		"wrong_head":                func(r map[string]any) { r["head_sha"] = strings.Repeat("a", 40) },
@@ -582,7 +599,7 @@ func TestCIResultsInvalidCheckFactsFailWholeInventory(t *testing.T) {
 		"suite_alias":               func(r map[string]any) { delete(r, "check_suite"); r["checkSuite"] = map[string]any{"id": 20} },
 		"name_empty":                func(r map[string]any) { r["name"] = " " },
 		"name_control":              func(r map[string]any) { r["name"] = "build\u0085" },
-		"name_long":                 func(r map[string]any) { r["name"] = strings.Repeat("x", 256) },
+		"name_long_control":         func(r map[string]any) { r["name"] = "\u0085" + strings.Repeat("x", 256) },
 		"unknown_status":            func(r map[string]any) { r["status"] = "future" },
 		"unknown_conclusion":        func(r map[string]any) { r["conclusion"] = "passed" },
 		"completed_null_conclusion": func(r map[string]any) { r["conclusion"] = nil },

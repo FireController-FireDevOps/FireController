@@ -14,6 +14,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - Review rounds that cover only the fixes or only the changed lines (12 Dec 2026). The user wants full rounds.
 - A delay or quiet period before `develop` CI starts after a push (Dec 2026).
+- Before v1, support for old versions beyond what our own setup needs (12 Dec 2026). Reject review findings that ask for it.
 
 ## Entries
 
@@ -111,10 +112,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B14 Hosted dispatch is serial until CodeRabbit confirms the run, then moves on
 
-- **Rule:** automatic Hosted dispatch starts nothing else until CodeRabbit has visibly started the current review (its check run or progress comment for that review's trigger), so the front PR gets the slot on a one-per-hour plan. Once it is confirmed running, the next PR in queue order may ask whether another review can start. A stated CodeRabbit cooldown on any Hosted request of the project is the project's: it holds every Hosted request, automatic or asked for, until the stated time, even after the request that was told is cancelled or its PR gets a new commit. Meanwhile the first PR in queue order lines up without asking CodeRabbit, so queue order decides who goes first when it ends, and every waiting Hosted card shows the time left. Projects never share an allowance cooldown; a chat cooldown holds every lane on the account, and a request it stopped before the review was posted, automatic or asked for, goes back to its place in the queue and starts by itself afterwards. The user also wants a health alert whenever a chat limit is hit, and a status text that names it; both are still to be built, and until then a request waiting this way raises no notice or alert.
+- **Rule:** automatic Hosted dispatch starts nothing else until CodeRabbit has visibly started the current review (its check run or progress comment for that review's trigger), so the front PR gets the slot on a one-per-hour plan. Once it is confirmed running, the next PR in queue order may ask whether another review can start. A stated CodeRabbit cooldown on any Hosted request of the project is the project's: it holds every Hosted request, automatic or asked for, until the stated time, even after the request that was told is cancelled or its PR gets a new commit. Meanwhile the first PR in queue order lines up without asking CodeRabbit, so queue order decides who goes first when it ends, and every waiting Hosted card shows the time left. Projects never share an allowance cooldown; a chat cooldown holds every lane on the account, and a request it stopped before the review was posted, automatic or asked for, goes back to its place in the queue and starts by itself afterwards, with no stopped notice. Each time an account meets its chat limit, one critical health alert reaches the operators and the phone and clears by itself when the limit ends, and waiting cards say "Chat limit", not "Rate limit".
 - **Why:** paid and trial plans allow more than one review at a time; serial one-at-a-time reviews waste them, while a one-per-hour plan must not spam allowance queries. One PR's answer is valid for all of them.
-- **Origin:** the user, 12 Dec 2026; the wait shared by every request and shown on every card, 22 Dec 2026; a review stopped by a chat cooldown goes back to its place in the queue and starts again by itself, asked-for ones included, 23 Dec 2026 ("Yes, it should retry after the chat limit, of course"); the health alert and the clearer status text, asked for the same day.
-- **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`, `TestHostedChatCooldownNeverRequeuesAskedOrPostedWork`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeSilentWhileChatCooldownWaits`; `internal/reviewexec/hosted_shared_cooldown_test.go`: `TestHostedCooldownIsSharedAfterItsRequestIsCancelled`, `TestHostedCooldownLinesUpTheNextPRPastAPausedOne`; `internal/reviewexec/hosted_reopen_priority_regression_test.go`: `TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
+- **Origin:** the user, 12 Dec 2026; the wait shared by every request and shown on every card, 22 Dec 2026; a review stopped by a chat cooldown goes back to its place in the queue and starts again by itself, asked-for ones included, 23 Dec 2026 ("Yes, it should retry after the chat limit, of course"); the chat limit named on the card and alerted each time, asked for the same day.
+- **Pinned by:** `internal/reviewexec/hosted_confirmed_running_test.go`: `TestHostedLaneStaysSerialUntilFrontRunIsConfirmed`, `TestHostedCooldownHoldsTheWholeLane`, `TestHostedChatCooldownHoldsTheLaneThenRetriesTheStoppedFront`, `TestHostedChatCooldownNeverRequeuesAskedOrPostedWork`; `internal/reviewexec/stopped_notifications_test.go`: `TestStoppedNoticeSilentWhileChatCooldownWaits`; `internal/reviewexec/hosted_shared_cooldown_test.go`: `TestHostedCooldownIsSharedAfterItsRequestIsCancelled`, `TestHostedCooldownLinesUpTheNextPRPastAPausedOne`, `TestProgressNamesTheChatLimit`; `internal/instancehealth/chat_limit_test.go`: `TestChatLimitAlertsOncePerHitAndClears`; `internal/reviewexec/hosted_reopen_priority_regression_test.go`: `TestHostedAutomaticReopenedEarlierPRPrecedesRetainedLaterCooldown`; `internal/reviewexec/reservation_scope_test.go`: `TestReservationScopeHostedConfirmedRunReleasesAccount`.
 
 ### B15 One request provisions a worker and queues its chat
 
@@ -125,10 +126,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards and macOS. The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
-- **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`; `tools/ci/test_development_checks.py` exercises the required validation gate.
+- **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_main_bound_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
 
 ### B17 A proven-ended CLI attempt releases its PR when its capture cannot be decoded
 
@@ -331,7 +332,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
 - **Why:** a PR moved to the front was overtaken because a later PR had asked earlier.
 - **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception.
-- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingLeadsToAnotherWalk`.
+- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
+
+### B42 Agents log mistakes in one line and the coordinator reviews them
+
+- **Rule.** An agent logs a mistake, surprise, confusion or annoyance as one note with phase `friction` and carries on. FireController itself reminds the project coordinator to review the open entries, weekly by default and configurable, with an inbox message that wakes nobody. See the [mistakes log](notes.md#mistakes-log).
+- **Origin.** The user, 22 Dec 2026, as a four-week trial that ends if nothing useful comes in.
+- **Pinned by.** `TestFrictionReviewReminder`.
 
 ### Back from PR review history resumes the queue's reading position
 
@@ -341,9 +348,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The queue merge control follows GitHub state after reviews close
 
-- **Rule.** A project writer can merge a clean queued PR or arm and disarm GitHub auto-merge after its [review closes](review-workspace.md). The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
-- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026.
-- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
+- **Rule.** A project writer can merge a clean queued PR or turn on GitHub auto-merge after its [review closes](review-workspace.md), and can turn auto-merge off at any time. While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026.
+- **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
 
@@ -423,11 +430,23 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 22 Dec 2026; three severities, 23 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
 
+### An agent's login works only as that agent
+
+- **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Giving a read-only login write needs the same choice, and so does adding a login that names no worker to another project with write. Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
+- **Origin.** The user, 23 Dec 2026, after a setup trial where one agent could send messages as another.
+- **Pinned by.** `internal/server/login_worker_test.go`: `TestReadWriteLoginNeedsItsWorkerNamed`, `TestGivingAReaderWriteNeedsItsWorkerNamed`, `TestAddingALoginWithWriteNeedsEveryWorkerSaid`.
+
 ### Agents' questions go to the user's own inbox
 
 - **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
 - **Origin.** The user, 23 Dec 2026.
 - **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
+
+### The backup key is stored beside the backups
+
+- **Rule.** Offsite backups stay encrypted, and [their key and a restore note](offsite-backups.md#the-key-beside-the-backups) are kept beside them in every cloud, so one cloud account is enough to restore. The server's set-up files without secrets are kept there too. Its other secrets are not.
+- **Origin.** The user, 23 Dec 2026 (never asked for encryption that could lock the backups, and preferred this to a mix of plain and encrypted copies).
+- **Pinned by.** `tools/recovery/test_backup_key.py`.
 
 ### A new question can reach the user's phone
 
@@ -441,6 +460,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended").
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
 
+### Rejected, deferred and routed each mean one thing
+
+- **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
+- **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
+- **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
+
 ### One press holds every wake and phone alert, and loses none
 
 - **Rule.** [Quiet time](alerts.md#quiet-time) stops all agent wake-ups and phone alerts on the instance, critical ones included. It ends by itself. What was sent meanwhile is kept, and what still matters is delivered afterwards. Agents already working carry on.
@@ -452,3 +477,52 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When FireController stops answering, the wake helper [tells the project coordinators itself](worker-wake.md#when-firecontroller-is-down), and tells them again when it is back. The helper's machine being offline is not an outage. It is off until a machine turns it on.
 - **Origin.** The user, 5 Dec 2026 (the idea) and 22 Dec 2026 (approved building it). The time limit, who hears it and the wording were our choices.
 - **Pinned by.** `tools/wake/outage_test.go`.
+
+### New findings block a merge through the merge gate, not by turning auto-merge off
+
+- **Rule.** When a finding is routed to a PR or settled, the [merge gate](github-merge-gate.md) rechecks it straight away instead of waiting for its next pass. Auto-merge stays on: the PR waits while findings are open and carries on once they're settled. This only blocks where GitHub requires the gate's status.
+- **Origin.** The user, 23 Dec 2026, choosing the check over switching auto-merge off, and wanting no constant checking.
+- **Pinned by.** `TestMergeGateReviewChangeRequestsPassOnlyForChangedHold`, `TestRoutedFindingWakesMergeGate`.
+
+### A PR that isn't based on the one before it shows its base in red
+
+- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
+- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+
+### The merge gate can pass a PR on GitHub's test merge against an earlier base
+
+- **Rule.** With `accept_previous_base` on a project, the [merge gate](github-merge-gate.md#what-the-signal-proves) judges an unchanged, conflict-free PR on the test merge GitHub still offers against an earlier base, instead of holding it until that merge is regenerated. Reviews and native CI must pass exactly as on the current base. It is off by default, and only for branches whose rule does not require PRs to be up to date.
+- **Why.** On FireMUD every merge into develop left the other PRs held until someone updated them and reran about an hour of CI.
+- **Origin.** The user, 23 Dec 2026 ("turn on in firemud now and fix any issues we find"); the switch and its conditions were our choices, through the coordinator.
+- **Pinned by.** `internal/mergegate/gate_test.go`: `TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured`; `internal/reviewprovider/merge_gate_test.go`: `TestObserveMergeGateCIAcceptsPreviousBaseOnlyWhenAsked`.
+
+### A job can need a check before it finishes
+
+- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a check, recorded separately after the result, says it matches. The chat that built it must not check it. FireController can't tell chats of one worker apart, so it says when the worker that built it also checked it. Any agent can switch the check off with a reason, which stays in the history. Without the check, a job finishes in one edit.
+- **Origin.** The user, 23 Dec 2026 (approved the optional check). How it works when chats share a worker was our choice.
+- **Pinned by.** `internal/jobs/finish_test.go`: `TestJobResultAndDoneWhen`, `TestJobNeedsACheckBeforeItFinishes`, `TestCheckByTheSameWorkerSaysSo`, `TestSwitchingACheckOffNeedsAReason`; `webapp/src/job-finish.test.tsx`.
+
+### Approved work can't be parked and forgotten
+
+- **Rule.** Every unfinished job shows [whether anyone is working on it](job-state.md#who-is-working-on-it) and when it last moved, from FireController's own records. When the user has approved work on a job and nobody is doing it, the project coordinator is told and reminded, also when an agent parked or paused the job. A job can't finish with approved work left. When the user says "not now", the approval is taken back, so work they parked on purpose raises no alert.
+- **Origin.** The user, 23 Dec 2026 (asked why approved work was not being done). Telling the coordinator and the separate `approved_work` line were our choices.
+- **Pinned by.** `internal/jobs/finish_test.go`: `TestJobSaysWhetherAnyoneIsWorkingOnIt`; `internal/instancehealth/job_attention_test.go`: `TestApprovedWorkNobodyIsDoingReachesCoordinator`; `webapp/src/job-work.test.tsx`.
+
+### A job is quiet after four hours
+
+- **Rule.** An active job without a wait counts as [quiet](job-state.md#quiet-work) after four hours without progress, unless the project or the job sets another time. Reminders continue until it moves.
+- **Origin.** The agreed jobs page, 23 Dec 2026. It was two hours before.
+- **Pinned by.** `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`.
+
+### Everything that happens on a job is in one history
+
+- **Rule.** Updates, questions and answers, state, assignee, waits, "Done when", the result, the check, and an agent that went quiet, couldn't be reached or didn't answer are [one list on the job](job-history.md), newest first.
+- **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
+- **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.
+
+### Phones set small numbers without the keyboard
+
+- **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
+- **Pinned by.** `webapp/src/number-field.test.tsx`.

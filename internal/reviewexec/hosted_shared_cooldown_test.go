@@ -1,10 +1,13 @@
 package reviewexec
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // The rate limit is the project's: once CodeRabbit has stated a wait, no other
@@ -61,6 +64,49 @@ func TestHostedCooldownIsSharedAfterItsRequestIsCancelled(t *testing.T) {
 	}
 	priorityPending(t, f, waiting.ID, cli.ID, other.ID)
 	f.start(t, attemptProject, waiting)
+}
+
+// The page names CodeRabbit's chat limit apart from its review limit, on the
+// request that met it and on the lane every other request waits in (Ben, 23
+// Dec 2026). Readers that did not ask for the names never get them.
+func TestProgressNamesTheChatLimit(t *testing.T) {
+	for _, chat := range []bool{true, false} {
+		f := newAttemptFixture(t)
+		f.configure(t, attemptProject, "test-capability", 0, false)
+		reason := "provider_cooldown_observed"
+		if chat {
+			reason = reviewprovider.HostedChatCooldownReason
+		}
+		told := f.enqueue(t, attemptProject, "told-to-wait", "hosted", 2, 1)
+		due := priorityCooldownFor(t, f, told, 2, 3*time.Minute, reason)
+		now := due.Add(-time.Second)
+		f.e.schedulingNow = func() time.Time { return now }
+		mux := http.NewServeMux()
+		f.e.Register(mux)
+		f.handler = mux
+		progress := func(query string) RoundProgress {
+			t.Helper()
+			w := f.request(http.MethodGet, roundProgressPath(attemptProject)+"?pull_numbers=2,4&view=stages&"+query, f.reader, "", "")
+			var out RoundProgress
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			return out
+		}
+		got := progress("include_hosted_cooldown=true&include_chat_limit=true")
+		if got.HostedCooldownUntil == "" || got.HostedCooldownChatLimit != chat || got.Items[0].Channels[0].WaitChatLimit != chat || got.Items[0].Channels[1].WaitChatLimit || got.Items[1].Channels[0].WaitChatLimit {
+			t.Fatal("the limit is not named", chat, got)
+		}
+		if old := progress("include_hosted_cooldown=true"); old.HostedCooldownChatLimit || old.Items[0].Channels[0].WaitChatLimit {
+			t.Fatal("the name escaped its opt-in", old)
+		}
+		// Due but not started yet: the request still says which limit it met.
+		now = due.Add(time.Second)
+		got = progress("include_hosted_cooldown=true&include_chat_limit=true")
+		if got.HostedCooldownUntil != "" || got.HostedCooldownChatLimit || got.Items[0].Channels[0].WaitChatLimit != chat {
+			t.Fatal("the ended limit is wrong", chat, got)
+		}
+	}
 }
 
 // A paused PR cannot take the slot, so during the wait the next PR files its

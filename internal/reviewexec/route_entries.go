@@ -159,6 +159,14 @@ func validRouteEntryTarget(ctx context.Context, tx *sql.Tx, project string, orig
 
 // CreateRouteEntry records a new route entry, or retargets an existing one.
 func (e *Engine) CreateRouteEntry(ctx context.Context, scope core.Scope, key string, request RouteEntryRequest) (json.RawMessage, error) {
+	raw, err := e.createRouteEntry(ctx, scope, key, request)
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return raw, err
+}
+
+func (e *Engine) createRouteEntry(ctx context.Context, scope core.Scope, key string, request RouteEntryRequest) (json.RawMessage, error) {
 	if ctx == nil || e == nil || e.store == nil || !validRouteTarget(request.TargetPullNumber) || (request.TargetPullNumber == 0) != request.Unassigned || !safeText(request.Reason, 2048) || strings.TrimSpace(request.Reason) == "" {
 		return nil, invalid()
 	}
@@ -208,7 +216,7 @@ func (e *Engine) CreateRouteEntry(ctx context.Context, scope core.Scope, key str
 // mutateRouteEntry applies a receiving decision or fix to an entry. Callers
 // have already validated the request exactly as for a routed finding.
 func (e *Engine) mutateRouteEntry(ctx context.Context, scope core.Scope, key, id, kind string, expected int64, request any, change func(*RouteEntry, string) error) (json.RawMessage, error) {
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route_entry." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	raw, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route_entry." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		entry, err := readRouteEntry(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err
@@ -227,6 +235,10 @@ func (e *Engine) mutateRouteEntry(ctx context.Context, scope core.Scope, key, id
 		}
 		return Receipt{ID: id, State: kind, Revision: entry.Revision}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return raw, err
 }
 
 func (e *Engine) routeIsEntry(ctx context.Context, scope core.Scope, id string) (bool, error) {
@@ -266,23 +278,24 @@ func pendingRouteEntries(ctx context.Context, q EvidenceQuery, project string, p
 	return count, err
 }
 
-// KnownRouteGap is one open or deferred item a reviewer should not report
-// again on a PR: a route entry or a finding routed away from or deferred on it.
+// KnownRouteGap is one item a reviewer should not report again on a PR: a route
+// entry, or a finding routed away from, deferred or rejected on it.
 type KnownRouteGap struct {
 	Title  string
 	Status string
 }
 
 // KnownRouteGaps lists, newest first, the route entries found on or aimed at a
-// PR and the PR's findings that were routed elsewhere or deferred. Callers
-// give them to a reviewer as already known. At most limit items.
+// PR and the PR's findings that were routed elsewhere or deferred. Rejected ones
+// come last, and never a major, which is worth a second look. Callers give them
+// to a reviewer as already known. At most limit items.
 func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64, limit int) ([]KnownRouteGap, error) {
 	if ctx == nil || e == nil || e.store == nil || !validRoutePull(pull) || limit < 1 || limit > 200 {
 		return nil, invalid()
 	}
 	var out []KnownRouteGap
 	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT body_json FROM review_route_entries WHERE project_id=? AND (target_pull_number=? OR origin_pull_number=?) AND (pending=1 OR json_extract(body_json,'$.disposition')='deferred') ORDER BY created_at DESC,id DESC LIMIT ?`, project, pull, pull, limit)
+		rows, err := tx.QueryContext(ctx, `SELECT body_json FROM review_route_entries WHERE project_id=? AND (target_pull_number=? OR origin_pull_number=?) AND (pending=1 OR json_extract(body_json,'$.disposition') IN ('deferred','rejected')) ORDER BY json_extract(body_json,'$.disposition')='rejected',created_at DESC,id DESC LIMIT ?`, project, pull, pull, limit)
 		if err != nil {
 			return err
 		}
@@ -313,7 +326,7 @@ func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64,
  JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
  JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision AND f.pull_number=m.pull_number
  JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision
- WHERE c.project_id=? AND f.pull_number=? AND f.disposition IN ('deferred','routed') ORDER BY f.decided_at DESC LIMIT ?`, project, pull, limit-len(out))
+ WHERE c.project_id=? AND f.pull_number=? AND (f.disposition IN ('deferred','routed') OR f.disposition='rejected' AND t.severity IN ('info','low','medium')) ORDER BY f.disposition='rejected',f.decided_at DESC LIMIT ?`, project, pull, limit-len(out))
 		if err != nil {
 			return err
 		}
@@ -325,8 +338,11 @@ func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64,
 				return err
 			}
 			status := "deferred"
-			if disposition == "routed" {
+			switch disposition {
+			case "routed":
 				status = routedStatus(target)
+			case "rejected":
+				status = rejectedStatus
 			}
 			out = append(out, KnownRouteGap{Title: title, Status: status})
 		}
@@ -334,6 +350,8 @@ func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64,
 	})
 	return out, err
 }
+
+const rejectedStatus = "decided not to fix"
 
 func routedStatus(target int64) string {
 	if target == 0 {
@@ -346,6 +364,8 @@ func routeEntryStatus(entry RouteEntry, pull int64) string {
 	switch {
 	case entry.Disposition == "deferred":
 		return "deferred"
+	case entry.Disposition == "rejected":
+		return rejectedStatus
 	case entry.TargetPullNumber == pull:
 		return "open on this PR"
 	default:

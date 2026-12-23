@@ -445,6 +445,12 @@ func (c *Client) requestWithTimeout(ctx context.Context, method string, segments
 }
 
 func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
+	return c.requestWithResponseBudgets(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, min(maxBytes, 64<<10), decode, wait, timeout, facts)
+}
+
+// Distinguish an endpoint's success receipt budget from its structured refusal
+// budget. Callers opt in explicitly; ordinary response limits are unchanged.
+func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes, maxErrorBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts) error {
 	operation := requestOperation(method, segments)
 	if err := ctx.Err(); err != nil {
 		if mutation {
@@ -491,6 +497,10 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "2")
 		r.Header.Set("X-FC-Job-Questions", "1")
+		r.Header.Set("X-FC-Job-Finish", "1")
+	}
+	if method == http.MethodGet && len(segments) == 5 && segments[4] == "jobs" {
+		r.Header.Set("X-FC-Job-Finish", "1")
 	}
 	if method == http.MethodGet && wakeDigestPath(segments) {
 		r.Header.Set("X-FC-Wake-Branches", "1")
@@ -551,6 +561,7 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		}
 		if wait.runDetails {
 			r.Header.Set("X-FC-Review-Start", "v2")
+			r.Header.Set("X-FC-Run-Lines", "1")
 		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")
@@ -596,9 +607,10 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 		ownedClient := *c.http
 		ownedClient.Timeout = timeout
 		// The shared transport stops waiting for headers after requestTimeout.
-		// An Actions diagnostic answers only after its provider reads (a big
-		// job log takes several seconds), so it needs its own header deadline.
-		if wait != nil && timeout > requestTimeout || timeout == ActionsDiagnosticBudget {
+		// Whatever has a longer budget answers only when its work is done (a big
+		// job log, a page picture), so it needs its own header deadline. The
+		// identity read keeps the shared connection for the operation after it.
+		if wait != nil && timeout > requestTimeout || timeout > bootstrapTimeout {
 			var cache *waitTransportCache
 			if !mutation {
 				cache = c.waitTransports
@@ -666,8 +678,8 @@ func (c *Client) requestWithCapabilities(ctx context.Context, method string, seg
 	}
 	responseLimit := maxBytes
 	success := response.StatusCode == expectedStatus || wait != nil && response.StatusCode == http.StatusOK
-	if !success && responseLimit > 64<<10 {
-		responseLimit = 64 << 10
+	if !success {
+		responseLimit = maxErrorBytes
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if err != nil {
@@ -808,6 +820,10 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Action = "Read and retain the operation in details.operation_id with review_operation_read (CLI: reviews operation). Cancel only with queued-only review_operation_control when cancellation is intended; issued work must follow its original recovery path. Do not submit another key to bypass it."
 		}
 	}
+	if result.Code == "login_worker_required" {
+		result.Message = "A read and write login must say which worker it acts as; nothing was changed."
+		result.Action = "Name one worker with --connector-worker WORKER_ID (connector_worker_id over MCP or in a credentials update file). Use --any-worker (any_worker) only for a login that must act as every worker. When adding an existing login to a project, that choice is --worker '*' (MCP worker_ids [\"*\"])."
+	}
 	if status == http.StatusConflict {
 		switch result.Code {
 		case "review_busy":
@@ -836,6 +852,30 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "worker_retirement_blocked":
 			result.Message = "The worker still owns unfinished jobs or pending notes."
 			result.Action = "Read workers retirement WORKER_ID (MCP worker_retirement_read). Finish or reassign jobs and resolve or reassign pending notes before retrying retirement."
+		case "approved_work_left":
+			result.Message = "This job still has work the user approved, so it can't finish. Nothing was changed."
+			result.Action = "Read approved_work on the job (job_read, CLI: jobs read) and finish that work. If it is already done, or the user no longer wants it, empty approved_work in the edit that finishes the job. If you are only checking the result, ask the builder about it; don't empty the field just to get the check through."
+		case "check_required":
+			result.Message = "This job needs a check before it can finish. Nothing was changed."
+			result.Action = "Record the result without completing the job, then ask a chat that didn't build it to compare it with done_when and record check with job_update. If the check no longer makes sense, set needs_check false with a check_off_reason."
+		case "result_required":
+			result.Message = "This job needs a check, and has no result to check yet. Nothing was changed."
+			result.Action = "The builder records result first with job_update. Then a chat that didn't build it records check in a separate edit."
+		case "check_off_reason_required":
+			result.Message = "Switching a job's check off needs a reason. Nothing was changed."
+			result.Action = "Send needs_check false together with check_off_reason (CLI: --check-off-reason). The reason stays in the job's history."
+		case "done_when_required":
+			result.Message = "A job that needs a check has to say when it is done. Nothing was changed."
+			result.Action = "Write done_when in the same edit as needs_check, or leave it as it was."
+		case "check_not_needed":
+			result.Message = "This job doesn't ask for a check, so none was recorded."
+			result.Action = "Complete the job with its result. If it should be checked, set needs_check first."
+		case "job_checked":
+			result.Message = "This job finished with a check, so what was checked can't change."
+			result.Action = "If the work isn't done after all, reopen the job with status active. That clears its result and check."
+		case "question_unsettled":
+			result.Message = "This job has a question to the user that isn't settled, so it can't finish. Nothing was changed."
+			result.Action = "Read the job's questions (job_read, CLI: jobs read). With job_question_update, accept the answer, or withdraw the question with a reason."
 		case "last_operator":
 			result.Message = "This worker is the only one that receives instance health alerts."
 			result.Action = "Ask a manager of the operations home project to set another operator (settings.health.operators) before retiring it."

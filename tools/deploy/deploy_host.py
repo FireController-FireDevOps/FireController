@@ -1294,12 +1294,42 @@ def prune_staging(current, keep_recent=2):
     return {"staging_removed": len(removed)}
 
 
-def copy_receipt(stream, target, size):
+# A deploy holds every custody lock while it receives a release, which usually
+# takes about two minutes. deploy.py's UPLOAD_STALL_SECONDS outlasts the longest
+# time this side can go without reading.
+RECEIPT_IDLE_SECONDS = 120  # without one byte moving
+RECEIPT_SECONDS = 30 * 60  # for the whole upload, including feeding the image import
+MATERIALIZE_SECONDS = 300
+IMPORT_FINISH_SECONDS = 300  # for the import once it has the whole image
+IMPORT_STOP_SECONDS = (10, 10, 30)  # after end of input, after TERM, after KILL
+
+
+class ImporterStillRunning(DeployError):
+    """The importer may still write, so what it uses must stay."""
+
+
+def wait_to_move(fd, event, deadline, what):
+    """Wait until fd can move bytes, but not past the idle or overall limit."""
+    left = deadline - time.monotonic()
+    poll = select.poll()
+    poll.register(fd, event)
+    if left <= 0 or not poll.poll(min(RECEIPT_IDLE_SECONDS, left) * 1000):
+        limit = ("took longer than %g s" % RECEIPT_SECONDS if deadline <= time.monotonic()
+                 else "stalled for %g s" % RECEIPT_IDLE_SECONDS)
+        raise DeployError(what + " " + limit + "; live service unchanged")
+
+
+def read_upload(stream, size, deadline):
+    wait_to_move(stream.fileno(), select.POLLIN, deadline, "deploy upload")
+    return stream.read(size)
+
+
+def copy_receipt(stream, write, size, deadline):
     while size:
-        block = stream.read(min(size, 1 << 20))
+        block = read_upload(stream, min(size, 1 << 20), deadline)
         if not block:
             raise DeployError("deploy upload disconnected before receipt completed")
-        target.write(block)
+        write(block)
         size -= len(block)
 
 
@@ -1333,31 +1363,68 @@ def cleanup_failed_import(before, tag, image, fds):
         log("partial_image_cleanup_unavailable")
 
 
-def import_image(stream, size, source, image, fds):
+def stop_importer(importer):
+    """End and reap a failed import. A stop request that arrives now waits for it."""
+    stops = [signal.SIGHUP, signal.SIGINT, signal.SIGTERM]
+    signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    importer.stdin.close()
+    for end, seconds in zip((lambda: None, importer.terminate, importer.kill), IMPORT_STOP_SECONDS):
+        end()
+        try:
+            importer.wait(seconds)
+        except subprocess.TimeoutExpired:
+            continue
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
+        return
+    # Its inherited descriptors keep all three locks held until it is really gone.
+    raise ImporterStillRunning("host image import could not be stopped; the deploy locks stay held until process %d ends; "
+                               "live service unchanged" % importer.pid)
+
+
+def import_image(stream, size, source, image, fds, deadline):
     tag = "localhost/firecontroller:" + source
     before = image_references()
     try:
-        with subprocess.Popen(["k3s", "ctr", "-n", "k8s.io", "images", "import", "-"],
-                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, pass_fds=fds) as importer:
-            try:
-                with importer.stdin:
-                    copy_receipt(stream, importer.stdin, size)
-                    if stream.read(1) != b"\n":
-                        raise DeployError("deploy upload disconnected before image receipt was confirmed")
-            except BrokenPipeError as error:
-                raise DeployError("host image import stopped during receipt") from error
-            if importer.wait() != 0:
+        importer = subprocess.Popen(["k3s", "ctr", "-n", "k8s.io", "images", "import", "-"], bufsize=0,
+                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, pass_fds=fds)
+        try:
+            pipe = importer.stdin.fileno()
+            os.set_blocking(pipe, False)
+
+            def feed(block):
+                left = memoryview(block)
+                while left:
+                    wait_to_move(pipe, select.POLLOUT, deadline, "host image import")
+                    with contextlib.suppress(BlockingIOError):
+                        left = left[os.write(pipe, left):]
+
+            copy_receipt(stream, feed, size, deadline)
+            if read_upload(stream, 1, deadline) != b"\n":
+                raise DeployError("deploy upload disconnected before image receipt was confirmed")
+            importer.stdin.close()
+            if importer.wait(IMPORT_FINISH_SECONDS) != 0:
                 raise DeployError("host image import failed")
+        except BrokenPipeError as error:
+            stop_importer(importer)
+            raise DeployError("host image import stopped during receipt") from error
+        except subprocess.TimeoutExpired as error:
+            stop_importer(importer)
+            raise DeployError("host image import did not finish within %g s; live service unchanged" % IMPORT_FINISH_SECONDS) from error
+        except BaseException:
+            stop_importer(importer)
+            raise
         if image_references().get(tag) != image.split("@", 1)[1]:
             raise DeployError("host image digest differs from the verified generation package")
         # An imported OCI index needs the explicit digest alias for CRI.
         subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "tag", "--force", tag, image],
-                       check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+                       check=True, stdout=subprocess.DEVNULL, timeout=60, pass_fds=fds)
         # Kubernetes' image clean-up deletes unused images on a full disk, and a
         # staged image is unused until the switch. prune_after_deploy still removes it.
         for name in (tag, image):
             subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "label", name, "io.cri-containerd.pinned=pinned"],
                            check=True, stdout=subprocess.DEVNULL, timeout=60, pass_fds=fds)
+    except ImporterStillRunning:
+        raise
     except BaseException:
         cleanup_failed_import(before, tag, image, fds)
         raise
@@ -1380,15 +1447,16 @@ def require_free_space(paths, upload_bytes, database):
 
 def receive_release(a, stream, work, fds):
     started = time.monotonic()
+    deadline = started + RECEIPT_SECONDS
     package, assets, payload = work / "generation.tar", work / "assets.json", work / "payload"
     log("deploy_upload_ready")
     for path, size in ((package, a.package_bytes), (assets, a.assets_bytes)):
         with path.open("xb") as target:
-            copy_receipt(stream, target, size)
+            copy_receipt(stream, target.write, size, deadline)
     subprocess.run([sys.executable, "-I", str(HERE / "generation_package.py"), "materialize",
                     "--source", a.source, "--image", a.image, "--package", str(package),
                     "--package-sha256", a.package_sha256, "--output", str(payload)],
-                   check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+                   check=True, stdout=subprocess.DEVNULL, timeout=MATERIALIZE_SECONDS, pass_fds=fds)
     for module in ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py"):
         if sha256(HERE / module) != sha256(payload / module):
             raise DeployError("host bootstrap differs from verified package: " + module)
@@ -1396,7 +1464,7 @@ def receive_release(a, stream, work, fds):
     a.fcd, a.assets = payload / "fcd", assets
     if sha256(a.fcd) != a.fcd_sha256:
         raise DeployError("fcd binary does not match its hash")
-    import_image(stream, a.image_bytes, a.source, a.image, fds)
+    import_image(stream, a.image_bytes, a.source, a.image, fds, deadline)
     # Recovery can replay the recorded candidate from its immutable helper
     # release. Retain only the small rollout script and exact asset binding.
     shutil.copyfile(payload / "kubernetes.py", HERE / "kubernetes.py")
@@ -1516,7 +1584,8 @@ def main(argv=None):
             require_free_space((HERE, SNAPSHOTS.parent), a.package_bytes + a.assets_bytes + a.image_bytes, DATA_DB)
             work = HERE / "bulk"
             work.mkdir(mode=0o700)
-            held.callback(shutil.rmtree, work)
+            # A later deploy removes what a running importer still needs.
+            held.push(lambda kind, *_: None if kind is ImporterStillRunning else shutil.rmtree(work))
             stream = held.enter_context(open(input_fd, "rb", buffering=0, closefd=False))
             payload = receive_release(a, stream, work, lock_descriptors)
         before = kubectl_json("get", "deployment", DEPLOYMENT)

@@ -66,3 +66,36 @@ func TestIncomingRouteNotifiesReceivingPRWorker(t *testing.T) {
 		t.Fatal("fix or rejection notified, or new route was silent", notices)
 	}
 }
+
+// Routing a finding and settling it each wake the merge gate; a refused change
+// does not.
+func TestRoutedFindingWakesMergeGate(t *testing.T) {
+	f, _, id := routeFixture(t, 1)
+	woken := func(want bool, why string) {
+		t.Helper()
+		select {
+		case <-f.e.MergeGateWake():
+			if !want {
+				t.Fatal("unexpected merge gate wake:", why)
+			}
+		default:
+			if want {
+				t.Fatal("no merge gate wake:", why)
+			}
+		}
+	}
+	woken(false, "before any route")
+	route := routeCreate(t, f, id, "wake-route", routeRequest(0, 0, 4))
+	woken(true, "routed")
+	if _, err := f.e.DecideFindingRoute(t.Context(), f.scope(t, attemptProject, f.writer, false), "wake-stale", route.ID, FindingRouteDecisionRequest{ExpectedRevision: adjudicationRevision(9), Disposition: "rejected", Reason: "Stale"}); err == nil {
+		t.Fatal("a stale decision was accepted")
+	}
+	woken(false, "refused decision")
+	routeDecision(t, f, route.ID, "wake-reject", 1, "rejected")
+	woken(true, "settled")
+	raw, err := f.e.CreateRouteEntry(t.Context(), f.scope(t, attemptProject, f.writer, false), "wake-entry", RouteEntryRequest{Title: "Known gap", TargetPullNumber: 4, Reason: "Fix it there"})
+	if err != nil {
+		t.Fatal(string(raw), err)
+	}
+	woken(true, "work recorded on the PR")
+}

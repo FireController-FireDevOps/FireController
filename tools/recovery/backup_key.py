@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Keep what a restore needs beside the backups in each cloud: the key, a note and the set-up files.
+
+The offsite copies are encrypted with a key that otherwise lives only in the
+server's rclone.conf. This puts that key next to them, so signing in to one
+cloud account is enough to restore. The set-up files are the ones around
+FireController that hold no secrets; each is checked for secrets first. No
+login is ever stored. Run on the backup host; it changes nothing there. See
+docs/offsite-backups.md.
+"""
+import argparse
+import configparser
+import datetime
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
+# A folder of its own: rclone puts a new file meant for the top of a OneDrive
+# connection's chosen folder at the top of the whole drive instead.
+FOLDER = "how-to-restore"
+# Settings of a cloud connection that say where it points, not who may use it.
+PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id")
+ROOT = "/var/lib/firecontroller"
+# The set-up files, relative to the server's root folder. Nothing else is copied.
+SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json",
+               "var/lib/firecontroller/operator-hosted-v1/catalog.json", "var/lib/firecontroller/operator-hosted-v1/merge-gate.json",
+               "var/lib/firecontroller/operator-offsite-v1/*/offsite.json")
+KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims,certificates.cert-manager.io,middlewares.traefik.io"
+CLUSTER_KINDS = "clusterissuers.cert-manager.io"
+# Made by the cluster, different after every change and useless on another server.
+SERVER_MADE = ("creationTimestamp", "generation", "managedFields", "resourceVersion", "uid")
+SERVER_NOTES = ("kubectl.kubernetes.io/last-applied-configuration", "deployment.kubernetes.io/revision")
+# Files whose values must never appear in a set-up file.
+SECRET_FILES = ("operator-hosted-v1/*.token", "operator-hosted-v1/*.secret", "operator-hosted-v1/*.pem", "operator-hosted-v1/*.url",
+                "operator-offsite-v1/*/rclone.conf", "operator-heartbeat/heartbeats.json", "operator-coderabbit-*/**/auth.json")
+LOOKS_SECRET = (
+    ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+    ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"),
+    ("an AWS key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
+    ("a password in an address", r"[a-z][a-z0-9+.-]*://[^/\s:@\"']+:[^/\s@\"']+@"),
+    ("a token in an address", r"https?://(?:[^/\s\"']*\.)?(?:ntfy\.sh|hc-ping\.com)/[^\s\"']+|https?://[^\s\"'?]+\?[^\s\"']*(?i:token|key|secret|sig|auth)[^\s\"'=]*=[^\s\"'&]+"
+                              r"|https?://[^/\s\"']+/(?:[^\s\"']*/)?(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}"),
+    ("a named secret", r"(?i)[\"']?\b[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
+)
+
+
+class Failed(Exception):
+    pass
+
+
+def sections(text):
+    parser = configparser.RawConfigParser()
+    parser.optionxform = str
+    parser.read_string(text)
+    return parser
+
+
+def section_text(name, values):
+    parser = configparser.RawConfigParser()
+    parser.optionxform = str
+    parser[name] = values
+    out = io.StringIO()
+    parser.write(out)
+    return out.getvalue().strip() + "\n"
+
+
+def values(text):
+    """The long strings in a secret file that are not plain words."""
+    return {v for v in re.findall(r"[A-Za-z0-9+/_=.~-]{16,}", text.replace("\\/", "/")) if re.search("[0-9]", v) and re.search("[A-Za-z]", v)}
+
+
+def secrets(root):
+    """Every secret value on this server, to look for in the set-up files."""
+    found = set()
+    for pattern in SECRET_FILES:
+        for path in (root / ROOT[1:]).glob(pattern):
+            text = path.read_text()
+            if path.name == "rclone.conf":  # its other settings are names and folders
+                text = "\n".join(v for s in sections(text).values() for k, v in s.items() if re.search("pass|secret|token|key|client_id", k))
+            elif path.name == "heartbeats.json":
+                text = "\n".join(v for k, v in json.loads(text).items() if k.endswith("_url"))
+            # An address counts by its private part, not its public host.
+            here = values(re.sub(r"https?://[^/\s\"]+/", " ", text))
+            if not here:
+                raise Failed("found nothing to check for in " + path.name)
+            found |= here
+    return found
+
+
+def looks_secret(text, known):
+    """What in this text looks secret, in words, or None. Never the value."""
+    if any(value in text for value in known):
+        return "one of this server's own secrets"
+    return next((what for what, pattern in LOOKS_SECRET if re.search(pattern, text)), None)
+
+
+def cluster(kubectl, args):
+    result = subprocess.run([*kubectl, *args, "-o", "json"], capture_output=True, timeout=60)
+    if result.returncode:
+        raise Failed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
+    items = []
+    for item in json.loads(result.stdout)["items"]:
+        meta = item["metadata"]
+        if item["kind"] == "Secret" or meta["name"] == "kube-root-ca.crt":
+            continue
+        item.pop("status", None)
+        for name in SERVER_MADE:
+            meta.pop(name, None)
+        for name in SERVER_NOTES:
+            (meta.get("annotations") or {}).pop(name, None)
+        items.append(item)
+    if not items:
+        raise Failed("there were no Kubernetes objects to copy")
+    return sorted(items, key=lambda item: (item["kind"], item["metadata"]["name"]))
+
+
+def setup_files(root, kubectl, namespace):
+    """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
+    files, left_out, known = {}, [], secrets(root)
+    if not known:
+        raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
+    for item in cluster(kubectl, ["-n", namespace, "get", KINDS]) + cluster(kubectl, ["get", CLUSTER_KINDS]):
+        files["kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])] = json.dumps(item, indent=1, sort_keys=True) + "\n"
+    for pattern in SETUP_FILES:
+        found = [path for path in root.glob(pattern) if path.is_file()]
+        if not found:
+            raise Failed("no set-up file matches " + pattern)
+        for path in found:
+            files["files/" + str(path.relative_to(root))] = path.read_text()
+    for name, text in sorted(files.items()):
+        what = looks_secret(text, known)
+        if what:
+            left_out.append("%s holds what looks like %s" % (name, what))
+            del files[name]
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(files):
+            archive.writestr(zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0)), files[name], zipfile.ZIP_DEFLATED)
+    return out.getvalue(), left_out
+
+
+def documents(config, settings):
+    """The folder the backups are in, the key file and the note, for one destination."""
+    crypt = config["remote"].split(":", 1)[0]
+    if crypt not in settings or settings[crypt].get("type") != "crypt":
+        return None
+    base = settings[crypt]["remote"]
+    cloud = base.split(":", 1)[0]
+    key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + section_text(crypt, dict(settings[crypt]))
+    where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in PUBLIC})
+    fetch = json.dumps({"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
+                        "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
+                        "keep": 1, "timeout": "60m", "max_bundle_bytes": 17179869184}, indent=2)
+    note = f"""How to restore FireController from these backups
+===============================================
+
+The folder beside this one, with the scrambled name, holds FireController's backups,
+encrypted. {KEY}, next to this note, opens them. Anyone who can read both can
+read the backups, so keep them private.
+
+You need: this cloud account, the FireController repository, and a Linux machine.
+/PRIVATE below is any new folder that only you can read (chmod 700).
+
+1. Get the programs as docs/rebuild-lost-server.md in the repository says (step 2).
+
+2. Sign in to this cloud account. Run
+       /PRIVATE/rclone config --config /PRIVATE/rclone.conf
+   and make a connection with this name and these settings:
+
+{indent(where)}
+3. Add the key: put the contents of {KEY} at the end of /PRIVATE/rclone.conf,
+   then run chmod 600 /PRIVATE/rclone.conf
+
+4. Save this as /PRIVATE/offsite.json:
+
+{indent(fetch)}
+   Then fetch the newest backup and restore it:
+       fcd backup-fetch --config /PRIVATE/offsite.json --destination /PRIVATE/fetched
+       fcd restore --bundle /PRIVATE/fetched/BACKUP_ID --data-dir /PRIVATE/data --timeout 45m
+
+5. Go on with step 4 of docs/rebuild-lost-server.md. For its step 6, {SETUP} beside
+   this note holds the server's set-up files: Kubernetes objects, web address and proxy
+   settings, review set-up, backup settings and timers. files/ goes back to the same paths.
+
+6. Make these again. They are not stored here on purpose, and no records are lost without them.
+
+   GitHub token (github.token)            GitHub, Settings, Developer settings, Personal access tokens
+   GitHub App key (merge-gate.pem)        GitHub, the App's settings page, Private keys
+   GitHub webhook secret                  any new random value, set both in the webhook or App settings
+     (github-webhook.secret)              on GitHub and on the server
+   CodeRabbit logins (auth.json, three)   sign each account in again with the CodeRabbit command line tool
+   Cloud logins (rclone.conf)             OneDrive and Google: sign in with rclone config; Google also needs
+                                          its OAuth client from Google Cloud. S3: a new access key in AWS IAM
+   Phone alert address (health-push.url)  a new private ntfy topic, then subscribe to it on the phone
+   Outside monitor addresses              the two checks' ping addresses, on the monitor's site
+     (heartbeats.json)
+   FireController logins                  the admin token is made in step 4 of the guide; then a new login for
+                                          each person, worker and connected app
+   HTTPS certificate                      issued again by itself once the web address points at the new server
+
+If a backup does not open, the key was changed after it was made. The earlier key is
+here too, as backup-key-until-DATE.conf: use that one for backups from before the date.
+"""
+    return base, key, note
+
+
+def indent(text):
+    return "".join("       " + line + "\n" for line in text.splitlines())
+
+
+class Folder:
+    """The cloud folder, reached with a private copy of the login so the server's own file is never written."""
+
+    def __init__(self, binary, conf, base, work):
+        self.binary, self.conf, self.work = binary, conf, work
+        self.base = (base if base.endswith(":") else base.rstrip("/") + "/") + FOLDER + "/"
+
+    def run(self, *args):
+        result = subprocess.run([self.binary, "--config", str(self.conf), *args], capture_output=True, timeout=300)
+        if result.returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
+            return b"[]"
+        if result.returncode:
+            raise Failed("rclone %s failed (exit %d)" % (args[0], result.returncode))  # its message can hold private details
+        return result.stdout
+
+    def names(self):
+        return {item["Name"] for item in json.loads(self.run("lsjson", self.base, "--files-only", "--max-depth", "1"))}
+
+    def read(self, name):
+        return self.run("cat", self.base + name)
+
+    def write(self, name, body):
+        path = self.work / "upload"
+        path.write_bytes(body)
+        self.run("copyto", str(path), self.base + name, "--ignore-times")
+        if self.read(name) != body:
+            raise Failed(name + " did not read back as written")
+
+
+def keep(config_path, now, setup=None):
+    config = json.loads(Path(config_path).read_text())
+    text = Path(config["rclone_config"]).read_text()
+    found = documents(config, sections(text))
+    if found is None:
+        return "not encrypted, so there is no key to store"
+    base, key, note = found
+    with tempfile.TemporaryDirectory() as work:  # private to this user
+        conf = Path(work, "rclone.conf")
+        conf.touch(0o600)
+        conf.write_text(text)
+        folder = Folder(config["rclone_binary"], conf, base, Path(work))
+        names, done = folder.names(), []
+        old = folder.read(KEY).decode() if KEY in names else None
+        if old != key:
+            if old is not None and sections(old) != sections(key):
+                earlier = "backup-key-until-%s.conf" % now.strftime("%Y%m%d-%H%M%S")
+                folder.write(earlier, old.encode())  # first, so a key is never lost
+                done.append("the earlier key kept as " + earlier)
+            folder.write(KEY, key.encode())
+            done.append("key written")
+        for name, body, what in ((NOTE, note.encode(), "note"), (SETUP, setup, "set-up files")):
+            if body is not None and (name not in names or folder.read(name) != body):
+                folder.write(name, body)
+                done.append(what + " written")
+    return "; ".join(done) or "up to date"
+
+
+def alert(address_file, note=""):
+    """Send one phone alert through the address FireController's own health alerts use."""
+    body = ("The six-hourly copy of the backup key, restore note and set-up files to the clouds failed. The backups themselves are separate. "
+            "Details, on the server: journalctl -u firecontroller-backup-key.service -n 20")
+    request = urllib.request.Request(address_file.read_text().strip(), data=((note + " " if note else "") + body).encode(), method="POST",
+                                     headers={"Title": "FireController: backup key copy failed", "Priority": "high", "Tags": "warning"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            response.read(4096)
+    except (OSError, ValueError):
+        print("the alert could not be sent", file=sys.stderr)  # its message can hold the address
+        return 1
+    print("alert sent")
+    return 0
+
+
+def attempt(paths, setup_from):
+    """Bring each destination up to date. Returns the ones that failed, and whether anything else did."""
+    failed, setup, trouble = [], None, False
+    if setup_from:
+        try:
+            setup, left_out = setup_files(*setup_from)
+            for line in left_out:
+                trouble = True
+                print("LEFT OUT: " + line, file=sys.stderr, flush=True)
+        except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
+            trouble = True  # the key and note still go; the last good copy of the set-up files stays
+            print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
+    for path in paths:
+        name = Path(path).parent.name
+        try:
+            print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup)), flush=True)
+        except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
+            failed.append(path)
+            print("%s: FAILED: %s" % (name, error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
+    return failed, trouble
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--batch", type=Path, default="/etc/firecontroller/offsite-batch.json", help="the offsite batch settings, which list each destination")
+    parser.add_argument("--only", type=Path, help="one destination's offsite.json instead")
+    parser.add_argument("--root", type=Path, default="/", help="the folder that holds the server's etc and var")
+    parser.add_argument("--kubectl", default="/usr/local/bin/k3s kubectl")
+    parser.add_argument("--namespace", default="firecontroller")
+    parser.add_argument("--tries", type=int, default=1, help="how often to try before failing")
+    parser.add_argument("--pause", type=float, default=300, help="seconds between tries")
+    parser.add_argument("--alert", type=Path, metavar="FILE", help="only send the failure alert, to the address in this file")
+    parser.add_argument("--alert-note", default="", help="words to put before the alert, such as for a test")
+    args = parser.parse_args(argv)
+    if args.alert:
+        return alert(args.alert, args.alert_note)
+    paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
+    for left in reversed(range(max(1, args.tries))):
+        paths_failed, trouble = attempt(paths, (args.root, args.kubectl.split(), args.namespace))
+        if not paths_failed and not trouble:
+            return 0
+        if left:
+            time.sleep(args.pause)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

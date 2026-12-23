@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // The baseline pins the first comparison, not the latest scheduling deadline.
@@ -52,38 +54,41 @@ func latestCooldownAttempt(ctx context.Context, q EvidenceQuery, o Operation) (A
 	return a, waitDependencyError(err)
 }
 
-func retainedCooldownDeadline(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (time.Time, error) {
+// retainedCooldownDeadline also reports whether the limit is CodeRabbit's chat
+// limit instead of its review allowance.
+func retainedCooldownDeadline(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (time.Time, bool, error) {
 	original, err := historicalCooldownOperation(ctx, q, o, a)
 	if err != nil {
-		return time.Time{}, waitDependencyError(err)
+		return time.Time{}, false, waitDependencyError(err)
 	}
 	if o.Channel == "cli" {
 		record, err := readCLIAllowanceRecord(ctx, q, original, a)
 		if err != nil {
-			return time.Time{}, waitDependencyError(err)
+			return time.Time{}, false, waitDependencyError(err)
 		}
 		if record.Observation.Remaining != 0 {
-			return time.Time{}, waitUnavailable()
+			return time.Time{}, false, waitUnavailable()
 		}
-		return cliExhaustionDeadline(ctx, q, a)
+		due, err := cliExhaustionDeadline(ctx, q, a)
+		return due, false, err
 	}
 	record, err := readHostedAllowanceRecord(ctx, q, original, a)
 	if err != nil {
-		return time.Time{}, waitDependencyError(err)
+		return time.Time{}, false, waitDependencyError(err)
 	}
 	if record.Input.Observation.State != "cooldown_observed" {
-		return time.Time{}, waitUnavailable()
+		return time.Time{}, false, waitUnavailable()
 	}
 	var at string
 	if err := q.QueryRowContext(ctx, `SELECT created_at FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&at); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return time.Time{}, waitUnavailable()
+			return time.Time{}, false, waitUnavailable()
 		}
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	ended, valid := attemptRecordedTime(at)
 	if !valid || !record.Input.Observation.RetryNotBefore.After(ended) {
-		return time.Time{}, waitUnavailable()
+		return time.Time{}, false, waitUnavailable()
 	}
-	return record.Input.Observation.RetryNotBefore, nil
+	return record.Input.Observation.RetryNotBefore, record.Input.Observation.Reason == reviewprovider.HostedChatCooldownReason, nil
 }

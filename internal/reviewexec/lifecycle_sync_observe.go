@@ -311,6 +311,21 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	if ctx.Err() != nil {
 		return nil
 	}
+	// Read which jobs ran before the write below: it holds the only writer.
+	var noMachine []string
+	rerunning := false
+	if ciObserved != nil && (settledHeadCI(*ciObserved, true).State == "failure" || settledHeadCI(*ciObserved, false).State == "failure") {
+		var branch string
+		if err := e.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+			branch, err = integrationBranch(ctx, tx, target.project)
+			return err
+		}); err != nil {
+			return err
+		}
+		if settledHeadCI(*ciObserved, branch != "").State == "failure" {
+			noMachine, rerunning = jobsWithoutMachine(ctx, target.reader, *ciObserved, branch != "", s.options.Now())
+		}
+	}
 	externalDeferred := false
 	collectionErr := providerErr
 	err = retryLifecyclePublication(ctx, func(appendLimit int) error {
@@ -333,7 +348,13 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 					return err
 				}
 				settled := settledHeadCI(*ciObserved, branch != "")
+				if settled.State == "failure" && rerunning {
+					settled = headCIResult{}
+				}
 				ciResult = reviews.CIResult{State: settled.State, Unchanged: settled.Unchanged}
+				if settled.State == "failure" {
+					ciResult.NoMachine = noMachine
+				}
 				if settled.State != "" {
 					ciResult.Answered, ciResult.Waiting = s.openCIWaiters(target, *ciObserved, settled.State)
 				}

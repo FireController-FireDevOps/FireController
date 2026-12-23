@@ -20,6 +20,7 @@ import type { ReviewPullSummary } from './types';
 import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { DetailGap } from './detail-separator';
+import { NumberField } from './number-field';
 import './review-scheduling.css';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
@@ -762,30 +763,26 @@ export function ReviewRoundsControl({
               }}
             >
               <span className="review-rounds-form-title">Set remaining rounds</span>
-              <label>
-                {`More rounds beyond the ${takenText(progress?.used ?? 0, held)}, up to`}
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  onDoubleClick={selectNumber}
-                  min={1}
-                  max={1000}
-                  value={maximum}
-                  onChange={(event) => setMaximum(event.target.value)}
-                />
-              </label>
-              <label>
-                At least this many more
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  onDoubleClick={selectNumber}
-                  min={0}
-                  max={1000}
-                  value={minimum}
-                  onChange={(event) => setMinimum(event.target.value)}
-                />
-              </label>
+              <NumberField
+                label={`More rounds beyond the ${takenText(progress?.used ?? 0, held)}, up to`}
+                inputMode="numeric"
+                onDoubleClick={selectNumber}
+                min={1}
+                max={1000}
+                value={maximum}
+                onChange={setMaximum}
+                shown={editEpoch > 0}
+              />
+              <NumberField
+                label="At least this many more"
+                inputMode="numeric"
+                onDoubleClick={selectNumber}
+                min={0}
+                max={1000}
+                value={minimum}
+                onChange={setMinimum}
+                shown={editEpoch > 0}
+              />
               <button type="submit" disabled={blocked || !grantValid}>
                 Set rounds
               </button>
@@ -804,18 +801,16 @@ export function ReviewRoundsControl({
               }}
             >
               <span className="review-rounds-form-title">Clean-streak target</span>
-              <label>
-                Clean reviews in a row
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  onDoubleClick={selectNumber}
-                  min={1}
-                  max={1000}
-                  value={taper || String(progress?.taper ?? '')}
-                  onChange={(event) => setTaper(event.target.value)}
-                />
-              </label>
+              <NumberField
+                label="Clean reviews in a row"
+                inputMode="numeric"
+                onDoubleClick={selectNumber}
+                min={1}
+                max={1000}
+                value={taper || String(progress?.taper ?? '')}
+                onChange={setTaper}
+                shown={editEpoch > 0}
+              />
               <button type="submit" disabled={blocked || !taperValid || !progress?.configured}>
                 Set target
               </button>
@@ -907,7 +902,7 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
 export function githubMergeableNow(status: ReviewPullSummary['merge_status']): boolean {
   return status?.state === 'ready' || status?.reason === 'github_unstable' || status?.reason === 'github_has_hooks';
 }
-/** The merge control stays off until the PR's review closes; the merge pill says so too. */
+/** Merging and turning auto-merge on wait until the PR's review closes; turning it off never does. */
 export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
 
 type PullMergeControl = {
@@ -945,7 +940,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
   const reason =
     pull.is_draft && intent === 'enable'
       ? 'Draft PRs can’t auto-merge.'
-      : !reviewClosed
+      : !reviewClosed && intent !== 'disable'
         ? reviewsOpenMergeHold
         : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
           ? 'The current PR head or base is unavailable.'

@@ -13,6 +13,8 @@ type textFileFailure uint8
 const (
 	textFileOK textFileFailure = iota
 	textFileInvalid
+	textFileInvalidType
+	textFileInvalidUTF8
 	textFilePermissions
 	textFileTooLarge
 	textFileMissing
@@ -54,12 +56,23 @@ func readPrivateTextFileMeasured(path string, maxBytes int) (string, textFileFai
 	if failure := privateTextFileInfo(opened, maxBytes); failure != textFileOK {
 		return "", failure, opened.Size()
 	}
+	pathInfo, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, pathInfo) || privateTextFileInfo(pathInfo, maxBytes) != textFileOK {
+		return "", textFileInvalid, 0
+	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {
 		return "", textFileUnreadable, 0
 	}
-	if len(data) > maxBytes || !utf8.Valid(data) {
+	latest, err := f.Stat()
+	if err != nil || !os.SameFile(info, latest) || privateTextFileInfo(latest, maxBytes) != textFileOK {
 		return "", textFileInvalid, 0
+	}
+	if len(data) > maxBytes {
+		return "", textFileInvalid, 0
+	}
+	if !utf8.Valid(data) {
+		return "", textFileInvalidUTF8, 0
 	}
 	return string(data), textFileOK, int64(len(data))
 }
@@ -73,7 +86,7 @@ func privateTextFileReadFailure(err error) textFileFailure {
 
 func privateTextFileInfo(info os.FileInfo, maxBytes int) textFileFailure {
 	if !info.Mode().IsRegular() {
-		return textFileInvalid
+		return textFileInvalidType
 	}
 	if info.Size() > int64(maxBytes) {
 		return textFileTooLarge
@@ -107,6 +120,24 @@ func prepareTextFiles(values map[string]string, limits map[string]int) bool {
 func readPrivateTextFileArgument(path string, limit int, flag string) (string, bool, *diagnostic) {
 	value, failure, size := readPrivateTextFileMeasured(path, limit)
 	switch failure {
+	case textFileInvalidType:
+		return "", false, &diagnostic{
+			Code:    "invalid_arguments",
+			Message: "The file supplied for " + flag + " must be a regular file, not a symlink, directory or special file.",
+			Action:  "Supply the intended text in a private regular file, then retry with the original --key. No request was sent.",
+		}
+	case textFileInvalidUTF8:
+		return "", false, &diagnostic{
+			Code:    "invalid_arguments",
+			Message: "The file supplied for " + flag + " is not valid UTF-8.",
+			Action:  "Supply the intended text as valid UTF-8, then retry with the original --key. No request was sent.",
+		}
+	case textFileInvalid:
+		return "", false, &diagnostic{
+			Code:    "invalid_arguments",
+			Message: "The file supplied for " + flag + " changed or could not be verified as a private regular file.",
+			Action:  "Verify the intended file is stable and private, then retry with the original --key. No request was sent.",
+		}
 	case textFileTooLarge:
 		return "", false, &diagnostic{
 			Code:    "invalid_arguments",

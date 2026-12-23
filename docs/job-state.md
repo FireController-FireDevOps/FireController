@@ -8,15 +8,15 @@ The service, CLI, MCP adapter and browser implement the selected model below, re
 
 ## One working record
 
-A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope and completion criteria in the brief, and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
+A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope in the brief, what finished looks like in ["Done when"](job-finish.md), and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
 
-`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
+`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result`, `check` and `check_off_reason`](job-finish.md), and [`approved_work`](#approved-work) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
 
 The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
 
 ## Typed blockers
 
-An actionable job with one or more live blockers shows as blocked. It can hold up to twenty unique waits. Each has a stable ID.
+An actionable job with one or more live blockers shows as blocked. New writes admit at most twenty unique waits. Each has a stable ID. Older independent limits and migrated waits can leave a retained set above twenty; current live-blocker reads accept up to 41 for recovery. Read the live blocker IDs and revision, clear one confirmed resolved wait by its ID with its reason and the current revision and key, and reread before clearing another. New additions remain limited to twenty.
 
 | Kind | Add fields | Clear condition |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ An actionable job with one or more live blockers shows as blocked. It can hold u
 
 GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
 
-A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears keep the remaining waits and send no unblock message. Parked and completed work stays stopped.
+A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears that leave other live waits keep those waits and send no unblock message. Parked and completed work stays stopped.
 
 ## Blocker notices
 
@@ -36,11 +36,33 @@ A person or text blocker on active work opens one owned notice to the creator or
 
 A [question to the user](job-questions.md) that holds the whole job adds its own linked wait. It sends no notice to the creator, and only settling the question clears it.
 
+## Who is working on it
+
+Every unfinished job says whether anyone is working on it and when it last moved. FireController works this out from what it recorded; an agent can't set it. A job read and the job list include it as `work` when the request has the header `X-FC-Job-Finish: 1`, and the website shows it on the job page and in the job list.
+
+| `state` | When |
+| --- | --- |
+| `waiting` | The job has a live blocker. On a parked job only another job, a PR, CI or an open question to the user counts. |
+| `working` | It is active, its assignee is neither paused nor retired, and it moved within its quiet threshold. |
+| `nobody` | Anything else. `reason` is `parked`, `stopped` (blocked without a blocker), `unassigned`, `worker_paused`, `worker_retired`, `quiet`, `unreachable` or `no_answer` (see [quiet work](#quiet-work)). |
+
+A job moves when its progress, assignee, status, ["Done when", result or check](job-finish.md) or approved work changes, or its last blocker clears. A new title, brief or message doesn't count. FireController sees job records, not what a chat is doing, so an agent that works for hours without an update shows as quiet.
+
+### Approved work
+
+`approved_work` says, in a line, what the user has said yes to on this job and isn't finished. An agent writes it when the user approves something that isn't being done straight away, shortens it as parts finish, and empties it when nothing is left. The job [can't finish](job-finish.md#approved-work) before that. It holds 1,000 bytes. The user's yes itself is not checked: the job shows which worker recorded it.
+
+While it is set, an agent can't park the job and forget it: see below. When the user says "not now", that takes the approval back: the agent empties the field when it parks the job, and writes the reason in progress. Such a job raises no alert.
+
 ## Quiet work
 
-An active job with zero live blockers becomes quiet after two hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.
+An active job with zero live blockers becomes quiet after four hours without a real progress change. Creation, reactivation, reassignment and final unblock start a new quiet interval. An ordinary title edit or message does not renew it. A job-specific `quiet_timeout_seconds` or `--quiet-timeout-seconds` from 1 to 2592000 overrides the [typed setting](settings.md). Zero restores its effective default.
 
-A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project coordinator when there is no active assignee. From the first reminder, one hour later, it goes to the creator or coordinator. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. When the assigned worker is [paused](worker-pause.md), the notice skips it and goes to the project coordinator, or to the creator when the coordinator is missing or paused too. It gives the pause reason. Pausing the worker later moves the next reminder there, without an extra notice. The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
+A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project coordinator when there is no active assignee. From the first reminder, one hour later, it goes to the creator or coordinator. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. When the assigned worker is [paused](worker-pause.md), the notice skips it and goes to the project coordinator, or to the creator when the coordinator is missing or paused too. It gives the pause reason. For a job with its result recorded and only its [check](job-finish.md#the-check) missing, the notice says that. Pausing the worker later moves the next reminder there, without an extra notice. What happened to the job's agent goes into the [job's history](job-history.md) once each, until the job moves again: `quiet` when FireController asked it, `unreachable` when nothing can wake it or its last wake failed, and `no_answer` when four hours after asking the job still hasn't moved. The job then shows `unreachable` or `no_answer`.
+
+A parked job, or a blocked one without a blocker, also counts as quiet while it has [approved work](#approved-work) left. That notice goes to the project coordinator, or to the job's creator when the coordinator is missing or paused, because whoever stopped the job won't move it. It stops when the job is active again, waits for a job, PR, CI or an open question to the user, or has no approved work left. Text on a parked job doesn't stop it, because nobody is reminded of that text.
+
+The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
 
 ## Default reads
 
@@ -67,6 +89,8 @@ The read requires ordinary project read authorization and observes job metadata 
 Focused source tests cover authorization and project isolation, coherent reads during atomic updates, large-job omission, UTF-8 boundaries, worst-case HTML escaping, malformed current progress and strict client response validation. CLI/MCP tests exercise the same native route without context fanout. Installed client rollout and hands-on deployment qualification remain separate.
 
 ## Explicit history reads
+
+[A job's history](job-history.md) shows everything that happened on a job in one list. The reads below are the exact archives behind parts of it.
 
 `GET .../jobs/{job_id}/progress/history`, CLI `jobs progress-history` and MCP `job_progress_history` provide one explicit newest-first progress archive. Each item contains `id`, `project_id`, `job_id`, `job_revision`, `sequence`, `actor_id`, `worker_id`, `progress` and `created_at`. Archive selection is bounded and cursor-based; normal reads never walk it. `GET .../jobs/{job_id}/history/{revision}`, CLI `jobs revision JOB_ID REVISION` and MCP `job_revision_read` read exactly one retained native state, including its original full brief, historical progress when present, revision, actor and recording time. The scoped indexed lookup does not page through history, load current notes/checklists or perform writes/provider work. A missing retained revision returns `not_found`; it never substitutes today’s state, another revision or unimported source history. Ordinary job revision history remains a separate ascending audit for discovering edited job states. Its pages contain whole retained entries within a 4 MiB encoded response budget, including the continuation envelope. The requested item limit is an upper bound: large snapshots can produce a shorter page with `has_more` and a cursor from its last included revision. Follow that cursor rather than assuming a short page is final. Valid legacy snapshots without progress keep their original shape; malformed or oversized stored snapshots fail safely without changing retained data.
 

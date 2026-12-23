@@ -171,6 +171,9 @@ describe('live private project views', () => {
       summary = f.add(['job-summary', 'job_one']),
       delivery = f.add(['delivery', '', '']),
       brief = f.add(['job', 'job_one']),
+      changes = f.add(['changes']),
+      search = f.add(['search', 'backup', '', '']),
+      otherChanges = f.add(['changes'], true, ['fc', 'session', 'instance', 'other', 'worker']),
       other = f.add(['job-summary', 'job_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
     try {
       await refreshProjectMetadata(
@@ -182,6 +185,9 @@ describe('live private project views', () => {
       expect(summary.reads()).toBe(1);
       expect(delivery.reads()).toBe(1);
       expect(brief.reads()).toBe(0);
+      expect(changes.reads()).toBe(1);
+      expect(search.reads()).toBe(0);
+      expect(otherChanges.reads()).toBe(0);
       expect(other.reads()).toBe(0);
     } finally {
       f.close();
@@ -336,11 +342,11 @@ describe('live private project views', () => {
   it('refreshes unified current progress and invalidates only its explicit history on job changes', async () => {
     const f = fixture(),
       job = f.add(['job', 'job_one']),
-      history = f.add(['job-progress-history', 'job_one', ''], false),
-      openHistory = f.add(['job-progress-history', 'job_one', 'open']),
+      history = f.add(['job-log', 'job_one', ''], false),
+      openHistory = f.add(['job-log', 'job_one', 'open']),
       other = f.add(['job', 'job_two']),
       inbox = f.add(['inbox', '']),
-      old = f.add(['job-progress-history', 'job_one', ''], false, ['fc', 'old', 'instance', 'project', 'worker']);
+      old = f.add(['job-log', 'job_one', ''], false, ['fc', 'old', 'instance', 'project', 'worker']);
     try {
       await refreshProjectMetadata(
         f.client,
@@ -363,7 +369,7 @@ describe('live private project views', () => {
   it('refreshes default attached notes through active jobs without opening histories or worker inboxes', async () => {
     const f = fixture(),
       job = f.add(['job', 'job_one']),
-      history = f.add(['job-progress-history', 'job_one', ''], false),
+      history = f.add(['job-log', 'job_one', ''], false),
       inbox = f.add(['inbox', '']),
       other = f.add(['job', 'job_one'], true, ['fc', 'session', 'instance', 'foreign', 'worker']);
     try {

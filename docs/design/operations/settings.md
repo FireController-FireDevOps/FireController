@@ -14,11 +14,11 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
-| [Settings registry](#settings-registry) | 42 | Settings page, `fc settings`, MCP `setting_*`. Live. |
+| [Settings registry](#settings-registry) | 43 | Settings page, `fc settings`, MCP `setting_*`. Live. |
 | [Per-PR, worker and role records](#per-pr-worker-and-role-records) | 8 | Each has its own page, CLI command and MCP tool. Live. Not settings of a project or instance; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
 | [Fixed in code](#fixed-in-code) | 24 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27. F33 is shown only as a removal record and is not counted. |
-| **Total** | **92** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 11 rows marked NEW. |
+| **Total** | **93** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 12 rows marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 
@@ -29,7 +29,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R1 | `settings.review.auto_restack` | `off` | Keep live (1) | Stop unexpected branch pushes without stopping coordination. Now wired: the code-level pause was removed. |
 | R2 | `settings.review.hosted_dispatch` | `on` | Keep live (2) | Stop new CodeRabbit quota spend while issued work settles. |
 | R3 | `settings.review.cli_dispatch` | `on` | Keep live (3) | Drain a broken CLI reviewer without killing running attempts. |
-| R4 | `settings.jobs.quiet_timeout_seconds` **NEW** | 7200 | Keep live | Projects differ in how long work can sit before it counts as quiet. A per-job value still wins. |
+| R4 | `settings.jobs.quiet_timeout_seconds` **NEW** | 14400 (7200 until 23 Dec 2026) | Keep live | Projects differ in how long work can sit before it counts as quiet. A per-job value still wins. |
 | R5 | `settings.workers.launch_deadline_seconds` **NEW** | 600 | Keep live | Slow hosts need longer for a spawned worker to send its startup receipt. |
 | R6 | `settings.coordinator.feed` (project only) **NEW** | `off` | Keep live | Lets a project choose whether its coordinator is woken, only inboxed or not told about red watched branches and merges. |
 | R7 | `settings.wake.routine_interval_seconds.<worker>` | 900 | Keep live (20) | The routine wake interval is the main usage cost of an idle worker. |
@@ -68,6 +68,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R40 | `settings.health.operations_home` (was L9, instance) | none | Moved 18 Dec | Says which project receives instance health issues. Store `health`. |
 | R41 | `settings.health.operators` (was L9, instance) | none | Moved 18 Dec | Workers there who receive them. Store `health`. |
 | R42 | `settings.review.auto_enroll_authors` **NEW** | none | Live 22 Dec | Queues open PRs by their author's GitHub account id with given rounds, usually closed, and opens the rounds once anyone else commits ([review execution](../../review-execution.md#queueing-prs-by-author)). Records the writer and worker as authorizer. Store `review_auto_enroll`. |
+| R43 | `settings.inbox.friction_review_days` **NEW** | 7 | Keep live | Projects differ in how often their coordinator should review the [mistakes log](../../notes.md#mistakes-log). 0 turns the reminder off. |
 
 Rows R28 to R41 keep their value in the feature's own revisioned record, named by the store. All keys of one store share its revision, which running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`), so a write is never half seen. They have project scope only (R40 and R41 instance only), and their history is the feature's own events rather than `setting_history`. R28 to R39 need project write; other project settings need a project manager.
 

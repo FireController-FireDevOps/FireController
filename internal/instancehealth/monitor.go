@@ -19,6 +19,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
@@ -111,7 +112,8 @@ type Monitor struct {
 	webhookQuiet         int
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
-	normalPushAfter      string // process-local progress past held normal notices
+	branchAttempts       map[branchAttempt]reviewprovider.ActionsAttempt // from the last pass
+	normalPushAfter      string                                          // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
 	reviewIdleOpenOffset int
 	stuckCheckMu         sync.Mutex
@@ -182,6 +184,14 @@ func (m *Monitor) Check(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	chat := finding{kind: chatLimitKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		chat, err = chatLimits(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	findings = append(findings, chat)
 	partly := []string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
 		partly, err = partlyReadReviews(ctx, tx, now)
@@ -238,7 +248,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pushErr := m.push(ctx, now)
+	pushErr := errors.Join(m.push(ctx, now), inbox.RemindFrictionReviews(ctx, m.store, now))
 	for _, f := range findings {
 		if f.branches != nil && f.branches.noticeErr != nil {
 			pushErr = errors.Join(pushErr, f.branches.noticeErr)

@@ -136,7 +136,7 @@ function terminal(error: unknown): boolean {
 export function reviewSnapshotKey(
   key: readonly unknown[],
   snapshot: string | undefined,
-  kind: 'pull' | 'run',
+  kind: 'pull' | 'run' | 'rounds-alone',
   item: string | number,
 ) {
   return [...key, 'reviews', ...(snapshot === undefined ? ['current'] : ['snapshot', snapshot]), kind, item];
@@ -182,6 +182,13 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
         <div>
           <dt>Rate limit retry in / Quota wait</dt>
           <dd>The provider limit is used up. FireController checks again at the time shown.</dd>
+        </div>
+        <div>
+          <dt>Chat limit retry in</dt>
+          <dd>
+            CodeRabbit’s limit on comments is reached, not its review limit. The review stays queued and starts by
+            itself afterwards.
+          </dd>
         </div>
         <div>
           <dt>Up next</dt>
@@ -793,22 +800,51 @@ function reviewElapsedCI(pull: ReviewPullSummary, display: ReturnType<typeof rev
   };
 }
 
-function ReviewBaseTarget({ pull }: { pull: ReviewPullSummary }) {
+/**
+ * Open PRs whose base is not the PR just before them in their own stack, each
+ * with the PR that is (undefined when the base sits further down the queue).
+ * Only known open parents count, so PRs based on a branch and separate stacks
+ * never appear, and a stack split across pages is judged within each page.
+ */
+export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | undefined> {
+  const open = items.filter((item) => item.state === 'open');
+  const parents = new Map(open.map((item) => [item.number, item.parent_pull_number]));
+  const root = (number: number) => {
+    const seen = new Set<number>();
+    while (!seen.has(number)) {
+      seen.add(number);
+      number = parents.get(number) ?? number;
+    }
+    return number;
+  };
+  const before = new Map<number, number>();
+  const breaks = new Map<number, number | undefined>();
+  for (const { number, parent_pull_number: parent } of open) {
+    const stack = root(number);
+    const previous = before.get(stack);
+    if (parent && previous !== parent && (previous !== undefined || parents.has(parent))) breaks.set(number, previous);
+    before.set(stack, number);
+  }
+  return breaks;
+}
+
+function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: boolean }) {
   const { session } = useWorkspace();
   const branch = pull.base_ref.trim();
   const parent = pull.parent_pull_number;
   const label = parent ? `Based on PR #${parent}` : branch ? `Based on ${branch}` : 'Base unknown';
   if (!label) return null;
+  const className = `review-base-target${broken ? ' review-base-broken' : ''}`;
   const href =
     parent || branch
       ? githubLink(session.project, parent ? `pull/${parent}` : `tree/${encodeURIComponent(branch)}`)
       : undefined;
   return href ? (
-    <a className="review-base-target" href={href} target="_blank" rel="noopener noreferrer">
+    <a className={className} href={href} target="_blank" rel="noopener noreferrer">
       {label}
     </a>
   ) : (
-    <span className="review-base-target">{label}</span>
+    <span className={className}>{label}</span>
   );
 }
 
@@ -817,12 +853,15 @@ export function ReviewPullFacts({
   status,
   reviewClosed = status && status.kind === 'closed',
   reviewsMissing,
+  stackBreak,
 }: {
   pull: ReviewPullSummary;
   status?: ReviewQueueBadge;
   /** False for a PR known to be in the review queue; undefined while that is not known. */
   reviewClosed?: boolean;
   reviewsMissing?: 'loading' | 'failed';
+  /** Set when the base is not the PR just before this one in its stack; `before` is that PR. */
+  stackBreak?: { before?: number };
 }) {
   const missing = missingPullFacts(pull);
   const ci = reviewCIDisplay(pull);
@@ -854,6 +893,11 @@ export function ReviewPullFacts({
     : pull.base_ref.trim()
       ? `Based on ${pull.base_ref.trim()}`
       : 'Base unknown';
+  const breakTitle = stackBreak
+    ? stackBreak.before
+      ? `The PR before this one in the stack is #${stackBreak.before}. `
+      : 'The PR this one is based on is further down the queue. '
+    : '';
   const diffTitle = pull.diff
     ? `${base} · ${pull.diff.files.toLocaleString('en-US')} files · +${pull.diff.additions.toLocaleString('en-US')} / −${pull.diff.deletions.toLocaleString('en-US')} lines`
     : base;
@@ -882,8 +926,8 @@ export function ReviewPullFacts({
           <RelativeTime value={finishedAt(pull)!} />
         </strong>
       )}
-      <span className="badge review-fact-pill review-diff" title={diffTitle}>
-        <ReviewBaseTarget pull={pull} />
+      <span className="badge review-fact-pill review-diff" title={`${breakTitle}${diffTitle}`}>
+        <ReviewBaseTarget pull={pull} broken={!!stackBreak} />
         {pull.diff && (
           <>
             <DetailGap />
@@ -1036,6 +1080,7 @@ export function ReviewQueueRow({
   groupTitle,
   scheduling = true,
   awaitProgress = false,
+  stackBreak,
 }: {
   pull: ReviewPullSummary;
   snapshot: string;
@@ -1053,6 +1098,7 @@ export function ReviewQueueRow({
   /** Live views: the status badge waits for this PR's round progress, so a
    * closed PR never looks open while closure loads. */
   awaitProgress?: boolean;
+  stackBreak?: { before?: number };
 }) {
   const { session, home } = useWorkspace();
   const highlight = useSemanticHighlight(pullDisplayFingerprint(pull));
@@ -1133,6 +1179,7 @@ export function ReviewQueueRow({
             status={badge}
             reviewClosed={reviewClosed}
             reviewsMissing={awaitProgress && !progress ? (progressFailed ? 'failed' : 'loading') : undefined}
+            stackBreak={stackBreak}
           />
         }
         footer={
@@ -1316,6 +1363,7 @@ function ReviewQueueWindow({
   const displayItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
   const storedDistances = page ? reviewQueueDistances(displayItems, paging.number === 1, page.head_position) : [];
   const distances = history ? storedDistances : recentMergedDisplayDistances(displayItems, storedDistances);
+  const breaks = useMemo(() => stackBreaks(history ? [] : (page?.items ?? [])), [history, page?.items]);
   const sections = page ? groupReviewQueue(displayItems, groups) : [];
   // A cached or retained frame can still name yesterday's head. Explicit
   // head navigation waits for its fresh read and matching displayed frame.
@@ -1474,6 +1522,7 @@ function ReviewQueueWindow({
                               nextReviews={currentNext}
                               channels={channels}
                               awaitProgress={!history}
+                              stackBreak={breaks.has(pull.number) ? { before: breaks.get(pull.number) } : undefined}
                             />
                           ))}
                         </ul>
@@ -1548,7 +1597,8 @@ export async function readCompletedRunPreview(
         items: completed.slice(0, capacity),
         // The raw cursor comes after every item in this page, including omitted completed runs.
         ...(omittedCompleted ? { has_more: true, cursor: undefined } : {}),
-        ...(omittedCompleted || (completed.length < capacity && page.has_more) ? { previewLimited: true } : {}),
+        // Full slots need no notice: older rounds are always in full history.
+        ...(completed.length < capacity && page.has_more ? { previewLimited: true } : {}),
       };
     }
     cursor = page.cursor;
@@ -1967,7 +2017,57 @@ export function ReviewPullView() {
           </>
         )}
       </ReadState>
+      {!value && query.error instanceof ApiError && query.error.code === 'invalid_response' && (
+        <ReviewRoundsAlone key={`rounds:${number}`} number={number} snapshot={snapshot} />
+      )}
     </article>
+  );
+}
+// Rounds have their own read, so an unreadable PR summary must not hide them.
+export function ReviewRoundsAlone({ number, snapshot }: { number: number; snapshot?: string }) {
+  const { session, key, fail } = useWorkspace();
+  const query = useQuery({
+    queryKey: reviewSnapshotKey(key, snapshot, 'rounds-alone', number),
+    queryFn: ({ signal }) =>
+      session.api.reviewRuns(
+        number,
+        { limit: 100, view: 'timeline', ...(snapshot ? { snapshot } : {}) },
+        signalFor(session, signal),
+      ),
+    staleTime: Infinity,
+  });
+  useEffect(() => {
+    if (query.error) fail(query.error);
+  }, [query.error, fail]);
+  const page = query.data;
+  const count = (channel: ReviewChannel) =>
+    page?.items.filter((run) => run.channel === channel && run.outcome === 'completed').length ?? 0;
+  return (
+    <section className="panel review-history review-round-history" aria-label={`PR #${number} review rounds`}>
+      <div className="section-heading">
+        <h3>Review rounds</h3>
+      </div>
+      <p>
+        {page?.has_more
+          ? 'The rest of this page could not be read. These are its latest 100 rounds.'
+          : 'The rest of this page could not be read. Its rounds are still here.'}
+      </p>
+      <ReviewHistoryGroups
+        number={number}
+        runs={page?.items ?? []}
+        snapshot={page?.snapshot_id ?? snapshot ?? ''}
+        head={page?.items[0]?.head_sha ?? ''}
+        partial={page?.has_more ?? false}
+        loading={query.isPending}
+        failed={!!query.error}
+        // Round numbers count back from the full total, which only a complete page gives.
+        channelTotals={
+          page?.has_more
+            ? { hosted: 0, cli: 0, subagent: 0, manual: 0 }
+            : { hosted: count('hosted'), cli: count('cli'), subagent: count('subagent'), manual: count('manual') }
+        }
+      />
+    </section>
   );
 }
 function ReviewAutoMergeDetail({ value }: { value: ReviewAutoMerge }) {
@@ -2388,6 +2488,7 @@ function ReviewLane({
   progressFailed,
   hostedLaneHold,
   hostedCooldownUntil,
+  hostedCooldownChatLimit,
   total,
   positionHint,
   parentBaseMoved,
@@ -2434,6 +2535,7 @@ function ReviewLane({
   stackWait?: ReviewPullStackWait;
   hostedLaneHold?: HostedLaneHold;
   hostedCooldownUntil?: string;
+  hostedCooldownChatLimit?: boolean;
   pauseReason?: string;
   readingAnchor?: string;
   updateFailed?: boolean;
@@ -2760,7 +2862,14 @@ function ReviewLane({
     const text = queueLabel(progress?.queue);
     after.push({ text, detail: queueDescription ?? text });
   }
-  const rateLimit = waitIsProviderRetry ? waiting : sharedWait;
+  // Its own wait can end before the limit that holds the whole lane.
+  const laneOutlasts =
+    waitIsProviderRetry && Date.parse(hostedCooldownUntil ?? '') > Date.parse(waiting?.retry_not_before ?? '');
+  const rateLimit = !waitIsProviderRetry
+    ? sharedWait && { ...sharedWait, chatLimit: hostedCooldownChatLimit }
+    : laneOutlasts
+      ? { paused: false, retry_not_before: hostedCooldownUntil, chatLimit: hostedCooldownChatLimit }
+      : waiting && { ...waiting, chatLimit: progress?.wait_chat_limit };
   const retryNow = useReviewWaitNow(rateLimit?.retry_not_before);
   if (rateLimit) {
     after.push({
@@ -3147,6 +3256,7 @@ export function ReviewRunsView({
       incomingRoutes={progress?.incoming_routes_pending}
       hostedLaneHold={progress?.hostedLaneHold}
       hostedCooldownUntil={progress?.hostedCooldownUntil}
+      hostedCooldownChatLimit={progress?.hostedCooldownChatLimit}
       positionHint={positions[channel]}
       controls={laneControls?.[channel]}
     />
@@ -3310,6 +3420,13 @@ function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
     </>
   );
 }
+/** 340, 1.2k, 12k, 1.2M: rounded down, so a count never shows as more than it is. */
+function shortCount(value: number): string {
+  if (value < 1000) return String(value);
+  const [scale, unit] = value < 1_000_000 ? [1000, 'k'] : [1_000_000, 'M'];
+  const scaled = value / scale;
+  return `${scaled < 10 ? Math.floor(scaled * 10) / 10 : Math.floor(scaled)}${unit}`;
+}
 export function ReviewHistoryRow({
   number,
   run,
@@ -3369,6 +3486,17 @@ export function ReviewHistoryRow({
                 <DetailGap />
                 <span className="review-history-files" title="File count retained for this exact review round">
                   {run.files} {run.files === 1 ? 'file' : 'files'}
+                </span>
+              </>
+            )}
+            {run.lines && (
+              <>
+                <DetailGap />
+                <span
+                  className="review-history-lines"
+                  title={`This round reviewed +${run.lines.additions.toLocaleString('en-US')} / −${run.lines.deletions.toLocaleString('en-US')} lines`}
+                >
+                  +{shortCount(run.lines.additions)} −{shortCount(run.lines.deletions)}
                 </span>
               </>
             )}

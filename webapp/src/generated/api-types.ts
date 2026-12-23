@@ -95,6 +95,7 @@ export interface JobSummary {
   blocker: string;
   progress_truncated: boolean;
   blocker_truncated: boolean;
+  work?: JobWork;
 }
 
 export interface JobBlocker {
@@ -111,18 +112,6 @@ export interface JobProgress {
   next: string;
   blocker?: string;
   evidence: string[];
-}
-
-export interface JobProgressEntry {
-  id: string;
-  project_id: string;
-  job_id: string;
-  job_revision: number;
-  sequence: number;
-  actor_id: string;
-  worker_id: string;
-  progress: JobProgress;
-  created_at: string;
 }
 
 export interface JobChecklistSummary {
@@ -227,6 +216,56 @@ export interface QuestionReceipt {
   outcome: string;
 }
 
+export interface JobLogEntry {
+  id: string;
+  kind: string;
+  created_at: string;
+  worker_id: string;
+  user_name: string;
+  body: string;
+  detail: string;
+  evidence: string[];
+  truncated: boolean;
+}
+
+export interface JobWork {
+  state: string;
+  reason: string;
+  approved_work: string;
+  approved_by: string;
+  last_moved_at: string;
+}
+
+export interface JobResult {
+  delivered: string;
+  how_checked: string;
+  worker_id: string;
+  created_at: string;
+}
+
+export interface JobCheck {
+  matches: boolean;
+  note: string;
+  worker_id: string;
+  same_worker: boolean;
+  created_at: string;
+}
+
+export interface JobDoneWhenVersion {
+  text: string;
+  worker_id: string;
+  created_at: string;
+}
+
+export interface JobFinish {
+  done_when: string;
+  needs_check: boolean;
+  result?: JobResult;
+  check?: JobCheck;
+  check_off_reason: string;
+  done_when_versions: JobDoneWhenVersion[];
+}
+
 export interface Job {
   id: string;
   project_id: string;
@@ -245,6 +284,8 @@ export interface Job {
   created_by?: JobWriter;
   instructions_by?: JobWriter;
   questions?: JobQuestion[];
+  finish?: JobFinish;
+  work?: JobWork;
 }
 
 export interface JobPublicSummary {
@@ -680,6 +721,7 @@ export interface ReviewRunSummary {
   retained_undecided?: number;
   missing_findings?: boolean;
   files?: number;
+  lines?: ReviewRunLines;
   accepted_severity?: ReviewAcceptedSeverity;
   source: string;
   id: string;
@@ -733,6 +775,11 @@ export interface ReviewAttemptItem {
 
 export interface ReviewPullDiff {
   files: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface ReviewRunLines {
   additions: number;
   deletions: number;
 }
@@ -1189,6 +1236,7 @@ export interface ReviewRoundProgress {
   abandoned_hosted_activity?: ReviewActivityEvidence[];
   cancelled_wait?: ReviewCancelledWait;
   wait?: ReviewOperationWait;
+  wait_chat_limit?: boolean;
   queue?: ReviewQueuedPosition;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
@@ -1229,6 +1277,7 @@ export interface ReviewProgressItem {
 export interface ReviewProgress {
   hosted_lane_hold?: HostedLaneHold;
   hosted_cooldown_until?: string;
+  hosted_cooldown_chat_limit?: boolean;
   project_id: string;
   evaluated_at: string;
   items: ReviewProgressItem[];
@@ -1439,19 +1488,24 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
+  JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
+  JobDoneWhenVersion: { text: 's', worker_id: 's', created_at: 's' },
+  JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', check_off_reason: 's', done_when_versions: '[]@JobDoneWhenVersion' },
+  JobLogEntry: { id: 's', kind: 's', created_at: 's', worker_id: 's', user_name: 's', body: 's', detail: 's', evidence: '[]s', truncated: 'b' },
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
-  JobProgressEntry: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', progress: '@JobProgress', created_at: 's' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
   JobQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i' },
   JobQuestionReply: { writer: 's', name: 's', body: 's', created_at: 's', delivered: 'b' },
-  JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b' },
+  JobResult: { delivered: 's', how_checked: 's', worker_id: 's', created_at: 's' },
+  JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b', work: '?@JobWork' },
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
+  JobWork: { state: 's', reason: 's', approved_work: 's', approved_by: 's', last_moved_at: 's' },
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
   JobWorkstreamHistoryEntry: { revision: 'i', workstream_id: 's', workstream_title: 's', job_revision: 'i', actor_id: 's', created_at: 's' },
   JobWriter: { writer: 's', worker_id: '?s' },
@@ -1523,7 +1577,7 @@ export const apiShapes = {
   ReviewOperationalProof: { digest: 's', note: 's', actor_id: 's', recorded_at: 's' },
   ReviewPolicyAssessment: { source_obligations_pending: '?i', reason: '?s', incoming_routes_pending: '?i', incoming_routes_capacity: '?b', project_id: 's', evidence_id: 's', anchor: '@ReviewAnchor', source: 's', policy_revision: 'i', evaluated_at: 's', state: 's', channels: '[]@ReviewPolicyAssessmentChannel' },
   ReviewPolicyAssessmentChannel: { channel: 's', covered: 'b', pending: 'b', rounds_configured: '?b', rounds_complete: '?b' },
-  ReviewProgress: { hosted_lane_hold: '?@HostedLaneHold', hosted_cooldown_until: '?s', project_id: 's', evaluated_at: 's', items: '[]@ReviewProgressItem' },
+  ReviewProgress: { hosted_lane_hold: '?@HostedLaneHold', hosted_cooldown_until: '?s', hosted_cooldown_chat_limit: '?b', project_id: 's', evaluated_at: 's', items: '[]@ReviewProgressItem' },
   ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i' },
   ReviewPull: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull: '@ReviewPullSummary' },
   ReviewPullDiff: { files: 'i', additions: 'i', deletions: 'i' },
@@ -1535,10 +1589,11 @@ export const apiShapes = {
   ReviewQueuePrioritySettings: { project_id: 's', revision: 'i', priority_pulls: '[]i' },
   ReviewQueuedPosition: { ahead: '?[]i', holding: '?[]i', more: '?b', ahead_count: '?i' },
   ReviewReplyWait: { operation_id: 's', attempt_id: 's', state: 's', checks: 'i', next_check_at: '?s', deadline_at: 's', replacement_operation_id: '?s', outcome: '?s' },
-  ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', abandoned_hosted_activity: '?[]@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', queue: '?@ReviewQueuedPosition', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
+  ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', abandoned_hosted_activity: '?[]@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', wait_chat_limit: '?b', queue: '?@ReviewQueuedPosition', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
   ReviewRunCounts: { hosted: 'i', cli: 'i', subagent: 'i', manual: 'i' },
   ReviewRunDetail: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull_number: 'i', run: '@ReviewRunSummary', findings: '[]@ReviewFinding', cursor: '?s' },
-  ReviewRunSummary: { current_accepted: '?i', current_pending_fixes: '?i', current_routed: '?i', current_accepted_severity: '?@ReviewAcceptedSeverity', display_start_at: '?s', display_request_at: '?s', retained_undecided: '?i', missing_findings: '?b', files: '?i', accepted_severity: '?@ReviewAcceptedSeverity', source: 's', id: 's', pull_number: 'i', source_run_id: 's', channel: 's', head_sha: 's', reviewer: 's', scope: 's', outcome: 's', attributable: 'b', complete: 'b', started_at: 's', finished_at: 's', found: 'i', accepted: 'i', routed: 'i', finalized: 'b', fixed: 'i', coverage_limits: '[]s' },
+  ReviewRunLines: { additions: 'i', deletions: 'i' },
+  ReviewRunSummary: { current_accepted: '?i', current_pending_fixes: '?i', current_routed: '?i', current_accepted_severity: '?@ReviewAcceptedSeverity', display_start_at: '?s', display_request_at: '?s', retained_undecided: '?i', missing_findings: '?b', files: '?i', lines: '?@ReviewRunLines', accepted_severity: '?@ReviewAcceptedSeverity', source: 's', id: 's', pull_number: 'i', source_run_id: 's', channel: 's', head_sha: 's', reviewer: 's', scope: 's', outcome: 's', attributable: 'b', complete: 'b', started_at: 's', finished_at: 's', found: 'i', accepted: 'i', routed: 'i', finalized: 'b', fixed: 'i', coverage_limits: '[]s' },
   ReviewRuns: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewRunSummary', cursor: '?s', has_more: 'b' },
   ReviewScheduling: { paused_pulls: '[]@PullScheduling', project_id: 's', revision: 'i', automatic_cli: '?b', automatic_hosted: 'b', authorizing_worker_id: '?s', updated_at: '?s', reason: '?s' },
   ReviewSize: { pull_number: 'i', suggested_max_pr_files: '?i', max_review_files: '?i', files: '?i', remaining_files: '?i', excess_files: '?i', completed_reviews: '?i', retained_reviews: '?i', above_suggested: '?b', unavailable: '?b', message: 's' },
@@ -1588,15 +1643,20 @@ export interface ApiShapeTypes {
   JobBlocker: JobBlocker;
   JobChange: JobChange;
   JobChanges: JobChanges;
+  JobCheck: JobCheck;
   JobChecklist: JobChecklist;
   JobChecklistSummary: JobChecklistSummary;
+  JobDoneWhenVersion: JobDoneWhenVersion;
+  JobFinish: JobFinish;
+  JobLogEntry: JobLogEntry;
   JobProgress: JobProgress;
-  JobProgressEntry: JobProgressEntry;
   JobPublicSummary: JobPublicSummary;
   JobQuestion: JobQuestion;
   JobQuestionReply: JobQuestionReply;
+  JobResult: JobResult;
   JobSummary: JobSummary;
   JobUpdate: JobUpdate;
+  JobWork: JobWork;
   JobWorkstream: JobWorkstream;
   JobWorkstreamHistoryEntry: JobWorkstreamHistoryEntry;
   JobWriter: JobWriter;
@@ -1683,6 +1743,7 @@ export interface ApiShapeTypes {
   ReviewRoundProgress: ReviewRoundProgress;
   ReviewRunCounts: ReviewRunCounts;
   ReviewRunDetail: ReviewRunDetail;
+  ReviewRunLines: ReviewRunLines;
   ReviewRunSummary: ReviewRunSummary;
   ReviewRuns: ReviewRuns;
   ReviewScheduling: ReviewScheduling;

@@ -146,6 +146,34 @@ func TestCINoticeWithoutCodeChangeIsQuiet(t *testing.T) {
 	}
 }
 
+// A run that only lacked a machine says so instead of "failed", and the real
+// result still follows, whichever it is.
+func TestCINoticeSaysWhenGitHubHadNoMachine(t *testing.T) {
+	for _, after := range []struct{ state, body string }{{"success", "CI passed on PR #1"}, {"failure", "CI failed on PR #1 at head"}} {
+		f := noticeFixture(t, "open")
+		p := sourcePull(1, "CI")
+		missing := CIResult{State: "failure", NoMachine: []string{"Native smoke (macos-latest)"}}
+		started := time.Now().Add(-time.Minute)
+		settleCI(t, f, p, missing)
+		settleCI(t, f, p, missing)
+		// A wait that was open meanwhile gets the same message when it ends.
+		rememberWait(t, f, "uninvolved", p.HeadSHA, started)
+		settleCI(t, f, p, CIResult{State: after.state})
+		got := sentCINotices(t, f)
+		if len(got) != 3 {
+			t.Fatalf("sent %d notices, want 3: %+v", len(got), got)
+		}
+		for i, want := range []string{"No test failed, but GitHub had no free machine for Native smoke (macos-latest).", "No test failed, but GitHub had no free machine for one of its jobs.", after.body} {
+			if !strings.Contains(got[i].body, want) || got[i].kind != "" {
+				t.Errorf("notice %d: %+v, want %q", i, got[i], want)
+			}
+		}
+		if got[0].worker != "participant" || got[1].worker != "uninvolved" || got[2].worker != "uninvolved" {
+			t.Error("wrong readers", recipients(got))
+		}
+	}
+}
+
 // The same new run on a moved base may fail because of that base.
 func TestCINoticeOnMovedBaseIsARealFailure(t *testing.T) {
 	f := noticeFixture(t, "open")

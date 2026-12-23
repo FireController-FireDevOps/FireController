@@ -127,10 +127,17 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/worker-focus.md"
 	case "jobs help":
 		out.Usage = "<bound launcher> jobs help"
-		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
-		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
+		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
+		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs log is what happened on a job, newest first. jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
 		out.Example = "<bound launcher> jobs history --help"
 		out.Documentation = "docs/development.md"
+	case "jobs log":
+		out.Usage = "<bound launcher> jobs log JOB_ID [--limit N] [--cursor CURSOR]"
+		out.Required = []string{"JOB_ID"}
+		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR"}
+		out.Semantics = []string{"What happened on a job, newest first: updates, questions and answers, changes to its state, assignee, waits and Done when, the result and any check, and when its agent went quiet. One page; use the returned cursor for older entries. No writes."}
+		out.Example = "<bound launcher> jobs log job_0123456789abcdef0123456789abcdef"
+		out.Documentation = "docs/job-history.md"
 	case "jobs history", "jobs progress-history":
 		out.Usage = "<bound launcher> " + operation + " JOB_ID [--limit N] [--cursor CURSOR]"
 		out.Required = []string{"JOB_ID"}
@@ -301,7 +308,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage = "<bound launcher> reviews decide EVIDENCE_ID --key KEY --expect-revision N --finding INDEX --disposition accepted|rejected|deferred --reason TEXT [--expect-route-revision N]"
 		out.Required = []string{"EVIDENCE_ID", "--key KEY", "--expect-revision N (current adjudication revision, initially 0)", "--finding INDEX (zero-based, 0-99)", "--disposition accepted|rejected|deferred", "--reason TEXT (nonblank, up to 2048 UTF-8 bytes)"}
 		out.Optional = []string{"--expect-route-revision N (current route revision when replacing a routed decision)"}
-		out.Semantics = []string{"Read reviews evidence EVIDENCE_ID for finding text and reviews adjudication EVIDENCE_ID for current revision and dispositions. Use the returned revision for each subsequent edit.", "accepted means the finding is useful work; rejected records why it is not valid; deferred records a decision that a valid finding is not worth fixing at all, with the reason (closed, never blocks the PR, never for a major (high) finding). A finding that still needs fixing elsewhere is routed with reviews route-create, unassigned unless the fixing PR is obvious. Create routed findings with reviews route-create, not --disposition routed. An accepted finding with fix proof cannot be silently rejected.", "The last decision on a completed review freezes source counts and queues a GitHub summary. The command does not wait for GitHub. Later corrections preserve the frozen counts.", recovery}
+		out.Semantics = []string{"Read reviews evidence EVIDENCE_ID for finding text and reviews adjudication EVIDENCE_ID for current revision and dispositions. Use the returned revision for each subsequent edit.", "accepted means the finding is useful work; rejected means we won't fix it, because it's wrong, far-fetched or not worth it, and the reason says which; deferred means it is real but for later (it waits on its own list and never blocks the PR). A major (high) finding is never deferred, and never rejected as not worth it. A finding that needs fixing elsewhere is routed with reviews route-create, unassigned unless the fixing PR is obvious. Create routed findings with reviews route-create, not --disposition routed. An accepted finding with fix proof cannot be silently rejected.", "The last decision on a completed review freezes source counts and queues a GitHub summary. The command does not wait for GitHub. Later corrections preserve the frozen counts.", recovery}
 		out.Example = "<bound launcher> reviews decide review_evidence_0123456789abcdef0123456789abcdef --key decision-1 --expect-revision 0 --finding 0 --disposition accepted --reason 'Verified against current source'"
 		out.Documentation = "docs/review-controls.md"
 	case "reviews finalize":
@@ -408,7 +415,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "reviews deferred":
 		out.Usage = "<bound launcher> reviews deferred [--pr N] [--limit N] [--cursor CURSOR]"
 		out.Optional = []string{"--pr N (findings on PR N or deferred on it as a routed receiver)", "--limit 1–100 (default 50)", "--cursor CURSOR (from the previous page)"}
-		out.Semantics = []string{"One provider-free read of the project's current deferred findings, newest decision first: valid findings decided as not worth fixing at all. Deferred is a closed decision that never blocks a PR. To collect one later, re-decide it (reviews decide or route-decide) as accepted and record its fix; it then leaves this list."}
+		out.Semantics = []string{"One provider-free read of the project's current deferred findings, newest decision first: real findings left for later. They never block a PR. To collect one later, re-decide it (reviews decide or route-decide) as accepted and record its fix; it then leaves this list."}
 		out.Documentation = "docs/review-controls.md"
 	case "reviews activity":
 		out.Usage = "<bound launcher> reviews activity [--hours N | --since TIME --until TIME] [--timezone IANA] [--pr N]"
@@ -594,8 +601,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs create":
 		out.Usage = "<bound launcher> jobs create --title TEXT --key KEY [options]"
 		out.Required = []string{"--title TEXT", "--key KEY"}
-		out.Optional = []string{"--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed"}
-		out.Semantics = []string{"Brief files contain exact UTF-8 text, at most 32 KiB; empty is allowed. Use a regular file with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", recovery}
+		out.Optional = []string{"--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--done-when TEXT", "--needs-check true|false", "--approved-work TEXT"}
+		out.Semantics = []string{"Say with --done-when what finished looks like, in use and not just merged. --needs-check true means a chat that didn't build it must confirm it before the job can finish; see docs/job-finish.md.", "When the user has said yes to work that nobody is doing yet, say which with --approved-work. FireController then alerts until someone does it, even while the job is parked.", "Brief files contain exact UTF-8 text, at most 32 KiB; empty is allowed. Use a regular file with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", recovery}
 		out.Example = "<bound launcher> jobs create --title 'Implement transport' --brief-file /private/brief.md --key job-create-1"
 		out.Documentation = "docs/job-state.md"
 	case "jobs revision":
@@ -645,7 +652,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Required = []string{"MESSAGE_ID"}
 		out.Semantics = []string{"Reads one current recipient receipt (seen/acknowledged) under the bound project, without the message body or a different worker’s inbox. No writes or provider work.", "Discover outgoing handoffs with inbox sent; use --all there to include already handled history."}
 		out.Example = "<bound launcher> inbox delivery msg_0123456789abcdef0123456789abcdef"
-		out.Documentation = "docs/message-events.md"
+		out.Documentation = "skills/firecontroller-use/references/coordination.md"
 	case "inbox read":
 		out.Usage = "<bound launcher> inbox read MESSAGE_ID"
 		out.Required = []string{"MESSAGE_ID"}
@@ -722,14 +729,14 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs update":
 		out.Usage = "<bound launcher> jobs update JOB_ID --expect-revision N --key KEY [changes]"
 		out.Required = []string{"JOB_ID", "--expect-revision N", "--key KEY", "at least one optional edit"}
-		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS", "--what-changed TITLE --what-changed-detail TEXT"}
-		out.Semantics = []string{guard, "Use --add-blocker with one JSON object containing kind and its target. Read the job for live blocker IDs. --clear-blocker removes one ID. Record the answer for person blockers or a reason when cancelling an automatic blocker.", "Zero quiet-timeout seconds restores the project default. A sole empty --evidence value clears evidence. Text files preserve exact UTF-8 and conflict with the corresponding inline flag.", "Once a change people will notice is live, use --what-changed and --what-changed-detail to say in plain words what is different for them. It appears on the What changed page and is stored as the job summary. The same title corrects an entry; both empty withdraws the job's entries.", recovery}
+		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS", "--what-changed TITLE --what-changed-detail TEXT", "--done-when TEXT", "--needs-check true|false", "--check-off-reason TEXT (with --needs-check false)", "--approved-work TEXT", "--result TEXT", "--how-checked TEXT", "--check-matches true|false --check-note TEXT"}
+		out.Semantics = []string{guard, "Use --add-blocker with one JSON object containing kind and its target. Read the job for live blocker IDs. --clear-blocker removes one ID. Record the answer for person blockers or a reason when cancelling an automatic blocker.", "Zero quiet-timeout seconds restores the project default. A sole empty --evidence value clears evidence. Text files preserve exact UTF-8 and conflict with the corresponding inline flag.", "Once a change people will notice is live, use --what-changed and --what-changed-detail to say in plain words what is different for them. It appears on the What changed page and is stored as the job summary. The same title corrects an entry; both empty withdraws the job's entries.", "Finish with --result and --how-checked together with --status completed. When the job needs a check, record the result and ask a chat that didn't build it to compare it with done_when and use --check-matches with --check-note, naming the chat: true finishes the job. A job with approved work left can't finish until --approved-work '' empties it. See docs/job-finish.md.", recovery}
 		out.Example = "<bound launcher> jobs update JOB_ID --expect-revision 3 --key job-next-1 --next 'Run focused validation'"
 		out.Documentation = "docs/job-state.md"
 	case "notes list":
 		out.Usage = "<bound launcher> notes list [scope and filters] [--limit N] [--cursor CURSOR]"
 		out.Optional = []string{"--worker WORKER_ID (select another worker in the bound project)", "--all-workers (project scope; exclusive with --worker and --direct-only)", "--direct-only (only notes naming the selected worker; omit assigned-job notes)", "--job JOB_ID", "--phase TEXT (exact label)", "--kind reminder|source", "--status pending|consumed|dismissed|all (default pending)", "--limit N (1-100, default 20)", "--cursor CURSOR (continue the same filters and scope)"}
-		out.Semantics = []string{"Defaults to pending notes naming the bound worker or a job currently assigned to it. An explicit --job selects all notes for that exact job, independently of worker defaults or assignment. Phase, kind and status still filter within that job.", "Continue notes from jobs read with --job JOB_ID and its cursor; no --all-workers flag is needed. Plain worker discovery keeps its existing scope.", "Returns compact body_preview and body_truncated with cursor and has_more; no automatic pagination, full bodies, writes or provider work. Read selected full content with notes read NOTE_ID; listing never consumes notes."}
+		out.Semantics = []string{"Defaults to pending notes naming the bound worker or a job currently assigned to it. An explicit --job selects all notes for that exact job, independently of worker defaults or assignment. Phase, kind and status still filter within that job.", "A worker's pending list leaves out mistakes log entries; add --phase friction to see them.", "Continue notes from jobs read with --job JOB_ID and its cursor; no --all-workers flag is needed. Plain worker discovery keeps its existing scope.", "Returns compact body_preview and body_truncated with cursor and has_more; no automatic pagination, full bodies, writes or provider work. Read selected full content with notes read NOTE_ID; listing never consumes notes."}
 		out.Example = "<bound launcher> notes list --job JOB_ID --limit 20"
 		out.Documentation = "docs/notes.md"
 	case "notes add", "notes update":

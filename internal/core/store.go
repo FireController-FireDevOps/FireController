@@ -68,6 +68,19 @@ func (s *Store) Close() error {
 	return errors.Join(s.changes.close(), s.db.Close(), s.writer.Close())
 }
 
+// CheckPrivateDataDirectory verifies the owner-restricted directory itself
+// without creating or changing it.
+func CheckPrivateDataDirectory(dataDir string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return Fail("configuration_invalid", "A private data directory is required.", 500)
+	}
+	info, err := os.Lstat(dataDir)
+	if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return Fail("configuration_invalid", "Use a private directory with access restricted to its owner.", 500)
+	}
+	return nil
+}
+
 func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, error) {
 	configuration := storeOptions{schemaMigrationTimeout: DefaultSchemaMigrationTimeout}
 	for _, option := range options {

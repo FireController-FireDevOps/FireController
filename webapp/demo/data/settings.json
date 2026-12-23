@@ -550,6 +550,29 @@
     "unit": "seconds"
   },
   {
+    "key": "settings.inbox.friction_review_days",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "operations_manager",
+      "project": "project_admin"
+    },
+    "description": "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.",
+    "default": "7",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 0,
+    "maximum": 90,
+    "unit": "days"
+  },
+  {
     "key": "settings.jobs.quiet_timeout_seconds",
     "type": "integer",
     "read_authority": "project_read",
@@ -558,7 +581,7 @@
       "project": "project_admin"
     },
     "description": "Seconds before an active job without a blocker is quiet.",
-    "default": "7200",
+    "default": "14400",
     "values": [],
     "scopes": [
       "instance",

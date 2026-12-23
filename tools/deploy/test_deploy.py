@@ -1620,6 +1620,32 @@ class Prune(unittest.TestCase):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
 
 
+class SendRelease(unittest.TestCase):
+    def send(self, receiver, stall):
+        with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()) as output:
+            image = Path(work) / "image.tar"
+            image.write_bytes(bytes(2 << 20))  # more than a pipe holds
+            with patch.object(deploy, "UPLOAD_STALL_SECONDS", stall):
+                code = deploy.send_release([sys.executable, "-c", "import sys, time\n" + receiver], (image,))
+        return code, output.getvalue()
+
+    READY = "print('{\"event\": \"deploy_upload_ready\"}', flush=True)\n"
+
+    def test_stalled_receiver_ends_the_upload(self):
+        started = time.monotonic()
+        code, output = self.send(self.READY + "time.sleep(60)", .3)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertNotEqual(code, 0)
+        self.assertIn("deploy upload stalled for 0.3 s", output)
+
+    def test_waits_before_and_after_the_upload_are_never_cut_off(self):
+        code, output = self.send("time.sleep(1.2)\n" + self.READY + "assert len(sys.stdin.buffer.read()) == (2 << 20) + 1\n"
+                                 "time.sleep(1.2)\nprint('rolled out', flush=True)", .8)
+        self.assertEqual(code, 0, output)
+        self.assertIn("rolled out", output)
+        self.assertNotIn("stalled", output)
+
+
 class HeartbeatSettings(unittest.TestCase):
     def test_deploy_refuses_a_heartbeat_the_host_settings_cannot_run(self):
         script = (Path(deploy.__file__).parent.parent / "heartbeat" / "heartbeat.py").read_text()
@@ -1681,19 +1707,18 @@ class DeployQueue(unittest.TestCase):
     def setUp(self):
         isolate_temporary_git_environment(self)
 
-    def test_a_failed_run_is_left_to_the_exact_proof_and_a_cancelled_one_is_not(self):
-        tip, no_mac, green = ("%040d" % i for i in range(3))
-        runs = [{"head_sha": tip, "conclusion": "cancelled"}, {"head_sha": no_mac, "conclusion": "failure"},
+    def test_only_a_successful_run_is_a_candidate(self):
+        tip, failed, green = ("%040d" % i for i in range(3))
+        runs = [{"head_sha": tip, "conclusion": "cancelled"}, {"head_sha": failed, "conclusion": "failure"},
                 {"head_sha": green, "conclusion": "success"}]
         proof = Mock(**{"github_reader.return_value.return_value": {"workflow_runs": runs}})
-        for accepted, chosen in ((True, no_mac), (False, green)):
-            proof.exact_develop_push_green = lambda c, _: accepted or c == green
-            with patch.object(deploy.importlib.util, "spec_from_file_location"), \
-                    patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
-                    patch.object(deploy, "gated_commits", return_value=[tip, no_mac, green]), \
-                    patch.object(deploy, "out", return_value="\n".join((tip, no_mac, green))), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(deploy.require_develop_ci(tip, SimpleNamespace(urgent=None, recover_crashloop=False)), chosen)
+        proof.exact_develop_push_green = lambda c, _: True
+        with patch.object(deploy.importlib.util, "spec_from_file_location"), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "gated_commits", return_value=[tip, failed, green]), \
+                patch.object(deploy, "out", return_value="\n".join((tip, failed, green))), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.require_develop_ci(tip, SimpleNamespace(urgent=None, recover_crashloop=False)), green)
         self.assertIn("status=completed", proof.github_reader.return_value.call_args.args[0])
 
     def test_pinned_phase_ignores_inherited_git_repository_location(self):

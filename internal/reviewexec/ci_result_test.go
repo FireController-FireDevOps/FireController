@@ -1,11 +1,17 @@
 package reviewexec
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func headCIRun(id, workflow int64, status, conclusion string, minute int) reviewprovider.ActionsHeadRun {
@@ -103,5 +109,132 @@ func TestCIWatchHoldsOnlyAnEarlyReport(t *testing.T) {
 		if got := ciWatchHoldsEarlyReport(headCIObservation("failed", tc.checks, tc.run)); got != tc.want {
 			t.Errorf("%s: held %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+type runAttemptReader map[int64]reviewprovider.ActionsAttempt
+
+func (r runAttemptReader) ActionsRunAttempt(_ context.Context, run reviewprovider.ActionsHeadRun) (reviewprovider.ActionsAttempt, error) {
+	attempt, ok := r[run.ID]
+	if !ok {
+		return attempt, errors.New("synthetic read failure")
+	}
+	return attempt, nil
+}
+
+func ranJobs(attempt int64, jobs ...reviewprovider.ActionsJob) reviewprovider.ActionsAttempt {
+	return reviewprovider.ActionsAttempt{State: "complete", Status: "completed", RunAttempt: attempt, Jobs: jobs}
+}
+
+// #45, 23 Dec 2026: a Mac job that never got a machine was called a CI failure
+// while its rerun was starting. Any job that really failed still counts.
+func TestJobsWithoutMachine(t *testing.T) {
+	passed := reviewprovider.ActionsJob{Name: "Unit", Conclusion: "success"}
+	mac := reviewprovider.ActionsJob{Name: "Native smoke (macos-latest)", Conclusion: "cancelled", NoRunner: true}
+	broken := reviewprovider.ActionsJob{Name: "Lint", Conclusion: "failure"}
+	stopped := reviewprovider.ActionsJob{Name: "Build", Conclusion: "cancelled"}
+	ended := time.Date(2026, 12, 23, 5, 9, 44, 0, time.UTC)
+	summary := func(minutes int) reviewprovider.ActionsJob {
+		return reviewprovider.ActionsJob{Name: "validate", Conclusion: "failure", StartedAt: ended.Add(time.Duration(minutes) * time.Minute)}
+	}
+	passed.CompletedAt, mac.CompletedAt = ended.Add(-2*time.Minute), ended.Add(-5*time.Minute)
+	run := headCIRun(1, 1, "completed", "failure", 0)
+	run.UpdatedAt = ended
+	other := headCIRun(2, 2, "completed", "failure", 0)
+	other.UpdatedAt = ended
+	cancelled := run
+	cancelled.Conclusion = "cancelled"
+	skipped := headCIRun(3, 3, "completed", "skipped", 0)
+	soon, late := ended.Add(time.Minute), ended.Add(rerunGrace)
+	for _, tc := range []struct {
+		name   string
+		runs   []reviewprovider.ActionsHeadRun
+		reader any
+		now    time.Time
+		names  int
+		wait   bool
+	}{
+		{"just ended", []reviewprovider.ActionsHeadRun{run, skipped}, runAttemptReader{1: ranJobs(1, passed, mac)}, soon, 1, true},
+		{"left unfinished", []reviewprovider.ActionsHeadRun{run, skipped}, runAttemptReader{1: ranJobs(1, passed, mac)}, late, 1, false},
+		{"a job failed as well", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, mac, broken)}, soon, 0, false},
+		{"a job was stopped on its machine as well", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, mac, stopped)}, soon, 0, false},
+		{"a summary job failed because of it", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, passed, mac, summary(-1))}, late, 1, false},
+		{"a job failed while others still ran", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, passed, mac, summary(-3))}, soon, 0, false},
+		{"two late jobs failed", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(1, passed, mac, summary(-1), summary(-1))}, soon, 0, false},
+		{"another workflow failed as well", []reviewprovider.ActionsHeadRun{run, other}, runAttemptReader{1: ranJobs(1, mac), 2: ranJobs(1, broken)}, soon, 0, false},
+		{"rerun started since", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{1: ranJobs(2, passed)}, late, 0, true},
+		{"whole run canceled", []reviewprovider.ActionsHeadRun{cancelled}, runAttemptReader{1: ranJobs(1, mac)}, soon, 0, false},
+		{"jobs unreadable", []reviewprovider.ActionsHeadRun{run}, runAttemptReader{}, soon, 0, false},
+		{"reader cannot tell", []reviewprovider.ActionsHeadRun{run}, nil, soon, 0, false},
+	} {
+		var checks []reviewprovider.RequiredCIAssessmentCheck
+		for _, r := range tc.runs {
+			if r.Conclusion != "skipped" {
+				checks = append(checks, reviewprovider.RequiredCIAssessmentCheck{Context: "check", AppID: actionsAppID, State: "failed", CheckRunID: r.ID, RunID: r.ID})
+			}
+		}
+		for _, integration := range []bool{true, false} {
+			names, wait := jobsWithoutMachine(t.Context(), tc.reader, headCIObservation("failed", checks, tc.runs...), integration, tc.now)
+			if len(names) != tc.names || wait != tc.wait {
+				t.Errorf("%s (integration %v): %v, wait %v", tc.name, integration, names, wait)
+			}
+		}
+	}
+}
+
+type missingMachineReader struct {
+	sourceCITestReader
+	runAttemptReader
+}
+
+// The whole path: nothing while the run may still be rerun, a message once it
+// is left unfinished, and the pass after a late rerun.
+func TestLifecycleHoldsAMissingMachineMessage(t *testing.T) {
+	f, s, clock := lifecycleFixture(t)
+	run := headCIRun(5, 1, "completed", "failure", 0)
+	run.CreatedAt, run.UpdatedAt = clock.Now(), clock.Now()
+	run.CheckSuiteID, run.RunNumber, run.RepositoryID, run.HeadSHA = 4, 7, 801, strings.Repeat("a", 40)
+	state := "failed"
+	mux := http.NewServeMux()
+	opvars.Register(mux, f.store)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+settingsmodel.IntegrationBranch, strings.NewReader(`{"scope":"project","value":"develop","expected_revision":0}`))
+	req.Header.Set("Authorization", "Bearer "+f.admin)
+	req.Header.Set("Idempotency-Key", "missing-machine-branch")
+	w := httptest.NewRecorder()
+	if mux.ServeHTTP(w, req); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	r := &missingMachineReader{runAttemptReader: runAttemptReader{5: ranJobs(1, reviewprovider.ActionsJob{Name: "Native smoke (macos-latest)", Conclusion: "cancelled", NoRunner: true})}}
+	r.pull = func(context.Context, string, int64) (reviewprovider.Pull, error) { return lifecyclePull(2), nil }
+	r.ci = func(_ context.Context, target reviewprovider.CITarget) (reviewprovider.CIObservation, error) {
+		o := sourceCITestObservation(target, state)
+		current := run
+		current.Repository = target.Repository
+		o.Actions.Runs = []reviewprovider.ActionsHeadRun{current}
+		o.Assessment, _ = reviewprovider.AssessRequiredCI(o.Authority, *o.Results, *o.Actions, o.Attempts)
+		o.State, o.Reason = o.Assessment.State, o.Assessment.Reason
+		return o, nil
+	}
+	sent := func() (kinds string) {
+		t.Helper()
+		if err := f.store.DB().QueryRow(`SELECT coalesce(group_concat(result,' '),'') FROM (SELECT result FROM review_ci_results WHERE pull_number=2 ORDER BY sent_at)`).Scan(&kinds); err != nil {
+			t.Fatal(err)
+		}
+		return kinds
+	}
+	lifecycleTick(t, f, s, r)
+	if got := sent(); got != "" || r.ciCalls.Load() == 0 {
+		t.Fatal("told before the rerun had a chance", got, r.ciCalls.Load())
+	}
+	clock.Add(rerunGrace + time.Minute)
+	lifecycleTick(t, f, s, r)
+	if got := sent(); got != "failure_unchanged" {
+		t.Fatal("a run left unfinished stayed quiet", got)
+	}
+	state, run.Conclusion, run.RunAttempt = "satisfied", "success", 2
+	clock.Add(rerunGrace)
+	lifecycleTick(t, f, s, r)
+	if got := sent(); got != "failure_unchanged success" {
+		t.Fatal("the rerun's pass was not announced", got)
 	}
 }

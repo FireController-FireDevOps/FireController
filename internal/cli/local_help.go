@@ -55,7 +55,7 @@ func localHelp() helpResponse {
 				{"jobs update | checklist-item | checklist-set | summary-set | ask | question", "Explicit keys/guards; --help gives fields."},
 				{"map update ENTRY_ID --expect-revision N --file CHANGES_JSON --key KEY", "Change selected Project fields; preserve omissions."},
 				{"publication prepare --file CHANGES_JSON --output NEW_PRIVATE_FILE", "Manager preview; private file, no publication."},
-				{"jobs history | progress-history | revision", "Private archives; operation --help gives syntax. No automatic pagination."},
+				{"jobs log | history | progress-history | revision", "Private archives; operation --help gives syntax. Pages are manual."},
 				{"credentials help", "Project grants and permissions; no raw token arguments."},
 				{"reviews queue / queue-add / queue-move / queue-remove / queue-restore / queue-reorder", "Writes require revision and key."},
 				{"reviews operations", "Attention including unfinished results; --status pending selects provider work, --all includes history. operation ID reads detail."},

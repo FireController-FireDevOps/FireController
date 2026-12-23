@@ -74,7 +74,9 @@ export class BrowserActionMemory {
         (error) => {
           retained.running = false;
           retained.error = error;
-          retained.uncertain = !(error instanceof ApiError) || error.outcomeUnknown;
+          // A refusal of a later retry does not establish the outcome of an
+          // earlier dispatched request whose receipt was lost.
+          retained.uncertain = retained.uncertain || !(error instanceof ApiError) || error.outcomeUnknown;
           if (!retained.uncertain) this.actions.delete(slot);
           this.changed();
           throw error;
@@ -100,6 +102,8 @@ export function actionErrorText(error: unknown): string {
     if (error.status === 409)
       return 'The record changed. Reload the current settings and reconcile your edit before saving again.';
     if (error.code === 'invalid_request') return 'Check the selected worker and entered values before trying again.';
+    if (error.code === 'login_worker_required')
+      return 'Say which worker this login acts as, or choose every worker, then try again.';
     if (error.code === 'action_capacity') return 'Retry an unresolved action before starting another.';
     if (actionEndsAccess(error)) return 'Access ended. Connect again to verify this project.';
   }

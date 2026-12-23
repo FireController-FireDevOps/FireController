@@ -65,9 +65,8 @@ type ReviewAdjudication struct {
 	Findings               []FindingDecision                          `json:"findings"`
 }
 
-// A deferred finding is valid but decided not worth fixing at all. Like a rejection it is
-// a closed decision with no fix, so it never blocks a PR, and it stays listable
-// for a later harvest instead of being buried in rejection reasons.
+// A deferred finding is real but left for later. Like a rejection it is a closed
+// decision with no fix, so it never blocks a PR, but it stays on its own list.
 var decidedFindingDispositions = []string{"accepted", "rejected", "deferred"}
 var storedFindingDispositions = []string{"unadjudicated", "accepted", "rejected", "deferred", "routed"}
 
@@ -256,6 +255,9 @@ func (e *Engine) DecideReviewFinding(ctx context.Context, scope core.Scope, key,
 		}
 		return e.persistFindingDecision(ctx, tx, scope, evidence, state, wasAwaitingDecision, "adjudicated", request.Finding, request, at, &queued)
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
 	if err == nil && queued {
 		e.wakeCheckpoints()
 	}

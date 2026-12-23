@@ -7,8 +7,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-// Deferring is a decision not to fix. A major finding that is not
-// fixed here still needs fixing, so it is routed (unassigned is fine) instead.
+// Deferring leaves a finding for later. A major finding that is not fixed here
+// can't wait, so it is routed (unassigned is fine) instead.
 func severeFinding(evidence ReviewEvidence, finding int64) bool {
 	if finding < 0 || finding >= int64(len(evidence.Capture.Review.Findings)) {
 		return false

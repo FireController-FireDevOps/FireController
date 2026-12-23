@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,6 +67,8 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		DROP INDEX review_hosted_preflight_chat_cooldown;
 		DROP INDEX review_finding_routes_basis_source;
 		DROP INDEX review_finding_routes_basis_target;
+		DROP INDEX review_finding_versions_deferred;
+		CREATE INDEX review_finding_versions_deferred ON review_finding_versions(project_id,pull_number) WHERE disposition IN ('deferred','routed');
 		UPDATE metadata SET value='6' WHERE key='schema:review_execution_indexes';
 		DROP INDEX inbox_sender_unacknowledged_page;
 		ALTER TABLE inbox_messages DROP COLUMN close_reason;
@@ -98,7 +101,8 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_execution_indexes'),
 		(SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN
 		('events_project_resource','review_transitions_admitted','review_hosted_preflight_chat_cooldown',
-		 'review_finding_routes_basis_source','review_finding_routes_basis_target'))`).Scan(&indexVersion, &indexCount); err != nil || indexVersion != "8" || indexCount != 5 {
+		 'review_finding_routes_basis_source','review_finding_routes_basis_target')
+		 OR name='review_finding_versions_deferred' AND sql LIKE '%(project_id,run_id,run_version_revision)%')`).Scan(&indexVersion, &indexCount); err != nil || indexVersion != "9" || indexCount != 6 {
 		t.Fatalf("review_execution_indexes upgraded to %q with %d expected indexes: %v", indexVersion, indexCount, err)
 	}
 	var version string
@@ -109,7 +113,7 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
 		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
-		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "12" || preserved != 2 {
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "13" || preserved != 2 {
 		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
 	}
 }
@@ -197,6 +201,19 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	if roles != "coordinator 2,integrator 1" || history != "coordinator 1,coordinator 2" || feed != "settings.:coordinator.feed=quiet" ||
 		pending != `{"failed":["Go"],"pending_notice":{"head":"abc","failed":["Go"],"transition":"t"}}` {
 		t.Fatalf("roles %q, history %q, feed %q, pending notice %s", roles, history, feed, pending)
+	}
+}
+
+func TestMigrateAcceptsARelativeDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for round := 0; round < 2; round++ {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", "data", "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("round %d: code %d diagnostics %s", round, code, stderr.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join("data", "firecontroller.sqlite")); err != nil {
+		t.Fatal(err)
 	}
 }
 

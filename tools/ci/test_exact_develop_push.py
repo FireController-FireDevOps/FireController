@@ -60,25 +60,5 @@ class ExactDevelopProof(unittest.TestCase):
             self.evaluate([run(200, 7), run(201, 8, **changed)], [], False)
         self.evaluate([run(200, 8), run(201, 8)], [], False)
 
-    def test_a_macos_smoke_without_a_machine_does_not_block(self):
-        """The jobs of run 51053499415, 22 Dec 2026: GitHub never had a free Mac."""
-        failed = [run(201, 8, conclusion="failure")]
-        mac = {"id": 72, "name": proof.MACOS, "conclusion": "cancelled", "steps": [], "runner_id": 0}
-        others = [job(), job(id=73, name="Go race (0)"), job(id=74, name="Publish tested container", conclusion="skipped")]
-        self.evaluate(failed, others + [job(**mac)], True)
-        # A rerun, even one that has just finished, is judged on its own.
-        self.evaluate(failed, others + [job(**mac)], False, repeat=[run(201, 8, conclusion="success")])
-        for changed in ({"conclusion": "failure", "steps": [{"name": "Set up job"}], "runner_id": 9},
-                        {"steps": [{"name": "Set up job"}], "runner_id": 9}, {"runner_id": 9},
-                        {"conclusion": "failure"}, {"conclusion": "timed_out"},
-                        {"status": "queued", "conclusion": None}, {"name": "Native smoke (windows-latest)"}):
-            with self.subTest(macos=changed):
-                self.evaluate(failed, others + [job(**dict(mac, **changed))], False)
-        for conclusion in ("failure", "cancelled"):
-            with self.subTest(other=conclusion):
-                self.evaluate(failed, [job(), job(id=73, name="Go race (0)", conclusion=conclusion), job(**mac)], False)
-        self.evaluate(failed, others, False)
-        self.evaluate(failed, [job(id=73, name="Go race (0)"), job(**mac)], False)
-
 if __name__ == "__main__":
     unittest.main()
