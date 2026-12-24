@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	pushTimeout     = 10 * time.Second
+	// Leave time for the caller to return status within the daemon write deadline.
+	pushTimeout     = 5 * time.Second
 	pushRepeatAfter = 24 * time.Hour
 	maxPushURLBytes = 512
 )

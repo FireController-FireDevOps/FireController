@@ -640,6 +640,12 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		}
 		tokens, err = s.store.IssueOAuthGrant(r.Context(), pending.approver, client.ID, pending.selections)
 	case "refresh_token":
+		// Only the single, case-sensitive MCP scope is granted. A refresh
+		// without a scope keeps it.
+		if scope := form.Get("scope"); scope != "" && scope != scopeName {
+			oauthError(w, 400, "invalid_scope", "The requested scope is not granted.")
+			return
+		}
 		tokens, err = s.store.RefreshOAuthGrant(r.Context(), client.ID, form.Get("refresh_token"))
 	default:
 		oauthError(w, 400, "unsupported_grant_type", "Use authorization_code or refresh_token.")

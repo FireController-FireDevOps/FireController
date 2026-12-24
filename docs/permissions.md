@@ -487,6 +487,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_queue_add` | write | |
 | `review_queue_edit` | write | |
 | `review_queue_move` | write | |
+| `review_queue_priority_read` | read | |
+| `review_queue_priority_set` | write | |
 | `review_queue_remove` | write | |
 | `review_queue_reorder` | write | |
 | `review_queue_restore` | write | |

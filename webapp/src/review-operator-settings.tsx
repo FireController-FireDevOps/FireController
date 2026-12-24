@@ -119,27 +119,111 @@ export function useSettingsCatalog() {
   });
 }
 
+/** The cards a long section splits into. Keys not named here follow in a last card. */
+const settingCards: Record<string, { title: string; keys: string[] }[]> = {
+  reviews: [
+    {
+      title: 'Starting reviews',
+      keys: ['paused', 'automatic_hosted', 'automatic_cli', 'hosted_dispatch', 'cli_dispatch'],
+    },
+    {
+      title: 'What a PR needs',
+      keys: [
+        'channels',
+        'required_channels',
+        'max_files',
+        'round_defaults',
+        'round_size_tiers',
+        'block_on_incoming_findings',
+        'auto_enroll_authors',
+      ],
+    },
+    {
+      title: 'Order, stacks and branches',
+      keys: [
+        'mode',
+        'queue_sort',
+        'auto_restack',
+        'base_repair',
+        'integration_branch',
+        'integration_report_workflow',
+        'summary_posts',
+      ],
+    },
+    {
+      title: 'Timing and limits',
+      keys: [
+        'poll_open_seconds',
+        'poll_ci_seconds',
+        'plan_rescan_seconds',
+        'cli_prepare_seconds',
+        'hosted_prepare_seconds',
+        'dispatch_seconds',
+        'git_fetch_seconds',
+        'cli_slots',
+      ],
+    },
+  ],
+};
+
+/** A section's settings as titled cards; a short section is one card under its own title. */
+export function cardsOf(catalog: SettingDescriptor[], slug: string, title: string) {
+  const group = settingGroups.find((item) => item.slug === slug);
+  let rest = catalog.filter(({ key }) => settingGroup(key) === slug);
+  const named = (settingCards[slug] ?? []).map((card) => ({
+    title: card.title,
+    rows: card.keys.flatMap((name) => rest.filter(({ key }) => key === `${group?.prefix}${name}`)),
+  }));
+  const placed = new Set(named.flatMap(({ rows }) => rows));
+  rest = rest.filter((row) => !placed.has(row));
+  return [...named, { title: named.length ? 'Other' : title, rows: rest }].filter(({ rows }) => rows.length > 0);
+}
+
 export function SettingGroup({ slug, title }: { slug: string; title: string }) {
+  const { session } = useWorkspace();
   const catalog = useSettingsCatalog();
-  const rows = catalog.data?.filter((descriptor) => settingGroup(descriptor.key) === slug) ?? [];
+  const cards = cardsOf(catalog.data ?? [], slug, title);
   return (
-    <section className="panel panel-padded" aria-label={title}>
-      <h3>{title}</h3>
-      <ReadState error={catalog.error} loading={catalog.isPending} empty={rows.length === 0}>
-        {rows.map((descriptor) => (
-          <SettingRow key={descriptor.key} descriptor={descriptor} />
+    <div className="setting-cards">
+      {!session.api.browserCapabilities.allow_writes && <p className="setting-read-only">{readOnlyRefusal}</p>}
+      <ReadState error={catalog.error} loading={catalog.isPending} empty={cards.length === 0}>
+        {cards.map((card) => (
+          <section key={card.title} className="panel setting-card" aria-label={card.title}>
+            <h3>{card.title}</h3>
+            {card.rows.map((descriptor) => (
+              <SettingRow key={descriptor.key} descriptor={descriptor} />
+            ))}
+          </section>
         ))}
       </ReadState>
-    </section>
+    </div>
   );
 }
 
-/** A value as people read it: its unit, "On" for "on", and "Not set" when empty. */
+const plural = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'}`;
+
+/** A value as people read it: "4 hours" for 14400 seconds, "On" for "on", and "Not set" when empty. */
 export function settingText({ type, unit }: SettingDescriptor, value: string) {
   if (!value) return 'Not set';
   if (type === 'enum') return value[0].toUpperCase() + value.slice(1);
+  if (type === 'text')
+    return /^[^\s,{}[\]]+(,[^\s,{}[\]]+)*$/u.test(value)
+      ? value
+          .split(',')
+          .map((item) => ({ cli: 'CLI', hosted: 'Hosted' })[item] ?? item)
+          .join(', ')
+      : value;
   if (!unit || unit === 'count') return value;
-  return unit === 'percent' ? `${value}%` : `${value} ${unit}`;
+  if (unit === 'percent') return `${value}%`;
+  const count = Number(value);
+  if (unit === 'seconds' && count >= 3600 && count % 3600 === 0) return plural(count / 3600, 'hour');
+  if (unit === 'seconds' && count >= 60 && count % 60 === 0) return plural(count / 60, 'minute');
+  return plural(count, unit.replace(/s$/u, ''));
+}
+
+/** What a closed row says: the first sentence, without how to write the value. The open row says it all. */
+export function shortDescription(text: string) {
+  return text.includes(' as JSON') ? `${text.split(/,? as JSON/u)[0]}.` : (/^.*?\.(?=\s|$)/u.exec(text)?.[0] ?? text);
 }
 
 export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
@@ -151,18 +235,24 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   const action = open ? 'Close' : editRefusal(descriptor, session.api.browserCapabilities) ? 'View' : 'Change';
   const conflict = collision(query.error);
   return (
-    <section className="browser-action-form operator-setting" aria-label={title}>
-      <div className="operator-setting-line">
-        <h4>{title}</h4>
+    <section className="browser-action-form setting-row" aria-label={title}>
+      <div className="setting-row-line">
+        <div className="setting-row-name">
+          <h4>
+            {title}
+            {detail?.scope === 'project' && <span className="setting-changed">Changed here</span>}
+          </h4>
+          <p>{open ? descriptor.description : shortDescription(descriptor.description)}</p>
+        </div>
         {detail && !conflict && (
-          <>
-            <span className={detail.scope === 'default' ? 'operator-setting-default' : undefined}>
+          <div className="setting-row-value">
+            <span className={detail.scope === 'default' ? 'setting-default' : undefined}>
               {settingText(detail.descriptor, detail.value)}
             </span>
             <button type="button" aria-label={`${action} ${title}`} aria-expanded={open} onClick={() => setOpen(!open)}>
               {action}
             </button>
-          </>
+          </div>
         )}
       </div>
       {conflict ? (
@@ -227,6 +317,7 @@ function SettingControls({
   const worker = session.worker && !session.worker.retired ? session.worker.id : '';
   const refusal = editRefusal(detail.descriptor, session.api.browserCapabilities);
   const canEdit = refusal === undefined;
+  const unit = detail.descriptor.unit === 'count' ? undefined : detail.descriptor.unit;
   const [draft, setDraft] = useState<{ value: string; revision: number }>();
   const [history, setHistory] = useState(false);
   const action = useBrowserAction(
@@ -261,14 +352,13 @@ function SettingControls({
       )}
       {/* Hidden rather than removed, so closing a setting keeps an unsaved value. */}
       <div className="operator-setting-body" hidden={!open}>
-        <p className="field-note">{detail.descriptor.description}</p>
         {detail.vetoed && <p className="field-note">The instance setting overrides this project.</p>}
         {refusal && <p className="field-note">{refusal}</p>}
         {canEdit && (
           <div className="recipient-actions">
             {detail.descriptor.type === 'integer' ? (
               <NumberField
-                label="This project"
+                label={unit ? `This project, in ${unit}` : 'This project'}
                 aria-label={`${title} project value in ${detail.descriptor.unit ?? 'units'}`}
                 min={detail.descriptor.minimum}
                 max={detail.descriptor.maximum}

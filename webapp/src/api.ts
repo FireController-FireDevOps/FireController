@@ -489,6 +489,12 @@ function boundedText(value: unknown, max: number, empty = false): value is strin
 function boundedContentText(value: unknown, max: number, empty = false): value is string {
   return contentText(value, max, empty) && withinBytes(value, max);
 }
+// Retained job reads and Changes follow the service primary-ID contract.
+export function retainedJobID(value: unknown): value is string {
+  return (
+    boundedContentText(value, 128) && value !== '.' && value !== '..' && !/[\/\\%?#\p{White_Space}\p{Cc}]/u.test(value)
+  );
+}
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
@@ -3099,7 +3105,8 @@ export class Api {
     const query = coordinationQuery(options);
     for (const field of ['worker_id', 'job_id'] as const)
       if (options[field] !== undefined) {
-        if (!id(options[field])) throw new ApiError('invalid_request', 'The note scope filter is invalid.');
+        if (!(field === 'job_id' ? retainedJobID(options[field]) : id(options[field])))
+          throw new ApiError('invalid_request', 'The note scope filter is invalid.');
         query.set(field, options[field]);
       }
     if (options.phase !== undefined) {
@@ -3242,14 +3249,14 @@ export class Api {
     return value;
   }
   async jobSummary(jobId: string, signal?: AbortSignal): Promise<JobPublicSummary> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'Choose a valid job.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'Choose a valid job.');
     const value = await this.finiteGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/summary`), signal);
     if (!conforms(value, 'JobPublicSummary') || value.job_id !== jobId)
       throw new ApiError('invalid_response', 'The service returned an invalid job summary.');
     return value;
   }
   async job(jobId: string, signal?: AbortSignal): Promise<Job> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`jobs/${encodeURIComponent(jobId)}`),
       signal,
@@ -3262,7 +3269,7 @@ export class Api {
     return value;
   }
   async jobLog(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobLogEntry>> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/log`), pageOptions(options)),
       signal,
@@ -3275,7 +3282,7 @@ export class Api {
     return value as Page<JobLogEntry>;
   }
   async checkpointLatest(jobId: string, signal?: AbortSignal): Promise<LatestCheckpoint> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checkpoints/latest`),
       signal,
@@ -3291,7 +3298,7 @@ export class Api {
     return value as unknown as LatestCheckpoint;
   }
   async checkpoints(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<Checkpoint>> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checkpoints`), pageOptions(options)),
       signal,
@@ -3304,7 +3311,7 @@ export class Api {
     return value as Page<Checkpoint>;
   }
   async jobUpdates(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobUpdate>> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/updates`), pageOptions(options)),
       signal,
@@ -3318,7 +3325,7 @@ export class Api {
     return value as Page<JobUpdate>;
   }
   async jobChecklist(jobId: string, signal?: AbortSignal): Promise<JobChecklist> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checklist`),
       signal,
@@ -3335,7 +3342,7 @@ export class Api {
     options: PageOptions = {},
     signal?: AbortSignal,
   ): Promise<Page<ChecklistHistoryEntry>> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checklist/history`), pageOptions(options)),
       signal,
@@ -3438,7 +3445,7 @@ export class Api {
     return value as unknown as ProjectMapRevision;
   }
   async jobWorkstream(jobId: string, signal?: AbortSignal): Promise<JobWorkstream> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`jobs/${encodeURIComponent(jobId)}/workstream`),
       signal,
@@ -3455,7 +3462,7 @@ export class Api {
     options: PageOptions = {},
     signal?: AbortSignal,
   ): Promise<Page<JobWorkstreamHistoryEntry>> {
-    if (!id(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
+    if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/workstream/history`), mapPageQuery(options)),
       signal,
@@ -3540,7 +3547,7 @@ export class Api {
       (value.truncated === true && value.items.length !== 300) ||
       !value.items.every(
         (item, index) =>
-          idPattern.test(item.job_id) &&
+          retainedJobID(item.job_id) &&
           contentText(item.title, 240) &&
           /\P{White_Space}/u.test(item.title) &&
           contentText(item.body, 2000, true) &&

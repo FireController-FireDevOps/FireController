@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { ApiError, type ProjectCredential } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
-import { DetailParts } from './detail-separator';
+import { DetailJoin } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
@@ -27,6 +27,7 @@ export function WorkerCreatePanel() {
       <h3>Add a worker</h3>
       <p>A worker is an agent identity with its own inbox and jobs. Give its agent a credential separately.</p>
       <form
+        className="worker-create"
         onSubmit={(event) => {
           event.preventDefault();
           if (trimmed) void action.run({ name: trimmed, actor: session.worker?.id ?? '' });
@@ -53,37 +54,53 @@ export function CredentialsPanel() {
     queryFn: ({ signal }) => session.api.projectCredentials(signalFor(session, signal)),
     staleTime: 0,
   });
+  const workers = useAllWorkers(Boolean(query.data?.some((item) => item.worker_ids?.some((id) => id !== '*'))));
+  const names = new Map(workers.data?.items.map((worker) => [worker.id, worker.name]));
   return (
-    <section className="panel panel-padded" aria-label="Access">
-      <h3>Access</h3>
-      <p>
-        Logins and connectors that can reach this project. Revoking removes access here only; their other projects keep
-        working.
-      </p>
-      <ReadState error={query.error} loading={query.isPending} empty={query.data?.length === 0}>
-        <ul className="credential-list">
-          {query.data?.map((item) => (
-            <CredentialRow key={item.id} item={item} />
-          ))}
-        </ul>
-      </ReadState>
-      <AddCredentialForm />
-    </section>
+    <div className="setting-cards">
+      <section className="panel setting-card" aria-label="Access">
+        <h3>Access</h3>
+        <p>
+          Logins and connectors that can reach this project. Revoking removes access here only; their other projects
+          keep working.
+        </p>
+        <ReadState error={query.error} loading={query.isPending} empty={query.data?.length === 0}>
+          <ul className="credential-list">
+            {query.data?.map((item) => (
+              <CredentialRow key={item.id} item={item} names={names} />
+            ))}
+          </ul>
+        </ReadState>
+      </section>
+      <section className="panel setting-card" aria-label="Add an existing login or connector">
+        <AddCredentialForm />
+      </section>
+    </div>
   );
 }
 
-function describe(item: ProjectCredential): string {
+/** What it is, and which workers and other projects it reaches. */
+function CredentialFacts({ item, names }: { item: ProjectCredential; names: Map<string, string> }) {
   const kind = item.oauth_client
-    ? `${item.oauth_client} (OAuth app)`
+    ? item.label
+      ? `${item.oauth_client} (OAuth app)`
+      : 'OAuth app'
     : item.kind === 'connector'
       ? 'Connector'
       : 'Login';
-  const workers = item.worker_ids?.length ? ` · acts as ${item.worker_ids.join(', ')}` : '';
-  const others = item.other_projects?.length ? ` · also in ${item.other_projects.join(', ')}` : '';
-  return `${kind} · ${item.permissions.join('/')}${workers}${others}${item.yours ? ' · this is you' : ''}`;
+  const workers = item.worker_ids?.map((id) => (id === '*' ? 'every worker' : (names.get(id) ?? id)));
+  return (
+    <DetailJoin
+      parts={[
+        kind,
+        Boolean(workers?.length) && `Acts as ${workers?.join(', ')}`,
+        Boolean(item.other_projects?.length) && `Also in ${item.other_projects?.join(', ')}`,
+      ]}
+    />
+  );
 }
 
-function CredentialRow({ item }: { item: ProjectCredential }) {
+function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<string, string> }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const [confirming, setConfirming] = useState(false);
@@ -94,32 +111,42 @@ function CredentialRow({ item }: { item: ProjectCredential }) {
       await client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
     },
   );
+  const level = accessLevels.find(({ value }) => value === accessLevel(item.permissions)) ?? accessLevels[0];
   return (
     <li>
-      {item.label && <strong>{item.label}</strong>} <code>{item.id}</code>{' '}
-      <span>
-        <DetailParts text={describe(item)} />
-      </span>{' '}
-      <CredentialLabelEditor item={item} /> {!item.yours && <CredentialAccessEditor item={item} />}{' '}
-      {!item.yours &&
-        (confirming ? (
-          <>
-            <button
-              type="button"
-              disabled={action.busy}
-              onClick={() => void action.run({ actor: session.worker?.id ?? '' })}
-            >
-              {action.busy ? 'Revoking…' : 'Confirm revoke'}
+      <div>
+        <strong>{item.label || item.oauth_client || (item.kind === 'connector' ? 'Connector' : 'Login')}</strong>
+        {item.yours && <span className="setting-changed">This is you</span>}
+        <p>
+          <CredentialFacts item={item} names={names} />
+        </p>
+        <code>{item.id}</code>
+      </div>
+      <span className={`credential-level credential-level-${level.value}`}>{level.label}</span>
+      <div className="credential-actions">
+        <CredentialLabelEditor item={item} />
+        {!item.yours && <CredentialAccessEditor item={item} />}
+        {!item.yours &&
+          (confirming ? (
+            <>
+              <button
+                type="button"
+                className="credential-revoke"
+                disabled={action.busy}
+                onClick={() => void action.run({ actor: session.worker?.id ?? '' })}
+              >
+                {action.busy ? 'Revoking…' : 'Confirm revoke'}
+              </button>
+              <button type="button" onClick={() => setConfirming(false)}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button type="button" className="credential-revoke" onClick={() => setConfirming(true)}>
+              Revoke
             </button>
-            <button type="button" onClick={() => setConfirming(false)}>
-              Cancel
-            </button>
-          </>
-        ) : (
-          <button type="button" onClick={() => setConfirming(true)}>
-            Revoke
-          </button>
-        ))}
+          ))}
+      </div>
       <ActionNotice error={action.error} done={action.done}>
         Access revoked.
       </ActionNotice>
@@ -220,22 +247,12 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
   );
 }
 
-// Tying a login to one worker would cut off its other projects, so a login that
-// has some can only act as every worker.
-export function ActsAsChoice({
-  item,
-  value,
-  onChange,
-}: {
-  item: ProjectCredential;
-  value: string;
-  onChange: (value: string) => void;
-}) {
+/** Every worker's name, read page by page. */
+function useAllWorkers(enabled: boolean) {
   const { session, key } = useWorkspace();
-  const shared = Boolean(item.other_projects?.length);
-  const workers = useQuery({
+  return useQuery({
     queryKey: [...key, 'workers', 'acts-as'],
-    enabled: !shared,
+    enabled,
     queryFn: async ({ signal }) => {
       const items: { id: string; name: string }[] = [];
       let cursor: string | undefined;
@@ -250,6 +267,21 @@ export function ActsAsChoice({
       return { items, has_more: false };
     },
   });
+}
+
+// Tying a login to one worker would cut off its other projects, so a login that
+// has some can only act as every worker.
+export function ActsAsChoice({
+  item,
+  value,
+  onChange,
+}: {
+  item: ProjectCredential;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const shared = Boolean(item.other_projects?.length);
+  const workers = useAllWorkers(!shared);
   return (
     <>
       <select aria-label="Acts as" required value={value} onChange={(event) => onChange(event.target.value)}>
@@ -357,7 +389,7 @@ function AddCredentialForm() {
         });
       }}
     >
-      <h4>Add an existing login or connector</h4>
+      <h3>Add an existing login or connector</h3>
       <p>
         Use a credential ID from the Access list of another project you manage. A connector also needs the workers it
         may act as here (worker IDs, or * for all). A login that names no worker needs * to write. Its token stays the

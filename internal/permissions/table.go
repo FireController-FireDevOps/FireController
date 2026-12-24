@@ -474,6 +474,8 @@ var mcpTools = map[string]Tool{
 	"review_queue_edit":                 {Rule: Rule{Level: Write}, ReadOnly: false},
 	"review_queue_move":                 {Rule: Rule{Level: Write}, ReadOnly: false},
 	"review_queue_remove":               {Rule: Rule{Level: Write}, ReadOnly: false},
+	"review_queue_priority_read":        {Rule: Rule{Level: Read}, ReadOnly: true},
+	"review_queue_priority_set":         {Rule: Rule{Level: Write}, ReadOnly: false},
 	"review_queue_reorder":              {Rule: Rule{Level: Write}, ReadOnly: false},
 	"review_queue_restore":              {Rule: Rule{Level: Write}, ReadOnly: false},
 	"review_request":                    {Rule: Rule{Level: Write}, ReadOnly: false},

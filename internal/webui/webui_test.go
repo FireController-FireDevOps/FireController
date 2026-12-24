@@ -146,6 +146,40 @@ func TestSharedProjectDirectNavigationAndReload(t *testing.T) {
 	}
 }
 
+func TestRetainedJobRoutesUseOnlyTheExactBrowserSegment(t *testing.T) {
+	handler := browserFixture()
+	for _, segment := range []string{
+		"legacy.job", ".retained", "%E5%B7%A5%E4%BD%9C", "retained%3Ajob",
+		"!~*'()", "%40%2B%24%2C%3B%3D%26", strings.Repeat("%F0%9F%98%80", 32),
+	} {
+		t.Run(segment, func(t *testing.T) {
+			path := "/projects/p/jobs/" + segment
+			w := request(t, handler, http.MethodGet, path)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Embedded browser fixture") || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("retained job route unavailable: %d %s", w.Code, w.Body.String())
+			}
+			head := request(t, handler, http.MethodHead, path)
+			if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != w.Header().Get("Content-Length") {
+				t.Fatal("HEAD must preserve the embedded index metadata")
+			}
+		})
+	}
+	for _, path := range []string{
+		"/projects/p/jobs/.", "/projects/p/jobs/..", "/projects/p/jobs/%2Eretained",
+		"/projects/p/jobs/%6Cegacy.job", "/projects/%70/jobs/legacy.job", "/projects/p/%6Aobs/legacy.job",
+		"/projects/p/jobs/legacy%2Fjob", "/projects/p/jobs/legacy%5Cjob", "/projects/p/jobs/legacy%25job",
+		"/projects/p/jobs/legacy%3Fjob", "/projects/p/jobs/legacy%23job",
+		"/projects/p/jobs/legacy%20job", "/projects/p/jobs/legacy%C2%85job", "/projects/p/jobs/legacy%00job",
+		"/projects/p/jobs/%FF", "/projects/p/jobs/" + strings.Repeat("%F0%9F%98%80", 33),
+		"/projects/p/jobs/legacy.job/extra", "/projects/p/jobs%2Flegacy.job",
+		"/projects/p/workers/legacy.job", "/projects/p/notes/%E5%B7%A5%E4%BD%9C", "/assets/legacy%3Ajob",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertJSONError(t, request(t, handler, http.MethodGet, path), http.StatusNotFound, "not_found")
+		})
+	}
+}
+
 func assertJSONError(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	var got struct {

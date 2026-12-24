@@ -126,10 +126,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. A same-repository code PR into `main` races light, reporting `review-validate`, until the FireController review gate says all its reviews are closed; the gate then reruns its CI in full ([review-closed race](../tools/ci/README.md#review-closed-race)). [CI selection](../tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
-- **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
-- **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `test_macos_without_a_runner_holds_nothing_up`; `tools/ci/test_native_smoke_retry.py` `OnlyMacosLostTest`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_main_bound_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
+- **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only. The user agreed the review-closed full race on 17 Dec 2026 and asked for it to be built on 23 Dec 2026, through the project coordinator: light checks on review-fix pushes, the full race once reviews close, and a PR never mergeable without it.
+- **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `test_macos_without_a_runner_holds_nothing_up`; `tools/ci/test_native_smoke_retry.py` `OnlyMacosLostTest`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_other_full_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
 
 ### B17 A proven-ended CLI attempt releases its PR when its capture cannot be decoded
 
@@ -461,6 +461,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (wanted the parts more distinct, and picked "Zones" from three looks).
 - **Pinned by.** Nothing can test the look. It is CSS in `webapp/src/job-questions.css`, checked in the demo at 390px and 1280px.
 
+### A person's inbox starts with their questions
+
+- **Rule.** The project banner with the review queue is folded into one bar on a person's own inbox, so the first question shows without scrolling. A tap opens it. Every other page keeps it open.
+- **Origin.** The user, 24 Dec 2026.
+- **Pinned by.** `webapp/src/project-views.test.tsx`: `folds the banner only on the person's own inbox, one tap from open`.
+
 ### An agent's login works only as that agent
 
 - **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Giving a read-only login write needs the same choice, and so does adding a login that names no worker to another project with write. Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
@@ -499,8 +505,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The website's pages stay plain
 
-- **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a menu, with one line per setting. Notes stay out of the navigation.
-- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended").
+- **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation.
+- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think.").
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
 
 ### Rejected, deferred and routed each mean one thing

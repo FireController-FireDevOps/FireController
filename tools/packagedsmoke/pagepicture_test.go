@@ -206,6 +206,27 @@ func TestPackagedPagePictures(t *testing.T) {
 	}
 }
 
+// The synthetic pages are HTML fragments, not complete documents. In
+// particular Go's HTTP MIME sniff does not recognize a leading <nav tag.
+func writePictureFixtureHTML(w http.ResponseWriter, markup string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, markup)
+}
+
+func TestPictureFixtureServesHTML(t *testing.T) {
+	const body = `<nav class="navigation">Words</nav>`
+	recorder := httptest.NewRecorder()
+	writePictureFixtureHTML(recorder, body)
+	response := recorder.Result()
+	defer response.Body.Close()
+	if got := response.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("synthetic browser page MIME: %q", got)
+	}
+	if got := recorder.Body.String(); got != body {
+		t.Fatalf("synthetic browser page changed: %q", got)
+	}
+}
+
 // TestPagePictureServiceIsolation uses a synthetic site: a stuck page fails
 // alone, and a page cannot reach any other address.
 func TestPagePictureServiceIsolation(t *testing.T) {
@@ -224,7 +245,7 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 			return
 		}
 		cookies.Store(r.Header.Get("Cookie"))
-		fmt.Fprintf(w, `<nav class="navigation">Words</nav><img src="%s/image"><script>fetch("%s/fetch",{mode:"no-cors"}).catch(()=>{});localStorage.x=(localStorage.x||"")+"seen";document.body.append(localStorage.x)</script>`, elsewhere.URL, elsewhere.URL)
+		writePictureFixtureHTML(w, fmt.Sprintf(`<nav class="navigation">Words</nav><img src="%s/image"><script>fetch("%s/fetch",{mode:"no-cors"}).catch(()=>{});localStorage.x=(localStorage.x||"")+"seen";document.body.append(localStorage.x)</script>`, elsewhere.URL, elsewhere.URL))
 	}))
 	defer site.Close()
 	defer close(release)
@@ -245,7 +266,9 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	}
 	for _, id := range []string{"a", "b"} {
 		status, text := ask(site.URL, "/projects/p", id)
-		if status != 200 || !strings.Contains(text, "Words") || strings.Contains(text, "seenseen") {
+		// Require the positive marker on each capture; its absence could
+		// otherwise make the isolation test pass without exercising storage.
+		if status != 200 || strings.Join(strings.Fields(text), " ") != "Words seen" || strings.Contains(text, "seenseen") {
 			t.Fatalf("picture %s: %d %q", id, status, text)
 		}
 		if got := cookies.Load(); got != "fc-local-browser-"+strings.Repeat(id, 32)+"=value"+id {
@@ -283,7 +306,7 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 			}
 			return
 		}
-		_, _ = io.WriteString(w, `<nav class="navigation">Words</nav>`)
+		writePictureFixtureHTML(w, `<nav class="navigation">Words</nav>`)
 	}))
 	defer site.Close()
 	defer close(hang)

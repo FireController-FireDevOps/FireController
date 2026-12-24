@@ -38,6 +38,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+      statuses: read
     outputs:
       comparison: ${{ github.sha }}
       website_only: ${{ steps.select.outputs.website_only }}
@@ -102,10 +103,23 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: bash tools/ci/select-stack-qualification.sh topology
+      - name: Wait for reviews to close before the full race
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVIEW_RACE: ${{ vars.FC_REVIEW_RACE }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          DOCS_ONLY: ${{ steps.select.outputs.docs_only }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: bash tools/ci/select-stack-qualification.sh review
       - name: Choose full or light race
         id: race
         env:
           STACK_POLICY: ${{ steps.topology.outputs.policy }}
+          REVIEW_POLICY: ${{ steps.review.outputs.policy }}
         run: bash tools/ci/select-stack-qualification.sh race
       - name: Find passing CI for this exact comparison
         id: reuse
@@ -277,13 +291,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tools/ci/unless-source-failed.py -- make browser-smoke
-      - name: Check standalone Windows and macOS builds
+      # Windows smoke builds these natively on every run that reaches this job,
+      # except a website-only develop push, which skips native smoke.
+      - name: Check standalone Windows builds without native smoke
+        if: needs.changes.outputs.website_only == 'true'
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fc-windows.exe ./cmd/fc
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fc-macos ./cmd/fc
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fcd-windows.exe ./cmd/fcd
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcd-macos ./cmd/fcd
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fcmcp-windows.exe ./cmd/fcmcp
+      # macOS smoke does not run on develop pushes or light runs, so keep its
+      # cross-build here.
+      - name: Check standalone macOS builds
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fc-macos ./cmd/fc
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcd-macos ./cmd/fcd
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcmcp-macos ./cmd/fcmcp
 
       - name: Package tested Linux clients
@@ -434,7 +455,9 @@ jobs:
   validate:
     # GitHub attaches check runs to the PR head even when CI tests the merge.
     # A reduced check must never satisfy a protected target after retargeting.
-    name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
+    # A light PR into main waits for reviews to close and reports
+    # review-validate (README.md#review-closed-race).
+    name: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && needs.changes.outputs.race_mode == 'light' && 'review-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}
     runs-on: ubuntu-latest
     needs: [changes, static, linux, qualification, container, native-smoke]
     permissions:
@@ -468,6 +491,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SOURCE_REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           RACE_MODE: ${{ needs.changes.outputs.race_mode }}
           HEAVY_REUSE: ${{ needs.changes.outputs.heavy_reuse }}

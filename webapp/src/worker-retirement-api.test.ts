@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
-import { BrowserActionMemory } from './browser-actions';
+import { BrowserActionMemory, actionErrorText } from './browser-actions';
 
 const project = { id: 'project_one', name: 'One', github_repository_id: 1, repository: 'owner/repo' };
 const worker = { id: 'worker_one', project_id: project.id, name: 'Worker' };
@@ -14,7 +14,7 @@ const preview = {
 const clients: Api[] = [];
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
-async function connected(writes = true) {
+async function connected(writes = true, presentation = false) {
   vi.stubGlobal('location', { origin: 'https://service.example' });
   vi.stubGlobal(
     'fetch',
@@ -28,7 +28,7 @@ async function connected(writes = true) {
               project_id: project.id,
               expires_at: '2099-01-01T00:00:00Z',
               allow_writes: writes,
-              can_edit_presentation: false,
+              can_edit_presentation: presentation,
             })
           : json(project),
     ),
@@ -206,4 +206,20 @@ describe('worker retirement browser API', () => {
     expect(requests[0]).toBe(requests[1]);
     expect(memory.unresolved).toBe(0);
   });
+});
+
+it.each([
+  ['role_limit', 'role_limit', 'Reuse an existing role name'],
+  ['worker_retired', 'worker_retired', 'Select an active worker'],
+  ['unknown_conflict', 'service_error', 'The record changed.'],
+])('keeps known %s role refusals distinct without exposing service text', async (code, expected, message) => {
+  const api = await connected(true, true);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => json({ request_id: 'request_one', error: { code, message: 'PRIVATE_DETAILS' } }, 409)),
+  );
+  const error = await api.setProjectRole('contact', 'worker_one', 1, 'worker_two', 'role-original').catch((e) => e);
+  expect(error).toMatchObject({ code: expected, status: 409, outcomeUnknown: false });
+  expect(actionErrorText(error)).toContain(message);
+  expect(actionErrorText(error)).not.toContain('PRIVATE_DETAILS');
 });

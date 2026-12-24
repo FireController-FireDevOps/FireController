@@ -189,4 +189,9 @@ func TestChangesUnknownUpgradeDatePersistsUntilClearAndRestart(t *testing.T) {
 	}
 	write(7, "revive", "Same title", "new after explicit clear")
 	check("Same title", "new after explicit clear", "", false)
+	write(8, "next-known", "Another known title", "new known date")
+	check("Another known title", "new known date", "", false)
+	write(9, "known-correction", "Same title", "corrected after clear")
+	check("Same title", "corrected after clear", "", false)
+	check("Another known title", "new known date", "", false)
 }

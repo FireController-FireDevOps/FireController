@@ -99,11 +99,24 @@ class ValidateCiTests(unittest.TestCase):
         }
         self.assertEqual(self.gate(**light).returncode, 0)
         self.assert_rejected(**{**light, "SAME_REPOSITORY": "false"})
-        self.assert_rejected(**{**light, "BASE_REF": "main"})
         self.assert_rejected(**{**light, "BASE_REF": "develop"})
         self.assert_rejected(**{**light, "EVENT_NAME": "push"})
         self.assert_rejected(**{**light, "LINUX_RESULT": "success"})
         self.assert_rejected(**{**light, "NATIVE_OS": '["windows-latest","macos-latest"]'})
+
+    def test_light_pr_into_main_waits_for_reviews_to_close(self):
+        light = {
+            "RACE_MODE": "light",
+            "LINUX_RESULT": "skipped",
+            "NATIVE_OS": '["windows-latest"]',
+            "BASE_REF": "main",
+            "HEAD_REF": "claude/slice",
+        }
+        self.assertEqual(self.gate(**light).returncode, 0)
+        self.assert_rejected(**{**light, "HEAD_REF": "develop"})
+        self.assert_rejected(**{**light, "SAME_REPOSITORY": "false"})
+        self.assert_rejected(**{**light, "EVENT_NAME": "push"})
+        self.assert_rejected(**{**light, "LINUX_RESULT": "success"})
 
     def test_heavy_reuse_requires_exact_prior_proof_shape(self):
         reuse = {

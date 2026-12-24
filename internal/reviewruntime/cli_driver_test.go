@@ -670,6 +670,9 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 				capture := makeIncompleteCLICapture(t, w)
 				if mode == "cancelled" {
 					<-ctx.Done()
+					// Output that looks complete still earns no credit after an
+					// interruption the runner could not see through.
+					capture := makeCompleteCLICapture(t, w, mustChangedFiles(t, f.manager, w))
 					return capture, &reviewprocess.Error{Code: "process_failed", OutcomeUnknown: true}
 				}
 				if mode == "cancelled-exited" || mode == "timed-out" {

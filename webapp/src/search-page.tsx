@@ -218,7 +218,6 @@ export function SearchPage() {
   const invalidWords = terms.length === 0 || terms.length > maxWords;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    (document.activeElement as HTMLElement | null)?.blur?.();
     const next = draft.trim();
     setDraft(next);
     const refresh = refreshSameSearch(client, key, query, next, kind, !tooManyBytes && !invalidWords);

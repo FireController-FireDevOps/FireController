@@ -58,7 +58,12 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			Branch         string `json:"default_branch"`
 			// AcceptPreviousBase is optional; see mergegate.Project.
 			AcceptPreviousBase bool `json:"accept_previous_base"`
-			NativeChecks       []struct {
+			// ReviewRace is optional; see mergegate.Project.
+			ReviewRace *struct {
+				Workflow string `json:"workflow"`
+				Check    string `json:"check"`
+			} `json:"review_race"`
+			NativeChecks []struct {
 				Context string `json:"context"`
 				AppID   int64  `json:"app_id"`
 			} `json:"native_checks"`
@@ -95,6 +100,16 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 		}
 		ids[p.ID], repositories[repo] = true, true
 		project := mergegate.Project{ID: p.ID, Repository: p.Repository, RepositoryID: p.RepositoryID, Branch: p.Branch, AcceptPreviousBase: p.AcceptPreviousBase}
+		if race := p.ReviewRace; race != nil {
+			required := false
+			for _, check := range p.NativeChecks {
+				required = required || check.Context == race.Check
+			}
+			if !required || race.Workflow == "" || strings.ContainsAny(race.Workflow, "/?#% ") || len(race.Workflow) > 255 {
+				return invalid()
+			}
+			project.ReviewRace = mergegate.ReviewRace{Workflow: race.Workflow, Check: race.Check}
+		}
 		contexts := map[string]bool{}
 		for _, check := range p.NativeChecks {
 			label := strings.ToLower(check.Context)

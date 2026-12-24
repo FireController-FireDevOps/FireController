@@ -256,6 +256,12 @@ func (c *Client) HistoryPages(ctx context.Context, id string, limit int, cursor 
 	}
 	return v, nil
 }
+
+// A capture page can be 8 MiB. Give it time to arrive at about 0.5 MiB/s
+// instead of the ordinary five-second request budget; an earlier caller
+// deadline still applies.
+const historyCaptureRequestTimeout = 20 * time.Second
+
 func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (HistoryCapture, error) {
 	if ValidateHistoryCollectionID(id) != nil || ValidateHistoryPageID(pageID) != nil {
 		return HistoryCapture{}, validation()
@@ -282,7 +288,7 @@ func (c *Client) HistoryCapture(ctx context.Context, id, pageID string) (History
 		}
 		return nil
 	}
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode); err != nil {
+	if err := c.requestWithTimeout(ctx, http.MethodGet, c.projectPath("history", "collections", id, "pages", pageID), nil, true, "", nil, http.StatusOK, false, &v, (8<<20)+16384, decode, nil, historyCaptureRequestTimeout); err != nil {
 		return HistoryCapture{}, err
 	}
 	if !c.validHistoryCapture(v) {

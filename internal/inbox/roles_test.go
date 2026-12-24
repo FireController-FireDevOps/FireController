@@ -46,8 +46,9 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	if got := send("coordinator", "to-coordinator", http.StatusCreated); got["recipient_worker_id"] != f.recipient {
 		t.Fatal("the address did not reach the coordinator", got)
 	}
-	if got := send("role:coordinator", "to-role", http.StatusCreated); got["recipient_worker_id"] != f.recipient {
-		t.Fatal("role address did not reach its holder", got)
+	first := send("role:coordinator", "to-role", http.StatusCreated)
+	if first["recipient_worker_id"] != f.recipient {
+		t.Fatal("role address did not reach its holder", first)
 	}
 	// The old names are refused with the new one, and nothing is sent or set.
 	for _, old := range []string{"project", "role:contact"} {
@@ -64,6 +65,34 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	if got := send("coordinator", "to-coordinator-moved", http.StatusCreated); got["recipient_worker_id"] != f.sender {
 		t.Fatal("moved role did not follow", got)
 	}
+	// An indirect address changes future routing but never the native delivery
+	// already owned by its original resolved recipient.
+	id, ok := first["id"].(string)
+	if !ok || id == "" {
+		t.Fatal(first)
+	}
+	checkDelivery := func(seen, acknowledged bool, revision int) {
+		t.Helper()
+		var got map[string]any
+		decode(t, f.request(http.MethodGet, f.path(f.a, "messages/"+id+"/delivery"), f.clientA, f.recipient, "", nil), http.StatusOK, &got)
+		if got["id"] != id || got["sender_worker_id"] != f.sender || got["recipient_worker_id"] != f.recipient ||
+			got["seen"] != seen || got["acknowledged"] != acknowledged {
+			t.Fatalf("indirect delivery lost its resolved recipient or native evidence: %v", got)
+		}
+		// Canonical delivery has no workflow/revision wire opt-in. Check the
+		// native revision in the original recipient's persisted receipt.
+		var storedRevision int
+		if err := f.store.DB().QueryRow("SELECT revision FROM inbox_recipient_state WHERE project_id=? AND message_id=? AND worker_id=?", f.a, id, f.recipient).Scan(&storedRevision); err != nil || storedRevision != revision {
+			t.Fatalf("native receipt revision got %d want %d: %v", storedRevision, revision, err)
+		}
+	}
+	checkDelivery(false, false, 1)
+	errorCode(t, f.request(http.MethodPost, f.path(f.a, "messages/"+id+"/ack"), f.clientA, f.sender, "wrong-recipient-ack", struct{}{}), http.StatusForbidden, "forbidden")
+	ack := f.transition(f.a, f.clientA, f.recipient, id, "ack", "original-recipient-ack")
+	if ack.ID != id || ack.Outcome != "acknowledged" {
+		t.Fatal(ack)
+	}
+	checkDelivery(true, true, 2)
 	w := f.request(http.MethodGet, f.path(f.a, "roles/coordinator/history?limit=1"), f.clientA, f.sender, "", nil)
 	var history struct {
 		Items []struct {

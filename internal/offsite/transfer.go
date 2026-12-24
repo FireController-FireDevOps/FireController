@@ -104,10 +104,12 @@ func (s *session) reclaimCompletedSpool(ctx context.Context) error {
 		return failure("offsite_state_invalid")
 	}
 	last := *s.state.LastSuccess
-	if err := receiptTransferSize(ctx, last, s.c); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return failure("offsite_cancelled")
 	}
-	file, hash, size, err := openHashedArchive(ctx, path, s.c.MaxBundleBytes)
+	// This only removes an exact already-published local spool. Lowering the
+	// transfer cap must not orphan it or permit reading beyond the old receipt.
+	file, hash, size, err := openHashedArchive(ctx, path, last.ArchiveBytes)
 	if err != nil {
 		return cancelOrFailure(ctx, "offsite_state_invalid")
 	}

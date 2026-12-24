@@ -220,6 +220,8 @@ export function actionErrorText(error: unknown): string {
       return 'This project already has the most role names it can hold. Reuse an existing role name; vacating a role does not free its name.';
     if (error.code === 'worker_already_configured')
       return 'An active worker already uses this name. Choose a different name.';
+    if (error.code === 'worker_retired')
+      return 'This worker is retired. Select an active worker for new coordination work.';
     if (error.status === 409)
       return 'The record changed. Reload the current settings and reconcile your edit before saving again.';
     if (error.code === 'invalid_request') return 'Check the selected worker and entered values before trying again.';
