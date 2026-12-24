@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes, useParams } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Api } from './api';
 import { changeDays, ChangesPage } from './changes-page';
@@ -53,6 +53,16 @@ it('shows each change with its job', () => {
   expect(html).toContain('href="/projects/one/jobs/job_one"');
   expect(page([{...change('uncertain', new Date()), at_is_latest_possible_start: true}])).toContain('by ');
   expect(page([])).toContain('Nothing in the last 14 days.');
+});
+
+it.each(['legacy.job', '工作', 'retained:job'])('links the retained job identity to the single Job detail route: %s', jobId => {
+  const html = page([change(jobId, new Date())]);
+  const href = '/projects/one/jobs/' + encodeURIComponent(jobId);
+  expect(html).toContain('href="' + href + '"');
+  function Detail() { return <div>{useParams().jobId}</div>; }
+  expect(renderToStaticMarkup(<MemoryRouter initialEntries={[href]}>
+    <Routes><Route path="/projects/:projectId/jobs/:jobId" element={<Detail />} /></Routes>
+  </MemoryRouter>)).toContain('<div>' + jobId + '</div>');
 });
 
 afterEach(()=>vi.unstubAllGlobals());

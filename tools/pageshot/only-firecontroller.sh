@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs once before the page picture service, as the only step allowed to change
-# the container's network; see docs/page-pictures.md#on-kubernetes. It leaves one
-# way out of the container network, to the FireController service, and turns IPv6 off: a cluster network
-# rule covers only the addresses it knows, which often leaves IPv6 open.
+# the container's network; see docs/page-pictures.md#on-kubernetes. It removes
+# the default route, retains the FireController service route, and turns IPv6
+# off. The connected pod-subnet route remains; enforced NetworkPolicy is
+# required to block other pods on that subnet.
 set -eu
 dev=eth0
 gateway=$(ip -4 route show default dev "$dev" | awk '{print $3; exit}')

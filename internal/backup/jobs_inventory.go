@@ -293,6 +293,9 @@ func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx, versions map[string]
 // latest retained title and clear revisions once rather than rescanning
 // each job's history range for every durable change entry. A surviving active
 // first revision also proves no clear after it, even across a retention gap.
+// Require every retained title in that proven active suffix to have a durable
+// entry covering its retained interval, without treating pruned endpoints as
+// missing or assuming the newest retained body is the actual newest body.
 const jobChangeEntryHistoryConsistency = `WITH oldest AS MATERIALIZED (
  SELECT project_id,job_id,min(first_revision) AS revision
  FROM job_change_entries GROUP BY project_id,job_id
@@ -316,6 +319,11 @@ SELECT 1 FROM job_change_entries e
  OR last.title<>e.title OR last.body<>e.body
  OR corrected.revision>e.last_revision OR corrected.first_proven<e.first_revision
  OR cleared.revision>=e.first_revision
+UNION ALL
+SELECT 1 FROM latest l
+ LEFT JOIN job_change_entries e ON e.project_id=l.project_id AND e.job_id=l.job_id AND e.title=l.title
+ WHERE l.title<>'' AND l.first_proven IS NOT NULL
+ AND (e.title IS NULL OR e.first_revision>l.first_proven OR e.last_revision<l.revision)
  LIMIT 1`
 
 // An older contiguous retained segment can disprove a claimed first source
