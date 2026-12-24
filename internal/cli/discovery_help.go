@@ -20,7 +20,7 @@ var discoveryGroups = map[string]string{
 	"publication":               "read preview prepare apply unpublish",
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
-	"roles":                     "list set history",
+	"roles":                     "list people set history",
 	"health":                    "list read stuck backups computers resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
@@ -253,7 +253,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 			args = "KEY [--project] [--limit N] [--cursor CURSOR]"
 		}
 		semantics += " Set/unset generate a key when omitted; --project selects the bound project's override for writes/history."
-	case "roles list", "roles set", "roles history":
+	case "roles list", "roles people", "roles set", "roles history":
 		out.Documentation = "docs/project-roles.md"
 		semantics = "Project roles: named responsibilities (coordinator, review-queue-owner or any lowercase slug) each pointing at one worker. Message a role as role:NAME (coordinator = role:coordinator) or a job as job:JOB_ID with inbox send. Set needs write access and generates a key when omitted."
 		switch strings.TrimPrefix(operation, "roles ") {

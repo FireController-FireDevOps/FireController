@@ -38,22 +38,24 @@ const question = (extra: Partial<MyQuestion> = {}): MyQuestion => ({
 const sam = { id: 'user_sam', name: 'Sam' };
 const mine = (extra: Partial<MyQuestions> = {}): MyQuestions => ({
   user: sam,
-  project_user: sam,
   needs_answer: [],
   waiting_for_agent: [],
   closed: [],
-  elsewhere: 0,
+  agent_problems: [],
+  replies: [],
+  replies_more: false,
+  needs_answer_count: extra.needs_answer?.length ?? 0,
   ...extra,
 });
 function render(
   node: ReactNode,
   value: MyQuestions | undefined,
-  { writes = true, manager = true, actions = new BrowserActionMemory() } = {},
+  { writes = true, actions = new BrowserActionMemory() } = {},
 ) {
   const client = new QueryClient();
   if (value) client.setQueryData(['k', 'my-questions'], value);
   const session = {
-    api: { browserCapabilities: { allow_writes: writes, can_edit_presentation: manager } },
+    api: { browserCapabilities: { allow_writes: writes } },
     project: { id: 'p' },
     actions,
     controller: new AbortController(),
@@ -104,6 +106,7 @@ it('leads each question with what it holds up and the job it is about', () => {
 it('says plainly when an answer has reached nobody yet', () => {
   const reply = {
     writer: 'user' as const,
+    user_id: 'user_sam',
     name: 'Sam',
     body: 'Blue',
     created_at: '2026-12-22T01:05:00Z',
@@ -116,30 +119,108 @@ it('says plainly when an answer has reached nobody yet', () => {
   expect(html).not.toContain('<textarea');
 });
 
+it('names who really answered, also after the question went to someone else', () => {
+  const said = (user_id: string, name: string, body: string) => ({
+    writer: 'user' as const,
+    user_id,
+    name,
+    body,
+    created_at: '2026-12-22T01:05:00Z',
+    delivered: true,
+  });
+  const moved = question({
+    user_name: 'Sam',
+    replies: [said('user_kim', 'Kim', 'Green'), said('user_sam', 'Sam', 'Blue')],
+  });
+  const inbox = render(<UserInbox />, mine({ needs_answer: [moved] }));
+  const page = render(
+    <JobQuestions job={{ id: 'job_one', questions: [moved] }} />,
+    mine({ user: { id: 'user_kim', name: 'Kim' } }),
+  );
+  expect(inbox).toMatch(/<strong>Kim<.*Green.*<strong>You<.*Blue/s);
+  expect(page).toMatch(/<strong>You<.*Green.*<strong>Sam<.*Blue/s);
+  // Kim's old name went to Sam, before this page read it again.
+  const renamed = mine({ needs_answer: [question({ replies: [said('user_kim', 'Sam', 'Green')] })] });
+  expect(render(<UserInbox />, renamed)).not.toContain('<strong>You</strong>');
+});
+
+it('says where a reply from the inbox goes before it is sent', () => {
+  const value = {
+    project_id: 'q',
+    project_handle: 'other',
+    project_name: 'Other project',
+    page: 'job' as const,
+    page_id: 'job_one',
+    job_title: 'Paint the shed',
+    conversation_id: 'c',
+    to: { kind: 'holder' as const, worker_name: 'Painter' },
+    questions: [
+      {
+        id: 'm1',
+        question: 'Green?',
+        state: 'answered' as const,
+        created_at: '2026-12-22T01:00:00Z',
+        replies: [
+          {
+            id: 'm2',
+            worker_id: 'w',
+            worker_name: 'Scout',
+            body: 'Yes.',
+            created_at: '2026-12-22T01:05:00Z',
+            unread: true,
+          },
+        ],
+      },
+    ],
+  };
+  const actions = new BrowserActionMemory(() => 'key_one');
+  void actions
+    .run(
+      JSON.stringify(['ask', 'job', 'job_one', 'c']),
+      { page: 'job', pageId: 'job_one', question: 'Go on', conversationId: 'c' },
+      () => Promise.reject(new ApiError('connection_failed', 'lost', 0, true)),
+      new AbortController().signal,
+    )
+    .catch(() => {});
+  const html = render(<UserInbox />, mine({ replies: [value] }), { actions });
+  expect(html).toContain('Goes to Painter, who has this job. Visible to everyone who can read this project.');
+  expect(html).toContain('Mark as read');
+});
+
 it('lets only the person asked answer from the job page', () => {
   const job = { id: 'job_one', questions: [question(), question({ id: 'question_old', state: 'answered' })] };
   const own = render(<JobQuestions job={job} />, mine({ needs_answer: [question()] }));
   expect(own).toContain('<textarea');
+  expect(own).toContain('For you');
   expect(own).toContain('1 settled question<');
   const other = render(<JobQuestions job={job} />, mine());
-  expect(other).toContain('This question is for Sam.');
+  expect(other).toContain('For Sam');
   expect(other).not.toContain('<textarea');
   const unknown = render(<JobQuestions job={job} />, undefined);
   expect(unknown).toContain('Which colour?');
-  expect(unknown).not.toContain('This question is for Sam.');
+  expect(unknown).not.toContain('For Sam');
   expect(render(<JobQuestions job={job} />, mine({ needs_answer: [question()] }), { writes: false })).not.toContain(
     '<textarea',
   );
   expect(render(<JobQuestions job={{ id: 'job_two' }} />, mine())).toBe('');
 });
 
-it('offers set-up that fits who is signed in', () => {
-  const nobody = mine({ user: null, project_user: null });
-  expect(render(<UserInbox />, nobody)).toContain('Your name, as agents should see it');
-  expect(render(<UserInbox />, nobody, { manager: false })).toContain('A manager of this project can set this.');
-  expect(render(<UserInbox />, mine({ user: null }))).toContain('I’m Sam');
-  expect(render(<UserInbox />, mine({ user: { id: 'user_kim', name: 'Kim' } }))).toContain('Send them to me');
-  expect(render(<UserInbox />, mine())).not.toContain('Who answers questions');
+it('shows the name agents see, with nothing to set up first', () => {
+  const html = render(<UserInbox />, mine());
+  expect(html).toContain('Signed in as <strong>Sam</strong>');
+  expect(html).toContain('Change name');
+  expect(html).not.toContain('<input');
+  expect(render(<UserInbox />, mine(), { writes: false })).not.toContain('Change name');
+  expect(render(<UserInbox />, mine({ user: null }))).toContain('Sign in again to see your questions.');
+});
+
+it('says when a question is for everyone, until someone answers it', () => {
+  const shared = question({ user_name: '' });
+  expect(render(<UserInbox />, mine({ needs_answer: [shared] }))).toContain('For everyone on the project');
+  const taken = question({ state: 'replied' });
+  const html = render(<JobQuestions job={{ id: 'job_one', questions: [taken] }} />, mine());
+  expect(html).toContain('For Sam');
+  expect(html).not.toContain('For everyone on the project');
 });
 
 it('keeps an unconfirmed answer on screen for an exact retry', async () => {
@@ -165,8 +246,76 @@ it('keeps an unconfirmed answer on screen for an exact retry', async () => {
   }
 });
 
-it('says when questions wait in projects this sign-in does not list', () => {
-  const html = render(<UserInbox />, mine({ elsewhere: 2 }));
-  expect(html).toContain('2 more questions need your answer');
-  expect(html).not.toContain('Nothing needs your answer.');
+it('lists agents that could not be reached or did not answer, without counting them', () => {
+  const problem = {
+    project_id: 'q',
+    project_handle: 'other',
+    project_name: 'Other project',
+    job_id: 'job_two',
+    job_title: 'Mend the gate',
+    worker_name: 'Scout',
+    reason: 'unreachable' as const,
+    last_moved_at: '2026-12-22T01:00:00Z',
+  };
+  const value = mine({ agent_problems: [problem, { ...problem, job_id: 'job_three', reason: 'no_answer' }] });
+  const html = render(<UserInbox />, value);
+  expect(html).toContain('Agents not answering');
+  expect(html).not.toContain('Replies to you');
+  expect(html).toContain('FireController couldn’t reach Scout');
+  expect(html).toContain('No answer from Scout');
+  expect(html).toContain('href="/projects/other/jobs/job_two"');
+  expect(render(<QuestionCount />, value)).toBe('');
+});
+
+it('counts every question, also past the ones it lists', () => {
+  const value = mine({ needs_answer: [question()], needs_answer_count: 140 });
+  expect(render(<QuestionCount />, value)).toContain('140 questions need your answer');
+  expect(render(<UserInbox />, value)).toContain('Showing the oldest 1.');
+});
+
+it('lists a new reply under its job, with a way to answer and a way to clear it', () => {
+  const replies: MyQuestions['replies'] = [
+    {
+      project_id: 'q',
+      project_handle: 'other',
+      project_name: 'Other project',
+      page: 'job',
+      page_id: 'job_two',
+      job_title: 'Order the paint',
+      conversation_id: 'conversation_one',
+      to: { kind: 'holder', worker_name: 'Scout' },
+      questions: [
+        {
+          id: 'message_one',
+          question: 'How much is left?',
+          state: 'answered',
+          created_at: '2026-12-22T01:00:00Z',
+          replies: [
+            {
+              id: 'message_two',
+              worker_id: 'worker_one',
+              worker_name: 'Scout',
+              body: 'Two **tins**.',
+              created_at: '2026-12-22T01:05:00Z',
+              unread: true,
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  const html = render(<UserInbox />, mine({ replies }));
+  expect(html).toContain('Replies to you');
+  expect(html).toContain('New reply');
+  expect(html).toContain('href="/projects/other/jobs/job_two"');
+  expect(html).toContain('Other project');
+  expect(html).toContain('<strong>You</strong>');
+  expect(html).toContain('Two <strong>tins</strong>.');
+  expect(html).toContain('>Reply</button>');
+  expect(html).toContain('>Mark as read</button>');
+  // The number on the tab means only questions.
+  expect(render(<QuestionCount />, mine({ replies }))).toBe('');
+  const readOnly = render(<UserInbox />, mine({ replies }), { writes: false });
+  expect(readOnly).toContain('New reply');
+  expect(readOnly).not.toContain('>Mark as read</button>');
 });

@@ -71,12 +71,17 @@ func NoticeForMessage(ctx context.Context, tx *sql.Tx, scope Scope, worker strin
 		"This worker has no wake location, so nothing will wake it for this message. It sees the message only when its chat next checks. Don't wait for a quick reply.")
 }
 
-// NoticeForQuestion returns what to tell a person who asked the project's
-// coordinator something from a page, or nil.
-func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, coordinator string) (*WorkerNotice, error) {
-	return workerNotice(ctx, tx, scope, coordinator,
-		"The project's coordinator is paused and won't be woken for your question until it is resumed, so don't expect a quick answer.",
-		"Nothing can wake the project's coordinator for your question. It sees the question only when its chat next checks, so don't expect a quick answer.")
+// NoticeForQuestion returns what to tell a person who sent a message from a
+// page to the job's agent or the project's coordinator, or nil.
+func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, worker string, hasJob bool) (*WorkerNotice, error) {
+	if hasJob {
+		return workerNotice(ctx, tx, scope, worker,
+			"The agent on this job is paused and won't be woken for your message until it is resumed, so don't expect a quick answer.",
+			"Nothing can wake the agent on this job for your message. It sees the message only when its chat next checks, so don't expect a quick answer.")
+	}
+	return workerNotice(ctx, tx, scope, worker,
+		"The project's coordinator is paused and won't be woken for your message until it is resumed, so don't expect a quick answer.",
+		"Nothing can wake the project's coordinator for your message. It sees the message only when its chat next checks, so don't expect a quick answer.")
 }
 
 func workerNotice(ctx context.Context, tx *sql.Tx, scope Scope, worker, paused, unreachable string) (*WorkerNotice, error) {

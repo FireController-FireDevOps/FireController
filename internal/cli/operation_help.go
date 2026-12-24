@@ -586,23 +586,23 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Example = "<bound launcher> jobs checklist-item JOB_ID verify --done true --expect-checklist-revision 2 --key checklist-verify-1"
 		out.Documentation = "docs/job-progress.md"
 	case "jobs ask":
-		out.Usage = "<bound launcher> jobs ask JOB_ID --question TEXT --held-step TEXT|--whole-job --key KEY [--detail TEXT] [--option TEXT ...] [--recommended TEXT]"
+		out.Usage = "<bound launcher> jobs ask JOB_ID --question TEXT --held-step TEXT|--whole-job --key KEY [--for PERSON|everyone] [--detail TEXT] [--option TEXT ...] [--recommended TEXT]"
 		out.Required = []string{"JOB_ID", "--question TEXT", "exactly one of --held-step TEXT or --whole-job", "--key KEY"}
-		out.Optional = []string{"--detail TEXT", "--option TEXT (two to four)", "--recommended TEXT (repeats one option)"}
-		out.Semantics = []string{"Ask the user something only they can decide. It goes to their inbox on the website; the answer comes back to the job's assignee as a message.", "--held-step names the one step that waits: carry on with the rest. --whole-job blocks the job until the question is settled.", "Picking an option settles the question. A typed answer waits until you accept it with jobs question.", recovery}
+		out.Optional = []string{"--for PERSON|everyone", "--detail TEXT", "--option TEXT (two to four)", "--recommended TEXT (repeats one option)"}
+		out.Semantics = []string{"Ask the user something only they can decide. The answer comes back to the job's assignee as a message.", "It goes to the website inbox of whoever asked for the job, else of everyone on the project, and the first person to answer keeps it. When only one person can decide, name them with --for; roles people lists the names.", "--held-step names the one step that waits: carry on with the rest. --whole-job blocks the job until the question is settled.", "Picking an option settles the question. A typed answer waits until you accept it with jobs question.", recovery}
 		out.Example = "<bound launcher> jobs ask JOB_ID --question \"Which name should the page use?\" --option Home --option Overview --recommended Home --held-step \"Rename the page\" --key ask-page-name-1"
 		out.Documentation = "docs/job-questions.md"
 	case "jobs question":
-		out.Usage = "<bound launcher> jobs question JOB_ID QUESTION_ID --expect-revision N --accept|--follow-up TEXT|--withdraw REASON --key KEY"
-		out.Required = []string{"JOB_ID", "QUESTION_ID", "--expect-revision N (the question's revision)", "exactly one of --accept, --follow-up TEXT or --withdraw REASON", "--key KEY"}
-		out.Semantics = []string{"Accept a typed answer, ask again, or withdraw the question. Accepting or withdrawing ends its wait. Questions are in jobs read.", recovery}
+		out.Usage = "<bound launcher> jobs question JOB_ID QUESTION_ID --expect-revision N --accept|--follow-up TEXT|--withdraw REASON|--send-to PERSON --key KEY"
+		out.Required = []string{"JOB_ID", "QUESTION_ID", "--expect-revision N (the question's revision)", "exactly one of --accept, --follow-up TEXT, --withdraw REASON or --send-to PERSON|everyone", "--key KEY"}
+		out.Semantics = []string{"Accept a typed answer, ask again, withdraw the question, or send it to someone else. Accepting or withdrawing ends its wait. Questions are in jobs read.", recovery}
 		out.Example = "<bound launcher> jobs question JOB_ID QUESTION_ID --expect-revision 2 --accept --key accept-page-name-1"
 		out.Documentation = "docs/job-questions.md"
 	case "jobs create":
 		out.Usage = "<bound launcher> jobs create --title TEXT --key KEY [options]"
 		out.Required = []string{"--title TEXT", "--key KEY"}
-		out.Optional = []string{"--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--done-when TEXT", "--needs-check true|false", "--approved-work TEXT"}
-		out.Semantics = []string{"Say with --done-when what finished looks like, in use and not just merged. --needs-check true means a chat that didn't build it must confirm it before the job can finish; see docs/job-finish.md.", "When the user has said yes to work that nobody is doing yet, say which with --approved-work. FireController then alerts until someone does it, even while the job is parked.", "Brief files contain exact UTF-8 text, at most 32 KiB; empty is allowed. Use a regular file with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", recovery}
+		out.Optional = []string{"--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--done-when TEXT", "--needs-check true|false", "--approved-work TEXT", "--asked-by PERSON"}
+		out.Semantics = []string{"When a person asked for the job, name them with --asked-by; questions on it then go to them. roles people lists the names.", "Say with --done-when what finished looks like, in use and not just merged. --needs-check true means a chat that didn't build it must confirm it before the job can finish; see docs/job-finish.md.", "When the user has said yes to work that nobody is doing yet, say which with --approved-work. FireController then alerts until someone does it, even while the job is parked.", "Brief files contain exact UTF-8 text, at most 32 KiB; empty is allowed. Use a regular file with owner-private POSIX permissions. Inline and file forms are mutually exclusive.", recovery}
 		out.Example = "<bound launcher> jobs create --title 'Implement transport' --brief-file /private/brief.md --key job-create-1"
 		out.Documentation = "docs/job-state.md"
 	case "jobs revision":
@@ -630,9 +630,9 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Example = "<bound launcher> vars set provider_mode codex-low"
 		out.Documentation = "docs/operator-variables.md"
 	case "roles help":
-		out.Usage = "<bound launcher> roles list | set NAME WORKER_ID --expect-revision N | set NAME --vacate --expect-revision N | history NAME"
+		out.Usage = "<bound launcher> roles list | people | set NAME WORKER_ID --expect-revision N | set NAME --vacate --expect-revision N | history NAME"
 		out.Optional = []string{"--key IDEMPOTENCY_KEY (set; generated when omitted)", "--limit N --cursor CURSOR (history)"}
-		out.Semantics = []string{"A role is a named responsibility pointing at one worker. coordinator is the worker that runs the project for its user; it receives notices nobody owns; review-queue-owner receives every review notice.", "inbox send --to role:NAME, coordinator or job:JOB_ID reaches the current holder or assignee. Moving a role is one change, kept in history.", "All help is local; no profile, credential, file or network reads."}
+		out.Semantics = []string{"A role is a named responsibility pointing at one worker. coordinator is the worker that runs the project for its user; it receives notices nobody owns; review-queue-owner receives every review notice.", "inbox send --to role:NAME, coordinator or job:JOB_ID reaches the current holder or assignee. Moving a role is one change, kept in history.", "people lists who is signed in and can change this project: the names --for, --send-to and --asked-by take.", "All help is local; no profile, credential, file or network reads."}
 		out.Example = "<bound launcher> roles set coordinator worker_0123 --expect-revision 0"
 		out.Documentation = "docs/project-roles.md"
 	case "health help":
@@ -729,7 +729,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "jobs update":
 		out.Usage = "<bound launcher> jobs update JOB_ID --expect-revision N --key KEY [changes]"
 		out.Required = []string{"JOB_ID", "--expect-revision N", "--key KEY", "at least one optional edit"}
-		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS", "--what-changed TITLE --what-changed-detail TEXT", "--expect-summary-revision N (with --what-changed: the job read's summary_revision)", "--done-when TEXT", "--needs-check true|false", "--check-off-reason TEXT (with --needs-check false)", "--approved-work TEXT", "--result TEXT", "--how-checked TEXT", "--check-matches true|false --check-note TEXT"}
+		out.Optional = []string{"--title TEXT", "--brief TEXT | --brief-file PATH", "--worker WORKER_ID", "--status active|blocked|parked|completed", "--progress TEXT | --progress-file PATH", "--next TEXT | --next-file PATH", "--evidence REF (repeat up to 10)", "--add-blocker JSON", "--clear-blocker BLOCKER_ID", "--clear-reason TEXT", "--quiet-timeout-seconds SECONDS", "--what-changed TITLE --what-changed-detail TEXT", "--expect-summary-revision N (with --what-changed: the job read's summary_revision)", "--done-when TEXT", "--needs-check true|false", "--check-off-reason TEXT (with --needs-check false)", "--approved-work TEXT", "--asked-by PERSON (empty clears)", "--result TEXT", "--how-checked TEXT", "--check-matches true|false --check-note TEXT"}
 		out.Semantics = []string{guard, "Use --add-blocker with one JSON object containing kind and its target. Read the job for live blocker IDs. --clear-blocker removes one ID. Record the answer for person blockers or a reason when cancelling an automatic blocker.", "Zero quiet-timeout seconds restores the project default. A sole empty --evidence value clears evidence. Text files preserve exact UTF-8 and conflict with the corresponding inline flag.", "Once a change people will notice is live, use --what-changed and --what-changed-detail to say in plain words what is different for them. It appears on the What changed page and is stored as the job summary. The same title corrects an entry; both empty withdraws the job's entries.", "Finish with --result and --how-checked together with --status completed. When the job needs a check, record the result and ask a chat that didn't build it to compare it with done_when and use --check-matches with --check-note, naming the chat: true finishes the job. A job with approved work left can't finish until --approved-work '' empties it. See docs/job-finish.md.", recovery}
 		out.Example = "<bound launcher> jobs update JOB_ID --expect-revision 3 --key job-next-1 --next 'Run focused validation'"
 		out.Documentation = "docs/job-state.md"

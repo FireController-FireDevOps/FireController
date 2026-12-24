@@ -195,8 +195,8 @@ func browserTargetScope(source Scope, claims browserSessionClaims, grant browser
 // BrowserSession reports a scope that came from a signed-in browser session.
 func (scope Scope) BrowserSession() bool { return scope.sessionProject != "" }
 
-// BrowserProjectWriteScope returns the write scope of one of the sign-in's
-// projects, so a browser mutation that is already allowed can act on a record
+// BrowserProjectWriteScope returns the write scope of one project the signed-in
+// person can change (see ReadBrowserWritableProjects), so a browser mutation that is already allowed can act on a record
 // of another project the person may write to. It never names a worker.
 func (s *Store) BrowserProjectWriteScope(r *http.Request, project string) (Scope, error) {
 	source, claims, err := s.browserScope(r)
@@ -207,23 +207,18 @@ func (s *Store) BrowserProjectWriteScope(r *http.Request, project string) (Scope
 	if project == source.ProjectID {
 		return source, nil
 	}
-	var target *browserProjectGrant
+	var writable []string
 	err = s.Read(r.Context(), source, func(ctx context.Context, tx *sql.Tx) error {
-		grants, err := s.browserCurrentGrants(ctx, tx, source, claims)
-		for i := range grants {
-			if grants[i].id == project && grants[i].writes {
-				target = &grants[i]
-			}
-		}
+		writable, err = s.browserWritableProjects(ctx, tx, source, claims, project)
 		return err
 	})
 	if err != nil {
 		return Scope{}, err
 	}
-	if target == nil {
+	if len(writable) == 0 {
 		return Scope{}, Fail("forbidden", "The browser session does not permit changes in this project.", 403)
 	}
-	scope := browserTargetScope(source, claims, *target)
+	scope := browserTargetScope(source, claims, browserProjectGrant{id: project, writes: true})
 	scope.readOnly = false
 	return scope, s.authorize(r.Context(), s.db, scope, "write")
 }

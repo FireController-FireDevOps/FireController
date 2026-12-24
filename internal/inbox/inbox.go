@@ -27,6 +27,7 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/messages", h.send)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/page-questions", h.readPageQuestions)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/page-questions", h.askPageQuestion)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/page-questions/read", h.markRepliesRead)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/roles", h.listRolesHTTP)
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/roles/{role}", h.setRoleHTTP)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/roles/{role}/history", h.roleHistoryHTTP)
@@ -156,7 +157,11 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		if err := core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversationID, "sender_worker_id": scope.WorkerID, "recipient_worker_id": request.RecipientWorkerID}); err != nil {
 			return nil, err
 		}
-		if through != 0 {
+		if toPage {
+			if err := recordPageReply(ctx, tx, scope, id, request.ReplyToMessageID); err != nil {
+				return nil, err
+			}
+		} else if through != 0 {
 			if err := answerQuestions(ctx, tx, scope, conversationID, request.RecipientWorkerID, through); err != nil {
 				return nil, err
 			}

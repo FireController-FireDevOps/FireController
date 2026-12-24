@@ -36,10 +36,10 @@ type questionDeviceRequest struct {
 	Silent   bool   `json:"silent"`
 }
 
-func requireLinkedUser(ctx context.Context, tx *sql.Tx, scope core.Scope) (*questionUser, error) {
+func requireLoginUser(ctx context.Context, tx *sql.Tx, scope core.Scope) (*questionUser, error) {
 	user, err := readLoginUser(ctx, tx, scope.PrincipalID)
 	if err == nil && user == nil {
-		err = core.Fail("no_login_user", "Say who you are in the inbox first.", http.StatusConflict)
+		err = core.Fail("no_login_user", "Sign in again to use your inbox.", http.StatusConflict)
 	}
 	return user, err
 }
@@ -110,7 +110,7 @@ func saveQuestionDevice(store *core.Store) http.HandlerFunc {
 		// A browser write always has this server's exact origin.
 		origin := r.Header.Get("Origin")
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.question_device", Target: scope.ProjectID, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			user, err := requireLinkedUser(ctx, tx, scope)
+			user, err := requireLoginUser(ctx, tx, scope)
 			if err != nil {
 				return nil, err
 			}
@@ -153,7 +153,7 @@ func removeQuestionDevice(store *core.Store) http.HandlerFunc {
 		scope.WorkerID = ""
 		id := r.PathValue("device_id")
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.question_device_remove", Target: id, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			user, err := requireLinkedUser(ctx, tx, scope)
+			user, err := requireLoginUser(ctx, tx, scope)
 			if err != nil {
 				return nil, err
 			}

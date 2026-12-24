@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -54,7 +53,8 @@ func registerQuestions(mux apiroutes.Registrar, store *core.Store, config regist
 	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}", updateQuestion(store, config))
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/my-questions", myQuestions(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers", answerQuestion(store, config))
-	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-user", setQuestionUser(store))
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-profile", saveProfile(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/people", listPeople(store))
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/question-devices", listQuestionDevices(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-devices", saveQuestionDevice(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove", removeQuestionDevice(store))
@@ -66,13 +66,17 @@ type questionReply struct {
 	Body      string `json:"body"`
 	CreatedAt string `json:"created_at"`
 	Delivered bool   `json:"delivered"`
+	// UserID is the person who wrote it. Names can change hands.
+	UserID string `json:"user_id,omitempty"`
 }
 
 type jobQuestion struct {
-	ID          string   `json:"id"`
-	JobID       string   `json:"job_id"`
-	WorkerID    string   `json:"worker_id"`
-	WorkerName  string   `json:"worker_name"`
+	ID         string `json:"id"`
+	JobID      string `json:"job_id"`
+	WorkerID   string `json:"worker_id"`
+	WorkerName string `json:"worker_name"`
+	// UserName is who the question is with now: the person who answered it, else
+	// who it was sent to. Empty is everyone on the project.
 	UserName    string   `json:"user_name"`
 	Question    string   `json:"question"`
 	Detail      string   `json:"detail"`
@@ -103,6 +107,8 @@ type questionReceipt struct {
 	Revision int64  `json:"revision"`
 	State    string `json:"state"`
 	Outcome  string `json:"outcome"`
+	// SentTo is the agent that got a person's answer. Only an answer has it.
+	SentTo string `json:"sent_to,omitempty"`
 }
 
 // questionWait is the question's own change to its job's linked wait.
@@ -113,9 +119,9 @@ type questionWait struct {
 	assigneeTold bool
 }
 
-const questionColumns = `q.project_id,q.id,q.job_id,q.worker_id,w.name,q.user_id,u.name,q.question,q.detail,q.options_json,q.recommended,q.held_step,q.blocker_id,q.state,q.withdraw_reason,q.revision,q.created_at,q.updated_at`
+const questionColumns = `q.project_id,q.id,q.job_id,q.worker_id,w.name,coalesce(u.id,''),coalesce(u.name,''),q.question,q.detail,q.options_json,q.recommended,q.held_step,q.blocker_id,q.state,q.withdraw_reason,q.revision,q.created_at,q.updated_at`
 
-const questionTables = ` FROM job_questions q JOIN workers w ON w.project_id=q.project_id AND w.id=q.worker_id JOIN users u ON u.id=q.user_id `
+const questionTables = ` FROM job_questions q JOIN workers w ON w.project_id=q.project_id AND w.id=q.worker_id LEFT JOIN users u ON u.id=coalesce(q.taken_by,q.user_id) `
 
 func scanQuestion(row interface{ Scan(...any) error }, extra ...any) (jobQuestion, error) {
 	q := jobQuestion{Replies: []questionReply{}}
@@ -140,7 +146,7 @@ func readQuestion(ctx context.Context, tx *sql.Tx, project, id string) (jobQuest
 
 // readReplies returns a question's replies, oldest first.
 func readReplies(ctx context.Context, tx *sql.Tx, project, question string) ([]questionReply, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.writer,COALESCE(u.name,w.name,''),r.body,r.created_at,r.message_id<>'' OR r.writer='worker'
+	rows, err := tx.QueryContext(ctx, `SELECT r.writer,COALESCE(u.name,w.name,''),r.body,r.created_at,r.message_id<>'' OR r.writer='worker',r.user_id
 		FROM job_question_replies r LEFT JOIN users u ON u.id=r.user_id LEFT JOIN workers w ON w.project_id=r.project_id AND w.id=r.worker_id
 		WHERE r.project_id=? AND r.question_id=? ORDER BY r.sequence`, project, question)
 	if err != nil {
@@ -150,7 +156,7 @@ func readReplies(ctx context.Context, tx *sql.Tx, project, question string) ([]q
 	out := []questionReply{}
 	for rows.Next() {
 		var reply questionReply
-		if err := rows.Scan(&reply.Writer, &reply.Name, &reply.Body, &reply.CreatedAt, &reply.Delivered); err != nil {
+		if err := rows.Scan(&reply.Writer, &reply.Name, &reply.Body, &reply.CreatedAt, &reply.Delivered, &reply.UserID); err != nil {
 			return nil, err
 		}
 		out = append(out, reply)
@@ -278,7 +284,7 @@ func afterAnswer(ctx context.Context, tx *sql.Tx, q jobQuestion, status string) 
 
 // deliverReply sends one user reply to the job's assignee. It returns false,
 // and leaves the reply waiting for the next assignee, when nobody can get it.
-func deliverReply(ctx context.Context, tx *sql.Tx, scope core.Scope, q jobQuestion, sequence int64, body string, j job) (bool, error) {
+func deliverReply(ctx context.Context, tx *sql.Tx, scope core.Scope, q jobQuestion, sequence int64, person, body string, j job) (bool, error) {
 	if j.WorkerID == "" {
 		return false, nil
 	}
@@ -296,12 +302,12 @@ func deliverReply(ctx context.Context, tx *sql.Tx, scope core.Scope, q jobQuesti
 		next = fmt.Sprintf("This settles the question. %s %s", held, after)
 	case questionOpen:
 		// Someone asked a follow-up before this reply reached an assignee.
-		next = held + " It keeps waiting: a follow-up was asked since, and the user has not answered that yet."
+		next = held + " It keeps waiting: a follow-up was asked since, and nobody has answered that yet."
 	case questionReplied:
 		next = fmt.Sprintf("%s It keeps waiting until you accept this answer.\nIf it answers the question, accept it with job_question_update (action accept, expected_revision %d). If not, ask a follow-up with the same tool.", held, q.Revision)
 	}
 	message, err := inbox.PublishControllerMessage(ctx, tx, scope, fmt.Sprintf("job-question:%s:%d", q.ID, sequence), j.WorkerID,
-		fmt.Sprintf("%s answered a question on job %s (%s).\n\nQuestion %s: %s\n\nAnswer: %s\n\n%s", q.UserName, q.JobID, j.Title, q.ID, q.Question, body, next))
+		fmt.Sprintf("%s answered a question on job %s (%s).\n\nQuestion %s: %s\n\nAnswer: %s\n\n%s", person, q.JobID, j.Title, q.ID, q.Question, body, next))
 	if err != nil || message == "" {
 		return false, err
 	}
@@ -314,20 +320,20 @@ func deliverPendingReplies(ctx context.Context, tx *sql.Tx, scope core.Scope, j 
 	if j.WorkerID == "" {
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+questionColumns+`,r.sequence,r.body`+questionTables+`JOIN job_question_replies r ON r.project_id=q.project_id AND r.question_id=q.id
+	rows, err := tx.QueryContext(ctx, `SELECT `+questionColumns+`,r.sequence,p.name,r.body`+questionTables+`JOIN job_question_replies r ON r.project_id=q.project_id AND r.question_id=q.id JOIN users p ON p.id=r.user_id
 		WHERE q.project_id=? AND q.job_id=? AND q.state<>'withdrawn' AND r.writer='user' AND r.message_id='' ORDER BY r.sequence`, j.ProjectID, j.ID)
 	if err != nil {
 		return err
 	}
 	type pending struct {
-		question jobQuestion
-		sequence int64
-		body     string
+		question     jobQuestion
+		sequence     int64
+		person, body string
 	}
 	var waiting []pending
 	for rows.Next() {
 		var p pending
-		if p.question, err = scanQuestion(rows, &p.sequence, &p.body); err != nil {
+		if p.question, err = scanQuestion(rows, &p.sequence, &p.person, &p.body); err != nil {
 			rows.Close()
 			return err
 		}
@@ -337,7 +343,7 @@ func deliverPendingReplies(ctx context.Context, tx *sql.Tx, scope core.Scope, j 
 		return err
 	}
 	for _, p := range waiting {
-		delivered, err := deliverReply(ctx, tx, scope, p.question, p.sequence, p.body, j)
+		delivered, err := deliverReply(ctx, tx, scope, p.question, p.sequence, p.person, p.body, j)
 		if err != nil {
 			return err
 		}
@@ -357,10 +363,15 @@ type askRequest struct {
 	Recommended string   `json:"recommended,omitempty"`
 	HeldStep    string   `json:"held_step,omitempty"`
 	WholeJob    bool     `json:"whole_job,omitempty"`
+	// ForUser names one person, or everyone. Empty is whoever asked for the job.
+	ForUser string `json:"for_user,omitempty"`
 }
 
 func (r *askRequest) normalize() error {
-	r.Question, r.HeldStep, r.Recommended = strings.TrimSpace(r.Question), strings.TrimSpace(r.HeldStep), strings.TrimSpace(r.Recommended)
+	r.Question, r.HeldStep, r.Recommended, r.ForUser = strings.TrimSpace(r.Question), strings.TrimSpace(r.HeldStep), strings.TrimSpace(r.Recommended), strings.TrimSpace(r.ForUser)
+	if !validPerson(r.ForUser) {
+		return invalidPerson("for_user")
+	}
 	if !validCheckpointText(r.Question, maxQuestionBytes, true) || !validCheckpointText(r.Detail, maxQuestionDetailBytes, false) {
 		return core.Fail("validation_failed", "Write a question of at most 1000 bytes. Put background in detail, at most 4 KiB.", http.StatusBadRequest)
 	}
@@ -383,6 +394,10 @@ func (r *askRequest) normalize() error {
 		return core.Fail("validation_failed", "recommended must repeat one of the options.", http.StatusBadRequest)
 	}
 	return nil
+}
+
+func invalidPerson(field string) error {
+	return core.Fail("validation_failed", field+" takes one person's name or ID, at most 128 bytes.", http.StatusBadRequest)
 }
 
 // questionMutation runs the shared start of every question write.
@@ -451,12 +466,9 @@ func insertQuestion(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if j.Status == "completed" {
 		return nil, core.Fail("job_completed", "Reopen the job before asking a question on it.", http.StatusConflict)
 	}
-	user, err := readProjectUser(ctx, tx, scope.ProjectID)
+	user, err := questionAddressee(ctx, tx, scope.ProjectID, jobID, req.ForUser)
 	if err != nil {
 		return nil, err
-	}
-	if user == nil {
-		return nil, core.Fail("no_project_user", "This project has no user to ask yet. Send the question with inbox_send (kind question) instead.", http.StatusConflict)
 	}
 	var open int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM job_questions WHERE project_id=? AND job_id=? AND state IN ('open','replied')`, scope.ProjectID, jobID).Scan(&open); err != nil {
@@ -475,13 +487,11 @@ func insertQuestion(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	}
 	at := timestamp()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,question,detail,options_json,recommended,held_step,blocker_id,state,revision,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`, scope.ProjectID, q.ID, jobID, scope.WorkerID, scope.PrincipalID, user.ID, req.Question, req.Detail, string(options),
+		VALUES(?,?,?,?,?,nullif(?,''),?,?,?,?,?,?,?,1,?,?)`, scope.ProjectID, q.ID, jobID, scope.WorkerID, scope.PrincipalID, user, req.Question, req.Detail, string(options),
 		req.Recommended, req.HeldStep, q.BlockerID, q.State, at, at); err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO question_pushes(project_id,question_id,device_id,due_at,created_at) SELECT ?,?,id,?,? FROM user_devices WHERE user_id=?`,
-		scope.ProjectID, q.ID, now, now, user.ID); err != nil {
+	if err := queueQuestionPushes(ctx, tx, scope.ProjectID, q.ID, user); err != nil {
 		return nil, err
 	}
 	if req.WholeJob {
@@ -501,6 +511,7 @@ type questionPatch struct {
 	ExpectedRevision int64  `json:"expected_revision"`
 	Action           string `json:"action"`
 	Text             string `json:"text,omitempty"`
+	ForUser          string `json:"for_user,omitempty"`
 }
 
 func questionConflict(current int64) error {
@@ -519,10 +530,12 @@ func updateQuestion(store *core.Store, config registration) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		req.Text = strings.TrimSpace(req.Text)
-		if req.ExpectedRevision < 1 || !slices.Contains([]string{"accept", "follow_up", "withdraw"}, req.Action) ||
-			!validCheckpointText(req.Text, maxQuestionReplyBytes, req.Action != "accept") || req.Action == "accept" && req.Text != "" {
-			core.WriteError(w, core.Fail("validation_failed", "Use accept without text, follow_up with your next question, or withdraw with a reason, and the question's current revision.", http.StatusBadRequest))
+		req.Text, req.ForUser = strings.TrimSpace(req.Text), strings.TrimSpace(req.ForUser)
+		needsText := req.Action == "follow_up" || req.Action == "withdraw"
+		if req.ExpectedRevision < 1 || !slices.Contains([]string{"accept", "follow_up", "withdraw", "send_to"}, req.Action) ||
+			!validCheckpointText(req.Text, maxQuestionReplyBytes, needsText) || !needsText && req.Text != "" ||
+			(req.Action == "send_to") != (req.ForUser != "") || !validPerson(req.ForUser) {
+			core.WriteError(w, core.Fail("validation_failed", "Use accept without text, follow_up with your next question, withdraw with a reason, or send_to with for_user, and the question's current revision.", http.StatusBadRequest))
 			return
 		}
 		jobID, id := r.PathValue("job_id"), r.PathValue("question_id")
@@ -552,7 +565,19 @@ func updateQuestion(store *core.Store, config registration) http.HandlerFunc {
 				err = setQuestionState(ctx, tx, scope, &q, questionAnswered, "", at)
 			case "withdraw":
 				err = setQuestionState(ctx, tx, scope, &q, questionWithdrawn, req.Text, at)
+			case "send_to":
+				err = sendQuestionTo(ctx, tx, scope, &q, req.ForUser, at)
 			default:
+				// Nobody would see a follow-up to someone who has lost access.
+				if q.userID != "" {
+					on, err := personOnProject(ctx, tx, scope.ProjectID, q.userID)
+					if err != nil {
+						return nil, err
+					}
+					if !on {
+						return nil, core.Fail("person_not_on_project", q.UserName+" can no longer change this project. Send the question to someone else first, with action send_to.", http.StatusConflict)
+					}
+				}
 				replies, readErr := readReplies(ctx, tx, scope.ProjectID, id)
 				if readErr != nil {
 					return nil, readErr
@@ -588,8 +613,29 @@ func updateQuestion(store *core.Store, config registration) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		config.pusher.nudge()
 		core.WriteJSON(w, http.StatusOK, json.RawMessage(result))
 	}
+}
+
+// sendQuestionTo gives an unsettled question to someone else, or to everyone. It
+// is new for them, so it needs an answer again and notifies them.
+func sendQuestionTo(ctx context.Context, tx *sql.Tx, scope core.Scope, q *jobQuestion, wanted, at string) error {
+	user := ""
+	if !strings.EqualFold(wanted, core.Everyone) {
+		person, err := findPerson(ctx, tx, scope.ProjectID, wanted)
+		if err != nil {
+			return err
+		}
+		user = person.ID
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE job_questions SET user_id=nullif(?,''),taken_by=NULL,away=0 WHERE project_id=? AND id=?`, user, q.projectID, q.ID); err != nil {
+		return err
+	}
+	if err := queueQuestionPushes(ctx, tx, q.projectID, q.ID, user); err != nil {
+		return err
+	}
+	return setQuestionState(ctx, tx, scope, q, questionOpen, "", at)
 }
 
 func questionSettled() error {
