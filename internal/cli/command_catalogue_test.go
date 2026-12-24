@@ -766,3 +766,33 @@ func TestSearchHelpPreservesLiteralPhraseQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchEndOfOptionsPreservesLiteralQueryAndBinding(t *testing.T) {
+	cases := []struct {
+		args                                 []string
+		query, profile, profilesFile, cursor string
+		limit                                int
+	}{
+		{[]string{"search", "notes", "--", "--force"}, "--force", "", "", "", 0},
+		{[]string{"--profile", "bound", "search", "notes", "--limit", "7", "--profiles-file=profiles.json", "--", "--profile", "--limit=2", "--force"}, "--profile --limit=2 --force", "bound", "profiles.json", "", 7},
+		{[]string{"search", "jobs", "one", "--cursor", "cursor", "--", "--help", "--profiles-file", "literal"}, "one --help --profiles-file literal", "", "", "cursor", 0},
+		{[]string{"search", "notes", "--", `"--force"`}, `"--force"`, "", "", "", 0},
+		{[]string{"search", "notes", "word", "--cursor", "--", "--profile", "bound"}, "word", "bound", "", "--", 0},
+	}
+	for _, tc := range cases {
+		call, ok := parseInvocation(tc.args)
+		if !ok || call.search == nil || call.search.Query != tc.query || call.profile != tc.profile || call.profilesFile != tc.profilesFile ||
+			call.search.Cursor != tc.cursor || call.search.Limit != tc.limit || call.helpOperation != "" {
+			t.Fatalf("args %v: got %+v, search %+v", tc.args, call, call.search)
+		}
+	}
+	for _, args := range [][]string{
+		{"search", "notes", "--force"},
+		{"search", "notes", "--"},
+		{"search", "notes", "--limit", "bad", "--", "--force"},
+	} {
+		if _, ok := parseInvocation(args); ok {
+			t.Fatalf("accepted invalid pre-marker arguments %v", args)
+		}
+	}
+}
