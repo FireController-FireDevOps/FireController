@@ -32,7 +32,7 @@ func requireStrictProgressRefusal(t *testing.T, f *attemptFixture, channel strin
 func TestUnreadableResultLetsNextReviewRun(t *testing.T) {
 	for name, statement := range map[string]string{
 		"empty result":     `UPDATE review_execution_evidence SET body_json='{}'`,
-		"damaged result":   `UPDATE review_execution_evidence SET body_json=substr(body_json,1,40)`,
+		"damaged result":   `UPDATE review_execution_evidence SET body_json='"lost"'`,
 		"damaged decision": `UPDATE review_adjudication_state SET body_json='{"findings":['`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -69,7 +69,7 @@ func TestUnreadablePartialResultLetsNextReviewRun(t *testing.T) {
 	if state, err := unreadableProgress(t, f, "cli", false); err != nil || !state.Pending {
 		t.Fatal("undecided partial findings did not hold", state, err)
 	}
-	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json=substr(body_json,1,40)`)
+	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json='"lost"'`)
 	if state, err := unreadableProgress(t, f, "cli", false); err != nil || state.Pending {
 		t.Fatal("an unreadable partial result held the next review", state, err)
 	}

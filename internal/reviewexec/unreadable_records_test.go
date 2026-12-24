@@ -58,7 +58,10 @@ func TestUnreadableAllowanceHoldsOnlyItsOwnRequest(t *testing.T) {
 			if b := f.claim(t, moved); b.ID == "" {
 				t.Fatal("another PR did not start")
 			}
-			faults.only(t, f.e, "2")
+			f.e.reportUnreadable(t.Context())
+			if len(faults) != 1 || !strings.Contains(faults[refiledSubject], "filed it again") {
+				t.Fatal("the unreadable row was not reported for its PR alone", faults)
+			}
 		})
 	}
 }

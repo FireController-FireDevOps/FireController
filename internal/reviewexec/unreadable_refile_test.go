@@ -65,9 +65,12 @@ func refusedRefile(t *testing.T, f *attemptFixture, old string) {
 	}
 }
 
+// about allows for a fixture clock that was set just before the last write.
+func about(got, want time.Duration) bool { return got >= want && got < want+5*time.Second }
+
 func floorIn(t *testing.T, v IntentLineage, now time.Time, wait time.Duration) {
 	t.Helper()
-	if due, ok := attemptRecordedTime(v.NotBefore); !ok || due.Sub(now) != wait {
+	if due, ok := attemptRecordedTime(v.NotBefore); !ok || !about(due.Sub(now), wait) {
 		t.Fatal("wrong wait before asking again", v.NotBefore, now, wait)
 	}
 }
@@ -101,7 +104,7 @@ func TestLostHostedWaitHoldsTheProjectForAnHour(t *testing.T) {
 	next, lineage := refiled(t, f, a.OperationID)
 	floorIn(t, lineage, *now, time.Hour)
 	until, err := hostedSharedCooldownUntil(t.Context(), f.store.DB(), attemptProject, a.Provider, a.Account, *now)
-	if err != nil || until.Sub(*now) != time.Hour {
+	if err != nil || !about(until.Sub(*now), time.Hour) {
 		t.Fatal("other PRs of the project do not wait", until, err)
 	}
 	other, err := hostedSharedCooldownUntil(t.Context(), f.store.DB(), otherAttemptProject, a.Provider, a.Account, *now)
@@ -124,7 +127,7 @@ func TestDamagedQueueHistoryIsFiledAgainAgainstTodaysQueue(t *testing.T) {
 	turnChannels(t, func(t *testing.T, channel string) {
 		f := newTurnFixture(t, channel, 2, 4)
 		old := f.ask(t, 2)
-		f.promote(t, 4)
+		f.configureQueue(t, 1, 4, 2)
 		admissionSQL(t, f.attemptFixture, `UPDATE review_execution_config SET body_json='{}' WHERE project_id=? AND revision=1`, attemptProject)
 		next, lineage := refiled(t, f.attemptFixture, old.ID)
 		if lineage.NotBefore != "" || next.ConfigurationRevision != 2 {

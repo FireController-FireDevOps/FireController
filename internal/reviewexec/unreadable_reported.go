@@ -94,7 +94,7 @@ func PassReportedAttempt(ctx context.Context, q EvidenceQuery, err error, attemp
 }
 
 func passReported(ctx context.Context, q EvidenceQuery, err error, query, id string) error {
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || ctx.Value(reportedUnreadableKey{}) == nil {
 		return err
 	}
 	var project string
