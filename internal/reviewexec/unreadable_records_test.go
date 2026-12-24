@@ -72,6 +72,7 @@ func TestUnreadableRecordHoldsOnlyItsPRInAWalk(t *testing.T) {
 		plans = append(plans, SourcePlan{Repository: reviewprovider.Repository{ID: 801, FullName: "owner/repo", DefaultBranch: "main"}, Pull: p, ParentSHA: p.BaseSHA, ObservedAt: stamp()})
 	}
 	admissionSQL(t, f.attemptFixture, `INSERT INTO review_pull_scheduling(project_id,pull_number,revision,paused,reason,actor_id,updated_at) VALUES(?,2,1,0,'','not an id!',?)`, attemptProject, stamp())
+	f.e.planNow.Store(true)
 	if !f.plan(t) {
 		t.Fatal("an unreadable PR stopped planning for the others")
 	}

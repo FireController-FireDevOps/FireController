@@ -455,6 +455,12 @@ func (e *Engine) automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, 
 	for position, pull := range c.Queue {
 		if plan, knownMerged := merged[pull]; knownMerged {
 			control, err := readPullScheduling(ctx, tx, project, pull)
+			if storedRecordRefused(err) {
+				e.noteUnreadable(project, pull, "", err)
+				values = append(values, []any{pull, "unreadable"})
+				traceDecision(ctx, pull, plan.Pull.HeadSHA, "held", unreadableHold, 0)
+				continue
+			}
 			if err != nil {
 				return "", false, err
 			}
