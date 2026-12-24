@@ -879,6 +879,74 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	}
 }
 
+// The representative must use the same stable tie-breaker as owner ranking.
+func TestSearchGroupedTiesUseHighestDocumentAndKeepCandidateBudget(t *testing.T) {
+	f := newFixture(t)
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	f.must(ensureProjectWords(t.Context(), tx, "project_one"))
+	_, err = tx.Exec(`INSERT INTO sources(id,project,source,key,revision,title_hash) VALUES
+ (11,'project_one','job','first',1,''),(33,'project_one','job','other',3,''),
+ (44,'project_one','progress','highest',4,''),(55,'project_one','progress','worse',5,''),
+ (66,'project_one','note','note',6,'')`)
+	f.must(err)
+	_, err = tx.Exec(`INSERT INTO docs(id,source_id,project,kind,owner,part) VALUES
+ (1,11,'project_one','job','one',0),(3,33,'project_one','job','two',0),
+ (4,44,'project_one','job','one',0),(5,55,'project_one','job','one',0),
+ (6,66,'project_one','note','note',0)`)
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO " + projectWords("project_one") + "(rowid,title,body,ids) VALUES (1,'platypus','',''),(3,'platypus','',''),(4,'platypus','',''),(5,'','platypus',''),(6,'platypus','','')")
+	f.must(err)
+	f.must(tx.Commit())
+	terms, _ := parseQuery("platypus")
+	for _, tc := range []struct {
+		offset, limit, budget int
+		keys                  []string
+		places                []int64
+		overflow              bool
+	}{
+		{0, 2, 10, []string{"highest", "first", "worse", "other", "note"}, []int64{1, 1, 1, 2, 1}, false},
+		{0, 1, 3, []string{"highest", "first", "worse", "note"}, []int64{1, 1, 1, 1}, false},
+		{0, 1, 2, nil, nil, true},
+		{1, 1, 1, []string{"highest", "other", "note"}, []int64{1, 2, 1}, false},
+	} {
+		rows, err := f.index.reader.QueryContext(t.Context(), strings.ReplaceAll(hitsSQL, "{{words}}", projectWords("project_one")), match(terms), "project_one", "job", tc.offset, tc.offset+tc.limit, tc.budget, tc.offset+tc.limit)
+		f.must(err)
+		var keys []string
+		var places []int64
+		var overflow bool
+		var count Counts
+		for rows.Next() {
+			var h hit
+			var total int64
+			f.must(rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision))
+			if h.kind == "" {
+				overflow = true
+				continue
+			}
+			keys = append(keys, h.key)
+			places = append(places, h.place)
+			switch h.kind {
+			case "job":
+				count.Job = total
+			case "note":
+				count.Note = total
+			default:
+				t.Fatalf("unexpected kind %q", h.kind)
+			}
+			if h.key == "highest" && (h.source != "progress" || h.revision != 4 || h.owner != "one") {
+				t.Fatalf("mismatched representative source: %+v", h)
+			}
+		}
+		f.must(rows.Err())
+		f.must(rows.Close())
+		if overflow != tc.overflow || !slices.Equal(keys, tc.keys) || !slices.Equal(places, tc.places) || !overflow && count != (Counts{Job: 2, Note: 1}) {
+			t.Fatalf("page %+v: keys=%v places=%v overflow=%t counts=%+v", tc, keys, places, overflow, count)
+		}
+	}
+}
+
 // The database must refuse an over-budget page before exposing any alternate
 // rows to the Go driver. Count-only representatives are outside that budget.
 func TestSearchSQLCandidateBudgetCountsSelectedDocumentsBeforeEnumeration(t *testing.T) {
