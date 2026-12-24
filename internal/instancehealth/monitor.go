@@ -776,7 +776,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	rows.Close()
-	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,o.attempt_id,o.state,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
  WHERE o.state='failed' AND o.updated_at<? AND `+reviewexec.HostedUnreadUndecidedSQL("o")+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
  OR o.updated_at<? AND `+importBlocked+`
  ORDER BY o.created_at,o.id`, candidates, stamp(now.Add(-unreadAfter)), stamp(now.Add(-importBlockedAfter)))
@@ -785,12 +785,17 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	defer unread.Close()
 	for unread.Next() {
-		var id, project, updated string
+		var id, projectID, attempt, state, project, updated string
 		var pull int64
-		if err = unread.Scan(&id, &project, &pull, &updated); err != nil {
+		if err = unread.Scan(&id, &projectID, &attempt, &state, &project, &pull, &updated); err != nil {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder, then recover the capture (review_hosted_recover if the request has ended; otherwise the running observer reads it again by itself). The Hosted lane waits until then.", project, pull, ago(now, updated))})
+		// A review still being reread by its observer cannot be settled yet.
+		coordinatorOf := ""
+		if state == "failed" {
+			coordinatorOf = projectID
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, coordinatorOf: coordinatorOf, coordinatorSteps: unreadSteps(attempt), detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder, then recover the capture (review_hosted_recover if the request has ended; otherwise the running observer reads it again by itself). The Hosted lane waits until then.", project, pull, ago(now, updated))})
 	}
 	if err = unread.Err(); err != nil {
 		return f, err
@@ -800,7 +805,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	if err != nil {
 		return f, err
 	}
-	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,o.attempt_id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
  WHERE `+reviewexec.HostedPartlyReadSQL+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
  ORDER BY o.created_at,o.id`, string(recent))
 	if err != nil {
@@ -808,12 +813,12 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	defer missing.Close()
 	for missing.Next() {
-		var id, project, updated string
+		var id, projectID, attempt, project, updated string
 		var pull int64
-		if err = missing.Scan(&id, &project, &pull, &updated); err != nil {
+		if err = missing.Scan(&id, &projectID, &attempt, &project, &pull, &updated); err != nil {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, coordinatorOf: projectID, coordinatorSteps: unreadSteps(attempt), detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
 	}
 	if err = missing.Err(); err != nil {
 		return f, err
