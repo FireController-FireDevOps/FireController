@@ -8,9 +8,8 @@ The role store with history, its API, typed client, `fc roles`, MCP tools, role 
 
 A role is a named responsibility in one project that points at one worker. Messages and notices addressed to the role reach whoever holds it now, so moving a responsibility is one change. These roles have built-in meaning:
 
-- `coordinator` is the worker that runs the project for its user. It receives messages sent to `coordinator` and review notices for a PR nobody owns.
+- `coordinator` is the worker that runs the project for its user. It receives messages sent to `coordinator` and review notices for a PR nobody owns. It also hears, with the PR's review owner, when a PR conflicts with the [integration branch](review-source.md#integration-branch).
 - `review-queue-owner` receives every review notice in the project (see [PR inbox notifications](review-notifications.md#one-owner-per-notice)).
-- `integrator`, when held, receives [integration branch](review-source.md#integration-branch) conflicts and repeated failures in place of the PR's review owner, so one worker can merge stack heads into that branch for everyone.
 
 Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63) works as an address. A project has at most 64 role names, vacant ones included: vacating a role does not free its name.
 
@@ -50,7 +49,7 @@ Retiring a worker does not move its roles. They show as `vacant_holder_retired`,
 
 The project's home page says so when it has no working coordinator, or when the instance has no [health operators](instance-health.md) (shown only to people who can see instance health). Each notice says what is not delivered and links to where to set it. After an hour a missing coordinator also opens a `contact_missing` health issue for the operators.
 
-A vacant role and a retired holder count as missing. A paused holder, or one that cannot be woken, does not: its messages wait in its inbox, and a failed wake has its own alert. An empty `review-queue-owner` or `integrator` has a stand-in, so it raises nothing.
+A vacant role and a retired holder count as missing. A paused holder, or one that cannot be woken, does not: its messages wait in its inbox, and a failed wake has its own alert. An empty `review-queue-owner` has a stand-in, so it raises nothing.
 
 ### Surfaces
 

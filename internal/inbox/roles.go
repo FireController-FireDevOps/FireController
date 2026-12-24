@@ -27,9 +27,6 @@ const (
 	RoleCoordinator = "coordinator"
 	// RoleReviewQueueOwner receives every review notice of its project.
 	RoleReviewQueueOwner = "review-queue-owner"
-	// RoleIntegrator receives integration-branch conflicts in place of the
-	// PR's review owner.
-	RoleIntegrator = "integrator"
 	// CoordinatorRecipient is the short address for the coordinator role.
 	CoordinatorRecipient = RoleCoordinator
 	maxRoles             = 64

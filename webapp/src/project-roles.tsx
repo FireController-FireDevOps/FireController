@@ -23,7 +23,6 @@ const roleReceives: Record<string, string> = {
     'Gets messages to the coordinator, alerts about shared branches, and anything in the project that nobody else owns.',
   'review-queue-owner':
     'Gets the review notices for this project’s PRs. When empty, they go to whoever last worked on the PR’s reviews, then the coordinator.',
-  integrator: 'Hears when a PR conflicts with the shared integration branch. When empty, only the PR’s owner hears.',
 };
 
 // The two roles every project should fill are listed even before they are first set.
