@@ -289,6 +289,36 @@ func TestConfigurationRejectsNonLoopbackBeforeCreatingState(t *testing.T) {
 	}
 }
 
+func TestInvalidPagePictureConfigurationDiagnosticBeforeCreatingState(t *testing.T) {
+	for _, tc := range []struct {
+		name, service, origin, message string
+	}{
+		{"service", "http://synthetic-private@localhost", "https://example.invalid", "The page picture service must be an http or https origin without a path."},
+		{"origin", "http://localhost", "https://example.invalid/synthetic-private", "The page picture origin must be this site's https origin without a path."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "absent")
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"--data-dir", dir, "--listen", "127.0.0.1:0",
+				"--page-pictures-enabled", "--page-picture-service", tc.service, "--page-picture-origin", tc.origin}, &stdout, &stderr)
+			var diagnostic struct {
+				Error struct {
+					Code    string
+					Message string
+				}
+			}
+			if code != 2 || stdout.Len() != 0 || json.Unmarshal(stderr.Bytes(), &diagnostic) != nil ||
+				diagnostic.Error.Code != "configuration_invalid" || diagnostic.Error.Message != tc.message ||
+				strings.Contains(stderr.String(), "synthetic-private") {
+				t.Fatalf("invalid page picture configuration diagnostic: exit %d, stderr %q", code, stderr.String())
+			}
+			if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Fatal("invalid page picture configuration created persistent state")
+			}
+		})
+	}
+}
+
 func TestInvalidGitHubCredentialRejectsBeforeCreatingState(t *testing.T) {
 	for _, kind := range []string{"missing", "directory", "empty", "malformed", "nonprivate"} {
 		t.Run(kind, func(t *testing.T) {

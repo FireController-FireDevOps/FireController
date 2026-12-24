@@ -32,6 +32,7 @@ const (
 	remoteBodyBytes    = remotePayloadBytes + 16<<10
 	remoteRequests     = 32
 	remoteWaits        = 8
+	remotePagePictures = 8
 	remoteActionsReads = 2
 	remoteLifetime     = 930 * time.Second
 	remoteWriteBudget  = 10 * time.Second
@@ -168,13 +169,14 @@ type connectorRequest struct {
 }
 
 type remoteMCP struct {
-	pagePictures bool
-	store        *core.Store
-	destination  string
-	pool         *client.TransportPool
-	waits        chan struct{}
-	actionsReads chan struct{}
-	events       *eventDispatcher
+	pagePictures     bool
+	store            *core.Store
+	destination      string
+	pool             *client.TransportPool
+	waits            chan struct{}
+	pagePictureSlots chan struct{}
+	actionsReads     chan struct{}
+	events           *eventDispatcher
 }
 
 // NewRemoteHandler exposes the same typed tool dispatch as stdio through an
@@ -192,8 +194,9 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 	remote := &remoteMCP{
 		pagePictures: c.PagePictures, store: store, destination: "http://" + address,
 		pool: client.NewTransportPool(), waits: make(chan struct{}, remoteWaits),
-		actionsReads: make(chan struct{}, remoteActionsReads),
-		events:       newEventDispatcher(lifetime, store),
+		pagePictureSlots: make(chan struct{}, remotePagePictures),
+		actionsReads:     make(chan struct{}, remoteActionsReads),
+		events:           newEventDispatcher(lifetime, store),
 	}
 	remote.events.start()
 	// Remote catalogs always offer as_worker: hosted clients such as ChatGPT
