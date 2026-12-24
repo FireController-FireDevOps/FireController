@@ -171,6 +171,7 @@ func (e *Engine) RunRestacks(ctx context.Context, diagnostics io.Writer) {
 			return
 		case <-ticker.C:
 			e.restackPass(ctx, diagnostics)
+			e.fullCIPass(ctx, diagnostics)
 		}
 	}
 }
