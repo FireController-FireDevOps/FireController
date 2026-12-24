@@ -197,6 +197,9 @@ func TestPackagedPagePictures(t *testing.T) {
 		{"reviews&size=phone", "review", 780, 1688, false},
 		{"workers/" + worker + "&size=desktop", "worker", 1440, 900, false},
 		{url.QueryEscape("search?q=packaged") + "&size=desktop", "search", 1440, 900, false},
+		// The website forwards these two former addresses to another one.
+		{"map&size=desktop", "packaged smoke", 1440, 900, false},
+		{url.QueryEscape("delivery#review-queue") + "&size=desktop", "review queue", 1440, 900, false},
 		{url.QueryEscape("settings?section=reviews") + "&size=desktop&scroll_to=git+fetch+budget", "git fetch budget", 1440, 900, true},
 	} {
 		started := time.Now()
