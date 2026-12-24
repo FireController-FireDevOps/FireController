@@ -2,6 +2,9 @@
   display: grid;
   place-items: center;
   height: 0;
+  /* As wide as the header under it. */
+  margin-right: calc(-1 * env(safe-area-inset-right, 0px));
+  margin-left: calc(-1 * env(safe-area-inset-left, 0px));
   overflow: hidden;
   visibility: hidden;
   background: var(--fc-header_background, #a21f29);
