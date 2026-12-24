@@ -188,6 +188,11 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 		if refiled != "" {
 			detail = refiled
 		}
+		// Operators read this for every project, so it names the project.
+		var project string
+		if e.store.DB().QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, record.project).Scan(&project) == nil {
+			detail += "Project: " + project + ". "
+		}
 		if record.operation != "" {
 			detail += "Request " + record.operation + ". "
 		}
