@@ -55,6 +55,10 @@ A FireController fault or missing access is not a handoff: report it as describe
 
 Supply current revision guards and explicit idempotency keys. Retain the exact request, key and binding after an unknown outcome; retry that action/key or inspect its receipt. A new key can duplicate work. Successful outcomes need no confirmation reread. Supported background waits can deliver results while useful work continues; do not assume idle-chat wakeup or subscription lifetime across turns.
 
+## If you run the project
+
+When several PRs in a stack look ready to merge, offer the user a roll-up: merge each PR into the one below it, from the top down, then merge the bottom one once. Each PR's own reviews and findings must be finished first, because the merge gate only checks the bottom one, and the bottom one's auto-merge stays off until the rest are in. Finished reviews still count, even if the combined PR goes over the file limit. Wait for the user's yes, because closed reviews alone don't make a PR ready.
+
 ## Load details only when needed
 
 Use [editorial/publication](references/editorial.md) for Project prose or explicitly selected public content. Prefer discovered MCP schemas and local operation `--help` for syntax. Matching-release docs own contracts; existing MCP sessions may need host reconnection after upgrades. Reuse guidance already present in context rather than rereading every skill/reference for each call.

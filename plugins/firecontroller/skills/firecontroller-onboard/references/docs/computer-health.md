@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/c21764fc7d2fba16c57270274bba8c3fef2f1693/internal/computers/record.go). They are starting values from one PC on 24 Dec 2026: stall over a minute stayed under 5% in 110 normal builds and tests, and went from 1% to 13% in 20 seconds and to 98% within 9 minutes when the PC froze, with over 5 GB of memory still free.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/3080f42bea535a38537b64a7219121cdfb0cc8e9/internal/computers/record.go). They are starting values from one PC on 24 Dec 2026: stall over a minute stayed under 5% in 110 normal builds and tests, and went from 1% to 13% in 20 seconds and to 98% within 9 minutes when the PC froze, with over 5 GB of memory still free.
 
 | State | When |
 | --- | --- |
@@ -49,6 +49,6 @@ A computer that goes quiet also opens a critical [`computer_quiet`](instance-hea
 
 ## Where to see it
 
-The **Computers** section of the Health page, `fc health computers` and MCP `health_computers_list` show the same: the latest reading and the last 20 things FireController saw and did. Anyone who can read the project may read it. A computer that is off or quiet is dropped after 7 days.
+The computer's tile on the [Health tab](instance-health.md#access), `fc health computers` and MCP `health_computers_list` show the same: the latest reading and the last 20 things FireController saw and did. Anyone who can read the project may read it. A computer that is off or quiet is dropped after 7 days.
 
 Readings are not kept as history. Only the latest one and the events are stored, in the `computers` table of the `instance_health` domain.
