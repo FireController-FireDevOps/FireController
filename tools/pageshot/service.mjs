@@ -60,6 +60,9 @@ async function take(request, response) {
   clearTimeout(closing);
   let timer;
   let over = false;
+  // This clock starts before browser startup, not after it. Leave a small
+  // margin for encoding the response before the outer request timer fires.
+  const captureDeadline = Date.now() + limit - Math.min(250, Math.floor(limit / 10));
   const abandoned = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('timeout')), limit);
     response.once('close', () => reject(new Error('gone')));
@@ -90,6 +93,7 @@ async function take(request, response) {
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },
       settleBudget: Math.max(1000, limit - 8000),
+      captureDeadline,
     });
   };
   const running = work();

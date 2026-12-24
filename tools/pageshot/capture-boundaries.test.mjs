@@ -143,7 +143,7 @@ function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false,
 
 test('static capture settles without authenticated navigation, but authenticated captures refuse absent navigation', async () => {
   const unsigned = fakeCapture();
-  const result = await capture(unsigned.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20 });
+  const result = await capture(unsigned.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 1000 });
   assert.equal(result.state, 'ready');
   assert.deepEqual(unsigned.calls, { closed: 1, screenshots: 1, fonts: 1 });
   const signed = fakeCapture();
@@ -177,4 +177,39 @@ test('a healthy final observation may finish just after the soft settle window',
   const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 60, cookie: {name:'fixture',value:'fixture'} });
   assert.equal(result.state, 'still-loading');
   assert.deepEqual(f.calls, { closed: 1, screenshots: 1, fonts: 1 });
+});
+
+test('slow navigation and a continually loading page preserve the final capture reserve', async t => {
+  let now = 100000;
+  t.mock.method(Date, 'now', () => now);
+  const page = fakePage();
+  let navigationTimeout, finalTimeout, fontStarted, closed = false;
+  page.goto = async (_, options) => {
+    navigationTimeout = options.timeout;
+    now += 4000;
+    return { ok: () => true, status: () => 200, url: () => page.url() };
+  };
+  page.waitForTimeout = async ms => { now += ms; };
+  page.evaluate = async fn => {
+    if (fn === captureLoadingState) {
+      now += 125;
+      return { waiting: true, signedIn: true, signInForm: false, shape: '900:12' };
+    }
+    if (String(fn).includes('document.fonts.ready')) { fontStarted = now; return; }
+    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0};
+    return 'Fixture text';
+  };
+  page.screenshot = async options => { finalTimeout = options.timeout; return Buffer.from('fixture'); };
+  const context = { route: async () => {}, routeWebSocket: async () => {},
+    addInitScript: async () => {}, addCookies: async () => {}, newPage: async () => page,
+    close: async () => { closed = true; } };
+  const result = await capture({newContext: async () => context}, {
+    origin, target: '/projects/p', size: 'desktop', settleBudget: 9000,
+    captureDeadline: 110000, cookie: {name:'fixture',value:'fixture'},
+  });
+  assert.equal(result.state, 'still-loading');
+  assert.ok(navigationTimeout <= 5000, navigationTimeout);
+  assert.ok(fontStarted <= 106000, fontStarted);
+  assert.ok(finalTimeout >= 4000 && finalTimeout <= 6000, finalTimeout);
+  assert.equal(closed, true);
 });

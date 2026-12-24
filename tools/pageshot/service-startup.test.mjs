@@ -8,23 +8,28 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-async function fixture(t, stuck) {
+async function fixture(t, stuck, quick = false) {
   const directory = await mkdtemp(join(tmpdir(), 'pageshot-service-'));
   await copyFile(new URL('./service.mjs', import.meta.url), join(directory, 'service.mjs'));
   await writeFile(join(directory, 'capture.mjs'), `
 export const SIZES = { desktop: {} };
 export class NoPage extends Error {}
 let launches = 0;
+let launchStarted;
 export async function launch() {
   const n = ++launches;
   console.log('launch', n);
-  if (n === 1) await ${stuck ? 'new Promise(() => {})' : 'new Promise(resolve => setTimeout(resolve, 3700))'};
+  launchStarted = Date.now();
+  if (n === 1) await ${stuck ? 'new Promise(() => {})' : quick ? 'new Promise(resolve => setTimeout(resolve, 300))' : 'new Promise(resolve => setTimeout(resolve, 3700))'};
   return {
     isConnected: () => true,
     async close() { console.log('closed', n); },
   };
 }
 export async function capture(browser, options) {
+  if (${quick} && (!(options.captureDeadline > Date.now()) || options.captureDeadline > launchStarted + 1500)) {
+    throw new Error('capture budget restarted after browser startup');
+  }
   if (options.scrollTo !== 'section') throw new Error('lost scroll target');
   return { scrolled_to: 'section', section_found: true, image: Buffer.from('image'), text: 'text', state: 'ready', page_height: 1, cut_off: false, failed_requests: [] };
 }
@@ -36,7 +41,7 @@ export async function capture(browser, options) {
   await new Promise(resolve => probe.close(resolve));
   const origin = 'http://127.0.0.1';
   const child = spawn(process.execPath, [join(directory, 'service.mjs')], {
-    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: origin, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
+    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: origin, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: quick ? '1500' : '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -88,4 +93,9 @@ test('an unresolved startup exits the isolated service with no second launch', {
   assert.equal(code, 1);
   await second;
   assert.ok(!f.log().includes('launch 2'), f.log());
+});
+
+test('browser startup consumes the same absolute request capture budget', async t => {
+  const f = await fixture(t, false, true);
+  assert.equal((await f.request()).status, 200);
 });

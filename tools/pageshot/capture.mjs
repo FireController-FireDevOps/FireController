@@ -79,7 +79,7 @@ async function settle(page, deadline, captureDeadline, evaluationBudget, refused
   let still = 0;
   let formSince = 0;
   let signedIn = false;
-  while (Date.now() < deadline) {
+  do {
     // The settling window decides whether to start another observation, not
     // whether a valid in-flight observation is allowed to finish. A healthy
     // renderer can respond across that soft boundary (especially at 1s).
@@ -91,7 +91,7 @@ async function settle(page, deadline, captureDeadline, evaluationBudget, refused
     previous = now.shape;
     if (still >= 4) return 'ready';
     await page.waitForTimeout(Math.max(0, Math.min(250, deadline - Date.now())));
-  }
+  } while (Date.now() < deadline);
   return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
@@ -210,7 +210,7 @@ async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture t
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
-export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000 }) {
+export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000, captureDeadline: requestDeadline }) {
   const context = await browser.newContext({
     ...SIZES[size],
     ...(scale ? { deviceScaleFactor: scale } : {}),
@@ -232,15 +232,24 @@ export async function capture(browser, { origin, target, size, full = false, coo
     const page = await context.newPage();
     const failures = observeFailures(page, origin);
     const requireOrigin = observeCaptureOrigin(page, origin);
-    const captureDeadline = Date.now() + settleBudget + 5000;
+    const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
+    // Navigation and settling share an absolute budget. Reserve time for the
+    // fonts, dimensions, screenshot and text even when navigation was slow.
+    const reserve = Math.min(5000, Math.max(1, Math.floor((captureDeadline - Date.now()) / 2)));
+    const settleCutoff = captureDeadline - reserve;
+    // A final in-flight observation may cross the soft cutoff by up to one
+    // second, without consuming the entire final capture reserve.
+    const observationCutoff = settleCutoff + Math.min(1000, Math.floor(reserve / 5));
+    const navigationBudget = settleCutoff - Date.now();
+    if (navigationBudget <= 0) stop('Page capture timed out. No picture was taken.');
     const response = await page
-      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
+      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: navigationBudget })
       .catch(() => null);
     if (response) requireOrigin(response.url());
     if (response?.status() === 404) throw new NoPage('There is no page at that address.');
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    const deadline = Math.min(captureDeadline, Date.now() + settleBudget);
-    let state = await settle(page, deadline, captureDeadline, settleBudget, failures.refused, full, Boolean(cookie));
+    const deadline = Math.min(settleCutoff, Date.now() + settleBudget);
+    let state = await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, Boolean(cookie));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
     await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
@@ -250,7 +259,7 @@ export async function capture(browser, { origin, target, size, full = false, coo
       // Parts further down can load once they are on screen and move the rest.
       if (sectionFound && state === 'ready') {
         const remaining = deadline - Date.now();
-        state = remaining > 0 ? await settle(page, deadline, captureDeadline, settleBudget, failures.refused, full, Boolean(cookie)) : 'still-loading';
+        state = remaining > 0 ? await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, Boolean(cookie)) : 'still-loading';
         if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
         requireOrigin();
         await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
