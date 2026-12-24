@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"io"
@@ -20,15 +21,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/server"
+	"golang.org/x/sys/unix"
 )
 
 type pictureBrowserInput struct {
@@ -229,6 +231,18 @@ func seedConnector(t *testing.T, ctx context.Context, data, instance, project, w
 // startPictureService runs the real browser service for one site.
 func startPictureService(t *testing.T, ctx context.Context, node, origin string, env []string, extra ...string) (string, int) {
 	t.Helper()
+	service := startPictureServiceProcess(t, ctx, node, origin, env, extra...)
+	return service.base, service.pid
+}
+
+type pictureServiceProcess struct {
+	base   string
+	pid    int
+	exited <-chan error
+}
+
+func startPictureServiceProcess(t *testing.T, ctx context.Context, node, origin string, env []string, extra ...string) pictureServiceProcess {
+	t.Helper()
 	port := freeLoopbackPort(t)
 	executable, env := playwrightEnvironment(t, env)
 	if executable != "" {
@@ -244,7 +258,12 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { stopService(); _ = command.Wait() })
+	exited := make(chan error, 1)
+	go func() {
+		exited <- command.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() { stopService(); <-exited })
 	base := "http://127.0.0.1:" + port
 	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelReady()
@@ -252,7 +271,7 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 		if response, err := pictureRequest(readyCtx, http.MethodGet, base+"/healthz", nil); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				return base, command.Process.Pid
+				return pictureServiceProcess{base: base, pid: command.Process.Pid, exited: exited}
 			}
 		}
 		select {
@@ -261,7 +280,7 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 		}
 	}
 	t.Fatal("the page picture service did not start")
-	return "", 0
+	return pictureServiceProcess{}
 }
 
 // browserRunning reports whether the service has a browser child process.
@@ -479,8 +498,59 @@ func TestPictureBrowserWrapperQuotesPaths(t *testing.T) {
 	}
 }
 
-// TestPagePictureServiceRecoversFromAStuckBrowser: a browser that never starts,
-// or stops answering, costs its own picture only and does not hold up the next.
+// disposeStoppedPictureBrowser simulates retiring the isolated browser service's
+// processes when its container is replaced. The pidfd pins the original child;
+// never issue a group signal unless the exact original leader still exists and
+// owns that detached group.
+func waitPictureBrowserGroupAbsent(pid int) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		// Signal zero only probes group existence. An ambiguous or lingering
+		// group, including unreaped tasks, must never authorize replacement.
+		err := unix.Kill(-pid, 0)
+		if errors.Is(err, unix.ESRCH) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("cannot verify original browser group absence: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("original browser group remained after fixture retirement")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func disposeStoppedPictureBrowser(pid, pidfd int) error {
+	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
+	if n, err := unix.Poll(fds, 0); err != nil {
+		return err
+	} else if n == 1 && fds[0].Revents&unix.POLLIN != 0 {
+		// The leader has already exited. Do not signal a numeric group ID
+		// that might have been reused. Require that no group remains.
+		return waitPictureBrowserGroupAbsent(pid)
+	}
+	if err := unix.PidfdSendSignal(pidfd, 0, nil, 0); err != nil {
+		return fmt.Errorf("cannot confirm original browser group: %w", err)
+	}
+	if group, err := unix.Getpgid(pid); err != nil || group != pid {
+		return fmt.Errorf("original browser no longer owns its isolated process group")
+	}
+	// Target the original detached group through its pidfd rather than
+	// signalling a potentially reused numeric group ID.
+	if err := unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, unix.PIDFD_SIGNAL_PROCESS_GROUP); err != nil && !errors.Is(err, unix.ESRCH) {
+		return err
+	}
+	fds[0].Revents = 0
+	if n, err := unix.Poll(fds, 5000); err != nil || n != 1 || fds[0].Revents&unix.POLLIN == 0 {
+		return fmt.Errorf("original browser did not exit after fixture retirement: %v", err)
+	}
+	return waitPictureBrowserGroupAbsent(pid)
+}
+
+// TestPagePictureServiceRecoversFromAStuckBrowser: a failed start can recover in
+// place, but an unconfirmed retirement holds the browser slot until the
+// isolated service exits and its original processes are retired.
 func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	in := packagedBrowserInput(t, "page-picture-stuck", 55*time.Second)
 	hang := make(chan struct{})
@@ -518,7 +588,8 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	const limit = 8 * time.Second
-	service, pid := startPictureService(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	process := startPictureServiceProcess(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	service := process.base
 	ask := func(path string, status int, within time.Duration) {
 		t.Helper()
 		started := time.Now()
@@ -542,24 +613,71 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	if err := awaitPictureOpen(in.ctx, opened, failed); err != nil {
 		t.Fatal(err)
 	}
-	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", pid, pid))
+	childrenPath := fmt.Sprintf("/proc/%d/task/%d/children", process.pid, process.pid)
+	children, err := os.ReadFile(childrenPath)
 	if err != nil || len(strings.Fields(string(children))) == 0 {
 		t.Fatal("no browser to stop", err)
 	}
+	type stoppedBrowser struct {
+		pid, pidfd int
+		disposed   bool
+	}
+	var stopped []*stoppedBrowser
 	for _, child := range strings.Fields(string(children)) {
-		id, _ := strconv.Atoi(child)
-		if err := syscall.Kill(id, syscall.SIGSTOP); err != nil {
+		id, err := strconv.Atoi(child)
+		if err != nil || id <= 1 {
+			t.Fatal("invalid fixture browser PID")
+		}
+		pidfd, err := unix.PidfdOpen(id, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = syscall.Kill(id, syscall.SIGKILL) })
+		t.Cleanup(func() { _ = unix.Close(pidfd) })
+		current, err := os.ReadFile(childrenPath)
+		group, groupErr := unix.Getpgid(id)
+		if err != nil || !slices.Contains(strings.Fields(string(current)), child) || groupErr != nil || group != id {
+			t.Fatal("browser is no longer the service's isolated child", err, groupErr)
+		}
+		if err := unix.PidfdSendSignal(pidfd, unix.SIGSTOP, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		browser := &stoppedBrowser{pid: id, pidfd: pidfd}
+		stopped = append(stopped, browser)
+		t.Cleanup(func() {
+			if !browser.disposed {
+				if err := disposeStoppedPictureBrowser(browser.pid, browser.pidfd); err != nil {
+					t.Error(err)
+				}
+			}
+		})
 	}
 	select {
 	case <-failed:
 	case <-in.ctx.Done():
 		t.Fatal("stuck picture did not finish before test deadline")
 	}
-	// Closing waits at most twice three seconds before the next one starts.
-	ask("/projects/p", 200, limit+6*time.Second)
+	// A capture queued behind an unresolved close must refuse, not launch a
+	// second browser. The original service then exits through its watchdog.
+	ask("/projects/p", 502, limit+6*time.Second)
+	select {
+	case err := <-process.exited:
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatal("retirement watchdog did not terminate the service", err)
+		}
+	case <-in.ctx.Done():
+		t.Fatal("retirement watchdog did not terminate the service within the test budget")
+	}
+	for _, browser := range stopped {
+		if err := disposeStoppedPictureBrowser(browser.pid, browser.pidfd); err != nil {
+			t.Fatal(err)
+		}
+		browser.disposed = true
+	}
+	// A fresh isolated service can take pictures after original child custody
+	// ends, as when Kubernetes replaces the exited browser-service container.
+	service, _ = startPictureService(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	ask("/projects/p", 200, limit)
 }
 
 // Inert harness regressions: no installed browser or daemon is needed.
