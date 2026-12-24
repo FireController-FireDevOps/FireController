@@ -146,6 +146,7 @@ const serverErrorCodes = new Set([
   'response_too_large',
   'review_held',
   'review_capacity',
+  'search_cursor_changed',
   'search_too_broad',
   'search_unavailable',
   'resync_required',

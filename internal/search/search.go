@@ -104,6 +104,11 @@ func validation(message string) error {
 	return core.Fail("validation_failed", message, http.StatusBadRequest)
 }
 
+// A rank offset is meaningful only in the exact index snapshot that issued it.
+type rankPage struct{ expected, current string }
+
+var errRankChanged = errors.New("search rank changed")
+
 // Search reads matches from the index, then the records themselves under the
 // caller's current access. The index never supplies text.
 func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string, limit int, cursor string) (Results, error) {
@@ -126,14 +131,33 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 		return out, err
 	}
 	offset := int64(0)
+	page := rankPage{}
 	if after != "" {
-		if offset, err = strconv.ParseInt(after, 10, 64); err != nil || offset < 0 || offset > maxOffset {
+		// Legacy offset-only cursors cannot be tied to a snapshot. Keep their
+		// signature/scope checks, but require a restart rather than guessing.
+		position := after
+		page.expected = "legacy"
+		if split := strings.LastIndexByte(after, ':'); split >= 0 {
+			page.expected, position = after[:split], after[split+1:]
+			if page.expected == "" {
+				return out, validation("The cursor is invalid.")
+			}
+		}
+		if offset, err = strconv.ParseInt(position, 10, 64); err != nil || offset < 0 || offset > maxOffset {
 			return out, validation("The cursor is invalid.")
 		}
 	}
 	matcher := currentMatcher{expression: match(terms)}
 	defer matcher.close()
-	hits, err := x.findRanked(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), int64(limit)+staleLookahead, &out.Counts, &out.Indexing)
+	hits, err := x.findRanked(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), int64(limit)+staleLookahead, &out.Counts, &out.Indexing, &page)
+	if errors.Is(err, errRankChanged) {
+		// As with an empty page, recheck current project authority before
+		// returning any index-derived observation.
+		if err := x.store.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
+			return Results{ProjectID: scope.ProjectID, Items: []Item{}}, err
+		}
+		return out, core.Fail("search_cursor_changed", "Search results changed. Restart the search from the first page.", http.StatusConflict)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -173,16 +197,16 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 	next := searched[kind]
 	total := map[string]int64{"job": out.Counts.Job, "note": out.Counts.Note, "finding": out.Counts.Finding}[kind]
 	if next > offset && total > next && next <= maxOffset {
-		out.HasMore, out.Cursor = true, x.store.Cursor(scope, filter, strconv.FormatInt(next, 10))
+		out.HasMore, out.Cursor = true, x.store.Cursor(scope, filter, page.current+":"+strconv.FormatInt(next, 10))
 	}
 	return out, nil
 }
 
 func (x *Index) find(ctx context.Context, project, expression, kind string, offset, limit int64, counts *Counts) ([]hit, error) {
-	return x.findRanked(ctx, project, expression, kind, offset, limit, limit, counts, nil)
+	return x.findRanked(ctx, project, expression, kind, offset, limit, limit, counts, nil, nil)
 }
 
-func (x *Index) findRanked(ctx context.Context, project, expression, kind string, offset, requested, limit int64, counts *Counts, indexing *bool) ([]hit, error) {
+func (x *Index) findRanked(ctx context.Context, project, expression, kind string, offset, requested, limit int64, counts *Counts, indexing *bool, page *rankPage) ([]hit, error) {
 	ctx, cancel := context.WithTimeout(ctx, x.limit)
 	defer cancel()
 	// Two at a time, so searching cannot take the server over.
@@ -216,6 +240,16 @@ func (x *Index) findRanked(ctx context.Context, project, expression, kind string
 		return nil, readError(err)
 	}
 	defer tx.Rollback()
+	if page != nil {
+		revision, err := readState(ctx, tx, rankRevisionKey(project))
+		if err != nil {
+			return nil, readError(err)
+		}
+		page.current = x.rankGeneration + ":" + revision
+		if page.expected != "" && page.expected != page.current {
+			return nil, errRankChanged
+		}
+	}
 	hasWords, err := projectHasWords(ctx, tx, project)
 	if err != nil {
 		return nil, readError(err)
