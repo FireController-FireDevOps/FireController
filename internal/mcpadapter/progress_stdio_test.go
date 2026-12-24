@@ -88,8 +88,20 @@ func TestStdioProgressActualBlockedPipe(t *testing.T) {
 	if err = out.SetWriteDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = out.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("pipe did not block: %v", err)
+	// Pipe capacity depends on the host page size. Fill it under the
+	// original deadline rather than assuming one write will block.
+	chunk := make([]byte, 64<<10)
+	for {
+		n, err := out.Write(chunk)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("fill pipe: %v", err)
+		}
+		if n != len(chunk) {
+			t.Fatalf("short pipe write: %d of %d", n, len(chunk))
+		}
 	}
 	if err = out.SetWriteDeadline(time.Time{}); err != nil {
 		t.Fatal(err)
