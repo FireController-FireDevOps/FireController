@@ -97,7 +97,7 @@ func TestReviewSourceMCPDiscoveryAndInvalidArgumentsBeforeCredentials(t *testing
 			bad(json.RawMessage(strings.Replace(text, `"`+field+`":`, `"`+strings.ToUpper(field)+`":`, 1)))
 		}
 		if name == "review_source_refresh" {
-			for _, value := range []any{nil, -1, 51, 60, 61, 1.5, "2"} {
+			for _, value := range []any{nil, -1, 61, 1.5, "2"} {
 				copy := sourceMCPArguments()
 				copy["wait_seconds"] = value
 				bad(copy)

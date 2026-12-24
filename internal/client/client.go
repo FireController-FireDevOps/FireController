@@ -42,6 +42,7 @@ type Client struct {
 	http                  *http.Client
 	transport             *http.Transport
 	borrowedTransport     bool
+	waitTransports        *waitTransportCache
 	sessionID             string
 	expectedConnector     string
 }
@@ -84,15 +85,17 @@ func connect(ctx context.Context, identity profile.Context, base *url.URL, token
 	var err error
 	var transport *http.Transport
 	var sessionID string
+	waitTransports := &waitTransportCache{}
 	if pool == nil {
 		transport, sessionID = newTransport(), newSessionID()
 	} else {
 		transport, sessionID, err = pool.borrow()
+		waitTransports = &pool.waits
 		if err != nil {
 			return nil, err
 		}
 	}
-	c := &Client{identity: identity, base: base, token: token, credentialFile: credentialFile, expectedConnector: expectedConnector, transport: transport, borrowedTransport: pool != nil, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := &Client{identity: identity, base: base, token: token, credentialFile: credentialFile, expectedConnector: expectedConnector, transport: transport, borrowedTransport: pool != nil, waitTransports: waitTransports, sessionID: sessionID, http: &http.Client{Transport: transport, Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	var instance struct {
 		InstanceID string `json:"instance_id"`
 	}
@@ -216,6 +219,7 @@ func waitIdentityRetry(ctx context.Context, delay time.Duration) error {
 
 func (c *Client) Close() {
 	if !c.borrowedTransport {
+		c.waitTransports.close()
 		c.transport.CloseIdleConnections()
 	}
 }
@@ -544,10 +548,15 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		// The request/client deadline still bounds the whole call. Keep the
 		// verified transport and its idle connections unless the header
 		// policy itself would stop an explicitly longer request earlier.
-		if timeout > requestTimeout && c.transport != nil && c.transport.ResponseHeaderTimeout > 0 && timeout > c.transport.ResponseHeaderTimeout {
-			ownedTransport := c.transport.Clone()
-			ownedTransport.ResponseHeaderTimeout = timeout
-			defer ownedTransport.CloseIdleConnections()
+		if c.transport != nil && (wait != nil && wait.budget == nil && timeout > requestTimeout ||
+			timeout > requestTimeout && c.transport.ResponseHeaderTimeout > 0 && timeout > c.transport.ResponseHeaderTimeout) {
+			// Mutations remain single-shot, never reuse an idle wait connection.
+			var cache *waitTransportCache
+			if !mutation {
+				cache = c.waitTransports
+			}
+			ownedTransport, release := cache.lease(c.transport, timeout)
+			defer release()
 			ownedClient.Transport = ownedTransport
 		}
 		httpClient = &ownedClient

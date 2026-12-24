@@ -12,6 +12,10 @@ func TestReviewWaitInterruptionRetainsOriginalTargetWithoutChangingRefusal(t *te
 	for _, cause := range []*Error{
 		{Code: "overloaded", Status: 503, RequestID: "shutdown-request", Details: map[string]any{"reason": "result_wait_lifetime"}},
 		contextError(context.Canceled), contextError(context.DeadlineExceeded),
+		{Code: "connection_failed"},
+		{Code: "service_unavailable", Status: 502, Details: map[string]string{"reason": "gateway"}},
+		{Code: "service_unavailable", Status: 503},
+		{Code: "service_unavailable", Status: 504},
 	} {
 		var failure *Error
 		if !errors.As(reviewWaitTargetError(cause, id), &failure) || failure == cause || failure.Code != cause.Code || failure.Status != cause.Status || failure.RequestID != cause.RequestID || failure.Details.(map[string]any)["operation_id"] != id || failure.OutcomeUnknown {
@@ -25,5 +29,16 @@ func TestReviewWaitInterruptionRetainsOriginalTargetWithoutChangingRefusal(t *te
 		if reviewWaitTargetError(cause, id) != cause {
 			t.Fatal("noninterruption refusal changed", cause)
 		}
+	}
+}
+
+func TestSelectionWaitTransportKeepsExplicitIdentityKind(t *testing.T) {
+	id := "review_selection_" + strings.Repeat("b", 32)
+	cause := &Error{Code: "connection_failed", Details: map[string]string{"reason": "connection"}}
+	var got *Error
+	if !errors.As(reviewSelectionWaitTargetError(cause, id), &got) ||
+		got.Details.(map[string]any)["selection_id"] != id || got.Details.(map[string]any)["operation_id"] != nil ||
+		cause.Details.(map[string]string)["selection_id"] != "" {
+		t.Fatal("lost selection identity or mutated the original error", got)
 	}
 }

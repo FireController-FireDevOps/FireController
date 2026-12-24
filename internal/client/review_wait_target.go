@@ -24,12 +24,18 @@ func reviewWaitIdentityError(err error, targetKey, operationID string) error {
 		for key, value := range original {
 			details[key] = value
 		}
+	} else if original, ok := failure.Details.(map[string]string); ok {
+		for key, value := range original {
+			details[key] = value
+		}
 	} else if failure.Details != nil {
 		return err
 	}
 	shutdown := failure.Status == http.StatusServiceUnavailable && failure.Code == "overloaded" && details["reason"] == "result_wait_lifetime"
 	local := failure.Status == 0 && oneReviewOf(failure.Code, "canceled", "deadline_exceeded")
-	if !shutdown && !local {
+	transport := failure.Status == 0 && failure.Code == "connection_failed"
+	gateway := failure.Code == "service_unavailable" && (failure.Status == http.StatusBadGateway || failure.Status == http.StatusServiceUnavailable || failure.Status == http.StatusGatewayTimeout)
+	if !shutdown && !local && !transport && !gateway {
 		return err
 	}
 	details[targetKey] = operationID

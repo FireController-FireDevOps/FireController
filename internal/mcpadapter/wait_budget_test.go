@@ -9,7 +9,7 @@ import (
 	"github.com/benhook1013/FireController/internal/client"
 )
 
-func TestModelWaitBoundsLeaveHostDeadlineMargin(t *testing.T) {
+func TestModelWaitBoundsAndEndpointLimits(t *testing.T) {
 	parsers := map[string]struct {
 		parse func(json.RawMessage) (arguments, error)
 		input map[string]any
@@ -35,15 +35,19 @@ func TestModelWaitBoundsLeaveHostDeadlineMargin(t *testing.T) {
 	definitions = append(definitions, checkpointDefinitions()...)
 	for name, test := range parsers {
 		t.Run(name, func(t *testing.T) {
-			for _, wait := range []int{50, 51, 60} {
+			maximum := maxToolWaitSeconds
+			if name == "wait_for_messages" || name == "review_source_refresh" || name == "review_checkpoint_publish" || name == "review_checkpoint_recover" {
+				maximum = 60
+			}
+			for _, wait := range []int{50, 60, 61, 180, 900, 901} {
 				test.input["wait_seconds"] = wait
 				raw, err := json.Marshal(test.input)
 				if err != nil {
 					t.Fatal(err)
 				}
 				_, err = test.parse(raw)
-				if (err == nil) != (wait == 50) {
-					t.Fatalf("wait %d: error=%v; only 50 fits the adapter budget", wait, err)
+				if (err == nil) != (wait <= maximum) {
+					t.Fatalf("wait %d: error=%v; endpoint maximum=%d", wait, err, maximum)
 				}
 			}
 			found := false
@@ -51,8 +55,8 @@ func TestModelWaitBoundsLeaveHostDeadlineMargin(t *testing.T) {
 				if definition.name == name {
 					found = true
 					properties := definition.schema["properties"].(map[string]any)
-					if maximum := properties["wait_seconds"].(map[string]any)["maximum"]; maximum != 50 {
-						t.Fatal("discovery advertises unsafe wait maximum", maximum)
+					if schemaMaximum := properties["wait_seconds"].(map[string]any)["maximum"]; schemaMaximum != maximum {
+						t.Fatal("discovery advertises wrong endpoint maximum", schemaMaximum)
 					}
 				}
 			}
@@ -61,10 +65,8 @@ func TestModelWaitBoundsLeaveHostDeadlineMargin(t *testing.T) {
 			}
 		})
 	}
-	for _, budget := range []time.Duration{client.MessageWaitBudget(50), client.SourceRefreshBudget(50)} {
-		if budget > 55*time.Second {
-			t.Fatal("adapter wait leaves less than five seconds under a 60-second host deadline", budget)
-		}
+	if toolCallBudget(arguments{reviewSourceWait: 180}) != 195*time.Second {
+		t.Fatal("MCP operation wait lacks bounded bootstrap and response headroom")
 	}
 	if client.ValidateReviewOperationWait(900) != nil {
 		t.Fatal("adapter cap narrowed CLI operation waits")

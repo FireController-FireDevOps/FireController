@@ -40,7 +40,7 @@ func TestOperationStatusStdioCompactDiagnosticsAndNoProviders(t *testing.T) {
 	if compactReads.Load() != 1 || fullReads.Load() != 1 || before != f.providers.Load() {
 		t.Fatal("output view polled or fetched provider")
 	}
-	for _, args := range []map[string]any{{"operation_id": receipt.ID, "wait_seconds": 51}, {"operation_id": receipt.ID, "diagnostics": nil}} {
+	for _, args := range []map[string]any{{"operation_id": receipt.ID, "wait_seconds": 901}, {"operation_id": receipt.ID, "diagnostics": nil}} {
 		diagnosticResult(t, call(t, session, "review_operation_read", args), "invalid_arguments", false)
 	}
 }
