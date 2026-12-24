@@ -35,7 +35,7 @@ The browser starts for the first request, works through the line and closes shor
 | --- | --- |
 | `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. Pictures of other origins are refused. Browser routing blocks direct foreign requests, but redirects can bypass that routing; use the network isolation below for the service. |
 | `FC_PAGE_PICTURE_SOCKETS` | The folder shared with FireController, for the `socket` connection. |
-| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. |
+| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. Without it or the sockets, the service itself must be able to look up and reach the origin address; where it has no DNS, add a fixed host entry for that name and keep certificate checks on. |
 | `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. Not used with the sockets. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
 | `FC_PAGE_PICTURE_LIMIT_MS` | Time for one picture, default and maximum useful value 30000. |
