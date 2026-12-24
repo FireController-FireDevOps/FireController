@@ -230,8 +230,8 @@ func TestHostWakeAttention(t *testing.T) {
 		t.Fatalf("retirement should forward both retained notices: %+v", forwarded)
 	}
 	// The project keeps another manager, so this login can lose the permission.
-	other := sha256.Sum256([]byte("another-manager"))
-	progressOK(t, a.call("POST", base+"/credentials", a.admin, "another-manager-grant", map[string]any{"token_sha256": hex.EncodeToString(other[:]), "permissions": []string{"read", "write", "manage"}}), 200)
+	spare := sha256.Sum256([]byte("another-manager"))
+	progressOK(t, a.call("POST", base+"/credentials", a.admin, "another-manager-grant", map[string]any{"token_sha256": hex.EncodeToString(spare[:]), "permissions": []string{"read", "write", "manage"}}), 200)
 	progressOK(t, a.call("PUT", base+"/credentials/"+credential.ID, a.admin, "remove-manager", map[string]any{"expected_permissions": permissions, "permissions": []string{"read", "write"}}), 200)
 	feed(p, manager, "BenDesktop", reclaimed.NextCursor, 10, 403)
 }
