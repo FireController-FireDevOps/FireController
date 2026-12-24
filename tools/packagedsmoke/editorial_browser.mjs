@@ -1,4 +1,5 @@
 import { chromium, expect } from '../../webapp/node_modules/@playwright/test/index.mjs';
+import { openTab } from './project-tabs.mjs';
 import fs from 'node:fs/promises';
 
 let browser, server, config;
@@ -70,7 +71,7 @@ try {
   unpublishedPath='/api/v1/public/project-locations/'+identity.handle;
   await page.getByRole('heading',{name:'Packaged smoke',exact:true}).waitFor();
   phase = 'project-editorial'; checkpoint = 'ordered-content';
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Project',exact:true}).click();
+  await openTab(page,'Project');
   const entries = page.locator('.project-editorial-entry');
   await expect(entries).toHaveCount(2);
   need((await entries.locator('h3').allTextContents()).join('|') === 'Project intent|Project boundaries');

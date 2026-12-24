@@ -515,6 +515,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think.").
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
 
+### A phone's tabs are a bar at the bottom
+
+- **Rule.** On a phone the project tabs are a bar that stays at the bottom of the screen: Delivery, Review queue, Workers, Inbox and More. Workers is never behind More, because a worker's page leads to its inbox. On a computer every tab is one click, in one row sorted into groups. The Inbox number and a mark for an open Health issue show without opening anything. See [Delivery and Project website](browser-experience.md).
+- **Origin.** The user, 24 Dec 2026, from three working versions ("Version 3: Bar at the bottom"). They were worried about losing one-click access as tabs were added.
+- **Pinned by.** `webapp/src/project-tabs.test.tsx`; `TestPackagedBrowserSmoke` checks the bar at 320px and 390px. The space for the iPhone's home bar and hiding for the keyboard are CSS. Gap: neither is tested on a real iPhone.
+
 ### Rejected, deferred and routed each mean one thing
 
 - **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
