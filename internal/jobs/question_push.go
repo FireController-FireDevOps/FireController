@@ -228,10 +228,12 @@ func pushMessage(push waitingPush) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"web_push": 8030,
 		"notification": map[string]any{
-			"title":     push.worker + " asks (" + push.projectName + ")",
-			"body":      shortText(push.text, 300),
-			"navigate":  push.device.origin + "/projects/" + url.PathEscape(push.handle) + "/inbox#" + url.PathEscape(push.question),
-			"silent":    push.device.silent,
+			"title":    push.worker + " asks (" + push.projectName + ")",
+			"body":     shortText(push.text, 300),
+			"navigate": push.device.origin + "/projects/" + url.PathEscape(push.handle) + "/inbox#" + url.PathEscape(push.question),
+			"silent":   push.device.silent,
+			// The website finds the notification by this once the question is settled.
+			"tag":       push.question,
 			"app_badge": count,
 		},
 		"app_badge": count,

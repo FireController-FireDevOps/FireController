@@ -73,6 +73,7 @@ In their inbox a user can turn on notifications for the device they are using. E
 - One icon covers every project the user can change. Each Home Screen icon and each device is set up on its own, so two icons on one phone notify twice.
 - There is no choice for the number alone, because Apple shows every notification.
 - While the app is open the number is always current. While it is closed only a new question changes it, because Apple allows no update without a notification. So it can stay too high after questions are answered elsewhere, until the app is opened.
+- Opening the app, or coming back to it, also clears this device's notifications for questions that are settled, wherever they were answered. This uses an empty background script, `/notifications.js`, which keeps no pages. If it fails, notifications still arrive and the user clears them by hand.
 - A follow-up on an existing question changes the number the next time the app opens or a new question arrives, without a notification of its own.
 - A notification is saved with its question and sent straight away. If Apple can't be reached it is tried again for an hour, then dropped, and the inbox says the last one failed. It isn't sent if the question was answered or withdrawn first.
 - Access is checked again right before each notification leaves.

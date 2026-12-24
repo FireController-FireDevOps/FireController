@@ -23,6 +23,30 @@ export function showIconNumber(count: number): void {
   void (count ? badge.setAppBadge?.(count) : badge.clearAppBadge?.())?.catch(() => {});
 }
 
+/**
+ * Takes this phone's notifications for settled questions away, also ones that
+ * were settled on another device. Only when the app is open: Apple allows no
+ * message that shows nothing. Notifications arrive the same whether this works
+ * or not.
+ */
+export async function clearSettledNotifications(
+  questions: Pick<MyQuestions, 'waiting_for_agent' | 'closed'>,
+): Promise<void> {
+  try {
+    if (!(await pushManager()?.getSubscription())) return;
+    const registration = await navigator.serviceWorker.register('/notifications.js', {
+      scope: '/',
+      updateViaCache: 'none',
+    });
+    // A question that isn't listed may be newer than this list, so it stays.
+    const settled = new Set([...questions.waiting_for_agent, ...questions.closed].map((question) => question.id));
+    for (const notification of await registration.getNotifications())
+      if (settled.has(notification.tag)) notification.close();
+  } catch {
+    // The notification stays until the user clears it.
+  }
+}
+
 /** Stops this device's notifications before its user signs out. */
 export async function forgetDevice(
   api: Pick<WorkspaceValue['session']['api'], 'questionDevices' | 'changeQuestionDevice'>,

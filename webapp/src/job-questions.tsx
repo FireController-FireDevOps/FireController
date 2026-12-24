@@ -7,7 +7,7 @@ import { useBrowserAction } from './browser-actions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { useLinkedQuestion } from './linked-question';
 import { ReplyCard } from './page-questions';
-import { PhoneNotifications, showIconNumber } from './phone-notifications';
+import { clearSettledNotifications, PhoneNotifications, showIconNumber } from './phone-notifications';
 import { JobBar, Message, QuestionNotice } from './question-zones';
 import { RelativeTime } from './relative-time';
 import type { AgentProblem, Job, JobQuestion, MyQuestion, QuestionReceipt, QuestionUser } from './types';
@@ -43,8 +43,10 @@ export function QuestionCount() {
   const query = useQuery(myQuestionsQuery(useWorkspace()));
   const count = query.data?.needs_answer_count;
   useEffect(() => {
-    if (count !== undefined) showIconNumber(count);
-  }, [count, query.dataUpdatedAt]);
+    if (!query.data) return;
+    showIconNumber(query.data.needs_answer_count);
+    void clearSettledNotifications(query.data);
+  }, [query.data, query.dataUpdatedAt]);
   if (!count) return null;
   return (
     <span className="question-count">
