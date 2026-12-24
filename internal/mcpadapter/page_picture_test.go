@@ -74,6 +74,17 @@ func TestPagePictureToolFollowsTheSettingAndReturnsAnImage(t *testing.T) {
 	if refused := call(t, remote, "batch", map[string]any{"calls": []any{map[string]any{"tool": "page_picture", "arguments": page}}}); !refused.IsError {
 		t.Fatal("batch accepted a page picture")
 	}
+	// Optional schema strings may be omitted, but explicitly null or empty is invalid.
+	for _, session := range []*mcp.ClientSession{remote, local} {
+		for _, args := range []map[string]any{
+			{"page": "reviews", "size": nil}, {"page": "reviews", "scroll_to": nil}, {"page": nil},
+			{"page": "reviews", "size": ""}, {"page": "reviews", "scroll_to": ""},
+		} {
+			t.Run("invalid optional value", func(t *testing.T) {
+				errorResult(t, call(t, session, "page_picture", args), "invalid_arguments", bearer)
+			})
+		}
+	}
 	if asked != 2 {
 		t.Fatalf("browser asked %d times", asked)
 	}
