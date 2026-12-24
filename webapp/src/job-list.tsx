@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { EditorialMarkdown } from './editorial-markdown';
+import { dropReasons } from './job-finish';
 import { jobFilterSearch, type JobFilters } from './job-navigation';
 import { useProjectQuestions } from './job-questions';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
@@ -69,10 +70,10 @@ export function JobList({ filters }: { filters: JobFilters }) {
             ))}
           </JobGroup>
         )}
-        {[...new Set(jobs.map((job) => job.status))].map((group) => (
-          <JobGroup key={group} title={jobStatusLabels[group]}>
+        {jobGroups(jobs).map((group) => (
+          <JobGroup key={group} title={group}>
             {jobs
-              .filter((job) => job.status === group)
+              .filter((job) => jobStateLabel(job) === group)
               .map((job) => (
                 <JobRow
                   key={job.id}
@@ -88,12 +89,23 @@ export function JobList({ filters }: { filters: JobFilters }) {
     </>
   );
 }
-export const jobStatusLabels: Record<JobSummary['status'], string> = {
+const jobStatusLabels: Record<JobSummary['status'], string> = {
   active: 'Active',
   blocked: 'Blocked',
   parked: 'Parked',
   completed: 'Completed',
 };
+/** Jobs closed before they said how keep the plain "Completed". */
+export function jobStateLabel({ status, closed_as }: Pick<JobSummary, 'status' | 'closed_as'>) {
+  if (closed_as) return closed_as === 'done' ? 'Done' : 'Dropped';
+  return jobStatusLabels[status];
+}
+/** The groups in the order the jobs came, with how closed jobs ended last. */
+function jobGroups(jobs: JobSummary[]) {
+  const closed = ['Done', 'Dropped', 'Completed'];
+  const groups = [...new Set(jobs.map(jobStateLabel))];
+  return [...groups.filter((group) => !closed.includes(group)), ...closed.filter((group) => groups.includes(group))];
+}
 function JobGroup({ title, hot = false, children }: { title: string; hot?: boolean; children: ReactNode }) {
   return (
     <section className={`job-group${hot ? ' job-group-hot' : ''}`} aria-label={title}>
@@ -113,6 +125,11 @@ function JobRow({ job, href, questions }: { job: JobSummary; href: string; quest
         <p className="job-flag">
           {questions === 1 ? '1 question' : `${questions} questions`} for you
           {job.status === 'active' && ', the rest carries on'}
+        </p>
+      )}
+      {job.drop_reason && (
+        <p className="job-reason status-parked">
+          <strong>Why</strong> {dropReasons[job.drop_reason]}
         </p>
       )}
       {job.blocker && (

@@ -75,7 +75,14 @@ type jobFinish struct {
 	CheckOffReason string `json:"check_off_reason"`
 	// Versions are the original "Done when" and the newest ones, newest first.
 	Versions []doneWhenVersion `json:"done_when_versions"`
-	holderID string
+	// ClosedAs is done or dropped. It is empty on an open job and on one closed
+	// before jobs said how.
+	ClosedAs string   `json:"closed_as,omitempty"`
+	Dropped  *jobDrop `json:"dropped,omitempty"`
+	// WhatChanged is the pick for the What changed page: big, small or none.
+	WhatChanged string `json:"what_changed,omitempty"`
+	noChange    bool
+	holderID    string
 	// approvedWork is what the user has said yes to and isn't finished.
 	approvedWork string
 	approvedBy   string
@@ -121,10 +128,13 @@ func readFinish(ctx context.Context, q queryer, project, id string) (jobFinish, 
 	var f jobFinish
 	var result jobResult
 	var check jobCheck
+	var drop jobDrop
 	var state string
-	err := q.QueryRowContext(ctx, `SELECT done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work,approved_by
+	err := q.QueryRowContext(ctx, `SELECT done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work,approved_by,
+		closed_as,drop_reason,drop_note,replaced_by,dropped_by,dropped_at,no_change
 		FROM job_finish WHERE project_id=? AND job_id=?`, project, id).Scan(&f.DoneWhen, &f.NeedsCheck, &result.Delivered, &result.HowChecked, &result.WorkerID,
-		&f.holderID, &result.CreatedAt, &state, &check.Note, &check.WorkerID, &check.CreatedAt, &f.approvedWork, &f.approvedBy)
+		&f.holderID, &result.CreatedAt, &state, &check.Note, &check.WorkerID, &check.CreatedAt, &f.approvedWork, &f.approvedBy,
+		&f.ClosedAs, &drop.Reason, &drop.Note, &drop.ReplacedBy, &drop.WorkerID, &drop.CreatedAt, &f.noChange)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, nil
 	}
@@ -139,13 +149,20 @@ func readFinish(ctx context.Context, q queryer, project, id string) (jobFinish, 
 		check.SameWorker = f.builtBy(check.WorkerID)
 		f.Check = &check
 	}
+	if f.ClosedAs == closedDropped {
+		f.Dropped = &drop
+	}
 	return f, nil
 }
 
 func storeFinish(ctx context.Context, tx *sql.Tx, project, id string, f jobFinish) error {
 	var result jobResult
 	var check jobCheck
+	var drop jobDrop
 	state := ""
+	if f.Dropped != nil {
+		drop = *f.Dropped
+	}
 	if f.Result != nil {
 		result = *f.Result
 	}
@@ -155,16 +172,23 @@ func storeFinish(ctx context.Context, tx *sql.Tx, project, id string, f jobFinis
 			state = checkMatches
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO job_finish(project_id,job_id,done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work,approved_by)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, project, id, f.DoneWhen, f.NeedsCheck, result.Delivered, result.HowChecked, result.WorkerID, f.holderID, result.CreatedAt,
-		state, check.Note, check.WorkerID, check.CreatedAt, f.approvedWork, f.approvedBy)
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO job_finish(project_id,job_id,done_when,needs_check,delivered,how_checked,builder_id,holder_id,result_at,check_state,check_note,checker_id,check_at,approved_work,approved_by,
+		closed_as,drop_reason,drop_note,replaced_by,dropped_by,dropped_at,no_change)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, project, id, f.DoneWhen, f.NeedsCheck, result.Delivered, result.HowChecked, result.WorkerID, f.holderID, result.CreatedAt,
+		state, check.Note, check.WorkerID, check.CreatedAt, f.approvedWork, f.approvedBy,
+		f.ClosedAs, drop.Reason, drop.Note, drop.ReplacedBy, drop.WorkerID, drop.CreatedAt, f.noChange)
 	return err
 }
 
 // readJobFinish is the job read's view, with the "Done when" versions.
-func readJobFinish(ctx context.Context, tx *sql.Tx, project, id string) (*jobFinish, error) {
+func readJobFinish(ctx context.Context, tx *sql.Tx, project, id string, closing bool) (*jobFinish, error) {
 	f, err := readFinish(ctx, tx, project, id)
 	if err != nil {
+		return nil, err
+	}
+	if !closing {
+		f.ClosedAs, f.Dropped = "", nil
+	} else if f.WhatChanged, err = readChangePick(ctx, tx, project, id, f); err != nil {
 		return nil, err
 	}
 	f.Versions = []doneWhenVersion{}
@@ -198,16 +222,29 @@ func (f jobFinish) builtBy(worker string) bool {
 }
 
 // applyFinishEdit works out the job's new finish from one edit, and sets
-// next.Status when a check finishes the job. It is the only place that decides
-// whether a job that needs a check may complete.
-func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req editRequest, at string) (jobFinish, []joblog.Entry, error) {
+// next.Status when a check or a drop closes the job. It is the only place that
+// decides whether a job may close. Listed is whether the job has entries on the
+// What changed page after this edit.
+func applyFinishEdit(ctx context.Context, tx *sql.Tx, scope core.Scope, f jobFinish, current job, next *job, req editRequest, listed bool, at string) (jobFinish, []joblog.Entry, error) {
 	var entries []joblog.Entry
 	if current.Status == "completed" && next.Status == "completed" && f.NeedsCheck && (req.DoneWhen != nil || req.NeedsCheck != nil || req.Result != nil || req.Check != nil) {
 		return f, nil, core.Fail("job_checked", "This job finished with a check. Reopen it before changing what was checked.", http.StatusConflict)
 	}
 	if current.Status == "completed" && next.Status != "completed" {
 		f.Result, f.Check, f.holderID = nil, nil, ""
+		f.ClosedAs, f.Dropped, f.noChange = "", nil, false
 	}
+	if req.WhatChanged != nil {
+		f.noChange = req.WhatChanged.Size == changeNone
+	}
+	if req.Dropped != nil {
+		entry, err := applyDrop(ctx, tx, scope, &f, current, next, req.Dropped, listed, at)
+		if err != nil {
+			return f, nil, err
+		}
+		entries = append(entries, entry)
+	}
+	finishing := current.Status != "completed" && f.ClosedAs == ""
 	if req.DoneWhen != nil && *req.DoneWhen != f.DoneWhen {
 		f.DoneWhen = *req.DoneWhen
 		entries = append(entries, joblog.Entry{Kind: joblog.DoneWhen, Body: f.DoneWhen})
@@ -255,11 +292,18 @@ func applyFinishEdit(scope core.Scope, f jobFinish, current job, next *job, req 
 		}
 		entries = append(entries, entry)
 	}
-	if current.Status != "completed" && next.Status == "completed" && f.NeedsCheck && !req.Check.passes() {
+	if finishing && next.Status == "completed" && f.NeedsCheck && !req.Check.passes() {
 		if f.Result == nil {
 			return f, nil, core.Fail("result_required", "This job needs a check before it can finish. Record the result first, then ask a chat that didn't build it to check it against done_when.", http.StatusConflict)
 		}
 		return f, nil, core.Fail("check_required", "This job needs a check before it can finish. Ask a chat that didn't build it to compare the result with done_when and record it with job_update check. If a check no longer makes sense, switch it off with a reason.", http.StatusConflict)
+	}
+	// A result to be checked asks for the pick too: the builder knows it best.
+	if picked := listed || f.noChange; finishing && (next.Status == "completed" && (f.Result == nil || !picked) || f.NeedsCheck && req.Result != nil && !picked) {
+		return f, nil, closingIncomplete(f.Result != nil, picked)
+	}
+	if finishing && next.Status == "completed" {
+		f.ClosedAs = closedDone
 	}
 	approved := f.approvedWork
 	if req.ApprovedWork != nil {
@@ -290,14 +334,14 @@ func tellCheckDiffers(ctx context.Context, tx *sql.Tx, scope core.Scope, j job, 
 
 // startFinish records what a new job already says about its end.
 func startFinish(ctx context.Context, tx *sql.Tx, scope core.Scope, j job, req createRequest) error {
+	if j.Status == "completed" {
+		return core.Fail("closing_incomplete", "Create the job first, then close it as done or dropped.", http.StatusConflict)
+	}
 	if req.DoneWhen == "" && !req.NeedsCheck && req.ApprovedWork == "" {
 		return nil
 	}
-	if req.NeedsCheck && j.Status == "completed" {
-		return core.Fail("check_required", "A job that needs a check can't be created as completed.", http.StatusConflict)
-	}
 	edit := editRequest{DoneWhen: &req.DoneWhen, NeedsCheck: &req.NeedsCheck, ApprovedWork: &req.ApprovedWork}
-	f, entries, err := applyFinishEdit(scope, jobFinish{}, j, &j, edit, j.CreatedAt)
+	f, entries, err := applyFinishEdit(ctx, tx, scope, jobFinish{}, j, &j, edit, false, j.CreatedAt)
 	if err != nil {
 		return err
 	}

@@ -49,7 +49,7 @@ import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
 import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
-import { JobList, jobStatusLabels } from './job-list';
+import { JobList, jobStateLabel } from './job-list';
 import { WorkerChooser } from './worker-list';
 import { ConversationLink, WorkerPage } from './worker-page';
 import { workerPath } from './record-names';
@@ -1701,7 +1701,7 @@ export function Jobs() {
             <option value="active">Active</option>
             <option value="parked">Parked</option>
             <option value="blocked">Blocked</option>
-            <option value="completed">Completed</option>
+            <option value="completed">Closed</option>
           </select>
         </label>
         <JobWorkerFilter selected={filters.workerID} select={(workerID) => select({ ...filters, workerID })} />
@@ -1874,7 +1874,9 @@ function JobStanding({ job }: { job: Job }) {
   return waiting ? (
     <span className="job-state job-state-hot">Needs you</span>
   ) : (
-    <span className={`job-state status-${job.status}`}>{jobStatusLabels[job.status]}</span>
+    <span className={`job-state status-${job.finish?.closed_as === 'dropped' ? 'parked' : job.status}`}>
+      {jobStateLabel({ status: job.status, closed_as: job.finish?.closed_as })}
+    </span>
   );
 }
 export function ChecklistItems({ items }: { items: ChecklistItem[] }) {

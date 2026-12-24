@@ -121,6 +121,9 @@ func recordUnblockMessage(ctx context.Context, tx *sql.Tx, scope core.Scope, j j
 	if resolution.Outcome == "pr_closed" || resolution.Outcome == "pr_merged_ci_unproven" {
 		body = fmt.Sprintf("Job %s is ready for follow-up. Its PR closed before passing required CI was recorded. Read the job to decide what remains.", j.ID)
 	}
+	if resolution.Outcome == "job_dropped" {
+		body = fmt.Sprintf("Job %s is ready, but the job it waited for was dropped: %s. Read both to decide what remains.", j.ID, resolution.Evidence)
+	}
 	if resolution.Blocker.Kind == jobblocker.Command && resolution.Outcome != "cancelled" {
 		body = commandEndedText(resolution) + fmt.Sprintf(" Job %s is ready. Read it to resume.", j.ID)
 	}
@@ -173,7 +176,14 @@ func settleJobBlockers(ctx context.Context, tx *sql.Tx, scope core.Scope, config
 	return nil
 }
 
-func releaseDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, completedID string, config registration) error {
+func releaseDependents(ctx context.Context, tx *sql.Tx, scope core.Scope, completedID string, finish jobFinish, config registration) error {
+	if finish.Dropped != nil {
+		evidence := completedID
+		if finish.Dropped.ReplacedBy != "" {
+			evidence += ", replaced by job " + finish.Dropped.ReplacedBy
+		}
+		return settleJobBlockers(ctx, tx, scope, config, "kind='job' AND target_job=?", []any{completedID}, "job_dropped", evidence)
+	}
 	return settleJobBlockers(ctx, tx, scope, config, "kind='job' AND target_job=?", []any{completedID}, "job_completed", completedID)
 }
 

@@ -61,7 +61,7 @@ Every worker's name on the website opens its page: its roles, its active jobs an
 
 The way to the next worker is always on the page: the list stays open beside it on a computer, and the worker's name opens it on a phone. Switching keeps the section, and a message being written is kept until it is sent. The list is ordered by who needs a look first: open questions by the longest wait, then other messages by the longest wait, then by name. Notices don't move a worker up. The order stays still while the list is open. Typing matches any part of a name or role, best match first, and Enter opens the first.
 
-What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. See [job summaries](job-summaries.md#what-changed).
+What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. One-line changes are folded under Smaller changes for their day. See [job summaries](job-summaries.md#what-changed).
 
 Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 

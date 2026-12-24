@@ -251,7 +251,7 @@ func TestQuietJobWaitingForItsCheckSaysSo(t *testing.T) {
 	if r.Code != 201 || json.Unmarshal(r.Body.Bytes(), &job) != nil {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	if r = f.do(http.MethodPatch, project+"/jobs/"+job.ID, token, builder, map[string]any{"expected_revision": 1, "result": map[string]any{"delivered": "It is live"}}); r.Code != 200 {
+	if r = f.do(http.MethodPatch, project+"/jobs/"+job.ID, token, builder, map[string]any{"expected_revision": 1, "result": map[string]any{"delivered": "It is live"}, "what_changed": map[string]any{"size": "none"}}); r.Code != 200 {
 		t.Fatal(r.Code, r.Body.String())
 	}
 	now := time.Now().UTC().Add(5 * time.Hour)

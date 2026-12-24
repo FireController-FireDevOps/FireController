@@ -49,6 +49,24 @@ function ChangeRow({ item }: { item: JobChange }) {
   );
 }
 
+/** One-liners, folded so the day shows what people would notice first. */
+function SmallerChanges({ items }: { items: JobChange[] }) {
+  const { home } = useWorkspace();
+  if (!items.length) return null;
+  return (
+    <details className="smaller-changes">
+      <summary>Smaller changes ({items.length})</summary>
+      <ul>
+        {items.map((item) => (
+          <li key={`${item.job_id}:${item.title}`}>
+            <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>{item.title}</Link>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function ChangesPage() {
   const { session, key } = useWorkspace();
   useMinuteRefresh(true);
@@ -77,11 +95,16 @@ export function ChangesPage() {
               <div className="section-heading">
                 <h3>{day.label}</h3>
               </div>
-              <ul className="job-list">
-                {day.items.map((item) => (
-                  <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
-                ))}
-              </ul>
+              {day.items.some((item) => item.size !== 'small') && (
+                <ul className="job-list">
+                  {day.items
+                    .filter((item) => item.size !== 'small')
+                    .map((item) => (
+                      <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
+                    ))}
+                </ul>
+              )}
+              <SmallerChanges items={day.items.filter((item) => item.size === 'small')} />
             </section>
           ))}
         {changes?.truncated && <p className="notice">Older changes are left out.</p>}

@@ -90,12 +90,20 @@ function markup(query: string, detail = false, items = [job], needsAnswer: Parti
 describe('job list and return links', () => {
   it('renders matching URL filters, cached server worker labels and the scoped detail link', () => {
     const html = markup('status=completed&worker_id=worker_one&return_url=https://untrusted.test');
-    expect(html).toContain('<option value="completed" selected="">Completed</option>');
+    expect(html).toContain('<option value="completed" selected="">Closed</option>');
     expect(html).toContain('<option value="worker_one" selected="">Real cached worker label</option>');
     expect(
       html.match(/href="\/projects\/project_nav\/jobs\/job_one\?status=completed&amp;worker_id=worker_one"/g),
     ).toHaveLength(1);
     expect(html).not.toContain('untrusted.test');
+    expect(html).toContain('aria-label="Completed"');
+    const closed = markup('status=completed', false, [
+      job,
+      { ...job, id: 'job_two', closed_as: 'done' },
+      { ...job, id: 'job_three', closed_as: 'dropped', drop_reason: 'not_worth_it' },
+    ]);
+    for (const group of ['Completed', 'Done', 'Dropped']) expect(closed).toContain(`aria-label="${group}"`);
+    expect(closed).toContain('<strong>Why</strong> Not worth it');
     expect(html).not.toContain('inbox_other');
   });
   it('leads with jobs that wait for the user and flags questions on the rest', () => {

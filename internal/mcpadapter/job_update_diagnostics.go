@@ -23,7 +23,7 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by", "dropped":
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -69,13 +69,28 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	if raw, present := fields["what_changed"]; present {
 		var note client.WhatChanged
 		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
-			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes and body of at most 2000, or both empty to clear.")
+			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes, a body of at most 2000 and size big, or size small with just a title. Use size none alone when there is nothing to see. An empty title and body withdraw the entries.")
 		}
 	}
 	if raw, present := fields["check_off_reason"]; present {
 		body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "needs_check": fields["needs_check"], "check_off_reason": raw})
 		if _, err := client.DecodeJobPatch(body); err != nil {
 			return jobUpdateDiagnostic("check_off_reason", "Use it with needs_check false: why, in at most 2000 UTF-8 bytes.")
+		}
+	}
+	if raw, present := fields["dropped"]; present {
+		body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "dropped": raw})
+		if _, err := client.DecodeJobPatch(body); err != nil {
+			return jobUpdateDiagnostic("dropped", "Use a reason: redundant, replaced (with replaced_by, a job ID), not_worth_it, not_needed or other (with a note). A note is at most 1000 bytes.")
+		}
+		for _, name := range []string{"result", "check", "what_changed", "status"} {
+			if fields[name] == nil {
+				continue
+			}
+			body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "dropped": raw, name: fields[name]})
+			if _, err := client.DecodeJobPatch(body); err != nil {
+				return jobUpdateDiagnostic("dropped", "A dropped job has no result, check, status or what_changed entry. Send dropped without them, or finish the job as done.")
+			}
 		}
 	}
 	if fields["result"] != nil && fields["check"] != nil {

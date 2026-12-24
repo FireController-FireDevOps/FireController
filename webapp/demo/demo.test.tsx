@@ -176,7 +176,7 @@ async function readEverything(at: DemoProject): Promise<void> {
       for (const { revision } of (await api.projectMapHistory(id, pageOf)).items)
         await api.projectMapRevision(id, revision);
     }
-  await api.changes();
+  await keep(api.changes(), 'JobChanges');
   await api.projectCredentials();
   await api.projectRecord();
   await keep(api.backupHealth(), 'BackupHealth');

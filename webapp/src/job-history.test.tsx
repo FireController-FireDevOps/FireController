@@ -35,6 +35,9 @@ it('says what happened and who did it', () => {
   );
   expect(text('answer', { user_name: 'Sam', body: 'Blue', detail: 'Which colour?' })).toMatch(/Sam replied.*Blue/u);
   expect(text('status', { body: 'parked' })).toContain('parked it');
+  expect(text('dropped', { detail: 'replaced', body: 'Replaced by job job_two.' })).toMatch(
+    /dropped it: Replaced by another job.*Replaced by job job_two/u,
+  );
   expect(text('no_answer')).toContain('No answer from');
   expect(text('check_matches', { detail: 'same_worker', body: 'Compared' })).toMatch(
     /Checked by Someone, the same agent name that built it: it matches/u,
