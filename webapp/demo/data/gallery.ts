@@ -322,6 +322,7 @@ add('Lanes not set up', (n) => {
   };
 });
 add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
+add('A saved review record that can’t be read', () => ({ unreadable: true }));
 add('A review FireController couldn’t read', (n) => ({
   hosted: { unread_reviews: true },
   attempts: [
@@ -612,6 +613,7 @@ const computer = (
   },
   events: events.map(([at, state, saw, did]) => ({ at: ago(at), state, saw, did })),
 });
+const unreadablePull = pulls.find((item) => item.unreadable)?.pull.number;
 const fault = issue('controller_fault', 'warning', 'A review was imported twice.', { subject: 'reviews' });
 const issues = [
   issue('disk_low', 'critical', 'The data disk has 9% free.'),
@@ -641,6 +643,14 @@ const issues = [
   issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: `${own.id} main` }),
   issue('stuck_review_operation', 'critical', 'A Hosted review of PR #111 has shown no progress for an hour.'),
   fault,
+  issue(
+    'controller_fault',
+    'warning',
+    `FireController cannot read a saved review record of PR #${unreadablePull}. Only that PR is held; other PRs go on.`,
+    {
+      subject: `review_record_unreadable/${own.id}/${unreadablePull}`,
+    },
+  ),
   issue('unclean_restart', 'warning', 'The service restarted without closing down first.', {
     state: 'resolved',
     resolved_at: ago(5 * hours),

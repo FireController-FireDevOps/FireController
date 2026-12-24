@@ -191,8 +191,12 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 				continue
 			}
 		}
-		item, err := e.roundProgressItem(ctx, tx, project, number, roundProgressView{fixes: true}, incoming[number], false)
-		if err != nil {
+		item, err := e.readRoundProgressItem(ctx, tx, project, number, roundProgressView{fixes: true}, false, incoming[number])
+		if storedRecordRefused(err) {
+			// Its own row can't be read; the other PRs still get their look.
+			e.noteUnreadable(project, number, "", err)
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		target.ReviewsClosed = pullMergeReviewClosed(item, config.Channels)

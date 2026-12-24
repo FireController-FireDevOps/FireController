@@ -76,6 +76,7 @@ import { RelativeTime, UpcomingTime, formatDurationMinutes, relativeAge, useMinu
 import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoundCountText } from './review-display';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
+import { healthVisible, useHealthBannerIssues } from './health-banner';
 import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import { matchesRetainedRunRow, retainedReviewDuration } from './review-history-identity';
@@ -1226,6 +1227,7 @@ export function ReviewQueueRow({
         }
       >
         {inCard && schedule}
+        {progress?.unreadable && <UnreadableReviewNotice number={pull.number} />}
         <ReviewRunsView
           summaryPreview={deferPreview ? 'nearby' : 'eager'}
           readingPrefix={anchor ? `review-pr-${pull.number}` : undefined}
@@ -1248,6 +1250,27 @@ export function ReviewQueueRow({
         />
       </ReviewRowDisplay>
     </>
+  );
+}
+function UnreadableReviewNotice({ number }: { number: number }) {
+  const { session, home } = useWorkspace();
+  const list = useHealthBannerIssues(session).data;
+  // Only people who can open Health get the link, and only to this PR's issue.
+  const issue = healthVisible(list)
+    ? list?.issues.find(
+        (item) => item.state === 'open' && item.subject === `review_record_unreadable/${session.project.id}/${number}`,
+      )
+    : undefined;
+  return (
+    <p className="notice" role="status">
+      A saved review of this PR can’t be read, so its reviews are on hold.
+      {issue && (
+        <>
+          {' See '}
+          <Link to={`${home}/health/${encodeURIComponent(issue.id)}`}>Health</Link>.
+        </>
+      )}
+    </p>
   );
 }
 export function reviewQueueQuery(
@@ -2540,8 +2563,11 @@ function ReviewLane({
   announcePreviewLoading,
   sixSlots = false,
   incomingRoutes,
+  onHold = false,
   controls,
 }: {
+  /** A saved review of this PR can’t be read, so nothing starts in this lane. */
+  onHold?: boolean;
   controls?: ReactNode;
   sixSlots?: boolean;
   incomingRoutes?: number;
@@ -2743,27 +2769,34 @@ function ReviewLane({
       ? currentResult.current_pending_fixes
       : undefined;
   const resultStatus = candidateBadge?.text === 'Needs adjudication' || candidateBadge?.text === 'Fixes pending';
+  const heldBadge: ReviewChannelPosition | undefined =
+    onHold && !historical && !paused && !attemptPill && !checking
+      ? { text: 'On hold', description: 'A saved review of this PR can’t be read.' }
+      : undefined;
   const badge = pauseOnly
     ? undefined
-    : stackBadge
-      ? stackBadge
-      : waitingForParent
-        ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
-        : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
-          ? // The lane's own fixes come before another PR's turn, which moves
-            // to the second line (Ben, 20 Dec 2026).
-            candidateBadge
-          : resultStatus
-            ? // Result statuses stay on their cards, but a lane still owing
-              // reviews behind a ready earlier PR names it.
-              historical || !positionHint?.waitingOn
-              ? undefined
-              : positionHint
-            : candidateBadge;
+    : heldBadge
+      ? heldBadge
+      : stackBadge
+        ? stackBadge
+        : waitingForParent
+          ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
+          : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
+            ? // The lane's own fixes come before another PR's turn, which moves
+              // to the second line (Ben, 20 Dec 2026).
+              candidateBadge
+            : resultStatus
+              ? // Result statuses stay on their cards, but a lane still owing
+                // reviews behind a ready earlier PR names it.
+                historical || !positionHint?.waitingOn
+                ? undefined
+                : positionHint
+              : candidateBadge;
   const waitingOnHosted =
     !paused &&
     hostedHold &&
     !holder &&
+    !heldBadge &&
     !liveAttempt &&
     !waiting &&
     !resultStatus &&
@@ -3288,6 +3321,7 @@ export function ReviewRunsView({
       progress={progress?.channels.find((item) => item.channel === channel)}
       progressFailed={progressFailed}
       incomingRoutes={progress?.incoming_routes_pending}
+      onHold={progress?.unreadable}
       hostedLaneHold={progress?.hostedLaneHold}
       hostedCooldownUntil={progress?.hostedCooldownUntil}
       hostedCooldownChatLimit={progress?.hostedCooldownChatLimit}
