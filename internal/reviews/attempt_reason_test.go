@@ -107,7 +107,7 @@ func TestAttemptReasonHistoricalSummaryGrammarIsValidated(t *testing.T) {
 	b.StartedAt = "2026-01-01T00:01:00Z"
 	mustNativePublish(t, f, NativePublication{Pull: p, Attempt: &b})
 	var original string
-	if err := f.store.DB().QueryRow(`SELECT latest_attempts_json FROM review_pull_versions WHERE version_revision=1`).Scan(&original); err != nil {
+	if err := f.store.DB().QueryRow(`SELECT t.body FROM review_pull_versions v JOIN review_pull_texts t ON t.id=v.latest_attempts_text WHERE v.version_revision=1`).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
 	for _, invalid := range []string{`"unsafe/path"`, `null`, `""`} {
@@ -115,7 +115,7 @@ func TestAttemptReasonHistoricalSummaryGrammarIsValidated(t *testing.T) {
 		if changed == original {
 			t.Fatal("historical fixture did not change")
 		}
-		if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET latest_attempts_json=? WHERE version_revision=1`, changed); err != nil {
+		if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET latest_attempts_text=NULL,latest_attempts_json=? WHERE version_revision=1`, changed); err != nil {
 			t.Fatal(err)
 		}
 		if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err != nil {

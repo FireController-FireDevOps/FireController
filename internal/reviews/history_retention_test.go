@@ -223,6 +223,9 @@ func TestReviewHistoryRetentionKeepsNativeAndHostedAuthorityAnchors(t *testing.T
 	if _, err = f.store.DB().Exec(`INSERT INTO review_finding_texts VALUES(?,?,'orphan-finding',1,'Orphan','No version names this text','low')`, f.project, nativeID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = f.store.DB().Exec(`INSERT INTO review_pull_texts(project_id,digest,body) VALUES(?,zeroblob(32),'No version names this summary')`, f.project); err != nil {
+		t.Fatal(err)
+	}
 	var textsBefore int
 	if err = f.store.DB().QueryRow(`SELECT count(*) FROM review_finding_texts`).Scan(&textsBefore); err != nil {
 		t.Fatal(err)
@@ -248,6 +251,16 @@ func TestReviewHistoryRetentionKeepsNativeAndHostedAuthorityAnchors(t *testing.T
 	}
 	if dry.Deleted["review_finding_texts"] != 1 || actual.Deleted["review_finding_texts"] != 1 || textsAfter != textsBefore-1 || unnamed != 0 {
 		t.Fatal("finding text reclaim", dry.Deleted, actual.Deleted, textsBefore, textsAfter, unnamed)
+	}
+	var pullTexts int
+	if err = f.store.DB().QueryRow(`SELECT count(*) FROM review_pull_texts`).Scan(&pullTexts); err != nil || pullTexts == 0 {
+		t.Fatal("retained summaries were reclaimed", pullTexts, err)
+	}
+	if dry.Deleted["review_pull_texts"] != 1 || actual.Deleted["review_pull_texts"] < 1 {
+		t.Fatal("unused summary was not reclaimed", dry.Deleted, actual.Deleted)
+	}
+	if err = ValidatePullTexts(t.Context(), f.store.DB()); err != nil {
+		t.Fatal(err)
 	}
 	if !bytes.Equal(baseline, nativeRead(t, f, route, &history)) {
 		t.Fatal("retention altered native finalized timeline response")

@@ -552,7 +552,7 @@ func TestPackagedRunSelectionSmoke(t *testing.T) {
 	for _, name := range []string{"inbox_conversations", "inbox_messages", "inbox_recipient_state", "inbox_attention"} {
 		changed[name] = true
 	}
-	for _, name := range []string{"review_snapshots", "review_workspace", "review_current_pulls", "review_pull_versions", "review_pull_memberships", "review_current_attempts", "review_attempt_versions", "review_attempt_memberships", "review_current_totals", "review_current_attempt_order", "review_activity_current", "review_active_queue_snapshots"} {
+	for _, name := range []string{"review_snapshots", "review_workspace", "review_current_pulls", "review_pull_versions", "review_pull_texts", "review_pull_memberships", "review_current_attempts", "review_attempt_versions", "review_attempt_memberships", "review_current_totals", "review_current_attempt_order", "review_activity_current", "review_active_queue_snapshots"} {
 		changed[name] = true
 	}
 	changed["review_activity_current"] = true

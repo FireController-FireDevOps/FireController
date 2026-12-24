@@ -218,11 +218,7 @@ func retainedTransferPullBody(ctx context.Context, tx HistoryQuery, project stri
 	}
 	var position int
 	targets = append(targets, &position)
-	columns := make([]string, len(historyPullRecord.body))
-	for i, column := range historyPullRecord.body {
-		columns[i] = "v." + column
-	}
-	columns[len(columns)-1] = currentQueueContainsCatalogPullSQL
+	columns := append(historyPullFactsRecord.bodyColumns(), currentQueueContainsCatalogPullSQL)
 	err := tx.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+`,c.position FROM review_current_pulls c CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision AND m.position=c.position CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.number=?`, project, number).Scan(targets...)
 	return body, position, err
 }

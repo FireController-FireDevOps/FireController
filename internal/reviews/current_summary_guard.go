@@ -17,7 +17,7 @@ func validateCurrentSummaryFrontColumns(ctx context.Context, tx HistoryQuery, pr
 	var runs, attempts int64
 	var cachedRuns, cachedAttempts sql.NullInt64
 	var stored, recent string
-	err := tx.QueryRowContext(ctx, `SELECT v.run_count,v.attempt_count,substr(CAST(v.latest_attempts_json AS BLOB),1,32769),substr(CAST(v.recent_runs_json AS BLOB),1,524289),t.run_count,t.attempt_count
+	err := tx.QueryRowContext(ctx, `SELECT v.run_count,v.attempt_count,substr(CAST(COALESCE((SELECT t.body FROM review_pull_texts t WHERE t.id=v.latest_attempts_text),v.latest_attempts_json) AS BLOB),1,32769),substr(CAST(COALESCE((SELECT t.body FROM review_pull_texts t WHERE t.id=v.recent_runs_text),v.recent_runs_json) AS BLOB),1,524289),t.run_count,t.attempt_count
  FROM review_current_pulls c
  CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision AND m.position=c.position
  CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
