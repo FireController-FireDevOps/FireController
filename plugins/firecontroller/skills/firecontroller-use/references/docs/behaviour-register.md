@@ -126,7 +126,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/a766526f29269718b382aa036dbf8e3723127091/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/422482803336d6bfdd8d6236394973b4efbe55f0/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `test_macos_without_a_runner_holds_nothing_up`; `tools/ci/test_native_smoke_retry.py` `OnlyMacosLostTest`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_main_bound_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -196,7 +196,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule:** the desktop [review fact strip](browser-experience.md#default-delivery-homepage) gives optional content full-width lines below the slots and keeps Diff, CI and Merge aligned across rows.
 - **Why:** an observation on one row should leave its PR facts aligned with the rest of the queue.
 - **Origin:** 3d76ddd50 (13 Dec 2026).
-- **Gap:** local Chromium measured the layout with and without the observation badge. The committed row snapshot checks visible text and has no geometry assertions.
+- **Pinned by:** `webapp/scripts/fact-strip-align.mjs`, run by `make browser-smoke`: measures the built layout in Chromium with and without optional facts.
 
 ### B26 Worker chats start in the project's main checkout
 
@@ -442,6 +442,24 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** An expanded review on a PR's page, and the single review page, list findings Major, Minor, Trivial, then unknown severity. Within each severity, routed come first, then accepted, then rejected. See [PR history inspection](browser-experience.md#pr-history-inspection).
 - **Origin.** The user, 22 Dec 2026; three severities, 23 Dec 2026. Undecided first and deferred before rejected were our additions, not the user's choice.
 - **Pinned by.** `webapp/src/review-history.test.tsx`: `lists findings by severity, then decision, and keeps each link on its own finding`.
+
+### Every person and every agent has their own inbox
+
+- **Rule.** Signing in makes someone's profile, and their [inbox](job-questions.md#people-and-their-inboxes) is there with nothing to claim or set up. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
+- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan.
+- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`.
+
+### A message from a job page goes to the agent that has the job
+
+- **Rule.** [Message the agent](page-questions.md) on a job page goes to whoever has the job, wakes them, and says beforehand who gets it and who can see it. An unanswered message moves with the job, and waits when nobody has it. The reply shows on the job page and as unread in the sender's inbox, without a notification, until they mark it as read or write back. A conversation belongs to the person who started it. A PR page still goes to the coordinator.
+- **Origin.** The user, 23 Dec 2026 (approved the plan). Sending a message about a finished job without an agent to the coordinator, and the "Mark as read" button, were our choices.
+- **Pinned by.** `internal/jobs/page_message_test.go`; `webapp/src/page-questions.test.tsx`; `webapp/src/job-questions.test.tsx`: `lists a new reply under its job, with a way to answer and a way to clear it`.
+
+### Every part of an inbox card is its own zone
+
+- **Rule.** A card in a person's inbox, and a question on a job page, has a coloured band saying what it holds up, then the job, the question in large type, the messages with the person's own on a tint, and the answer on a tint of its own. The band's colour differs for the whole job, one step, waiting for the agent, a new reply, an agent that couldn't be reached, and settled.
+- **Origin.** The user, 23 Dec 2026 (wanted the parts more distinct, and picked "Zones" from three looks).
+- **Pinned by.** Nothing can test the look. It is CSS in `webapp/src/job-questions.css`, checked in the demo at 390px and 1280px.
 
 ### An agent's login works only as that agent
 

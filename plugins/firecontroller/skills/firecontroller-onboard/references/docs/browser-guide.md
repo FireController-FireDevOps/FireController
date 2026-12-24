@@ -1,6 +1,6 @@
 # Embedded Browser Guide
 
-**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](https://github.com/FireController-FireDevOps/FireController/blob/a766526f29269718b382aa036dbf8e3723127091/CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
+**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](https://github.com/FireController-FireDevOps/FireController/blob/422482803336d6bfdd8d6236394973b4efbe55f0/CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
 
 ## Implemented boundary
 
@@ -54,7 +54,7 @@ What changed lists, day by day, what is different for the project's people, in t
 
 Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 
-A PR page and a job page have **Ask about this**. The question goes to the project's coordinator, and the replies show on the same page. See [page questions](page-questions.md).
+A job page has **Message the agent**, which goes to whoever has the job. A PR page has **Ask about this**, which goes to the project's coordinator. The replies show on the same page and in your inbox. See [messages from a page](page-questions.md).
 
 Jobs retains the selected status and optional worker filter in its URL. Opening a job and choosing **Back to jobs**, using browser Back/Forward, or reloading preserves those filters. Direct job links without filters return to the default open-jobs view for all workers; inbox actor selection does not filter that list.
 
@@ -96,9 +96,9 @@ npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
 make check build
 ```
 
-Use Node.js 22.22 or newer for development. `make check` type-checks the app and runs focused API/SSE tests alongside Go race/vet and documentation checks. `make build` (or `make browser-build`) writes the browser build to `internal/webui/assets`, which `fcd` embeds. That output is generated, not committed: only a `.gitkeep` placeholder is tracked, and the build restores it. The [Dockerfile](https://github.com/FireController-FireDevOps/FireController/blob/a766526f29269718b382aa036dbf8e3723127091/Dockerfile) builds the browser from the locked `webapp` sources in a Node stage, so images and deployments never depend on a local build, and CI builds it before checks and native packaging that need it. Renovate webapp updates therefore need no asset regeneration. Source maps and package manifests are not served. Bundled notices are available at `/third-party-licenses.txt`.
+Use Node.js 22.22 or newer for development. `make check` type-checks the app and runs focused API/SSE tests alongside Go race/vet and documentation checks. `make build` (or `make browser-build`) writes the browser build to `internal/webui/assets`, which `fcd` embeds. That output is generated, not committed: only a `.gitkeep` placeholder is tracked, and the build restores it. The [Dockerfile](https://github.com/FireController-FireDevOps/FireController/blob/422482803336d6bfdd8d6236394973b4efbe55f0/Dockerfile) builds the browser from the locked `webapp` sources in a Node stage, so images and deployments never depend on a local build, and CI builds it before checks and native packaging that need it. Renovate webapp updates therefore need no asset regeneration. Source maps and package manifests are not served. Bundled notices are available at `/third-party-licenses.txt`.
 
-A direct `go build ./cmd/fcd` or `go install` without a browser build still compiles; that `fcd` answers browser routes with `503 browser_unavailable` until it is rebuilt after `make browser-build`. `npm --prefix webapp run dev` starts the Vite development server, whose proxy targets `127.0.0.1:8080` and keeps the browser's host so sign-in passes the same-origin check; [CONTRIBUTING](https://github.com/FireController-FireDevOps/FireController/blob/a766526f29269718b382aa036dbf8e3723127091/CONTRIBUTING.md#run-the-web-app-locally) has the full local setup. Vite results do not substitute for embedded-service browser proof.
+A direct `go build ./cmd/fcd` or `go install` without a browser build still compiles; that `fcd` answers browser routes with `503 browser_unavailable` until it is rebuilt after `make browser-build`. `npm --prefix webapp run dev` starts the Vite development server, whose proxy targets `127.0.0.1:8080` and keeps the browser's host so sign-in passes the same-origin check; [CONTRIBUTING](https://github.com/FireController-FireDevOps/FireController/blob/422482803336d6bfdd8d6236394973b4efbe55f0/CONTRIBUTING.md#run-the-web-app-locally) has the full local setup. Vite results do not substitute for embedded-service browser proof.
 
 ## Browser coordination views
 

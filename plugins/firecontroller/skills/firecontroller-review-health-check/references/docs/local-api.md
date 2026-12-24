@@ -126,7 +126,7 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt, plus `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
+| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt; a `role:NAME` or `job:JOB_ID` address also returns the resolved `recipient_worker_id`. It adds `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. Preserve filters/order with the cursor. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
@@ -182,9 +182,9 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job summaries](job-summaries.md#what-changed) owns `GET /changes`: the notes agents wrote about changes people will notice, newest first, with ordinary project read access.
 
-## Page questions
+## Messages from a page
 
-[Page questions](page-questions.md) owns `GET /page-questions` (project read) and `POST /page-questions` (project write): questions asked from a PR or job page, and their replies.
+[Messages from a page](page-questions.md) owns `GET /page-questions` (project read), `POST /page-questions` (project write) and `POST /page-questions/read` (browser session): messages sent from a PR or job page, and their replies. An unanswered one that moves to a job's new agent shows `forwarded_on_retirement` like a message forwarded from a retired worker.
 
 [Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 

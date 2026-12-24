@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/a766526f29269718b382aa036dbf8e3723127091/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/422482803336d6bfdd8d6236394973b4efbe55f0/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -90,6 +90,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/outbox/{worker_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/page-picture` | client | read | |
 | `GET /api/v1/projects/{project_id}/page-questions` | client | read | |
+| `GET /api/v1/projects/{project_id}/people` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/presentation/history/{revision}` | client | read | |
@@ -215,14 +216,15 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/messages/seen` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/ack` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/seen` | client | write | |
+| `POST /api/v1/projects/{project_id}/my-profile` | private | write | |
 | `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` | private | write | |
 | `POST /api/v1/projects/{project_id}/notes` | client | write | |
 | `POST /api/v1/projects/{project_id}/page-questions` | client | write | |
+| `POST /api/v1/projects/{project_id}/page-questions/read` | private | write | |
 | `POST /api/v1/projects/{project_id}/publication/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/publication/unpublish` | private | manager | |
 | `POST /api/v1/projects/{project_id}/question-devices` | private | write | |
 | `POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove` | private | write | |
-| `POST /api/v1/projects/{project_id}/question-user` | private | manager | |
 | `POST /api/v1/projects/{project_id}/repository` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/restore` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/reviews/actions-job-log/observe` | client | read | |
@@ -411,6 +413,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `note_update` | write | |
 | `outbox_list` | read | |
 | `page_picture` | read | |
+| `people_list` | read | |
 | `presentation_history` | read | |
 | `presentation_read` | read | |
 | `presentation_replace` | manager | |
