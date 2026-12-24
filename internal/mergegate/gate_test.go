@@ -37,6 +37,7 @@ type gateFixture struct {
 	// ciPasses holds the coordinator's CI passes; ciErr fails the CI read.
 	ciPasses     map[int64]string
 	ciErr        error
+	ciEndErr     error
 	reruns       []string
 	rerunRunning bool
 }
@@ -79,6 +80,13 @@ func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.Mer
 
 func (f *gateFixture) MergeGateCIPassed(_ context.Context, project string, number int64, head string) (bool, error) {
 	return project == "project_a" && f.ciPasses[number] == head, nil
+}
+
+func (f *gateFixture) MergeGateCIFailed(_ context.Context, _ string, number int64, head string) error {
+	if f.ciEndErr == nil && f.ciPasses[number] == head {
+		delete(f.ciPasses, number)
+	}
+	return f.ciEndErr
 }
 
 func (f *gateFixture) Repository(context.Context, int64) (reviewprovider.Repository, error) {
@@ -794,6 +802,43 @@ func TestMergeGateCIPassCoversOnlyUnreadableCI(t *testing.T) {
 			if f.statuses[gateSHA("d")].Conclusion != "failure" || f.statuses[gateSHA("a")].Conclusion == "success" {
 				t.Fatalf("a red check kept the coordinator's pass: %+v", f.statuses)
 			}
+			// Unreadable again: the old pass doesn't come back.
+			f.ciErr, f.badCI = unread, 0
+			f.reconcile(t, gate)
+			if f.statuses[gateSHA("d")].Conclusion == "success" || f.statuses[gateSHA("a")].Conclusion == "success" {
+				t.Fatalf("the pass came back after a red read: %+v", f.statuses)
+			}
+			// Green after a rerun needs no pass; a new one counts again.
+			f.ciErr = nil
+			f.reconcile(t, gate)
+			if got := f.statuses[gateSHA("d")]; got.Conclusion != "success" || strings.Contains(got.Summary, "coordinator") {
+				t.Fatalf("green CI: %+v", got)
+			}
+			f.ciErr, f.ciPasses[1] = unread, gateSHA("a")
+			f.reconcile(t, gate)
+			if got := f.statuses[gateSHA("d")]; got.Conclusion != "success" || !strings.Contains(got.Summary, "coordinator") {
+				t.Fatalf("passed again: %+v", got)
+			}
 		})
+	}
+}
+
+// A pass that could not be ended in the database still stops counting.
+func TestMergeGateHoldsWhileAFailedPassCannotBeEnded(t *testing.T) {
+	f := newGateFixture()
+	f.ciPasses = map[int64]string{1: gateSHA("a")}
+	f.badCI, f.ciEndErr = 1, errors.New("the database is busy")
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	f.badCI, f.ciErr = 0, errors.New("the reply was refused")
+	for range 2 { // The second pass ends it and still holds.
+		f.reconcile(t, gate)
+		if got := f.statuses[gateSHA("d")]; got.Conclusion == "success" {
+			t.Fatalf("approved on an ended pass: %+v", got)
+		}
+		f.ciEndErr = nil
+	}
+	if len(f.ciPasses) != 0 || len(gate.failedCI) != 0 {
+		t.Fatal(f.ciPasses, gate.failedCI)
 	}
 }

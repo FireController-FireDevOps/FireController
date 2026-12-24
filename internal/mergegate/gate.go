@@ -21,6 +21,9 @@ type ReviewStore interface {
 	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64, string) ([]string, error)
 	// MergeGateCIPassed: the coordinator vouched for this head's CI.
 	MergeGateCIPassed(context.Context, string, int64, string) (bool, error)
+	// MergeGateCIFailed: this head's CI was read as failed, which ends that
+	// pass for good.
+	MergeGateCIFailed(context.Context, string, int64, string) error
 }
 
 type Source interface {
@@ -78,6 +81,9 @@ type Reconciler struct {
 	// The review hold each front PR had in the last full pass, for ReviewChanged.
 	project reviewexec.MergeGateProject
 	reviews map[int64]reviewedPull
+	// failedCI holds the heads read as failed whose coordinator pass could not
+	// be ended yet. Until it is, the pass must not count.
+	failedCI map[string]bool
 	// reruns counts review-race reruns per test merge in this process.
 	reruns map[string]int
 }
@@ -130,6 +136,8 @@ type pullDecision struct {
 	review *reviewedPull
 	// ciPassed: CI could not be read and the coordinator passed this head.
 	ciPassed bool
+	// ciFailed: this head's CI was read and a required check has failed.
+	ciFailed bool
 	// raceMissing: reviews are settled, every run on the merge has finished
 	// and the review-race check has never reported on it.
 	raceMissing bool
@@ -232,6 +240,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		return d
 	}
 	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName, previousBase)
+	d.ciFailed = proof.Target == target && failedCI(proof)
 	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
 		if d.ciPassed = err != nil && unreadCI(proof) && ciPassed(ctx, store, inv.project, pull); !d.ciPassed {
@@ -241,9 +250,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	}
 	switch {
 	case proof.State == "satisfied":
-	case proof.State == "failed" || slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
-		return check.State == "failed"
-	}):
+	case d.ciFailed:
 		d.hold = gateHold{message: fmt.Sprintf("required native CI failed for #%d", pull.Number), failed: true}
 	case proof.State == "pending" || reviewexec.CIWaitingForRequiredWorkflow(proof):
 		d.hold = gateHold{message: fmt.Sprintf("required native CI is still running or queued for #%d", pull.Number)}
@@ -258,6 +265,33 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	}
 	d.hold.settled = true
 	return d
+}
+
+func failedCI(proof reviewprovider.CIObservation) bool {
+	return proof.State == "failed" || slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
+		return check.State == "failed"
+	})
+}
+
+// endFailedPass ends the coordinator's pass for a head whose CI was read as
+// failed, so the next unreadable read can't approve it again. A write that
+// fails is tried again on every pass, and the head stays held meanwhile.
+func (r *Reconciler) endFailedPass(ctx context.Context, store ReviewStore, project string, d *pullDecision) {
+	key := fmt.Sprintf("%d@%s", d.number, d.head)
+	if !d.ciFailed && !r.failedCI[key] {
+		return
+	}
+	if d.ciPassed {
+		d.ciPassed, d.hold = false, gateHold{message: fmt.Sprintf("native CI is unproven for #%d", d.number)}
+	}
+	if err := store.MergeGateCIFailed(ctx, project, d.number, d.head); err != nil {
+		if r.failedCI == nil {
+			r.failedCI = map[string]bool{}
+		}
+		r.failedCI[key] = true
+		return
+	}
+	delete(r.failedCI, key)
 }
 
 // unreadCI reports CI the reader could not judge. A required check that was
@@ -304,6 +338,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	}
 	for i := range decisions {
 		d := &decisions[i]
+		r.endFailedPass(readCtx, store, inv.project.ProjectID, d)
 		if d.hold.message == "" {
 			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head, "FireController review evidence could not be reread during proof")
 			d.review = &reviewedPull{d.head, d.hold.message}

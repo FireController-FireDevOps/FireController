@@ -1,10 +1,16 @@
 package reviewexec
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // Only the coordinator can pass a PR's CI, for the commit it has now, and
@@ -62,5 +68,42 @@ func TestMergeCIPassIsTheCoordinatorsForOneCommit(t *testing.T) {
 	var rows, events int
 	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM review_merge_ci_passes),(SELECT count(*) FROM events WHERE event_type='review.merge_ci_passed')`).Scan(&rows, &events); err != nil || rows != 1 || events != 1 {
 		t.Fatal(rows, events, err)
+	}
+
+	// Once the gate reads a failure the pass is gone, and only a new one counts.
+	for range 2 {
+		if err := f.e.MergeGateCIFailed(t.Context(), attemptProject, 2, head); err != nil || passed(head) {
+			t.Fatal("a failed commit is still passed", err)
+		}
+	}
+	if status, body := pass("pass-lead", head, "after-rerun"); status != http.StatusOK || !passed(head) {
+		t.Fatal(status, body)
+	}
+	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM review_merge_ci_passes),(SELECT count(*) FROM events WHERE event_type='review.merge_ci_pass_withdrawn')`).Scan(&rows, &events); err != nil || rows != 1 || events != 1 {
+		t.Fatal(rows, events, err)
+	}
+}
+
+// A requested source refresh that reads a failure ends the pass, like the
+// regular PR check (TestLifecycleSyncCIUnknownNotRequiredAndComparisonChanges).
+func TestSourceRefreshFailureEndsTheCIPass(t *testing.T) {
+	f, _, _ := lifecycleFixture(t)
+	pull := lifecyclePull(2)
+	admissionSQL(t, f, `INSERT INTO review_merge_ci_passes(project_id,pull_number,head_sha,reason,worker_id,actor_id,passed_at) VALUES(?,2,?,'Checked.','lead','test','2026-12-24T00:00:00Z')`, attemptProject, pull.HeadSHA)
+	for _, state := range []string{"unproven", "pending", "failed"} {
+		err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			pins, err := reviews.PinSourceMetadata(ctx, tx, attemptProject, []int64{2})
+			if err != nil {
+				return err
+			}
+			plan := SourcePlan{Repository: reviewprovider.Repository{ID: 801}, Pull: pull}
+			return publishSourceRefreshStatus(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "service-test"}, 801, pins, plan, &reviewprovider.CIObservation{State: state}, nil, "")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if passed, err := f.e.MergeGateCIPassed(t.Context(), attemptProject, 2, pull.HeadSHA); err != nil || passed != (state != "failed") {
+			t.Fatal(state, passed, err)
+		}
 	}
 }
