@@ -2387,18 +2387,31 @@ select {
   position: absolute;
   top: -7px;
   right: -7px;
+  border: 1px solid var(--fc-header_background, #a21f29);
+  background: var(--fc-header_text, #fff);
+  color: var(--fc-header_background, #a21f29);
+}
+/* A number in a bubble. The digits are centred by their own height, without
+   the line's spare room, and use the bundled font so every device agrees. */
+.count-bubble {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   box-sizing: border-box;
   min-width: 18px;
   height: 18px;
   padding: 0 4px;
-  border: 1px solid var(--fc-header_background, #a21f29);
   border-radius: 9px;
-  background: var(--fc-header_text, #fff);
-  color: var(--fc-header_background, #a21f29);
-  font-size: 0.7rem;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
+  font:
+    600 11px / 1 "FireController Header",
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: normal;
+}
+.count-bubble > :first-child {
+  display: block;
+  text-box: trim-both cap alphabetic;
 }
 .mobile-notices > .header-menu-panel {
   right: -42px;

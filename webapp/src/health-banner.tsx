@@ -248,8 +248,8 @@ function NoticesMenu({ keys, children }: { keys: string[]; children: ReactNode }
     >
       <summary className="header-icon-button">
         Notices{' '}
-        <span className="mobile-notices-count">
-          {keys.length > 99 ? '99+' : keys.length}
+        <span className="count-bubble mobile-notices-count">
+          <span>{keys.length > 99 ? '99+' : keys.length}</span>
           <span className="visually-hidden">
             {keys.length === 1 ? ' needs attention' : ' need attention'}
             {fresh ? ', new' : ''}
