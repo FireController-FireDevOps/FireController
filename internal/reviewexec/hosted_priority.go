@@ -131,6 +131,11 @@ ORDER BY q.key,o.created_at,o.id`, string(queue), o.ProjectID, o.Channel, now, n
 	seen := make(map[int64]bool)
 	for _, id := range ids {
 		earlier, err := readOperation(ctx, tx, o.ProjectID, id)
+		if storedRecordRefused(err) {
+			// It cannot start, so it does not hold later PRs back.
+			e.noteUnreadableOperation(ctx, tx, o.ProjectID, id, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -138,6 +143,10 @@ ORDER BY q.key,o.created_at,o.id`, string(queue), o.ProjectID, o.Channel, now, n
 			continue
 		}
 		valid, err := binding(ctx, tx, earlier)
+		if storedRecordRefused(err) {
+			e.noteUnreadable(o.ProjectID, earlier.PullNumber, id, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

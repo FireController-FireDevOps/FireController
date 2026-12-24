@@ -178,6 +178,10 @@ type Engine struct {
 	retainedCLIMu              sync.Mutex
 	retainedCLICursor          map[string]string
 	configurationFailureNext   map[string]time.Time
+	unreadableMu               sync.Mutex
+	unreadableNext             map[string]time.Time
+	unreadablePending          map[string]unreadableRecord
+	reportRecordFault          func(ctx context.Context, subject, detail string) error
 	deploymentMu               sync.Mutex
 	deploymentDrainUntil       time.Time // zero: not draining
 	deploymentActive           int

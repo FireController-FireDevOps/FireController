@@ -449,7 +449,7 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 			for _, table := range tables {
 				before[table] = snapshotTable(t, f, table)
 			}
-			got, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
+			got, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
 			if invalid {
 				if !isWaitUnavailable(err) || !got.IsZero() {
 					t.Error("invalid live history was accepted", got, err)
@@ -549,7 +549,7 @@ func TestCLIAccountRetryDeadlineLatestWithinSameMillisecond(t *testing.T) {
 	}
 	assertCLIWaitSnapshot(t, f)
 	for _, at := range []time.Time{firstDue.Add(-time.Nanosecond), firstDue, secondDue, secondDue.Add(time.Nanosecond)} {
-		got, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], at)
+		got, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], at)
 		if err != nil || at.Before(secondDue) && !got.Equal(secondDue) || !at.Before(secondDue) && !got.IsZero() {
 			t.Error("same-millisecond ordering lost the latest live deadline", at, got, err)
 		}
@@ -587,7 +587,7 @@ func TestCLIAccountRetryDeadlineRejectsNoncanonicalFuture(t *testing.T) {
 	} {
 		admissionSQL(t, f, `UPDATE review_operation_waits SET retry_not_before=? WHERE operation_id=?`, invalid, a.OperationID)
 		before := snapshotTable(t, f, "review_operation_waits")
-		got, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], *now)
+		got, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], *now)
 		if !got.IsZero() || !isWaitUnavailable(err) {
 			t.Error("noncanonical future wait escaped retained validation", invalid, got, err)
 		}
@@ -801,7 +801,7 @@ func TestCLIAccountRetryLookupUsesLiveRangesWithRetainedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := &cliRetryPlanQuery{EvidenceQuery: tx, t: t}
-	due, err := cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
+	due, err := f.e.cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
 	if err != nil || !due.IsZero() || q.queries != 2 {
 		t.Fatal("expired history changed live account result", due, err, q.queries)
 	}

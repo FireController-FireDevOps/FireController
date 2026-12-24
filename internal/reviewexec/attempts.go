@@ -82,7 +82,7 @@ func (e *Engine) StartAttempt(ctx context.Context, project, id string) (Attempt,
 func (e *Engine) startAttempt(ctx context.Context, project, id string, draftReadyRevision int64) (Attempt, error) {
 	var result Attempt
 	checkNow := false
-	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.BackgroundWrite(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 		o, err := readOperation(ctx, tx, project, id)
 		if err != nil {
 			return err
@@ -181,6 +181,9 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			return e.setTurnWait(ctx, tx, o, false)
 		}
 		if o.Channel == "cli" {
+			if err := requireOwnCLIAllowances(ctx, tx, o); err != nil {
+				return err
+			}
 			account, retryAt, err := e.availableCLIAccount(ctx, tx, capability, pooled, now, project)
 			if err != nil {
 				return err
@@ -269,7 +272,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			return err
 		}
 		return core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.operation_updated", o.ID, o.Revision+1, struct{}{})
-	})
+	}))
 	if err == nil {
 		e.notifyOperation(id)
 		if checkNow {

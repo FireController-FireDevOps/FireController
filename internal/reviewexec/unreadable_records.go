@@ -1,0 +1,170 @@
+package reviewexec
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+)
+
+// One saved row that cannot be read must hold only the PR it belongs to
+// (24 Dec 2026: one CLI allowance answer stopped planning on every project and
+// restarted the service for 90 minutes). Its owner stays held, everything else
+// goes on, and the row is reported as a health issue instead of being skipped
+// silently.
+
+// unreadableHold is the hold of a PR whose own saved records cannot be read.
+const unreadableHold = "review_evidence_unavailable"
+
+const (
+	unreadableReportEvery = 10 * time.Minute
+	unreadableReportLimit = 256
+	// A row that belongs to no single request or project is checked again
+	// after this long, without stopping the selection workers.
+	unreadableRetryDelay = 5 * time.Second
+)
+
+// storedRecordRefused reports a saved row that was read but is not valid. Call
+// it only inside the transaction that read the row. There a failed query is
+// still a driver or context error, so these codes can only come from checking
+// the row itself; outside, core gives failed queries the same code.
+func storedRecordRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	var failure *core.Error
+	if automaticProjectRefused(err) || errors.As(err, &failure) {
+		return failure == nil || failure.Code == "storage_unavailable" || failure.Code == "not_found"
+	}
+	return strings.HasPrefix(err.Error(), "sql: Scan error on column")
+}
+
+// refusedLocally keeps an unreadable row, met inside read, with the project or
+// request being handled. Without it the row would look like failed storage,
+// which stops the worker.
+func refusedLocally(read func(context.Context, *sql.Tx) error) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		err := read(ctx, tx)
+		if err == nil || ctx.Err() != nil || automaticProjectRefused(err) || !storedRecordRefused(err) {
+			return err
+		}
+		return &automaticProjectStateError{err}
+	}
+}
+
+type unreadableRecord struct {
+	project, operation, cause string
+	pull                      int64
+}
+
+// noteUnreadable remembers a skipped row. It never writes, so any transaction
+// may call it; reportUnreadable raises the health issue afterwards.
+func (e *Engine) noteUnreadable(project string, pull int64, operation string, err error) {
+	record := unreadableRecord{project: project, pull: pull, operation: operation, cause: workerFailureCode(err)}
+	var failure *core.Error
+	if errors.As(err, &failure) {
+		record.cause = failure.Message
+	}
+	key := fmt.Sprintf("%s/%d", project, pull)
+	now := time.Now()
+	e.unreadableMu.Lock()
+	defer e.unreadableMu.Unlock()
+	if e.unreadableNext[key].After(now) {
+		return
+	}
+	for known, next := range e.unreadableNext {
+		if !next.After(now) {
+			delete(e.unreadableNext, known)
+		}
+	}
+	if len(e.unreadableNext) >= unreadableReportLimit {
+		return
+	}
+	if e.unreadableNext == nil {
+		e.unreadableNext, e.unreadablePending = map[string]time.Time{}, map[string]unreadableRecord{}
+	}
+	e.unreadableNext[key] = now.Add(unreadableReportEvery)
+	e.unreadablePending[key] = record
+}
+
+// noteUnreadableOperation names the PR of a row known only by its request.
+func (e *Engine) noteUnreadableOperation(ctx context.Context, q EvidenceQuery, project, operation string, err error) {
+	var pull int64
+	if q.QueryRowContext(ctx, `SELECT pull_number FROM review_operations WHERE project_id=? AND id=?`, project, operation).Scan(&pull) != nil {
+		pull = 0
+	}
+	e.noteUnreadable(project, pull, operation, err)
+}
+
+// reportUnreadable raises one health issue per PR with unreadable rows. A
+// failed report is tried again with the next pass.
+func (e *Engine) reportUnreadable(ctx context.Context) {
+	e.unreadableMu.Lock()
+	pending := e.unreadablePending
+	e.unreadablePending = map[string]unreadableRecord{}
+	e.unreadableMu.Unlock()
+	for key, record := range pending {
+		slog.WarnContext(ctx, "Saved review record cannot be read", "project_id", record.project, "pull_number", record.pull, "operation_id", record.operation, "cause", record.cause)
+		if e.reportRecordFault == nil {
+			continue
+		}
+		detail := "FireController cannot read a saved review record. "
+		if record.pull > 0 {
+			detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. Only that PR is held; other PRs go on. ", record.pull)
+		}
+		if record.operation != "" {
+			detail += "Request " + record.operation + ". "
+		}
+		if err := e.reportRecordFault(ctx, "review_record_unreadable/"+key, detail+record.cause); err != nil {
+			slog.WarnContext(ctx, "Unreadable review record not reported", "project_id", record.project, "error", err)
+			e.unreadableMu.Lock()
+			delete(e.unreadableNext, key)
+			e.unreadableMu.Unlock()
+		}
+	}
+}
+
+// WithRecordFaultReporter raises a health issue for a saved review record that
+// cannot be read. It is called outside every transaction.
+func WithRecordFaultReporter(report func(ctx context.Context, subject, detail string) error) EngineOption {
+	return func(e *Engine) { e.reportRecordFault = report }
+}
+
+// requireOwnCLIAllowances refuses a request whose own earlier allowance answers
+// cannot be read. Login-wide forecasts skip such rows, so this is what keeps a
+// request with a missing or damaged cooldown from starting.
+func requireOwnCLIAllowances(ctx context.Context, q EvidenceQuery, o Operation) error {
+	rows, err := q.QueryContext(ctx, `SELECT a.id FROM review_execution_attempts a JOIN review_cli_preflight p ON p.attempt_id=a.id WHERE a.project_id=? AND a.operation_id=? ORDER BY a.rowid DESC LIMIT ?`, o.ProjectID, o.ID, cliCapacityObservationCandidates)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		a, err := readAttempt(ctx, q, o.ProjectID, id)
+		if err != nil {
+			return err
+		}
+		if _, err = readCLIAllowanceRecord(ctx, q, o, a); err != nil && !errors.Is(err, errAllowanceObservationAbsent) {
+			return err
+		}
+	}
+	return nil
+}

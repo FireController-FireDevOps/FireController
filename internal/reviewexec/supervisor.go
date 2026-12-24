@@ -334,7 +334,7 @@ AND NOT EXISTS (SELECT 1 FROM review_execution_config latest WHERE latest.projec
 
 // Expand only the reached candidate in a fresh short snapshot. Actual claim
 // still revalidates its complete authority and reservations transactionally.
-func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (Operation, bool, error) {
+func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (o Operation, eligible bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	tx, err := e.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -342,6 +342,14 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 		return Operation{}, false, err
 	}
 	defer tx.Rollback()
+	err = refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
+		o, eligible, err = e.readPendingCandidate(ctx, tx, id)
+		return err
+	})(ctx, tx)
+	return o, eligible, err
+}
+
+func (e *Engine) readPendingCandidate(ctx context.Context, tx *sql.Tx, id pendingCandidateID) (Operation, bool, error) {
 	o, err := readOperation(ctx, tx, id.project, id.operation)
 	if err != nil {
 		return o, false, err
@@ -394,7 +402,7 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 						return o, err == nil && turnWait, err
 					}
 				} else {
-					due, err := cliAccountRetryDeadline(ctx, tx, capability, now)
+					due, err := e.cliAccountRetryDeadline(ctx, tx, capability, now)
 					if err != nil || now.Before(due) {
 						return o, err == nil && turnWait, err
 					}
@@ -504,11 +512,24 @@ func (e *Engine) skipUnavailableWait(ctx context.Context, o Operation, err error
 	return true
 }
 
+// skipUnreadable passes over a queued request that cannot be checked because
+// of a saved row, so the requests after it still start.
+func (e *Engine) skipUnreadable(ctx context.Context, id pendingCandidateID, o Operation, err error) bool {
+	if e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) || automaticProjectRefused(err) {
+		if storedRecordRefused(err) {
+			e.noteUnreadableOperation(ctx, e.store.DB(), id.project, id.operation, err)
+		}
+		return true
+	}
+	return false
+}
+
 func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) error {
 	if !e.beginDispatchWork() {
 		return nil
 	}
 	defer e.endDispatchWork()
+	defer e.reportUnreadable(ctx)
 	probeDrafts := e.draftProbePermit.CompareAndSwap(false, true)
 	releaseProbe := func() {
 		if probeDrafts {
@@ -563,7 +584,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnreadable(ctx, candidate.pendingCandidateID, o, err) {
 				continue
 			}
 			var failure *core.Error
@@ -582,7 +603,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnreadable(ctx, candidate.pendingCandidateID, o, err) {
 				continue
 			}
 			var refusal *core.Error
@@ -603,7 +624,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnreadable(ctx, candidate.pendingCandidateID, o, err) {
 				continue
 			}
 			var failure *core.Error

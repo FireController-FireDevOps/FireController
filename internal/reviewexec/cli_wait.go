@@ -127,7 +127,7 @@ func (e *Engine) scheduleCLICooldown(ctx context.Context, tx *sql.Tx, project, a
 // provider's full-capacity estimate is never a next-slot estimate.
 const cliExhaustionRecheckInterval = 10 * time.Minute
 
-func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Capability, now time.Time) (time.Time, error) {
+func (e *Engine) cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Capability, now time.Time) (time.Time, error) {
 	// First validate the projected future winner as before. Then separately
 	// inspect the latest retained exhaustion for this exact login within the
 	// longest supported window. A complete cohort may outlast the fallback.
@@ -141,11 +141,14 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 		ORDER BY rtrim(w.retry_not_before,'Z') DESC LIMIT 1`, capability.Provider, capability.Account, now.UTC().Format(time.RFC3339Nano)).Scan(&project, &id)
 	if err == nil {
 		o, err := readOperationBase(ctx, q, project, id)
-		if err != nil {
-			return time.Time{}, err
+		if err == nil && (o.Wait == nil || o.Wait.RetryNotBefore == "") {
+			err = waitUnavailable()
 		}
-		if o.Wait == nil || o.Wait.RetryNotBefore == "" {
-			return time.Time{}, waitUnavailable()
+		if storedRecordRefused(err) {
+			// It holds its own request. The login's floor comes from below.
+			e.noteUnreadableOperation(ctx, q, project, id, err)
+		} else if err != nil {
+			return time.Time{}, err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, err
@@ -172,12 +175,16 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 	fallback := ended.Add(cliExhaustionRecheckInterval)
 	record, err := readCLIAccountExhaustion(ctx, q, project, id, attemptID)
 	if err != nil {
-		// Corrupt older evidence cannot extend the fallback. A direct read
-		// still validates the saved record, and storage errors still surface.
-		if !now.Before(fallback) && isWaitUnavailable(err) {
+		// An unreadable answer cannot extend the fallback, which needs only
+		// the recorded time. Failed storage still surfaces.
+		if !storedRecordRefused(err) {
+			return time.Time{}, err
+		}
+		e.noteUnreadableOperation(ctx, q, project, id, err)
+		if !now.Before(fallback) {
 			return time.Time{}, nil
 		}
-		return time.Time{}, err
+		return fallback, nil
 	}
 	due := fallback
 	if !now.Before(ended) {
@@ -191,7 +198,7 @@ func cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, capability Ca
 	// A newer positive observation from an already-started preparation
 	// can supersede the scheduled recheck, but only while it is fresh and unspent.
 	// This is local retained evidence, never another provider query.
-	remaining, positiveAt, err := latestCLICapacityAllowance(ctx, q, record.Provider, record.Account)
+	remaining, positiveAt, err := e.latestCLICapacityAllowance(ctx, q, record.Provider, record.Account)
 	if err != nil {
 		return time.Time{}, err
 	}

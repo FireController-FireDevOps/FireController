@@ -178,7 +178,7 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 			}
 			before := deadlineRuntimeState(t, f)
 			blocked := !scenario.otherAccount && (!scenario.expired || scenario.extended)
-			deadline, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
+			deadline, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
 			if blocked {
 				if !deadline.IsZero() || !isWaitUnavailable(err) {
 					t.Error("shortened cache hid a live account exhaustion", deadline, err)

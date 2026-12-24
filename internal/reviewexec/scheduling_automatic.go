@@ -415,7 +415,7 @@ func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project strin
 	return out, nil
 }
 
-func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string, channel string) (string, bool, error) {
+func (e *Engine) automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string, channel string) (string, bool, error) {
 	order, err := orderedConfiguredQueue(ctx, tx, project, c)
 	if err != nil {
 		return "", false, err
@@ -484,6 +484,13 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			checkedWorkspace = true
 		}
 		basis, err := automaticPullBasisWithWorkspace(ctx, tx, project, pull, channel, revision, hasWorkspace)
+		if storedRecordRefused(err) {
+			// Its own saved records cannot be read: only this PR waits.
+			e.noteUnreadable(project, pull, "", err)
+			values = append(values, []any{pull, "unreadable"})
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", unreadableHold, 0)
+			continue
+		}
 		if err != nil {
 			return "", false, err
 		}
@@ -494,6 +501,11 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			continue
 		}
 		p, err := readPullScheduling(ctx, tx, project, pull)
+		if storedRecordRefused(err) {
+			e.noteUnreadable(project, pull, "", err)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", unreadableHold, 0)
+			continue
+		}
 		if err != nil {
 			return "", false, err
 		}
@@ -634,7 +646,7 @@ func (e *Engine) settleAutomaticBasis(ctx context.Context, tx *sql.Tx, r Run, pu
 	if err != nil {
 		return err
 	}
-	basis, _, err := automaticPlanningBasisChannel(ctx, tx, r.ProjectID, c, r.ID, r.Channel)
+	basis, _, err := e.automaticPlanningBasisChannel(ctx, tx, r.ProjectID, c, r.ID, r.Channel)
 	if err != nil {
 		return err
 	}
@@ -865,6 +877,10 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	unpaused := false
 	for _, pull := range c.Queue {
 		p, err := readPullScheduling(ctx, tx, project, pull)
+		if storedRecordRefused(err) {
+			e.noteUnreadable(project, pull, "", err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -946,7 +962,7 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return nil, nil
 		}
 		prefix.Queue = c.Queue[:position]
-		_, earlier, err := automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel)
+		_, earlier, err := e.automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel)
 		if err != nil {
 			return nil, err
 		}
@@ -954,14 +970,14 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return continuation, nil
 		}
 	}
-	basis, candidates, err := automaticPlanningBasisChannel(ctx, tx, project, c, "", channel)
+	basis, candidates, err := e.automaticPlanningBasisChannel(ctx, tx, project, c, "", channel)
 	if err != nil {
 		return nil, err
 	}
 	if candidates && cooling {
 		prefix := c
 		prefix.Queue = plannable
-		if _, candidates, err = automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel); err != nil {
+		if _, candidates, err = e.automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel); err != nil {
 			return nil, err
 		}
 	}
@@ -985,7 +1001,7 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		if position := slices.Index(c.Queue, selected); selected > 0 && position >= 0 && position+1 < len(plannable) {
 			tail := c
 			tail.Queue = plannable[position+1:]
-			_, unseen, err := automaticPlanningBasisChannel(ctx, tx, project, tail, "", channel)
+			_, unseen, err := e.automaticPlanningBasisChannel(ctx, tx, project, tail, "", channel)
 			if err != nil {
 				return nil, err
 			}
@@ -1027,6 +1043,9 @@ func (e *Engine) generateAutomaticProject(ctx context.Context, project, channel 
 		if resultErr != nil {
 			outcome = "error"
 			reason = automaticPlanErrorReason(resultErr)
+			if storedRecordRefused(resultErr) && automaticProjectRefused(resultErr) {
+				e.noteUnreadable(project, 0, "", resultErr)
+			}
 			slog.WarnContext(ctx, "automatic review planning failed", "project_id", project, "channel", channel, "stage", stage, "reason", reason, "candidate_phase", "preflight", "candidate_count", len(trace.candidates), "elapsed_ms", time.Since(started).Milliseconds())
 		}
 		// A busy writer must not turn an idle scheduler pass into a work-stopping wait.
@@ -1037,11 +1056,11 @@ func (e *Engine) generateAutomaticProject(ctx context.Context, project, channel 
 	}()
 
 	var candidate *automaticProjectPlan
-	err := e.readAdmissionWithProjectDeadline(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.readAdmissionWithProjectDeadline(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		candidate, err = e.planAutomaticProject(ctx, tx, project, channel, readers)
 		return err
-	}, true)
+	}), true)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -1062,7 +1081,7 @@ func (e *Engine) acceptAutomaticProject(ctx context.Context, project, channel st
 func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project, channel string, readers map[string]TargetReader, candidate *automaticProjectPlan, enqueue func(context.Context, *sql.Tx, core.Scope, RunRequest) (Receipt, error)) (bool, error) {
 	worked := false
 	var requeued string
-	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.BackgroundWrite(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 		// Admission rechecks a separate snapshot. Only preflight candidates
 		// belong in the retained automatic-plan decision.
 		writerPlanContext := context.WithValue(ctx, decisionTraceKey{}, &decisionTrace{})
@@ -1126,7 +1145,7 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 		}
 		worked = err == nil
 		return err
-	})
+	}))
 	if err == nil && requeued != "" {
 		e.notifyOperation(requeued)
 		select {
@@ -1144,7 +1163,7 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 // operation's state transition as a reason to recreate that operation. A
 // selected PR is suppressed by its own semantic basis, independently of peers.
 func automaticPlanningBasis(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string) (string, bool, error) {
-	return automaticPlanningBasisChannel(ctx, tx, project, c, ignoreSelection, "hosted")
+	return e.automaticPlanningBasisChannel(ctx, tx, project, c, ignoreSelection, "hosted")
 }
 
 // The semantic digest excludes projection revisions, observation timestamps,

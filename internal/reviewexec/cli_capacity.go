@@ -124,7 +124,7 @@ func (e *Engine) cliAccountFree(ctx context.Context, q EvidenceQuery, provider, 
 	if free <= 0 {
 		return 0, nil
 	}
-	allowance, at, err := latestCLICapacityAllowance(ctx, q, provider, account)
+	allowance, at, err := e.latestCLICapacityAllowance(ctx, q, provider, account)
 	if err != nil {
 		return 0, err
 	}
@@ -153,7 +153,7 @@ var cliObservedSQL = strings.ReplaceAll(core.ReviewCLIPreflightObservedSQL, "bod
 // right-padding the fractional digits makes their text order chronological.
 var cliObservedFractionSQL = "CASE WHEN substr(json_extract(p.body_json,'$.observation.observed_at'),20,1)='.' THEN substr(substr(json_extract(p.body_json,'$.observation.observed_at'),21,length(json_extract(p.body_json,'$.observation.observed_at'))-21)||'000000000',1,9) ELSE '000000000' END"
 
-var cliCapacityCandidateSQL = `SELECT a.project_id, a.id
+var cliCapacityCandidateSQL = `SELECT a.project_id, a.id, a.operation_id
 	FROM review_cli_preflight p INDEXED BY review_cli_preflight_observed
 	CROSS JOIN review_execution_attempts a ON a.id=p.attempt_id
 	WHERE a.provider=? AND a.account=? AND ` + cliObservedSQL + ` IS NOT NULL
@@ -161,17 +161,18 @@ var cliCapacityCandidateSQL = `SELECT a.project_id, a.id
 
 // The newest candidate is not necessarily valid or still bound to the
 // account. Validate a bounded set with the authoritative allowance reader,
-// skipping damaged records rather than laundering them into account state.
-func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, account string) (int64, time.Time, error) {
+// skipping damaged records rather than laundering them into account state. A
+// skipped record still holds its own request (requireOwnCLIAllowances).
+func (e *Engine) latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, account string) (int64, time.Time, error) {
 	rows, err := q.QueryContext(ctx, cliCapacityCandidateSQL, provider, account, cliCapacityObservationCandidates)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	type candidate struct{ project, id string }
+	type candidate struct{ project, id, operation string }
 	ids := make([]candidate, 0, cliCapacityObservationCandidates)
 	for rows.Next() {
 		var c candidate
-		if err := rows.Scan(&c.project, &c.id); err != nil {
+		if err := rows.Scan(&c.project, &c.id, &c.operation); err != nil {
 			rows.Close()
 			return 0, time.Time{}, err
 		}
@@ -187,21 +188,27 @@ func latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery, provider, 
 	for _, c := range ids {
 		a, err := readAttemptRow(ctx, q, c.project, c.id, true)
 		if err != nil {
-			if storedAllowanceUnavailable(allowanceDependencyError(err)) || isStoredUnavailable(err, storedReviewAdmission) {
+			if storedRecordRefused(err) {
+				e.noteUnreadableOperation(ctx, q, c.project, c.operation, err)
 				continue
 			}
 			return 0, time.Time{}, err
 		}
 		o, err := readOperationIdentity(ctx, q, a.ProjectID, a.OperationID)
 		if err != nil {
-			if storedAllowanceUnavailable(allowanceDependencyError(err)) || isRetainedOperationDecodeError(err) {
+			if storedRecordRefused(err) {
+				e.noteUnreadableOperation(ctx, q, c.project, c.operation, err)
 				continue
 			}
 			return 0, time.Time{}, err
 		}
 		record, err := readCLIAllowanceRecord(ctx, q, o, a)
 		if err != nil {
-			if storedAllowanceUnavailable(err) || errors.Is(err, errAllowanceObservationAbsent) {
+			if errors.Is(err, errAllowanceObservationAbsent) {
+				continue
+			}
+			if storedRecordRefused(err) {
+				e.noteUnreadable(o.ProjectID, o.PullNumber, o.ID, err)
 				continue
 			}
 			return 0, time.Time{}, err

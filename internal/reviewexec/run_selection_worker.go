@@ -447,7 +447,7 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 	var automatic, due bool
 	var basisRevision int64
 	err := retryRunSelectionRead(ctx, func() error {
-		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return e.readAdmission(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			if due, err = e.sourceCandidateDue(ctx, tx, Operation{}, c); err != nil {
 				return err
@@ -457,7 +457,7 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 			}
 			basisRevision, err = automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
 			return err
-		})
+		}))
 	})
 	if err != nil {
 		return runChoice{}, err
@@ -891,7 +891,15 @@ func (e *Engine) StartReviewRuns(ctx context.Context, readers map[string]TargetR
 					if err == nil {
 						worked, err = e.runNext(workerCtx, owned)
 					}
+					e.reportUnreadable(workerCtx)
 					worked = worked || generated
+					if automaticProjectRefused(err) && workerCtx.Err() == nil {
+						// A row that names no project or request must not end
+						// the worker, which would restart the service.
+						e.noteUnreadable("", 0, "", err)
+						timer.Reset(unreadableRetryDelay)
+						continue
+					}
 					if err != nil {
 						if workerCtx.Err() != nil {
 							return
@@ -935,7 +943,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	var expected int64
 	err := retryRunSelectionLocal(ctx, func() error {
 		project, id, expected = "", "", 0
-		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return e.readAdmission(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 			// Request capacity is a scheduling constraint, not a terminal hold.
 			// Skip saturated projects before source work so they cannot occupy
 			// both selection workers or repeatedly reacquire provider facts.
@@ -944,7 +952,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 				return nil
 			}
 			return err
-		})
+		}))
 	})
 	if err != nil || id == "" {
 		return false, err
@@ -952,7 +960,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	err = retryRunSelectionLocal(ctx, func() error {
 		// A rolled-back claim cannot retain a selected pointer or notification.
 		selected, changed = nil, ""
-		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return e.store.BackgroundWrite(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 			r, err := readRun(ctx, tx, project, id)
 			if err != nil {
 				return err
@@ -1003,7 +1011,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			r.Revision++
 			selected = &r
 			return nil
-		})
+		}))
 	})
 	if selectionActionRefused(err) {
 		return e.refuseSelectionAction(ctx, Run{ProjectID: project, ID: id, Revision: expected, State: "queued"}, err)
@@ -1122,7 +1130,7 @@ func (e *Engine) holdRunLocalRefusal(ctx context.Context, expected Run) (bool, e
 // finishRunChoice validates and records a source selection in one local write.
 func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadataPins map[int64]reviews.SourceMetadataPin, choice runChoice) (bool, error) {
 	err := retryRunSelectionLocal(ctx, func() error {
-		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (resultErr error) {
+		return e.store.BackgroundWrite(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) (resultErr error) {
 			current, err := readRun(ctx, tx, r.ProjectID, r.ID)
 			if err != nil {
 				return err
@@ -1325,7 +1333,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 				}
 			}
 			return updateRun(ctx, tx, current, "selected", "", receipt.ID)
-		})
+		}))
 	})
 	if err == nil {
 		// The scheduler result is already committed. Diagnostic storage failure
