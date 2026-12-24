@@ -8,12 +8,12 @@ A picture shows one screen. `scroll_to` starts it further down, at a position in
 
 The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
-To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/tools/pageshot/README.md).
+To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/5262ccd4a1f870d6d1bc50bece56796f39c42440/tools/pageshot/README.md).
 
 ## What an agent can see
 
 - Only the project its connection selects, and only what its own key can already read. The page is opened as that key and that worker, so every request the page makes is checked as if the agent had made it.
-- Only pages of that project on this site. FireController puts the site and the caller's own project in front of the address, and rejects pictures that leave the configured origin. The connected-apps pages are outside a project, and the server refuses them to a picture sign-in as well.
+- Only pages of that project on this site. FireController puts the site and the caller's own project in front of the address, and rejects pictures that leave the configured origin. It also refuses a picture when the website moved on to another page or project, so the address in the answer is always the page in the picture. The connected-apps pages are outside a project, and the server refuses them to a picture sign-in as well.
 - Only looking. The sign-in made for a picture can't change anything, covers one project, ends within two minutes, can't be renewed and stops working at once if the key loses its access. Controls that a view-only visitor doesn't get are missing from the picture, and so are the manager-only parts of Settings, such as the login list.
 
 Pictures are returned to the agent and are not stored.
@@ -58,13 +58,13 @@ With `socket`, the service must run as the same user as `fcd`, have only that fo
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
+[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/5262ccd4a1f870d6d1bc50bece56796f39c42440/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
 
 Connect FireController with a deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. That sets `socket`, and `fcd` makes the folder. Then apply the file in FireController's namespace. Until the folder exists the container waits, so the other order works too. `--page-picture-mode disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
 
 The browser container must be on FireController's own node, because the sockets exist nowhere else. The file asks for that. If FireController moves to another node, pictures are refused or fail until the browser container is started there; nothing is sent.
 
-The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
+The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/5262ccd4a1f870d6d1bc50bece56796f39c42440/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
 
 The browser opens pages on `http://127.0.0.1`, which the service leads through FireController's socket, so no public address and no DNS is involved.
 

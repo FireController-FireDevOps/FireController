@@ -14,20 +14,20 @@ Name is required, trimmed nonempty text up to 200 bytes, with no Unicode control
 
 Theme is an optional map of supported semantic tokens to six-digit `#RRGGBB` colors, normalized lowercase. No CSS expressions, selectors, script, HTML, URLs, fonts or asset uploads are accepted. The supported tokens and reference colors are:
 
-| Tokens | Reference colors |
-| --- | --- |
-| `canvas_background`, `canvas_text`, `canvas_muted`, `canvas_border` | `#e8e7e4`, `#252833`, `#666874`, `#c8c7c4` |
+| Tokens                                                                  | Reference colors                           |
+| ----------------------------------------------------------------------- | ------------------------------------------ |
+| `canvas_background`, `canvas_text`, `canvas_muted`, `canvas_border`     | `#e8e7e4`, `#252833`, `#666874`, `#c8c7c4` |
 | `surface_background`, `surface_text`, `surface_muted`, `surface_border` | `#f7f6f3`, `#252833`, `#666874`, `#cfccc7` |
-| `accent_background`, `accent_text`, `accent_soft_background` | `#a51e28`, `#ffffff`, `#f0dfd8` |
-| `header_background`, `header_text`, `header_muted` | `#a21f29`, `#ffffff`, `#f3cbc8` |
-| `hero_background`, `hero_text`, `hero_muted` | `#a11c26`, `#ffffff`, `#f6c5bc` |
-| `focus` | `#e68151` |
-| `active_background`, `active_text` | `#f3dcd4`, `#a3382c` |
-| `blocked_background`, `blocked_text` | `#ecd9dc`, `#a32234` |
-| `parked_background`, `parked_text` | `#e5e0d4`, `#82704c` |
-| `completed_background`, `completed_text` | `#e1e7db`, `#597048` |
+| `accent_background`, `accent_text`, `accent_soft_background`            | `#a51e28`, `#ffffff`, `#f0dfd8`            |
+| `header_background`, `header_text`, `header_muted`                      | `#a21f29`, `#ffffff`, `#f3cbc8`            |
+| `hero_background`, `hero_text`, `hero_muted`                            | `#a11c26`, `#ffffff`, `#f6c5bc`            |
+| `focus`                                                                 | `#e68151`                                  |
+| `active_background`, `active_text`                                      | `#f3dcd4`, `#a3382c`                       |
+| `blocked_background`, `blocked_text`                                    | `#ecd9dc`, `#a32234`                       |
+| `parked_background`, `parked_text`                                      | `#e5e0d4`, `#82704c`                       |
+| `completed_background`, `completed_text`                                | `#e1e7db`, `#597048`                       |
 
-The shared pure `internal/presentationmodel` package owns configuration normalization and validation without SQL or HTTP dependencies. Its embedded `defaults.json` contains the `theme` reference palette and `headings` defaults; browser validation imports that same data. Go clients do not import SQL/HTTP implementation packages. CSS uses bounded token variables with its exact existing selector colors as fallbacks. With no overrides, preserve the existing refined red dashboard in color, typography and layout, with the masthead font and spacing defined above as the intentional default update; any nonempty theme applies the resolved semantic palette (reference colors plus explicit overrides), so foregrounds match the reference values used by validation. Clearing the theme restores each exact stylesheet fallback. Shadows and noninformational transparency need not become settings. All informative foreground, background, border and focus colors must be assigned to an appropriate supported role rather than leaving project-specific red or dark text behind in a custom theme. Default flame/favicon and platform attribution remain; custom assets are outside this contract.
+The shared pure `internal/presentationmodel` package owns configuration normalization and validation without SQL or HTTP dependencies. Its embedded `defaults.json` contains the `theme` reference palette and `headings` defaults; browser validation imports that same data. Go clients do not import SQL/HTTP implementation packages. CSS uses bounded token variables whose fallbacks are the reference colors, apart from a short list of colors with a meaning of their own (`presentation.test.tsx` holds the list). With no overrides, preserve the existing refined red dashboard in color, typography and layout, with the masthead font and spacing defined above as the intentional default update; any nonempty theme applies the resolved semantic palette (reference colors plus explicit overrides), so foregrounds match the reference values used by validation. Clearing the theme restores each exact stylesheet fallback. Shadows and noninformational transparency need not become settings. All informative foreground, background, border and focus colors must be assigned to an appropriate supported role rather than leaving project-specific red or dark text behind in a custom theme. Default flame/favicon and platform attribution remain; custom assets are outside this contract.
 
 Validate each pair when either of its tokens appears in the override map, even if the supplied color equals its reference value. Text and muted tokens pair with their own canvas, surface, header or hero background. Accent text pairs with accent background; accent background also pairs with canvas and surface backgrounds because it serves links. Soft accent backgrounds pair with surface text, surface muted text and accent links. Each status text pairs with its corresponding status background. These pairs require contrast at least 4.5. Focus pairs with canvas, surface, header, hero, accent, soft accent and each status background, requiring 3 whenever focus or that background is overridden. Merged history uses its own text/background pairs for the row and rail. The outer focus ring on merged-row controls uses the merged text token against the row background; the rail and badges themselves do not take focus. A popover uses the regular focus token against its own surface. Missing members use reference colors; calculate contrast through sRGB relative luminance. Entirely unmodified default pairs retain the established appearance; this is not an assertion that every existing small label already meets accessibility criteria. Reject an invalid override rather than quietly changing its color. Actual desktop/narrow browser proof of configured themes complements these semantic checks; this is not a claim of complete accessibility compliance.
 
@@ -51,13 +51,13 @@ Worker selectors and Delivery apply ordering before their existing bounded pagin
 
 Paths are under `/api/v1/projects/{project_id}`. Reads require project read access. Replacement requires existing administrator authority and an explicit worker binding; receiving a message never grants that authority. Browser appearance writes require an administrator session and its login-time permission ceiling, but no worker: the website saves as its user; messaging follows the session's separate write permission.
 
-| Method and path | Contract |
-| --- | --- |
-| `GET /presentation` | One authorized read transaction returns `{presentation,event_cursor}`: current configuration/revision plus atomic project-metadata watermark. |
-| `PUT /presentation` | Explicit key, nonnegative expected revision and complete replacement configuration; receipt `{project_id,revision,outcome}`. |
-| `GET /presentation/history` | Compact revision/actor/time summaries, newest first, default 25/max 100, explicit cursor. |
-| `GET /presentation/history/{revision}` | One complete captured configuration with its actor/time. |
-| `GET /project-events/stream` | Persistent authorized metadata SSE from the explicit cursor, limit 1–100/default 25. |
+| Method and path                        | Contract                                                                                                                                      |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /presentation`                    | One authorized read transaction returns `{presentation,event_cursor}`: current configuration/revision plus atomic project-metadata watermark. |
+| `PUT /presentation`                    | Explicit key, nonnegative expected revision and complete replacement configuration; receipt `{project_id,revision,outcome}`.                  |
+| `GET /presentation/history`            | Compact revision/actor/time summaries, newest first, default 25/max 100, explicit cursor.                                                     |
+| `GET /presentation/history/{revision}` | One complete captured configuration with its actor/time.                                                                                      |
+| `GET /project-events/stream`           | Persistent authorized metadata SSE from the explicit cursor, limit 1–100/default 25.                                                          |
 
 The current presentation object contains `project_id`, `revision`, the configuration fields and `updated_at`; empty `review_groups` is omitted. A project with no presentation record returns revision 0 and empty updated_at with its current project name and default configuration; reading does not allocate rows. There is no retained revision 0. Current/history data is private. History freezes configuration and name, not the rendered pixels of future browser releases. The history `actor_id` identifies the authenticated principal; it does not retain a separate worker ID. The explicit worker binding distinguishes keyed mutations in the receipt fingerprint.
 

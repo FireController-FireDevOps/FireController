@@ -13,7 +13,7 @@ With a shell, run one bounded CLI wait in the background and keep doing useful w
 
 ## The result after a wait ends
 
-A wait that ends before CI settles is remembered for 24 hours, so there is no need to start another one just to hear the result: the worker gets it as an [inbox message](review-notifications.md#ci-results), once, when CI settles on that head. This needs a worker identity with write access and a queued open PR whose current head is the one waited for. It covers a wait that timed out, was cancelled or lost its connection, over the CLI or MCP. A check with `--wait-seconds 0` is not a wait. A wait that returned the result sends nothing more. A new head, a merge or a close ends it.
+A wait that ends before CI settles is remembered for 24 hours, so there is no need to start another one just to hear the result: the worker gets it as an [inbox message](review-notifications.md#ci-results), once, when CI settles on that head. This needs a worker identity with write access and a queued open PR whose current head is the one waited for. It covers a wait that timed out, was cancelled or lost its connection, over the CLI or MCP. A check with `--wait-seconds 0` is not a wait. If a result for that head was already announced before the wait started, the worker gets that one, marked with its time, unless they already have it, and a later change still follows. A wait that returned the result sends nothing more. A new head, a merge or a close ends it.
 
 ## What counts as a result
 
