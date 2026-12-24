@@ -9,12 +9,25 @@ import type { SearchItem, SearchResults } from './types';
 import { WorkspaceContext } from './workspace';
 
 const fixture = vi.hoisted(() => ({
+  draft: undefined as string | undefined,
   query: { data: undefined as unknown, error: null as unknown, isPending: false, isFetching: false, refetch: vi.fn() },
 }));
 vi.mock('@tanstack/react-query', async (load) => ({
   ...(await load<typeof import('@tanstack/react-query')>()),
   useQuery: () => fixture.query,
 }));
+
+// Simulate the controlled draft state in the actual SearchPage markup. The
+// route remains the applied source during editing.
+vi.mock('react', async (load) => {
+  const react = await load<typeof import('react')>();
+  return {
+    ...react,
+    useState: <T,>(initial: T) => react.useState(
+      fixture.draft !== undefined && typeof initial === 'string' ? fixture.draft as T : initial,
+    ),
+  };
+});
 
 const at = '2026-12-20T00:00:00Z';
 const runID = `review_run_${'a'.repeat(32)}`;
@@ -64,6 +77,28 @@ const page = (path: string) =>
 
 describe('search page', () => {
   beforeEach(() => Object.assign(fixture.query, { data: results(), error: null, isPending: false, isFetching: false }));
+
+  it('marks only unapplied search text as an unsafe read-only filter draft', () => {
+    const path = '/projects/project_one/search?q=backup';
+    const form = (html: string) => /<form[^>]*class="search-form"[^>]*>/.exec(html)?.[0];
+    try {
+      for (const [route, draft, dirty] of [
+        ['/projects/project_one/search', '', false],
+        [path, 'backup', false],
+        [path, 'backup later', true],
+        [path, '', true],
+        [path, ' backup ', true],
+      ] as const) {
+        fixture.draft = draft;
+        const html = page(route);
+        expect(form(html)).toContain('data-browser-readonly-filter');
+        expect(form(html)).toContain(`data-browser-dirty="${dirty}"`);
+        expect(html).toContain(`value="${draft}"`);
+      }
+    } finally {
+      fixture.draft = undefined;
+    }
+  });
 
   it('groups the best matches by kind, links each record and offers the rest', () => {
     const html = page('/projects/project_one/search?q=backup');

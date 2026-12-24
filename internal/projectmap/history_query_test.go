@@ -1,6 +1,7 @@
 package projectmap
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -712,5 +713,146 @@ func TestProjectMapRevisionEvidenceIncludesInitialCapture(t *testing.T) {
 func TestImportRevisionEvidenceLatestOccurrenceAlone(t *testing.T) {
 	if !(importRevisionEvidence{latestOccurrence: true}).any() {
 		t.Fatal("a retained latest occurrence did not count as a revision witness")
+	}
+}
+
+// Recording the actual batched-reader queries rather than duplicate SQL lets
+// the test detect a future planner regression in any of its join shapes.
+type importPlanExplainReader struct {
+	*sql.DB
+	t     *testing.T
+	plans []string
+}
+
+func (q *importPlanExplainReader) explain(ctx context.Context, query string, args ...any) {
+	q.t.Helper()
+	rows, err := q.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	defer rows.Close()
+	var parts []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err = rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			q.t.Fatal(err)
+		}
+		parts = append(parts, detail)
+	}
+	if err = rows.Err(); err != nil {
+		q.t.Fatal(err)
+	}
+	q.plans = append(q.plans, strings.Join(parts, "; "))
+}
+func (q *importPlanExplainReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	q.explain(ctx, query, args...)
+	return q.DB.QueryContext(ctx, query, args...)
+}
+func (q *importPlanExplainReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	q.explain(ctx, query, args...)
+	return q.DB.QueryRowContext(ctx, query, args...)
+}
+
+func TestBatchedImportFactsSeekRequestedKeysWithoutStatistics(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err = jobs.EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	if err = EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	db := store.DB()
+	db.SetMaxOpenConns(1)
+	exec := func(s string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, s, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Use the actual installed schema, many retained rows, and deliberately no
+	// ANALYZE: SQLite is free to choose the wrong outer loop without statistics.
+	exec(`INSERT INTO projects VALUES('p','Fixture',1,'owner/repo'),('other','Outside project',2,'owner/other');
+ INSERT INTO project_map_import_sources VALUES('p','source',2,'{}'),('p','other-source',2,'{}'),('other','source',2,'{}');
+ INSERT INTO project_map_import_history SELECT project_id,source_key,1,'actor','worker','{}','2026-01-01T00:00:00Z' FROM project_map_import_sources;
+ INSERT INTO project_map_import_history SELECT project_id,source_key,2,'actor','worker','{}','2026-01-01T00:00:00Z' FROM project_map_import_sources;
+ WITH RECURSIVE n(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO project_map_entries
+ SELECT 'p','map_entry_'||printf('%032x',i),'workstream','Title','',0,2,'{}' FROM n;
+ INSERT INTO project_map_entries VALUES('p','map_entry_ffffffffffffffffffffffffffffff01','workstream','Foreign source','',0,2,'{}'),('other','map_entry_ffffffffffffffffffffffffffffff02','workstream','Foreign project','',0,2,'{}');
+ INSERT INTO project_map_entry_history SELECT project_id,id,1,'actor','{}','2026-01-01T00:00:00Z' FROM project_map_entries;
+ INSERT INTO project_map_entry_history SELECT project_id,id,2,'actor','{}','2026-01-01T00:00:00Z' FROM project_map_entries;
+ INSERT INTO project_map_import_items SELECT project_id,'source','item_'||id,id,2,2 FROM project_map_entries WHERE project_id='p' AND id NOT LIKE 'map_entry_ffff%';
+ INSERT INTO project_map_import_items VALUES('p','other-source','missing','map_entry_ffffffffffffffffffffffffffffff01',2,2),('other','source','missing','map_entry_ffffffffffffffffffffffffffffff02',2,2);
+ INSERT INTO project_map_import_identities SELECT project_id,source_key,item_key,entry_id FROM project_map_import_items;
+ INSERT INTO project_map_import_approvals SELECT * FROM project_map_import_items;
+ INSERT INTO project_map_import_membership SELECT project_id,source_key,item_key,entry_id,1 FROM project_map_import_items;
+ INSERT INTO project_map_import_initial_captures SELECT project_id,source_key,item_key,entry_id,1,1 FROM project_map_import_items;
+ INSERT INTO project_map_import_approval_history SELECT project_id,source_key,item_key,1,entry_id,1 FROM project_map_import_items;
+ INSERT INTO project_map_import_approval_history SELECT project_id,source_key,item_key,2,entry_id,2 FROM project_map_import_items;
+ INSERT INTO project_map_import_latest_occurrences SELECT project_id,source_key,item_key,2 FROM project_map_import_items;
+ INSERT INTO project_map_import_first_captures SELECT project_id,source_key,item_key,2,entry_id,2 FROM project_map_import_items;`)
+	id := "map_entry_00000000000000000000000000000001"
+	key := "item_" + id
+	badID := "map_entry_00000000000000000000000000000002"
+	badKey := "item_" + badID
+	stamp := "2026-01-01T00:00:00Z"
+	wantEntry := entry(Editable{Kind: "workstream", Title: "Title", Phases: []Phase{}, Links: []Link{}}, "p", id, 2, stamp, stamp)
+	encoded, err := json.Marshal(wantEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE project_map_entries SET state_json=? WHERE project_id='p' AND id=?`, string(encoded), id)
+	exec(`INSERT INTO project_map_entry_history VALUES('p',?,3,'actor','{}','2026-01-01T00:00:00Z')`, id)
+	q := &importPlanExplainReader{DB: db, t: t}
+	doc := ImportDocument{Source: ImportSource{Key: "source"}, Entries: []ImportItem{{SourceKey: key}, {SourceKey: badKey}, {SourceKey: "missing"}}}
+	facts, err := loadImportPlanFacts(ctx, q, "p", doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []map[string]planned[ImportMapping]{facts.mappings, facts.approvals, facts.history, facts.initials} {
+		if len(m) != 2 || m[key].err != nil || !m[key].found || m[key].value.EntryID != id || m["missing"].found {
+			t.Fatalf("unexpected mapping inventory: %+v", m)
+		}
+	}
+	if facts.mappings[key].value.EntryRevision != 2 || facts.history[key].value.SourceRevision != 2 || facts.initials[key].value.EntryRevision != 1 || facts.initials[key].value.SourceRevision != 1 {
+		t.Fatalf("capture revisions changed: %+v %+v %+v", facts.mappings[key], facts.history[key], facts.initials[key])
+	}
+	if len(facts.identities) != 2 || facts.identities[key].value != id || facts.identities[key].err != nil || len(facts.members) != 2 || facts.members[key].value != (importMember{id, 1}) || len(facts.latest) != 2 || facts.latest[key].value != 2 || len(facts.firstApprovals) != 2 || !facts.firstApprovals[key].sameActor || facts.firstApprovals[key].firstRevision.Int64 != 1 || len(facts.firstCaptured) != 2 || !facts.firstCaptured[key] || len(facts.entries) != 2 || facts.entries[id].err != nil || !facts.entries[id].found || facts.entries[id].value.ID != id || !facts.newer[id] || facts.entries[badID].err == nil || !facts.entries[badID].found {
+		t.Fatalf("batched retained facts changed: %+v", facts)
+	}
+	if err = refuseExistingCaptureWitnesses(ctx, q, "p", "source", [][2]any{{"missing", int64(2)}}); err != nil {
+		t.Fatalf("foreign capture blocked requested scope: %v", err)
+	}
+	if err = refuseExistingCaptureWitnesses(ctx, q, "p", "source", [][2]any{{key, int64(2)}}); err == nil {
+		t.Fatal("existing exact first-capture witness was not refused")
+	}
+	if len(q.plans) != 12 {
+		t.Fatalf("unexpected query count %d", len(q.plans))
+	}
+	assertSeek := func(plan, scan, search, keys string) {
+		t.Helper()
+		i, j := strings.Index(plan, scan), strings.Index(plan, search)
+		if i < 0 || j <= i || !strings.Contains(plan[j:], keys) {
+			t.Errorf("requested-key seek missing: %s", plan)
+		}
+	}
+	for _, i := range []int{0, 1, 2, 3, 4, 7} {
+		assertSeek(q.plans[i], "SCAN j VIRTUAL TABLE", "SEARCH t USING INDEX", "(project_id=? AND source_key=? AND item_key=?)")
+	}
+	assertSeek(q.plans[5], "SCAN j VIRTUAL TABLE", "SEARCH a USING INTEGER PRIMARY KEY", "(project_id=? AND source_key=? AND item_key=?)")
+	assertSeek(q.plans[6], "SCAN j VIRTUAL TABLE", "SEARCH t USING INTEGER PRIMARY KEY", "(project_id=? AND source_key=? AND item_key=?)")
+	assertSeek(q.plans[8], "SCAN j VIRTUAL TABLE", "SEARCH project_map_import_first_captures", "(project_id=? AND source_key=? AND item_key=?)")
+	assertSeek(q.plans[9], "SCAN json_each VIRTUAL TABLE", "SEARCH e USING INDEX", "(project_id=? AND id=?)")
+	for _, i := range []int{10, 11} {
+		assertSeek(q.plans[i], "SCAN j VIRTUAL TABLE", "SEARCH c USING COVERING INDEX", "(project_id=? AND source_key=? AND item_key=? AND entry_revision=?)")
 	}
 }

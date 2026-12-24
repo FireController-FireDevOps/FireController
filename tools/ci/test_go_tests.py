@@ -242,6 +242,27 @@ class SelectionTests(unittest.TestCase):
             self.assertIsNone(re.fullmatch(call.skip, omitted + "Other"))
             self.assertIsNotNone(re.search(call.run, "TestRegular"))
 
+    def test_real_size_search_witness_runs_on_every_head_and_only_it_leaves_race(self):
+        package = GO.MODULE + "/internal/search"
+        witness = "TestSearchStaysSmallAtRealSize"
+        budget = GO.ordinary_budget_tests()
+        self.assertIn(witness, budget)
+        calls = GO.invocations(list(GO.units_for([package], {}, budget)), {}, budget)
+        call, = calls
+        self.assertIsNotNone(re.fullmatch(call.skip, witness))
+        self.assertIsNone(re.fullmatch(call.skip, "TestSearchDeadlineRemainsBounded"))
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        static = workflow.split("\n  static:\n", 1)[1].split("\n  linux:\n", 1)[0]
+        self.assertIn("if: ${{ !cancelled() }}", static)
+        self.assertEqual(static.count("if:"), 1)
+        self.assertNotIn("continue-on-error:", static)
+        self.assertIn("ref: ${{ github.sha }}", static)
+        self.assertIn("set -euo pipefail", static)
+        self.assertIn("witness=" + witness, static)
+        self.assertIn('go test -race=false -json -count=1 -run "^$witness$" ./internal/search', static)
+        self.assertIn('.Test == $witness and .Action == "pass"', static)
+        self.assertIn('test "$STATIC_RESULT" = success', (ROOT / "tools/ci/validate-ci.sh").read_text())
+
     def test_adoption_maximum_batch_uses_ordinary_budget_not_race_shards(self):
         package = GO.MODULE + "/internal/adoptionholds"
         witness = "TestAdoptionObligationsMaximumBatchUsesOrdinaryWriteBudget"
