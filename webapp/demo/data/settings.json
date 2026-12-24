@@ -987,7 +987,7 @@
     "write_authority": {
       "instance": "operations_manager"
     },
-    "description": "Workers in the operations home project who receive instance health issues, comma separated (at most 16).",
+    "description": "Workers in the operations home project who are told when FireController itself has a problem, such as a failed backup or a full disk, comma separated (at most 16).",
     "default": "",
     "values": [],
     "scopes": [

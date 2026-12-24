@@ -80,6 +80,12 @@ type observation struct {
 	// project and recipient make this an owned condition: only the
 	// recipient worker is told, and it never reaches the operators.
 	project, recipient, excludedWorker string
+	// coordinatorOf and coordinatorSteps also tell that project's coordinator
+	// what to do, once, about an operator issue it can clear.
+	coordinatorOf, coordinatorSteps string
+	// coordinatorRepositories is coordinatorOf for an issue that hits several
+	// projects, by repository name.
+	coordinatorRepositories []string
 }
 
 // finding is one detector's complete result for a kind. Open issues of an
@@ -289,6 +295,33 @@ func readOpenIssue(ctx context.Context, tx *sql.Tx, kind, subject string) (Issue
 }
 
 func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
+	if err := recordObservation(ctx, tx, ops, now, o); err != nil || o.coordinatorOf == "" && len(o.coordinatorRepositories) == 0 {
+		return err
+	}
+	issue, err := readOpenIssue(ctx, tx, o.kind, short(o.subject, 160))
+	if err != nil {
+		return err
+	}
+	if o.coordinatorOf != "" {
+		return tellCoordinator(ctx, tx, ops, issue, o.coordinatorOf, "", o.coordinatorSteps)
+	}
+	for _, repository := range o.coordinatorRepositories {
+		var project string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM projects WHERE lower(repository)=lower(?) AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=projects.id)`, repository).Scan(&project)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err == nil {
+			err = tellCoordinator(ctx, tx, ops, issue, project, "", o.coordinatorSteps)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func recordObservation(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
 	at := stamp(now)
 	o.subject, o.detail = short(o.subject, 160), short(o.detail, 400)
 	if o.project == "" || o.recipient == "" {
@@ -367,6 +400,9 @@ func resolve(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, at, no
 			return err
 		}
 	}
+	if err := withdrawCoordinatorCopies(ctx, tx, issue.ID); err != nil {
+		return err
+	}
 	// No resolved notice: it needs no action, and every inbox message wakes
 	// its recipient. Superseding the open notices is the whole signal.
 	_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET state='resolved',resolved_at=?,resolution_note=? WHERE id=? AND state='open'`, at, short(note, 400), issue.ID)
@@ -433,6 +469,11 @@ func notifyIssue(ctx context.Context, tx *sql.Tx, ops operators, issue Issue, ke
 				return false, err
 			}
 			body = triageNoticeBody(body, triage)
+		}
+		if key == "open" {
+			if err := tellWakeCoordinator(ctx, tx, ops, issue); err != nil {
+				return false, err
+			}
 		}
 		return notify(ctx, tx, ops, issue, key, body)
 	}

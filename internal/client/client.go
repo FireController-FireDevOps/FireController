@@ -941,6 +941,18 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "credential_already_granted":
 			result.Message = "This credential already has access to the project."
 			result.Action = "Change its permissions with credentials update (MCP project_credential_update), or its connector workers with the worker-list replacement."
+		case "coordinator_required":
+			result.Message = "Only this project's coordinator can pass a PR whose CI can't be read. Nothing was changed."
+			result.Action = "Ask the coordinator (inbox_send to coordinator) to check the PR's CI on GitHub and pass it with review_ci_pass."
+		case "ci_pass_head_changed":
+			result.Message = "The PR has a different commit now, so nothing was passed."
+			result.Action = "Check the required checks of the PR's current commit on GitHub, then pass that head_sha with a new idempotency key."
+		case "ci_pass_failed_checks":
+			result.Message = "FireController read this commit's CI and a required check failed, so it can't be passed."
+			result.Action = "Fix the failing check or rerun it. review_ci_pass is only for CI that can't be read."
+		case "last_manager":
+			result.Message = "This is the project's last personal login that can manage it, so nothing was changed."
+			result.Action = "Give another personal login manage first with credentials update or credentials add (MCP project_credential_update, project_credential_add), then try again."
 		case "project_is_operations_home":
 			result.Message = "This project receives instance health alerts."
 			result.Action = "Ask the instance administrator to choose another operations home before deleting it."

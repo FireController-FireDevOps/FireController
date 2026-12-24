@@ -164,6 +164,7 @@ const serverErrorCodes = new Set([
   'project_presentation_revision_conflict',
   'worker_required',
   'worker_retirement_blocked',
+  'last_manager',
   'last_operator',
   'worker_retired',
   'no_role_holder',
@@ -3634,6 +3635,28 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned invalid unread review comments.');
     return value as unknown as HostedUnreadComments;
+  }
+  /** Lets the PR's Hosted lane and merge go on after its unread findings were recorded by hand. */
+  async releaseHostedUnread(
+    review: Pick<HostedUnreadComments, 'attempt_id' | 'attempt_revision' | 'operation_id'>,
+    actingWorker: string,
+    reason: string,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<{ attempt_id: string; reason: string }> {
+    if ((actingWorker !== '' && !id(actingWorker)) || !reason.trim() || reason.length > 1024 || !mutationKey(key))
+      throw new ApiError('invalid_request', 'Say what was done with the findings, in at most 1,024 characters.');
+    return this.browserMutation(
+      this.projectRoute(`reviews/attempts/${encodeURIComponent(review.attempt_id)}/unread-release`),
+      'POST',
+      actingWorker,
+      key,
+      { expected_revision: review.attempt_revision, operation_id: review.operation_id, reason },
+      200,
+      (value): value is { attempt_id: string; reason: string } =>
+        record(value) && value.attempt_id === review.attempt_id && typeof value.reason === 'string',
+      signal,
+    );
   }
   async reviewRoutedFindings(
     options: ReviewRoutedFindingsOptions = {},

@@ -40,6 +40,12 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.FileExample = map[string]any{"expected_revision": 7, "operation_id": "review_operation_00000000000000000000000000000000", "reason": "The capture cannot be decoded and the PR was reworked; findings will come from the next Hosted review."}
 		out.Semantics = []string{"Project writer. Release the lane hold of a finished Hosted review that could not be imported (failed / hosted_finished_incomplete), without recovering it. Recover it with reviews hosted-recover instead whenever operation read shows a hosted_recovery_target that decodes. Use the attempt revision as expected_revision. The reason is kept; the findings stay unread. Retain the same key and inputs after an unknown outcome."}
 		out.Documentation = "docs/review-execution.md#unread-hosted-reviews-hold-their-lane"
+	case "reviews ci-pass":
+		out.Usage += " --file PASS_JSON --key KEY"
+		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}
+		out.FileExample = map[string]any{"pull_number": 42, "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reason": "FireController refuses GitHub's reply. I opened the PR's checks on GitHub: Test and Lint passed on this commit."}
+		out.Semantics = []string{"Project coordinator only. Lets the merge gate pass one PR at one exact commit while FireController cannot read its CI. First check on GitHub that every required check passed on that commit, and say so in the reason. CI that can be read still decides: a failed, running or missing check holds the PR. Reviews still count, and a new commit needs a new pass. The gate posts on its next pass, within about 3 minutes. The health operators are told each time, on their phone too."}
+		out.Documentation = "docs/github-merge-gate.md#when-ci-cannot-be-read"
 	case "workers retirement", "workers retire":
 		out.Usage += " WORKER_ID"
 		out.Required = []string{"WORKER_ID"}

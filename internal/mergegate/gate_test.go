@@ -34,6 +34,9 @@ type gateFixture struct {
 	contentErr   error
 	contentReads int
 	reviewRace   bool
+	// ciPasses holds the coordinator's CI passes; ciErr fails the CI read.
+	ciPasses     map[int64]string
+	ciErr        error
 	reruns       []string
 	rerunRunning bool
 }
@@ -72,6 +75,10 @@ func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.Mer
 		return f.readReview()
 	}
 	return nil, nil
+}
+
+func (f *gateFixture) MergeGateCIPassed(_ context.Context, project string, number int64, head string) (bool, error) {
+	return project == "project_a" && f.ciPasses[number] == head, nil
 }
 
 func (f *gateFixture) Repository(context.Context, int64) (reviewprovider.Repository, error) {
@@ -113,7 +120,10 @@ func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovi
 	if f.changeCI != nil {
 		f.changeCI(&proof)
 	}
-	return proof, nil
+	if f.ciErr != nil {
+		proof.State = "unproven"
+	}
+	return proof, f.ciErr
 }
 
 func (f *gateFixture) RerunPullCI(_ context.Context, _, workflow string, number int64, head, base string) (bool, error) {
@@ -728,5 +738,62 @@ func TestMergeGateDoesNotRerunWithoutReviewRaceOrWhenCIFailed(t *testing.T) {
 	f.reconcile(t, &Reconciler{})
 	if len(f.reruns) != 0 || f.statuses[gateSHA("d")].Conclusion != "failure" {
 		t.Fatalf("failed CI: %+v, reruns %v", f.statuses[gateSHA("d")], f.reruns)
+	}
+}
+
+// The coordinator's CI pass counts only for its own head while CI cannot be
+// read; CI that was read, and reviews, still decide.
+func TestMergeGateCIPassCoversOnlyUnreadableCI(t *testing.T) {
+	unread := errors.New("the reply was refused")
+	check := func(state, reason string) func(*reviewprovider.CIObservation) {
+		return func(o *reviewprovider.CIObservation) {
+			o.State = "unproven"
+			o.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: state, Reason: reason}}
+		}
+	}
+	for name, test := range map[string]struct {
+		change func(*gateFixture)
+		want   string
+	}{
+		"unreadable":       {func(f *gateFixture) { f.ciErr = unread }, "success"},
+		"unproven":         {func(f *gateFixture) { f.changeCI = check("unproven", "ci_check_ambiguous") }, "success"},
+		"another commit":   {func(f *gateFixture) { f.ciErr = unread; f.ciPasses[1] = gateSHA("9") }, ""},
+		"review still due": {func(f *gateFixture) { f.ciErr = unread; f.badReview = 1 }, ""},
+		"failed":           {func(f *gateFixture) { f.badCI = 1 }, "failure"},
+		"one check failed": {func(f *gateFixture) { f.changeCI = check("failed", "ci_check_failed") }, "failure"},
+		"failed, then unreadable": {func(f *gateFixture) {
+			f.ciErr = unread
+			f.changeCI = check("failed", "ci_check_failed")
+		}, ""},
+		"still running":  {func(f *gateFixture) { f.changeCI = check("pending", "ci_check_pending") }, ""},
+		"never reported": {func(f *gateFixture) { f.changeCI = check("unproven", "ci_required_check_missing") }, ""},
+		"moved during the read": {func(f *gateFixture) {
+			f.changeCI = func(o *reviewprovider.CIObservation) { o.State, o.Reason = "unproven", "ci_observation_changed" }
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture()
+			f.ciPasses = map[int64]string{1: gateSHA("a")}
+			test.change(f)
+			gate := &Reconciler{}
+			f.reconcile(t, gate)
+			got := f.statuses[gateSHA("d")]
+			if got.Conclusion != test.want || len(got.Summary) > 140 && test.want == "success" {
+				t.Fatalf("test merge: %+v, want %q", got, test.want)
+			}
+			if test.want != "success" {
+				return
+			}
+			head := f.statuses[gateSHA("a")]
+			if head.Conclusion != "success" || !strings.Contains(got.Summary, "coordinator") || !strings.Contains(head.Summary, "coordinator") {
+				t.Fatalf("the status does not say who passed CI: %+v %+v", got, head)
+			}
+			// CI becomes readable and red: the approval goes.
+			f.ciErr, f.changeCI, f.badCI = nil, nil, 1
+			f.reconcile(t, gate)
+			if f.statuses[gateSHA("d")].Conclusion != "failure" || f.statuses[gateSHA("a")].Conclusion == "success" {
+				t.Fatalf("a red check kept the coordinator's pass: %+v", f.statuses)
+			}
+		})
 	}
 }

@@ -185,6 +185,11 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 					// delay; provider/account retry deadlines still take precedence.
 					normal, delay = true, hostedRecoveryBackoffMinimum
 				}
+				if err == nil && observed.State == "uncertain" && observed.Reason == "trigger_not_proven" {
+					// A request that may never have arrived holds the repository's
+					// next review, so the second look comes soon.
+					normal, delay = true, hostedRecoveryBackoffMinimum
+				}
 				if err == nil && observed.State == "active" && (observed.Reason == "publication_not_proven" || observed.Reason == "missing_publication_batches" || observed.Reason == "attribution_window_closed" && observed.TriggerCommentID > 0) {
 					normal, delay = true, hostedRecoveryBackoffMinimum
 				}
