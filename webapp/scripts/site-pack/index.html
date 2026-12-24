@@ -46,6 +46,7 @@
   dialog[open] { display: flex; flex-direction: column; }
   .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
   .top > div { flex: 1 1 200px; min-width: 0; }
+  @media (max-width: 600px) { .top > div { flex-basis: 100%; } .top button { flex: 1; } }
   .wide { flex: 1; overflow: auto; padding: 14px; display: flex; gap: 14px; align-items: flex-start; }
   .wide figure { flex: 0 1 var(--natural); min-width: min(var(--least), 88vw); margin-inline: 0; }
   .wide figure:first-child { margin-left: auto; }
@@ -143,9 +144,15 @@
     return [...new Set(text)].join(' · ');
   };
 
-  function card(entry) {
+  // `shared` is a change that several pages have, shown on one of them.
+  function card(entry, shared) {
     const node = make('article', 'card');
-    node.append(make('h3', '', entry.title), make('p', 'soft', aboutChange(entry)));
+    if (shared) {
+      const titles = [...new Set(shared.on.map((id) => pack.entries.find((item) => item.id === id).title))];
+      const rest = titles.length - 4;
+      const names = titles.slice(0, 4).join(', ') + (rest > 0 ? ` and ${rest} more` : '');
+      node.append(make('h3', '', `On ${shared.on.length} pages`), make('p', 'soft', names));
+    } else node.append(make('h3', '', entry.title), make('p', 'soft', aboutChange(entry)));
     const versions = make('div', 'versions');
     const same = entry.change === 'same';
     const columns = compared() && !same ? pack.versions : [pack.versions[entry.shots[0].version]];
@@ -162,7 +169,7 @@
         const phone = entry.size === 'phone';
         image.width = phone ? 390 : 720;
         image.height = Math.min(phone ? 560 : 450, Math.round((shot.height * image.width) / shot.width));
-        image.dataset.address = shot.preview;
+        image.dataset.address = shared ? shared.pictures[entry.shots.indexOf(shot)] : shot.preview;
         seen.observe(image);
         open.append(image);
         open.onclick = () => (location.hash === `#${entry.id}` ? openEntry() : (location.hash = entry.id));
@@ -181,7 +188,7 @@
     const cards = make('div', 'cards');
     cards.style.setProperty('--card-width', `${(size === 'phone' ? 250 : 420) * columns}px`);
     // A closed list builds its cards when it is opened.
-    const fill = () => cards.childElementCount || cards.append(...entries.map(card));
+    const fill = () => cards.childElementCount || cards.append(...entries.map((entry) => card(entry)));
     if (parent.tagName === 'DETAILS') parent.addEventListener('toggle', fill, { once: true });
     else fill();
     parent.append(cards);
@@ -207,9 +214,23 @@
     if (compared()) {
       const of = (change) => entries.filter((entry) => entry.change === change);
       const columns = pack.versions.length;
-      group(list, 'Changed', 'Each picture starts at the first difference. Open one to see the whole page.', of('page'), columns);
+      const everywhere = pack.shared.filter((item) => item.size === size && item.on.some((id) => entries.some((entry) => entry.id === id)));
+      if (everywhere.length) {
+        list.append(make('h2', '', `Changes that many pages share (${everywhere.length})`));
+        list.append(make('p', 'soft', 'Each is shown once, on one of its pages.'));
+        const cards = make('div', 'cards');
+        cards.style.setProperty('--card-width', `${(size === 'phone' ? 250 : 420) * columns}px`);
+        for (const item of everywhere) {
+          const entry = pack.entries.find((one) => one.id === item.id);
+          cards.append(card(entry, item));
+        }
+        list.append(cards);
+      }
+      group(list, 'Pages with a change of their own', 'Each picture starts at that change. Open one to see the whole page.', of('page'), columns);
       group(list, 'Not in every version', '', of('only'), columns);
-      group(list, 'Only the header, menu or edges changed', '', of('frame'), columns);
+      const only = make('details');
+      group(only, 'Pages with only the shared changes', '', of('shared'), columns);
+      if (only.childElementCount) list.append(only);
       const same = make('details');
       group(same, 'The same', '', of('same'), 1);
       if (same.childElementCount) list.append(same);
@@ -226,7 +247,7 @@
     byId('viewer-about').textContent = [
       aboutChange(entry),
       entry.size === 'phone' ? 'Phone' : 'Computer',
-      ...(entry.shots.some((shot) => shot.rows) ? ['the bar on the left marks what changed'] : []),
+      ...(entry.shots.some((shot) => shot.marks.length) ? ['bars on the left mark what changed'] : []),
     ].join(' · ');
     const pictures = byId('viewer-pictures');
     pictures.replaceChildren();
@@ -244,10 +265,10 @@
       image.dataset.address = shot.full;
       void show(image);
       page.append(image);
-      if (shot.rows) {
+      for (const [from, to] of shot.marks) {
         const where = make('span', 'where');
-        where.style.top = `${(shot.rows[0] / shot.height) * 100}%`;
-        where.style.height = `${Math.max(0.2, ((shot.rows[1] - shot.rows[0]) / shot.height) * 100)}%`;
+        where.style.top = `${(from / shot.height) * 100}%`;
+        where.style.height = `max(4px, ${((to - from) / shot.height) * 100}%)`;
         page.append(where);
       }
       figure.append(page);

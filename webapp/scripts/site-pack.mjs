@@ -152,6 +152,7 @@ const servers = [];
 const browser = await chromium.launch({ executablePath: process.env.FC_BROWSER_EXECUTABLE || undefined });
 const problems = [];
 const entries = [];
+const shared = [];
 try {
   for (const version of versions) {
     const server = await serve(version.folder);
@@ -237,24 +238,31 @@ try {
         }
         const result = await compareVersions(desk, shots, { scale: shape.deviceScaleFactor, size });
         const [first] = result.shots;
-        for (const shot of result.shots) {
-          const same = shot !== first && result.change === 'same';
-          shot.full = same ? first.full : await pictures.add(shot.full);
-          shot.preview = same ? first.preview : await previews.add(shot.preview);
-        }
+        for (const shot of result.shots)
+          shot.full = shot !== first && !result.found.length ? first.full : await pictures.add(shot.full);
         const { in: present, ...about } = wantedPage;
-        const change = present.length < versions.length ? 'only' : result.change;
         entries.push({
           id: createHash('sha256').update(`${size} ${signedOut} ${about.address}`).digest('hex').slice(0, 8),
           ...about,
           size,
-          change,
-          shots: result.shots,
+          missing: present.length < versions.length || undefined,
+          ...result,
         });
       }
       await context.close();
       console.log(`${size}, ${signedOut ? 'signed out' : 'signed in'}: done`);
     }
+  }
+  shared.push(...settleChanges(entries));
+  for (const entry of entries) {
+    for (const [index, shot] of entry.shots.entries())
+      shot.preview = await previews.add(entry.views[entry.view][index]);
+    delete entry.views;
+  }
+  for (const group of shared) {
+    const pictures = [];
+    for (const picture of group.pictures) pictures.push(await previews.add(picture));
+    group.pictures = pictures;
   }
   await previews.flush();
   await pictures.flush();
@@ -264,6 +272,40 @@ try {
 } finally {
   await browser.close();
   for (const server of servers) server.close();
+}
+
+// A new menu changes every page, which would hide what else changed. So a
+// difference with the same pixels on three pages or more is shown once, and a
+// page's own picture starts at the first difference only it has.
+function settleChanges(all) {
+  const groups = [];
+  for (const size of Object.keys(SIZES)) {
+    const mine = all.filter((entry) => entry.size === size);
+    const pagesWith = new Map();
+    for (const entry of mine)
+      for (const key of new Set(entry.found.map((item) => item.key)))
+        pagesWith.set(key, [...(pagesWith.get(key) ?? []), entry]);
+    const shown = new Map();
+    for (const [key, on] of pagesWith) {
+      if (on.length < 3) continue;
+      const [example] = on;
+      const { view } = example.found.find((item) => item.key === key);
+      const place = `${example.id} ${view}`;
+      if ((shown.get(place)?.on.length ?? 0) < on.length) shown.set(place, { example, view, on });
+    }
+    for (const { example, view, on } of shown.values())
+      groups.push({ size, id: example.id, on: on.map((entry) => entry.id), pictures: example.views[view] });
+    for (const entry of mine) {
+      const own = entry.found.find((item) => pagesWith.get(item.key).length < 3);
+      if (entry.missing) entry.change = 'only';
+      else if (own) entry.change = 'page';
+      else entry.change = entry.found.length ? 'shared' : 'same';
+      entry.view = (own ?? entry.found[0])?.view ?? 0;
+      delete entry.found;
+      delete entry.missing;
+    }
+  }
+  return groups.sort((one, other) => other.on.length - one.on.length);
 }
 
 async function capture(page, address, at) {
@@ -307,10 +349,11 @@ async function capture(page, address, at) {
 }
 
 const pack = {
-  title: options.title ?? (versions.length > 1 ? versions.map((item) => item.name).join(' and ') : versions[0].name),
+  title: options.title ?? (versions.length > 1 ? versions.map((item) => item.name).join(', ') : versions[0].name),
   made: started.toISOString(),
   versions: versions.map(({ name, commit }) => ({ name, commit: commit.slice(0, 9) })),
   problems,
+  shared,
   entries,
 };
 await writeFile(path.join(out, 'pack.js'), `sitePackData(${JSON.stringify(pack).replaceAll('<', '\\u003c')});\n`);
@@ -320,7 +363,7 @@ if (!options.out) await keepNewest(path.join(store, 'packs'), KEEP_PACKS);
 const count = (change) => entries.filter((entry) => entry.change === change).length;
 if (versions.length > 1)
   console.log(
-    `${count('page')} pictures differ, ${count('frame')} only around the page, ` +
+    `${count('page')} pictures have a change of their own, ${count('shared')} only one that other pages share, ` +
       `${count('only')} not in every version, ${count('same')} the same.`,
   );
 for (const problem of problems) console.log(problem);

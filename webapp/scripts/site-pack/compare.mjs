@@ -2,12 +2,12 @@
 // reader and a WebP writer, and returns smaller pictures for the pack.
 export const compareVersions = (desk, shots, { scale, size }) => desk.evaluate(compareInPage, { shots, scale, size });
 
-// Standalone: runs in the page. Each picture is compared with the first one, from
-// the top down and from the bottom up, so content that only moved is not counted
-// twice. `change` is "page" when something inside <main> differs, "frame" when
-// only the header, menu or edges do.
+// Standalone: runs in the page. Every later version is compared with the first
+// one, row by row, separately above, inside and below <main>. Rows that only
+// moved up or down count as the same. Each difference gets a `key` made from its
+// own pixels, so the same change on another page has the same key.
 export async function compareInPage({ shots, scale, size }) {
-  const NOISE = 8; // of 255, so a rounding difference in a soft edge is no change
+  const WINDOW = 16; // rows that must match again before a difference ends
   const draw = async ({ png }) => {
     const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
@@ -23,75 +23,159 @@ export async function compareInPage({ shots, scale, size }) {
     for (let at = 0; at < bytes.length; at += 32768) text += String.fromCharCode(...bytes.subarray(at, at + 32768));
     return btoa(text);
   };
-  const cut = (canvas, box) => {
-    const left = box ? Math.max(0, Math.round(box.left * scale)) : 0;
-    const top = box ? Math.max(0, Math.round(box.top * scale)) : 0;
-    const right = box ? Math.min(canvas.width, Math.round(box.right * scale)) : canvas.width;
-    const bottom = box ? Math.min(canvas.height, Math.round(box.bottom * scale)) : canvas.height;
+  const mix = (hash, value) => Math.imul(hash ^ value, 0x01000193) ^ (hash >>> 15);
+
+  // One number for each row of one part of the picture.
+  const readRows = (canvas, [left, top, right, bottom]) => {
     const width = Math.max(1, right - left);
-    const height = Math.max(1, bottom - top);
-    return { top, height, width, data: canvas.getContext('2d').getImageData(left, top, width, height).data };
+    const height = Math.max(0, bottom - top);
+    const rows = new Int32Array(height);
+    const pen = canvas.getContext('2d');
+    for (let done = 0; done < height; done += 1000) {
+      const tall = Math.min(1000, height - done);
+      const pixels = new Uint32Array(pen.getImageData(left, top + done, width, tall).data.buffer);
+      for (let row = 0; row < tall; row += 1) {
+        let hash = 0x811c9dc5 | 0;
+        for (let at = row * width; at < (row + 1) * width; at += 1) hash = mix(hash, pixels[at]);
+        rows[done + row] = hash;
+      }
+    }
+    return { top, rows };
   };
-  const sameRow = (a, rowA, b, rowB) => {
-    const step = a.width * 4;
-    for (let i = 0, x = rowA * step, y = rowB * step; i < step; i += 1)
-      if (Math.abs(a.data[x + i] - b.data[y + i]) > NOISE) return false;
-    return true;
+  // A window of one repeated row, such as empty space, matches anywhere, so it
+  // never ends a difference.
+  const windows = (rows) => {
+    const found = [];
+    for (let at = 0; at + WINDOW <= rows.length; at += 1) {
+      let hash = 0;
+      let plain = true;
+      for (let next = at; next < at + WINDOW; next += 1) {
+        hash = mix(hash, rows[next]);
+        if (rows[next] !== rows[at]) plain = false;
+      }
+      found.push(plain ? undefined : hash);
+    }
+    return found;
   };
-  // The rows that differ in each picture, or null when none do.
-  const differing = (a, b) => {
-    if (a.width !== b.width) return { a: [a.top, a.top + a.height], b: [b.top, b.top + b.height] };
-    const shorter = Math.min(a.height, b.height);
-    let first = 0;
-    while (first < shorter && sameRow(a, first, b, first)) first += 1;
-    if (first === shorter && a.height === b.height) return null;
-    let last = 0;
-    while (last < shorter - first && sameRow(a, a.height - 1 - last, b, b.height - 1 - last)) last += 1;
-    return { a: [a.top + first, a.top + a.height - last], b: [b.top + first, b.top + b.height - last] };
+  const differences = (before, after) => {
+    const a = before.rows;
+    const b = after.rows;
+    const out = [];
+    let endA = a.length;
+    let endB = b.length;
+    let i = 0;
+    let j = 0;
+    while (i < endA && i < endB && a[i] === b[i]) i += 1;
+    if (i === endA && i === endB) return out;
+    j = i;
+    while (endA > i && endB > j && a[endA - 1] === b[endB - 1]) {
+      endA -= 1;
+      endB -= 1;
+    }
+    const windowsA = windows(a);
+    const places = new Map();
+    for (const [at, hash] of windows(b).entries())
+      if (hash !== undefined) places.set(hash, [...(places.get(hash) ?? []), at]);
+    while (i < endA || j < endB) {
+      let next;
+      for (let at = i; at < endA && !next; at += 1) {
+        const place = places.get(windowsA[at])?.find((row) => row >= j);
+        if (place !== undefined) next = [at, place];
+      }
+      const [toA, toB] = next ? [Math.min(next[0], endA), Math.min(next[1], endB)] : [endA, endB];
+      let hash = 0;
+      for (const [rows, from, to] of [
+        [a, i, toA],
+        [b, j, toB],
+      ]) {
+        hash = mix(hash, to - from);
+        for (let row = from; row < to; row += 1) hash = mix(hash, rows[row]);
+      }
+      out.push({ hash, from: [before.top + i, before.top + toA], to: [after.top + j, after.top + toB] });
+      [i, j] = [toA, toB];
+      while (i < endA && j < endB && a[i] === b[j]) {
+        i += 1;
+        j += 1;
+      }
+    }
+    return out;
   };
 
   const canvases = [];
   for (const shot of shots) canvases.push(await draw(shot));
-  let change = 'same';
-  const rows = shots.map(() => null);
-  const widen = (index, [from, to]) => {
-    rows[index] = rows[index] ? [Math.min(rows[index][0], from), Math.max(rows[index][1], to)] : [from, to];
+  // Above, inside and below <main>, or the whole page when both have no <main>.
+  const partsOf = (index) => {
+    const { width, height } = canvases[index];
+    const { main } = shots[index];
+    if (!main) return [[0, 0, width, height]];
+    const inside = (value, most) => Math.max(0, Math.min(most, Math.round(value * scale)));
+    const [left, right] = [inside(main.left, width), inside(main.right, width)];
+    const [top, bottom] = [inside(main.top, height), inside(main.bottom, height)];
+    return [
+      [0, 0, width, top],
+      [left, top, right, bottom],
+      [0, bottom, width, height],
+    ];
   };
+  const found = [];
   for (let index = 1; index < shots.length; index += 1) {
     if (shots[index].png === shots[0].png) continue;
-    const whole = differing(cut(canvases[0]), cut(canvases[index]));
-    if (!whole) continue;
-    const both = shots[0].main && shots[index].main;
-    const inside = both && differing(cut(canvases[0], shots[0].main), cut(canvases[index], shots[index].main));
-    if (inside || !both) change = 'page';
-    else if (change === 'same') change = 'frame';
-    const found = inside || whole;
-    widen(0, found.a);
-    widen(index, found.b);
+    let [before, after] = [partsOf(0), partsOf(index)];
+    if (before.length !== after.length) {
+      before = [[0, 0, canvases[0].width, canvases[0].height]];
+      after = [[0, 0, canvases[index].width, canvases[index].height]];
+    }
+    for (const [part, box] of before.entries())
+      for (const { hash, from, to } of differences(readRows(canvases[0], box), readRows(canvases[index], after[part])))
+        found.push({ key: `${index}.${part}.${hash >>> 0}`, index, from, to });
   }
 
-  // The small picture starts just above the first difference.
+  // Where a row of the first version is in another one.
+  const placeIn = (index, row) => {
+    let moved = 0;
+    for (const { index: other, from, to } of found)
+      if (other === index && from[0] < row) moved += to[1] - to[0] - (from[1] - from[0]);
+    return row + moved;
+  };
   const wide = size === 'phone' ? 390 : 720;
   const tall = size === 'phone' ? 560 : 450;
-  const out = [];
-  for (const [index, canvas] of canvases.entries()) {
-    const ratio = wide / canvas.width;
-    const view = Math.round(tall / ratio);
-    const start = rows[index] ? rows[index][0] - 60 * scale : 0;
-    const top = Math.max(0, Math.min(start, canvas.height - view));
-    const small = new OffscreenCanvas(wide, Math.round(Math.min(view, canvas.height) * ratio));
+  const ratio = wide / canvases[0].width;
+  const view = Math.round(tall / ratio);
+  const preview = async (canvas, start) => {
+    const top = Math.max(0, Math.min(start - 60 * scale, canvas.height - view));
+    const small = new OffscreenCanvas(wide, Math.max(1, Math.round(Math.min(view, canvas.height) * ratio)));
     const pen = small.getContext('2d');
     pen.imageSmoothingQuality = 'high';
     pen.drawImage(canvas, 0, top, canvas.width, small.height / ratio, 0, 0, wide, small.height);
+    return save(small, 0.7);
+  };
+  // One set of small pictures for each stretch of the page that has differences.
+  const starts = [];
+  found.sort((one, other) => one.from[0] - other.from[0]);
+  for (const difference of found) {
+    const row = difference.from[0];
+    if (starts.length < 6 && (!starts.length || row > starts.at(-1) + view - 160 * scale)) starts.push(row);
+    difference.view = starts.length - 1;
+  }
+  const views = [];
+  for (const start of starts.length ? starts : [0]) {
+    const pictures = [];
+    for (const [index, canvas] of canvases.entries()) pictures.push(await preview(canvas, placeIn(index, start)));
+    views.push(pictures);
+  }
+  const marks = (index) =>
+    found
+      .filter((difference) => !index || difference.index === index)
+      .map((difference) => (index ? difference.to : difference.from).map((row) => Math.round(row / scale)));
+  const out = [];
+  for (const [index, canvas] of canvases.entries())
     out.push({
       version: shots[index].version,
       width: canvas.width / scale,
       height: canvas.height / scale,
       cut: shots[index].cut || undefined,
-      rows: rows[index]?.map((row) => Math.round(row / scale)),
+      marks: marks(index),
       full: await save(canvas, 0.75),
-      preview: await save(small, 0.7),
     });
-  }
-  return { change, shots: out };
+  return { found: found.map(({ key, view: at }) => ({ key, view: at })), views, shots: out };
 }

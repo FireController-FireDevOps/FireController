@@ -47,12 +47,12 @@ make site-pack VERSIONS="Live=origin/develop New=HEAD" ONLY=inbox
 
 Give one to three versions, each `NAME=` and a commit, a branch or the folder of a built demo. Changes you have not committed are not in a branch, so run `make demo-build` and give `New=dist/demo` for those. `ONLY` keeps the pages with that word in their part of the site, title or address, and `TITLE` names the page.
 
-With more than one version, each picture is compared with the first version's:
+With more than one version, each picture is compared with the first version's, and parts that only moved up or down count as the same:
 
-- **Changed** comes first, side by side. Each picture starts at the first difference, and opens to the whole page.
+- **Changes that many pages share** comes first. A new menu, for example, is on every page, so it is shown once with the number of pages it is on.
+- **Pages with a change of their own** are side by side, and each picture starts at that change. Open one to see the whole page, with bars beside everything that differs.
 - **Not in every version** has pages that only some versions have.
-- **Only the header, menu or edges changed** has pages whose own content is the same.
-- **The same** is a closed list at the end.
+- **Pages with only the shared changes** and **The same** are closed lists at the end.
 
 Every version runs on its own made-up data, so a page can also differ because its example did. The pictures only ever show the demo, never a real project.
 
