@@ -907,6 +907,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "credential_already_granted":
 			result.Message = "This credential already has access to the project."
 			result.Action = "Change its permissions with credentials update (MCP project_credential_update), or its connector workers with the worker-list replacement."
+		case "last_manager":
+			result.Message = "This is the project's last personal login that can manage it, so nothing was changed."
+			result.Action = "Give another personal login manage first with credentials update or credentials add (MCP project_credential_update, project_credential_add), then try again."
 		case "project_is_operations_home":
 			result.Message = "This project receives instance health alerts."
 			result.Action = "Ask the instance administrator to choose another operations home before deleting it."
