@@ -46,6 +46,8 @@ Giving a read-only login write also asks who it acts as: one worker, or every wo
 
 The Access panel's **Change access** control on each row sends this request with the row's listed permissions as `expected_permissions`, and refreshes the list after a change or a `credential_permissions_changed` refusal. Your own row has no such control, so a manager cannot lower their own access from the browser and lose these panels; use `fc credentials update` from another manager for that.
 
+A project always keeps at least one personal login that can manage it. Revoking the last one, or changing it to read or write, is refused with `409 last_manager`, for the instance administrator too: give another personal login manage first. A connected app with manage does not count as the one that stays, because the app can end its own connection. Logins do not expire, and retiring a worker or changing a role does not touch anyone's manage access. Archiving and deleting a project are not affected.
+
 ## Labels
 
 `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/label` with `{label}` names a login or connector that has access to the project (1–80 UTF-8 bytes, without surrounding whitespace or control characters; an empty label clears it). The label is stored per credential in `credential_labels`, so every project's credential list and Access panel shows the same name. It is display text only and grants nothing.

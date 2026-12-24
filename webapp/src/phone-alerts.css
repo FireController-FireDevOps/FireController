@@ -1,0 +1,10 @@
+.panel.phone-alerts {
+  margin-top: 28px;
+}
+.phone-alerts .section-heading h3 {
+  font-size: 1rem;
+  margin: 0;
+}
+.phone-alerts > details > summary {
+  padding: 12px 18px;
+}

@@ -96,6 +96,7 @@ import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } 
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './review-operator-settings';
+import { MissingContactsNotice } from './missing-contacts';
 import type {
   ChecklistItem,
   JobBlocker,
@@ -1742,6 +1743,7 @@ export function Workspace({
             <NavLink to={`${home}/settings`}>Settings</NavLink>
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
+          {pathname === home && !legacyQueueLink && <MissingContactsNotice />}
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
             <section className="notice" role="status">

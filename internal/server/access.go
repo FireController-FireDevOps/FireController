@@ -253,6 +253,11 @@ EXISTS(SELECT 1 FROM grants WHERE credential_id=? AND project_id<>? AND can_read
 		}
 		outcome := "unchanged"
 		if !slices.Equal(current, permissions) {
+			if previous.manage == 1 && next.manage == 0 {
+				if err = keepsManager(ctx, tx, scope.ProjectID, id); err != nil {
+					return nil, err
+				}
+			}
 			if _, err = tx.ExecContext(ctx, `UPDATE grants SET can_read=?,can_write=?,can_manage=? WHERE credential_id=? AND project_id=?`, next.read, next.write, next.manage, id, scope.ProjectID); err != nil {
 				return nil, err
 			}
@@ -274,6 +279,23 @@ EXISTS(SELECT 1 FROM grants WHERE credential_id=? AND project_id<>? AND can_read
 		return map[string]any{"id": id, "project_id": scope.ProjectID, "outcome": outcome, "permissions": permissions}, nil
 	})
 	complete(w, value, err)
+}
+
+// keepsManager refuses a change that would leave a project with nobody who can
+// manage it. Without a manager, only the instance administrator could give
+// anyone access again. A connected app does not count as the one that stays:
+// the app itself can end its connection at any time.
+func keepsManager(ctx context.Context, tx *sql.Tx, project, leaving string) error {
+	var stays bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM grants g JOIN credentials c ON c.id=g.credential_id
+		WHERE g.project_id=? AND g.credential_id<>? AND g.can_manage=1 AND c.revoked=0 AND c.is_admin=0
+		AND NOT EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id))`, project, leaving).Scan(&stays); err != nil {
+		return err
+	}
+	if stays {
+		return nil
+	}
+	return core.Fail("last_manager", "This is the project's last personal login that can manage it, so removing it would lock everyone out. Give another personal login manage first, then try again.", 409)
 }
 
 func (a *api) revoke(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +320,11 @@ func (a *api) revoke(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		if revoked == 0 && (read != 0 || write != 0 || manage != 0) {
+			if manage != 0 {
+				if err = keepsManager(ctx, tx, scope.ProjectID, id); err != nil {
+					return nil, err
+				}
+			}
 			// This URL revokes only its project's authority. A credential may
 			// retain a grant elsewhere; never revoke another project's access.
 			if _, err = tx.ExecContext(ctx, "UPDATE grants SET can_read=0,can_write=0,can_manage=0 WHERE credential_id=? AND project_id=?", id, scope.ProjectID); err != nil {

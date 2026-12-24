@@ -168,7 +168,7 @@ func TestStalledReportsNeitherHoldTheCheckNorSettleIssues(t *testing.T) {
 	if err := EnsureSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	m := New(db, Config{RestoreProofFile: filepath.Join(dir, "proof"), DeployWaitFile: filepath.Join(dir, "wait"), OutsideCheckFile: filepath.Join(dir, "outside")})
+	m := New(db, Config{RestoreProofFile: filepath.Join(dir, "proof"), DeployWaitFile: filepath.Join(dir, "wait"), KeyCopyFile: filepath.Join(dir, "outside")})
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	limits := thresholds{restoreProofMaxAge: restoreProofMaxAge}
 	poll := func(ctx context.Context) []finding {
@@ -190,13 +190,13 @@ func TestStalledReportsNeitherHoldTheCheckNorSettleIssues(t *testing.T) {
 	settle([]finding{
 		{kind: "restore_proof", ok: true, problems: []observation{{kind: "restore_proof", severity: "critical", detail: "failed"}}},
 		{kind: "deploy_wait", ok: true, problems: []observation{{kind: "deploy_wait", severity: "warning", detail: "waiting"}}},
-		{kind: "backup_offsite", ok: true, problems: []observation{{kind: "backup_offsite", subject: outsideCheckSubject, severity: "warning", detail: "failing"}}},
+		{kind: "backup_offsite", ok: true, problems: []observation{{kind: "backup_offsite", subject: keyCopySubject, severity: "warning", detail: "failing"}}},
 	})
 
 	release := make(chan struct{})
 	m.proofReads = backuphealth.NewReads(func(string) (backuphealth.RestoreProof, error) { <-release; return backuphealth.RestoreProof{}, nil })
 	m.waitReads = backuphealth.NewReads(func(string) (backuphealth.DeployWait, error) { <-release; return backuphealth.DeployWait{}, nil })
-	m.outsideReads = backuphealth.NewReads(func(string) (backuphealth.OutsideCheck, error) { <-release; return backuphealth.OutsideCheck{}, nil })
+	m.keyCopyReads = backuphealth.NewReads(func(string) (backuphealth.KeyCopy, error) { <-release; return backuphealth.KeyCopy{}, nil })
 	started := time.Now()
 	stalled := poll(ctx)
 	close(release)

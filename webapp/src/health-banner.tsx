@@ -17,6 +17,7 @@ const healthLabels: Record<string, string> = {
   overload: 'Server overloaded',
   coderabbit_chat_limit: 'CodeRabbit chat limit',
   computer_quiet: 'Computer gone quiet',
+  contact_missing: 'Project has no coordinator',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',

@@ -214,7 +214,11 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 	case "job":
 		var brief string
 		var current int64
-		err = tx.QueryRowContext(ctx, `SELECT j.title,j.brief,j.status,coalesce(j.worker_id,''),j.revision,j.updated_at,coalesce(p.job_revision,0) FROM jobs j LEFT JOIN job_progress p ON p.project_id=j.project_id AND p.job_id=j.id WHERE j.project_id=? AND j.id=?`, project, h.owner).
+		// Progress is updated with the last appended sequence. Imported
+		// checkpoints may share one job revision, so revision is not identity.
+		err = tx.QueryRowContext(ctx, `SELECT j.title,j.brief,j.status,coalesce(j.worker_id,''),j.revision,j.updated_at,
+ coalesce((SELECT sequence FROM job_progress_history WHERE project_id=p.project_id AND job_id=p.job_id ORDER BY sequence DESC LIMIT 1),0)
+ FROM jobs j LEFT JOIN job_progress p ON p.project_id=j.project_id AND p.job_id=j.id WHERE j.project_id=? AND j.id=?`, project, h.owner).
 			Scan(&item.Title, &brief, &item.Status, &item.WorkerID, &revision, &item.At, &current)
 		if err != nil {
 			break
@@ -223,7 +227,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		if h.source == sourceProgress {
 			var summary, next, blocker, evidence, at string
 			var entry int64
-			err = tx.QueryRowContext(ctx, `SELECT summary,next,blocker,evidence_json,created_at,job_revision FROM job_progress_history WHERE sequence=CAST(? AS INTEGER) AND project_id=? AND job_id=?`, h.key, project, h.owner).Scan(&summary, &next, &blocker, &evidence, &at, &entry)
+			err = tx.QueryRowContext(ctx, `SELECT summary,next,blocker,evidence_json,created_at,sequence FROM job_progress_history WHERE sequence=CAST(? AS INTEGER) AND project_id=? AND job_id=?`, h.key, project, h.owner).Scan(&summary, &next, &blocker, &evidence, &at, &entry)
 			currentDoc = doc{owner: h.owner, title: item.Title, body: joinText(summary, next, blocker, evidenceText(evidence))}
 			if entry == current {
 				at = ""

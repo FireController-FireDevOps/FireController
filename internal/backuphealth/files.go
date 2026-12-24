@@ -93,22 +93,23 @@ func ReadDeployWait(path string) (DeployWait, error) {
 	return result, nil
 }
 
-// OutsideCheck is the host heartbeat's own result for the backup check it
-// reports to the external monitor. FailingSince is empty while it passes.
-type OutsideCheck struct {
+// KeyCopy is the last result of the host job that keeps the backup key beside
+// the offsite copies (tools/recovery/backup_key.py). FailingSince is empty
+// while it works.
+type KeyCopy struct {
 	Version      int    `json:"version"`
 	ObservedAt   string `json:"observed_at"`
 	FailingSince string `json:"failing_since"`
 	Problem      string `json:"problem"`
 }
 
-var outsideProblemPattern = regexp.MustCompile(`^[a-z0-9 :]{0,100}$`)
+var keyCopyProblemPattern = regexp.MustCompile(`^[a-z0-9 ,_-]{0,100}$`)
 
-func ReadOutsideCheck(path string) (OutsideCheck, error) {
-	var result OutsideCheck
+func ReadKeyCopy(path string) (KeyCopy, error) {
+	var result KeyCopy
 	body, err := readPrivate(path)
-	if err != nil || strictjson.Decode(body, &result) != nil || result.Version != 1 || !outsideProblemPattern.MatchString(result.Problem) {
-		return OutsideCheck{}, ErrInvalid
+	if err != nil || strictjson.Decode(body, &result) != nil || result.Version != 1 || !keyCopyProblemPattern.MatchString(result.Problem) {
+		return KeyCopy{}, ErrInvalid
 	}
 	return result, nil
 }

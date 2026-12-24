@@ -53,6 +53,8 @@ export function errorText(error: unknown): string {
     if (error.code === 'browser_storage_unavailable')
       return 'Enable session storage for this site to retain this tab’s connection across reloads.';
     if (error.status === 404) return 'This item is unavailable in the connected project.';
+    if (error.code === 'service_restarting')
+      return 'FireController isn’t answering, probably because it is restarting. This loads by itself once it is back.';
     if (error.code === 'connection_failed' || error.code === 'deadline_exceeded')
       return 'The service could not be reached in time. Try again when the connection is available.';
   }

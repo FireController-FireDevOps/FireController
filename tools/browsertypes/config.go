@@ -209,6 +209,8 @@ var roots = []root{
 	{TS: "ComputerEvent", Pkg: "internal/computers", Go: "Event", Fields: map[string]string{"state": computerState}},
 	{TS: "Computer", Pkg: "internal/computers", Go: "Computer", Fields: map[string]string{"state": computerState + "|'off'"}},
 	{TS: "Computers", Pkg: "internal/computers", Go: "List"},
+	{TS: "PhoneAlert", Pkg: "internal/instancehealth", Go: "PhoneAlert"},
+	{TS: "PhoneAlertList", Pkg: "internal/instancehealth", Go: "PhoneAlertList"},
 	{TS: "WorkerContact", Pkg: "internal/core", Go: "WorkerPresenceItem"},
 	{TS: "WorkerPresence", Pkg: "internal/core", Go: "WorkerPresence"},
 	{TS: "NextReviews", Pkg: "internal/reviewexec", Go: "NextReviews"},

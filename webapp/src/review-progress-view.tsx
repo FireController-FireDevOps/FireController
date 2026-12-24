@@ -124,7 +124,13 @@ export function useReviewProgress(pulls: readonly ReviewProgressPull[]) {
 }
 export type ReviewLaneTone = 'ok' | 'working' | 'waiting' | 'blocked' | 'muted';
 
-function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: boolean, showingAdjudication: boolean) {
+function laneSummary(
+  value: ReviewRoundProgress,
+  queued: boolean,
+  started: boolean,
+  showingFixes: boolean,
+  showingAdjudication: boolean,
+) {
   const stopReason = roundProgressStopReason(value);
   const allowance = roundProgressAllowance(value);
   // With fixes due on line 1, a stopped lane leads line 2 with its count
@@ -157,7 +163,9 @@ function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: 
   let awaitingResult: { text: string } | undefined;
   if (value.pending_execution !== undefined && value.pending_adjudication !== undefined) {
     if (!queued && !value.wait && value.pending_execution > 0) {
-      awaitingResult = { text: `${value.pending_execution} awaiting review result` };
+      // queued_since names a request that no attempt has taken yet.
+      const unstarted = !!value.queued_since && !started;
+      awaitingResult = { text: `${value.pending_execution} ${unstarted ? 'queued' : 'awaiting review result'}` };
       rest.push(awaitingResult);
     }
     if (!showingAdjudication && value.pending_adjudication > 0)
@@ -172,6 +180,8 @@ export type ReviewProgressViewProps = {
   stale?: boolean;
   value?: ReviewRoundProgress;
   queued?: boolean;
+  /** A review has started, so pending ones are not all still queued. */
+  started?: boolean;
   status?: ReactNode;
   tone?: ReviewLaneTone;
   history?: string;
@@ -188,6 +198,7 @@ export type ReviewProgressViewProps = {
 export function ReviewProgressView({
   value,
   queued = false,
+  started = false,
   status,
   tone,
   history,
@@ -206,7 +217,7 @@ export function ReviewProgressView({
   ) : (
     status
   );
-  const summary = value?.configured ? laneSummary(value, queued, showingFixes, !!adjudication) : undefined;
+  const summary = value?.configured ? laneSummary(value, queued, started, showingFixes, !!adjudication) : undefined;
   const promoted = !explicitStatus ? summary?.awaitingResult : undefined;
   const currentStatus = explicitStatus || (promoted && <span>{promoted.text}</span>);
   if (!summary && !currentStatus) return null;

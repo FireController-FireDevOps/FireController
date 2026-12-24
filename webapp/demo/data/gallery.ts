@@ -614,6 +614,12 @@ const issues = [
     'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
     { subject: 'laptop' },
   ),
+  issue(
+    'contact_missing',
+    'warning',
+    'Paper Boats has no coordinator, so messages to its coordinator are refused and alerts that nobody else owns reach no one there. Ask a manager of that project to set one on a worker’s page or with project_role_set.',
+    { subject: 'project_boats' },
+  ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
   issue('overload', 'warning', 'Some reads were refused.'),
@@ -800,6 +806,19 @@ export const gallery: DemoProject = {
         },
       ],
       page: { has_more: false },
+    },
+    'health/phone-alerts': {
+      items: issues
+        .filter((item) => item.severity === 'critical')
+        .slice(0, 6)
+        .map((item, index) => ({
+          id: 40 - index,
+          sent_at: ago(20 + index * 5 * hours),
+          title: `FireController critical: ${item.kind}`,
+          priority: 'urgent',
+          body: item.detail,
+          issue_id: item.id,
+        })),
     },
     'health/computers': {
       project_id: own.id,
