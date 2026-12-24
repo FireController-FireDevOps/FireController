@@ -415,15 +415,19 @@ Observe completion against the admitted PR/head, trigger and configured provider
 
 A push or a changed base branch can make CodeRabbit stop a running review. Scheduled recovery ends such a review once a fresh PR read shows a new head, another base branch or a closed PR. New commits on the same base branch don't count.
 
-- **Stopped without a result:** `failed` / `target_superseded`. The original check must report a stop. An earlier pass must have seen that stop, and a new read at least 3 minutes after the check ended must still find no result. After 40 minutes from the trigger the second read isn't needed. A running, missing or conflicting check never justifies this.
+- **Stopped without a result:** `failed` / `target_superseded`. The original check must report a stop. An earlier pass must have seen that stop, and a new read at least 3 minutes after the check ended must still find no result. After 40 minutes from the trigger the second read isn't needed. A running, missing or conflicting check never justifies this. After a push it also waits until the new head is 5 minutes old, up to those 40 minutes, so pushes that are still arriving don't stop the replacement too.
 - **Finished, but for another comparison:** `failed` / `hosted_comparison_changed`, when the result's range can't be matched to the request. The same waits apply, and a running check holds it. The ordinary external import keeps the findings, without the request's round.
 
 Both release the lane and use no round. In the same transaction FireController:
 
 - **Asks again.** Automatic scheduling makes its own next request. A stopped explicit request is filed once more for the current head as an ordinary request under the original requester's current access, without the old request's overrides. Closed or used-up rounds, pauses, pending findings and allowance waits hold it as usual. A later push while it is queued files nothing more. After a result for another comparison, its findings come first and an explicit request isn't repeated.
-- **Tells the PR's agent once,** by the [stopped-request recipient rules](review-notifications.md). The message says what changed and whether the review was asked for again. A closed PR sends nothing.
+- **Tells the PR's agent once,** by the [stopped-request recipient rules](review-notifications.md). The message says what changed, that it wasted a CodeRabbit review, and whether the review was asked for again. A closed PR sends nothing.
 
 A result of a stopped review that still arrives is kept, with at most one round for the original and its replacement together.
+
+FireController keeps no count of its own for the Hosted limit; it asks CodeRabbit before each review, so a stopped review counts exactly as CodeRabbit counts it. In the reviews from 12 to 23 Dec 2026, CodeRabbit offered the slot again each of the four times it was asked more than two minutes after a push stopped a review and before the hour was up, and the next review ran. It never did so after a finished review under the hourly limit. That is what the records show, not a CodeRabbit promise, and the work and time are lost either way.
+
+**Before pushing,** an agent is told while a Hosted review runs on the PR's current head. A client sending `X-FC-Hosted-Running: 1` receives `hosted_review_running: true` on each CI-watch target and on a single-PR review watch. Bound CLI and MCP clients send it and add `hosted_review_action`, which says to hold pushes, retargets and restacks unless they can't wait, and that FireController asks for a lost review again by itself. Nothing blocks an urgent push. The read is best effort and changes no verdict or wake condition.
 
 ### Prompt completion observation
 

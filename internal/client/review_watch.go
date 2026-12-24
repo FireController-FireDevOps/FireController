@@ -33,6 +33,10 @@ type ReviewWatchResult struct {
 	IncomingRoutesPending int64 `json:"incoming_routes_pending,omitempty"`
 	// Client-composed next step for IncomingRoutesPending; never read from the wire.
 	IncomingRoutesAction string `json:"incoming_routes_action,omitempty"`
+	// A Hosted review runs on the PR's current head on a single-PR watch.
+	HostedReviewRunning bool `json:"hosted_review_running,omitempty"`
+	// Client-composed next step for HostedReviewRunning; never read from the wire.
+	HostedReviewAction string `json:"hosted_review_action,omitempty"`
 	// The PR's own accepted findings without a fix on a single-PR watch.
 	OwnPendingFixes    int64           `json:"own_pending_fixes,omitempty"`
 	OwnPendingFixItems []OwnFindingRef `json:"own_pending_fix_items,omitempty"`
@@ -91,12 +95,16 @@ func (c *Client) WatchReviews(ctx context.Context, o ReviewWatchOptions, seconds
 	if !c.validReviewWatch(out, o) {
 		return ReviewWatchResult{}, invalidResponse()
 	}
+	out.HostedReviewAction = HostedReviewAction(o.PullNumber, out.HostedReviewRunning)
 	out.IncomingRoutesAction = IncomingRoutesAction(o.PullNumber, out.IncomingRoutesPending)
 	out.OwnPendingFixesAction = OwnPendingFixesAction(o.PullNumber, out.OwnPendingFixes, out.OwnPendingFixItems)
 	out.OwnUndecidedFindingsAction = OwnUndecidedFindingsAction(o.PullNumber, out.OwnUndecidedFindings, out.OwnUndecidedItems)
 	return out, nil
 }
 func (c *Client) validReviewWatch(v ReviewWatchResult, o ReviewWatchOptions) bool {
+	if v.HostedReviewAction != "" || o.PullNumber == 0 && v.HostedReviewRunning {
+		return false
+	}
 	if v.IncomingRoutesAction != "" || v.IncomingRoutesPending < 0 || v.IncomingRoutesPending > maxIncomingRoutePending || o.PullNumber == 0 && v.IncomingRoutesPending != 0 {
 		return false
 	}

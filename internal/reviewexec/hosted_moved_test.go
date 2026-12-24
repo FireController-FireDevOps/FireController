@@ -38,7 +38,7 @@ func TestLostHostedReviewAsksAgainWithinLimitsAndTellsTheAgentOnce(t *testing.T)
 		queued int
 		notice []string
 	}{
-		"push":           {move: HostedMove{pushed, "main", "open"}, queued: 1, notice: []string{"its commit changed", "used no round", "has asked for the review again"}},
+		"push":           {move: HostedMove{pushed, "main", "open"}, queued: 1, notice: []string{"its commit changed", "wasted a CodeRabbit review", "used no round", "has asked for the review again"}},
 		"base change":    {move: HostedMove{same, "other", "open"}, queued: 1, notice: []string{"its base branch changed", "has asked for the review again"}},
 		"both":           {move: HostedMove{pushed, "other", "open"}, queued: 1, notice: []string{"its commit and base branch changed"}},
 		"lane closed":    {move: HostedMove{pushed, "main", "open"}, close: true, notice: []string{"not asked for again: Hosted reviews are closed"}},

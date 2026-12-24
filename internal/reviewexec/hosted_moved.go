@@ -182,13 +182,13 @@ func publishMovedReviewNotice(ctx context.Context, tx *sql.Tx, o Operation, anch
 			change = "its commit and base branch changed"
 		}
 	}
-	lost := "CodeRabbit stopped without a result after " + change + " during the review."
+	lost := "CodeRabbit stopped without a result after " + change + " during the review. That wasted a CodeRabbit review."
 	if reason == HostedComparisonChangedReason {
 		lost = "CodeRabbit's result doesn't match this request because " + change + " during the review. Its findings are kept as a separate result."
 	}
-	next := "FireController has asked for the review again. Please don't push or change the base branch while it runs."
+	next := "FireController has asked for the review again, so you don't need to. Hold pushes and base changes while it runs, unless they can't wait."
 	if automatic {
-		next = "FireController will ask for the review again when the PR's turn comes. Please don't push or change the base branch while it runs."
+		next = "FireController will ask for the review again when the PR's turn comes, so you don't need to. Hold pushes and base changes while it runs, unless they can't wait."
 	}
 	if automatic && reason == HostedComparisonChangedReason {
 		next = "Handle those findings first. FireController will then ask for the review again when the PR's turn comes."

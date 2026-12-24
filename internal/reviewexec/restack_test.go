@@ -233,3 +233,60 @@ func TestRestackOnlyAConflictBlocksTheOwner(t *testing.T) {
 	}
 
 }
+
+// A running review in either lane keeps its PR where it is, whichever lane is
+// held on the moved parent. The PR's own parent may still move: a base branch
+// that only gains commits doesn't stop a review. The held-back restack follows
+// by itself once the review ends.
+func TestRestackWaitsForAReviewInEitherLane(t *testing.T) {
+	for _, lanes := range [][2]string{{"hosted", "cli"}, {"cli", "hosted"}, {"hosted", "hosted"}, {"cli", "cli"}} {
+		held, running := lanes[0], lanes[1]
+		t.Run(held+" held, "+running+" running", func(t *testing.T) {
+			f := newAttemptFixture(t)
+			f.configure(t, attemptProject, "test-capability", 0, false)
+			admissionSQL(t, f, `UPDATE projects SET github_repository_id=1 WHERE id=?`, attemptProject)
+			reset := func() {
+				restacks.mu.Lock()
+				defer restacks.mu.Unlock()
+				clear(restacks.last)
+				clear(restacks.push)
+			}
+			reset()
+			t.Cleanup(reset)
+			mux := http.NewServeMux()
+			opvars.Register(mux, f.store)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+settingsmodel.AutoRestack, strings.NewReader(`{"scope":"project","value":"on","expected_revision":0}`))
+			req.Header.Set("Authorization", "Bearer "+f.admin)
+			req.Header.Set("Idempotency-Key", "restack-lanes")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != 200 {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			var moved []int64
+			f.e.SetRestacker("test-capability", func(ctx context.Context, target RestackTarget) (RestackOutcome, error) {
+				if !target.BeforePush(ctx) {
+					return RestackOutcome{Outcome: "disabled"}, nil
+				}
+				moved = append(moved, target.PullNumber)
+				return RestackOutcome{Outcome: "skipped"}, nil
+			})
+			// PR 4 is stacked on PR 2; both are held on their moved parents.
+			parent, child := strings.Repeat("d", 40), strings.Repeat("a", 40)
+			body := fmt.Sprintf(`{"sequence":0,"phase":"selection","outcome":"held","reason":"parent_moved","candidates":[{"pull_number":2,"head_sha":"%s","outcome":"held","reason":"parent_moved"},{"pull_number":4,"head_sha":"%s","outcome":"held","reason":"parent_moved"}],"first_seen_at":"","last_seen_at":"","occurrences":0}`, parent, child)
+			admissionSQL(t, f, `INSERT INTO review_selection_decision_history(project_id,channel,phase,fingerprint,body,first_seen_at,last_seen_at,occurrences) VALUES(?,?,'selection','f',?,?,?,1)`, attemptProject, held, body, stamp(), stamp())
+			a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "restack-lane", running, 4, 1))
+			f.e.restackPass(t.Context(), io.Discard)
+			if len(moved) != 1 || moved[0] != 2 {
+				t.Fatal("only the parent may move while its child is under review", moved)
+			}
+			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "failed", "process_failed", ""); err != nil {
+				t.Fatal(err)
+			}
+			f.e.restackPass(t.Context(), io.Discard)
+			if len(moved) != 2 || moved[1] != 4 {
+				t.Fatal("the child was left behind after its review ended", moved)
+			}
+		})
+	}
+}

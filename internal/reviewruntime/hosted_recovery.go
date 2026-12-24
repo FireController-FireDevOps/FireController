@@ -404,6 +404,13 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 			if settle && attempt.State == "active" {
 				if reason := hostedMovedSettlement(captured.Reason, check, trigger.CreatedAt, snapshot.ObservedAt); reason != "" {
 					if move, moved := hostedMove(ctx, reader, repository.FullName, anchor); moved {
+						// Pushes still arriving would stop the replacement too.
+						if reason == reviewexec.HostedSupersededReason && move.State == "open" && move.HeadSHA != anchor.CandidateSHA && snapshot.ObservedAt.Sub(trigger.CreatedAt) < hostedSupersededGrace {
+							if quiet, err := engine.HostedHeadQuiet(ctx, project, anchor.PullNumber, move.HeadSHA, snapshot.ObservedAt); err != nil || !quiet {
+								result.State, result.Reason = attempt.State, captured.Reason
+								return result, err
+							}
+						}
 						result.State, result.Reason = "failed", reason
 						_, err = engine.SettleHostedMoved(ctx, attempt, reason, externalID, move)
 						return result, err

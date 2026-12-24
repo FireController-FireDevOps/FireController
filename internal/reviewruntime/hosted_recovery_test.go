@@ -631,12 +631,14 @@ func TestRecoverHostedStoppedAfterMoveSettlesEarly(t *testing.T) {
 	for name, tc := range map[string]struct {
 		head, base string
 		stopped    time.Duration
+		pushed     time.Duration // since the new head was first recorded
 		want       string
 	}{
-		"push":        {head: strings.Repeat("7", 40), stopped: 5 * time.Minute, want: "failed"},
-		"base change": {base: "other", stopped: 5 * time.Minute, want: "failed"},
-		"unmoved":     {stopped: 5 * time.Minute, want: "active"},
-		"fresh stop":  {head: strings.Repeat("7", 40), stopped: time.Minute, want: "active"},
+		"push":          {head: strings.Repeat("7", 40), stopped: 5 * time.Minute, pushed: 6 * time.Minute, want: "failed"},
+		"still pushing": {head: strings.Repeat("7", 40), stopped: 5 * time.Minute, pushed: time.Minute, want: "active"},
+		"base change":   {base: "other", stopped: 5 * time.Minute, want: "failed"},
+		"unmoved":       {stopped: 5 * time.Minute, want: "active"},
+		"fresh stop":    {head: strings.Repeat("7", 40), stopped: time.Minute, pushed: 6 * time.Minute, want: "active"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
@@ -655,6 +657,15 @@ func TestRecoverHostedStoppedAfterMoveSettlesEarly(t *testing.T) {
 			pull := reviewprovider.Pull{Number: 2, State: "open", HeadSHA: attempt.Anchor.CandidateSHA, BaseRef: attempt.Anchor.BaseRef}
 			if tc.head != "" {
 				pull.HeadSHA = tc.head
+				at := time.Now().UTC().Add(-tc.pushed).Format(time.RFC3339Nano)
+				for _, stmt := range []string{
+					`INSERT INTO review_snapshots(project_id,snapshot_id,revision,repository_id,source,observed_at,recorded_at,payload_sha256) VALUES(?1,'review_snapshot_pushed',(SELECT coalesce(max(revision),0)+1 FROM review_snapshots WHERE project_id=?1),1,'native-executor',?3,?3,'` + strings.Repeat("a", 64) + `')`,
+					`INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json) SELECT ?1,2,revision,'Pushed','open',?2,'main','` + strings.Repeat("b", 40) + `','success','mergeable',1,0,0,'[]','[]' FROM review_snapshots WHERE project_id=?1 AND snapshot_id='review_snapshot_pushed' AND recorded_at=?3`,
+				} {
+					if _, err := f.store.DB().Exec(stmt, f.project, tc.head, at); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if tc.base != "" {
 				pull.BaseRef = tc.base
