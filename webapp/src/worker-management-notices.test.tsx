@@ -10,7 +10,7 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('react', async original => {
   const actual = await original<typeof import('react')>();
-  return { ...actual, useState: <T,>(initial: T) => [initial, fixture.setName] };
+  return { ...actual, useEffect: vi.fn(), useState: <T,>(initial: T) => [initial, fixture.setName] };
 });
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: { items: [] }, isPending: false }), useQueryClient: () => ({ invalidateQueries: vi.fn() }),

@@ -47,7 +47,7 @@ const serverErrorCodes = new Set([
   'schema_unsupported', 'search_cursor_changed', 'search_too_broad', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured', 'worker_name_changed',
   'no_role_holder', 'job_unassigned', 'ambiguous_recipient', 'role_limit', 'worker_retired',
-  'project_presentation_revision_conflict', 'role_brief_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
+  'project_presentation_revision_conflict', 'role_brief_revision_conflict', 'role_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
 
 export class ApiError extends Error {
@@ -702,14 +702,14 @@ function validReviewPage(value: unknown, options: PageOptions): value is Record<
   return validPage(value, defaultLimit(options)) && (value.has_more || !value.cursor);
 }
 function validInboxItem(value: unknown, worker: string): value is InboxItem {
-  return record(value) && keys(value, ['id', 'conversation_id', 'sender_worker_id', 'recipient_worker_id', 'preview', 'preview_truncated', 'seen', 'acknowledged', 'created_at'], ['historical_import']) && (value.historical_import === undefined || value.historical_import === true) && id(value.id) && id(value.conversation_id) && workerIdentity(value.sender_worker_id) && value.recipient_worker_id === worker && contentText(value.preview, 1024, true) && [...value.preview].length <= 160 && typeof value.preview_truncated === 'boolean' && typeof value.seen === 'boolean' && typeof value.acknowledged === 'boolean' && (!value.acknowledged || value.seen) && timestamp(value.created_at);
+  return record(value) && keys(value, ['id', 'conversation_id', 'sender_worker_id', 'recipient_worker_id', 'preview', 'preview_truncated', 'seen', 'acknowledged', 'created_at'], ['historical_import']) && (value.historical_import === undefined || value.historical_import === true) && id(value.id) && id(value.conversation_id) && retainedRecipientWorkerID(value.sender_worker_id) && value.recipient_worker_id === worker && contentText(value.preview, 1024, true) && [...value.preview].length <= 160 && typeof value.preview_truncated === 'boolean' && typeof value.seen === 'boolean' && typeof value.acknowledged === 'boolean' && (!value.acknowledged || value.seen) && timestamp(value.created_at);
 }
 function validMessage(value: unknown, conversation: string): value is Message {
-  return record(value) && keys(value, ['id', 'conversation_id', 'sender_worker_id', 'recipient_worker_id', 'body', 'created_at'], ['reply_to_message_id', 'historical_import']) && (value.historical_import === undefined || value.historical_import === true) && id(value.id) && value.conversation_id === conversation && workerIdentity(value.sender_worker_id) && workerIdentity(value.recipient_worker_id) && (value.reply_to_message_id === undefined || id(value.reply_to_message_id)) && contentText(value.body, 16384) && timestamp(value.created_at);
+  return record(value) && keys(value, ['id', 'conversation_id', 'sender_worker_id', 'recipient_worker_id', 'body', 'created_at'], ['reply_to_message_id', 'historical_import']) && (value.historical_import === undefined || value.historical_import === true) && id(value.id) && value.conversation_id === conversation && retainedRecipientWorkerID(value.sender_worker_id) && retainedRecipientWorkerID(value.recipient_worker_id) && (value.reply_to_message_id === undefined || id(value.reply_to_message_id)) && contentText(value.body, 16384) && timestamp(value.created_at);
 }
 function validEvent(value: unknown, project: string, worker: string): value is MessageEvent {
   if (!record(value) || !keys(value, ['sequence', 'project_id', 'type', 'resource_id', 'revision', 'actor_id', 'payload', 'created_at']) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || value.project_id !== project || !id(value.resource_id) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !id(value.actor_id) || !timestamp(value.created_at) || !record(value.payload)) return false;
-  if (value.type === 'message.sent') return keys(value.payload, ['conversation_id', 'recipient_worker_id', 'sender_worker_id']) && id(value.payload.conversation_id) && value.payload.recipient_worker_id === worker && workerIdentity(value.payload.sender_worker_id);
+  if (value.type === 'message.sent') return keys(value.payload, ['conversation_id', 'recipient_worker_id', 'sender_worker_id']) && id(value.payload.conversation_id) && value.payload.recipient_worker_id === worker && retainedRecipientWorkerID(value.payload.sender_worker_id);
   if (value.type === 'message.seen' || value.type === 'message.acknowledged') return keys(value.payload, ['conversation_id', 'recipient_worker_id']) && id(value.payload.conversation_id) && value.payload.recipient_worker_id === worker;
   return false;
 }
@@ -1206,13 +1206,19 @@ export class Api {
     return this.browserMutation(this.projectRoute(`workers/${encodeURIComponent(worker)}/role-brief`),'PUT',actor,key,{expected_revision:revision,body},200,(v):v is {id:string;revision:number;outcome:string}=>record(v)&&keys(v,['id','revision','outcome'])&&v.id===worker&&(v.outcome==='updated'&&v.revision===revision+1||v.outcome==='unchanged'&&v.revision===revision),signal);
   }
   async projectRoles(signal?:AbortSignal):Promise<ProjectRoles>{
-    const value=await this.finiteGet(this.projectRoute('roles'),signal,undefined,64<<10,assessmentJSON);
+    // Each of 64 roles can contain a 256-byte retained worker ID escaped to
+    // 1536 JSON bytes. 2 KiB per row covers all other bounded fields; the
+    // envelope includes the exact project ID.
+    const value=await this.finiteGet(this.projectRoute('roles'),signal,undefined,(64 * 2 + 4)<<10,assessmentJSON);
     if(!record(value)||!conforms(value,'ProjectRoles')||value.project_id!==this.projectId||value.items.length>64||!value.items.every(validProjectRole)||new Set(value.items.map(r=>r.role)).size!==value.items.length)throw new ApiError('invalid_response','The service returned invalid roles.');
     return value;
   }
   async projectRoleHistory(role:string, options:PageOptions={},signal?:AbortSignal):Promise<ProjectRoleHistory>{
     if(!projectRoleName(role))throw new ApiError('invalid_request','Select a valid role.');
-    const value=await this.finiteGet(withQuery(this.projectRoute(`roles/${role}/history`),coordinationQuery(options)),signal,undefined,64<<10,assessmentJSON);
+    // At most the requested (1–100) rows, each with the same escaped holder
+    // plus two bounded ASCII actor IDs, revision and time. Allow a fully
+    // escaped 4096-byte cursor and the role/envelope separately.
+    const value=await this.finiteGet(withQuery(this.projectRoute(`roles/${role}/history`),coordinationQuery(options)),signal,undefined,(defaultLimit(options) * 2 + 32)<<10,assessmentJSON);
     if(!record(value)||!conforms(value,'ProjectRoleHistory')||value.role!==role||!coordinationPage({items:value.items,has_more:value.has_more,cursor:value.cursor},defaultLimit(options)))throw new ApiError('invalid_response','The service returned invalid role history.');
     let previous=Infinity;
     for(const item of value.items){if(!positive(item.revision)||item.revision>=previous||item.worker_id!==''&&!retainedRecipientWorkerID(item.worker_id)||!id(item.actor_id)||item.actor_worker_id!==''&&!workerIdentity(item.actor_worker_id)||!coordinationTime(item.created_at))throw new ApiError('invalid_response','The service returned invalid role history.');previous=item.revision;}

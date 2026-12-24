@@ -409,3 +409,46 @@ it('displays explicit role brief startup read guidance and admits the full job a
   try { expect(render(<MessageComposer/>)).toContain('maxLength="132"'); } finally { context.composerDraft = []; }
   client.clear();
 });
+
+it.each([false,true])('refetches changed role authority without changing local or retained input (uncertain=%s)',async uncertain=>{
+ const actions=new BrowserActionMemory(()=> 'original-role-key');
+ const slot=JSON.stringify(['project-roles','worker_two']);
+ const input={actor:'worker_one',role:'contact',revision:1,worker:'worker_two'};
+ const conflict=new ApiError('role_revision_conflict','changed',409);
+ if(uncertain){
+   await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','lost',0,true);},new AbortController().signal)).rejects.toMatchObject({outcomeUnknown:true});
+   await expect(actions.run(slot,input,async()=>{throw conflict;},new AbortController().signal)).rejects.toBe(conflict);
+ }
+ const api=workspace(true,'worker_one',actions);
+ const fresh={items:[{role:'contact',worker_id:'worker_three',state:'held',revision:2}]};
+ const read=vi.fn(async()=>fresh);
+ Object.assign(api,{projectRoles:read});
+ const client=new QueryClient();
+ const key=['test','worker_one','project-roles'];
+ client.setQueryData(key,{items:[{role:'contact',worker_id:'worker_one',state:'held',revision:1}]});
+ const view=()=>{
+   context.composerDraft=[['','contact'],['','']];
+   if(!uncertain)context.composerDraft.push([undefined,conflict]);
+   try{return renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_two" editable/></QueryClientProvider>);}
+   finally{context.composerDraft=[];}
+ };
+ context.effects=[];
+ expect(view()).toContain('Reload roles');
+ const effect=context.effects.find(e=>e.deps?.includes(conflict));
+ expect(effect).toBeDefined();
+ effect?.run();
+ await vi.waitFor(()=>expect(client.getQueryData(key)).toEqual(fresh));
+ expect(read).toHaveBeenCalledTimes(1);
+ const html=view();
+ expect(html).toContain('worker_three');
+ expect(html).toContain('value="contact"');
+ if(uncertain){
+   expect(html).toContain('original-role-key');
+   expect(html).toContain('revision 1');
+   expect(actions.get(slot)).toMatchObject({input,key:'original-role-key',uncertain:true});
+ }else{
+   expect(actions.get(slot)).toBeUndefined();
+   expect(html).toContain('Assign role');
+ }
+ client.clear();
+});

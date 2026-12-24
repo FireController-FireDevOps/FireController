@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -240,6 +241,9 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 			if err = core.CheckActiveWorker(ctx, tx, scope.ProjectID, request.WorkerID); err != nil {
 				return nil, err
 			}
+			if (role == "contact" || role == "review-queue-owner") && !core.ValidMessageReplayID(request.WorkerID) {
+				return nil, core.Fail("validation_failed", "This built-in notice role requires a worker identity compatible with Controller message replay.", http.StatusBadRequest)
+			}
 		}
 		if current.Revision == 0 {
 			var count int
@@ -304,7 +308,22 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := "project.role.history:" + role
-	anchor, err := h.store.ParseCursor(scope, filter, r.URL.Query().Get("cursor"))
+	cursorScope, cursorFilter := scope, filter
+	// Retained projects may resolve from short handles to long exact IDs.
+	// Compact only the cursor binding, never authorization or SQL selectors.
+	// Separate the filter domain so an actual project ID resembling a digest
+	// cannot accept a different project's compact cursor.
+	if len(scope.ProjectID) > 128 {
+		cursorScope.ProjectID = fmt.Sprintf("inbox-role-project-sha256:%x", sha256.Sum256([]byte(scope.ProjectID)))
+		cursorFilter = "project.role.history.compact:" + role
+	}
+	token := r.URL.Query().Get("cursor")
+	anchor, err := h.store.ParseCursor(cursorScope, cursorFilter, token)
+	if err != nil && cursorFilter != filter {
+		// Previously issued raw cursors that still fit the parser bound retain
+		// their exact original project, principal and role binding.
+		anchor, err = h.store.ParseCursor(scope, filter, token)
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -342,7 +361,7 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 	cursor, more := "", len(items) > limit
 	if more {
 		items = items[:limit]
-		cursor = h.store.Cursor(scope, filter, strconv.FormatInt(items[len(items)-1].Revision, 10))
+		cursor = h.store.Cursor(cursorScope, cursorFilter, strconv.FormatInt(items[len(items)-1].Revision, 10))
 	}
 	core.WriteJSON(w, http.StatusOK, RoleHistoryPage{Role: role, Items: items, Cursor: cursor, HasMore: more})
 }

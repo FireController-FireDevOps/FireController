@@ -230,6 +230,11 @@ func validInboxAttention(item InboxItem, filter InboxFilter) bool {
 		a.PullNumber >= 0 && a.PullNumber <= 2147483647 && (a.Lane == "" || oneReviewOf(a.Lane, "cli", "hosted")) &&
 		(a.OperationID == "" || cleanText(a.OperationID, 128)) && (a.EvidenceID == "" || ValidateReviewEvidenceID(a.EvidenceID) == nil)
 }
+
+// A resolved recipient is retained response data, not a URL or header selector.
+// Match Inbox's validStoredRecipientID contract.
+func validStoredMessageRecipientID(value string) bool { return cleanText(value, 256) }
+
 func (c *Client) Conversation(ctx context.Context, id string, options PageOptions) (ConversationPage, error) {
 	q, err := pageQuery(options)
 	if err != nil || !validID(id) {
@@ -248,7 +253,7 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 			validOrigin = item.SenderWorkerID == "" && !item.HistoricalImport && len(value.Items) == 1 && !value.HasMore &&
 				item.ID == value.RootMessageID && item.ReplyToMessageID == ""
 		}
-		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
+		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validStoredMessageRecipientID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
 			return ConversationPage{}, invalidResponse()
 		}
 	}

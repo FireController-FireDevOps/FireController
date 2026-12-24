@@ -8,6 +8,12 @@ Reuse an existing role name.
 This checkout retains the existing v1 role storage and the built-in `contact`
 role used by notice routing. Assigning `review-queue-owner` selects its active
 holder ahead of PR followers under the [review notice routing contract](review-notifications.md#one-owner-per-notice).
+New nonempty assignments to `contact` and `review-queue-owner` must also
+fit the Controller message replay identity contract: at most 128 UTF-8 bytes,
+no whitespace, control characters or route-delimiter characters
+(`/`, backslash, `%`, `?`, `#`), and not `.` or `..`. An incompatible
+retained holder remains visible and can be explicitly vacated or reassigned
+with its current revision; notices do not silently redirect to another worker.
 Roles never grant access or review authority.
 
 ## API and clients

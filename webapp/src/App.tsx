@@ -35,7 +35,7 @@ import { useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tans
 import { Api, ApiError, operationalProofDate, withBrowserCookieLock, type BrowserSessionView, type BrowserCookieLease } from './api';
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { canonicalProjectLocation, projectMatches, projectHome } from './project-address';
-import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
+import { WorkspaceContext, useWorkspace, useSelectedWorkerName, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
 import type { Session } from './workspace';
 import { PublicSiteRouter } from './public-site';
 import { BrowserActionMemory, MessageComposer, RecipientActions } from './browser-actions';
@@ -593,6 +593,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   const heroEyebrow = useProjectHeading('hero_eyebrow'), heroTitle = useProjectHeading('hero_title'), heroDescription = useProjectHeading('hero_description');
   const queryClient = useQueryClient();
   const key = useMemo(() => ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? ''] as const, [session]);
+  const selectedWorkerName = useSelectedWorkerName(session, key);
   const home = `/projects/${encodeURIComponent(session.project.id)}`;
   const [live, setLive] = useState<LiveStatus>('connecting');
   const [ready, setReady] = useState(false);
@@ -649,7 +650,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
     catch (error) { onFailure(error); }
     finally { if (!session.controller.signal.aborted) setRefreshing(false); }
   }
-  const value = useMemo(() => ({ session, key, home, selectWorker, fail: onFailure, ready }), [session, key, home, selectWorker, onFailure, ready]);
+  const value = useMemo(() => ({ session, key, home, selectWorker, selectedWorkerName, fail: onFailure, ready }), [session, key, home, selectWorker, selectedWorkerName, onFailure, ready]);
   const liveLabel = !session.worker ? 'Choose a worker' : live === 'live' ? 'Live inbox connected' : live === 'reconnecting' ? 'Reconnecting inbox…' : live === 'closed' ? 'Inbox disconnected' : 'Connecting inbox…';
   return <WorkspaceContext.Provider value={value}><main className="workspace" ref={inboxReading ? readingRoot : undefined}>
     <section className="hero"><div className="hero-project"><p className="eyebrow">{presentation?.tagline ?? 'Project workspace'} <span className="read-only">{session.api.browserCapabilities.allow_writes ? 'Changes enabled' : 'Read only'}</span></p><h1>{presentation?.name ?? session.project.name}</h1><p className="repository">{session.project.repository}</p><p className="identity">Project {session.project.id}</p></div>
@@ -658,7 +659,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
     <WorkspaceHealthStatus list={health.data} projectID={session.project.id} failed={health.isError} accessEnded={healthAccessEnded} healthStatus={healthStatus} />
     <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
     {unresolved > 0 && <p className="notice" role="status">{unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection. Return to the original worker and view to retry before reloading or disconnecting.</p>}
-    <div className="workspace-grid"><aside className="sidebar"><WorkerList compact /><section className="feed-card" aria-label="Inbox connection"><span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} /><strong role="status">{liveLabel}</strong><p>{session.worker ? session.worker.name : 'Select a worker to follow incoming messages.'}</p>{Boolean(feedError) && <><p className="error-copy">{errorText(feedError)}</p><button type="button" onClick={() => { setReady(false); setAttempt(value => value + 1); }}>Reconnect inbox</button></>}</section></aside>
+    <div className="workspace-grid"><aside className="sidebar"><WorkerList compact /><section className="feed-card" aria-label="Inbox connection"><span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} /><strong role="status">{liveLabel}</strong><p>{selectedWorkerName ?? 'Select a worker to follow incoming messages.'}</p>{Boolean(feedError) && <><p className="error-copy">{errorText(feedError)}</p><button type="button" onClick={() => { setReady(false); setAttempt(value => value + 1); }}>Reconnect inbox</button></>}</section></aside>
       <div className="main-content"><Routes><Route path="/projects/:projectId" element={<Jobs />} /><Route path="/projects/:projectId/search" element={<SearchPage />} /><Route path="/projects/:projectId/changes" element={<ChangesPage />} /><Route path="/projects/:projectId/health" element={<HealthPage />} /><Route path="/projects/:projectId/health/:issueId" element={<HealthPage />} /><Route path="/projects/:projectId/settings" element={<ProjectSettings metadataStatus={metadataStatus} />} /><Route path="/projects/:projectId/workers" element={<Workers />} /><Route path="/projects/:projectId/workers/:workerId" element={<WorkerCoordinationView />} /><Route path="/projects/:projectId/notes" element={<NotesView />} /><Route path="/projects/:projectId/notes/:noteId" element={<NoteView />} /><Route path="/projects/:projectId/notes/:noteId/history/:revision" element={<NoteRevisionView />} /><Route path="/projects/:projectId/jobs/:jobId" element={<JobDetail />} /><Route path="/projects/:projectId/inbox" element={<Inbox />} /><Route path="/projects/:projectId/inbox/:conversationId" element={<Conversation />} /><Route path="/projects/:projectId/reviews" element={<ReviewQueueView />} /><Route path="/projects/:projectId/reviews/pulls/:number" element={<ReviewPullView />} /><Route path="/projects/:projectId/reviews/runs/:runId" element={<ReviewRunView />} /><Route path="/projects/:projectId/map" element={<ProjectMap />} /><Route path="/projects/:projectId/map/entries/:entryId" element={<ProjectMapEntryView />} /><Route path="/projects/:projectId/map/entries/:entryId/history/:revision" element={<ProjectMapRevisionView />} /><Route path="*" element={<section className="panel"><h2>Page unavailable</h2><Link to={home}>Return to project jobs</Link></section>} /></Routes></div></div>
   </main></WorkspaceContext.Provider>;
 }
@@ -688,10 +689,10 @@ export function Jobs() {
   const label = useProjectHeading('jobs');
   const [search, setSearch] = useSearchParams();
   const filters = readJobFilters(search);
-  const { session } = useWorkspace();
+  const { session, selectedWorkerName } = useWorkspace();
   const assigned = Boolean(session.worker && filters.workerID === session.worker.id);
   const select = (next: JobFilters) => setSearch(jobFilterSearch(next));
-  return <><div className="page-heading"><p className="eyebrow">Work in motion</p><h2>{label}</h2><p>Current work and its full context, one job at a time.</p></div><div className="filters"><label>Status<select aria-label="Job status" value={filters.status} onChange={event => select({ ...filters, status: event.target.value as JobFilters['status'] })}><option value="open">Open</option><option value="">All statuses</option><option value="active">Active</option><option value="parked">Parked</option><option value="blocked">Blocked</option><option value="completed">Completed</option></select></label>{session.worker && <label className="checkbox-label"><input type="checkbox" checked={assigned} onChange={event => select({ ...filters, workerID: event.target.checked ? session.worker!.id : '' })} />Assigned to {session.worker.name}</label>}{filters.workerID && !assigned && <span className="job-worker-filter">Assigned to {filters.workerID} <Link to={{ search: jobFilterSearch({ ...filters, workerID: '' }) }}>Clear worker filter</Link></span>}</div><JobList key={jobFilterSearch(filters)} filters={filters} /></>;
+  return <><div className="page-heading"><p className="eyebrow">Work in motion</p><h2>{label}</h2><p>Current work and its full context, one job at a time.</p></div><div className="filters"><label>Status<select aria-label="Job status" value={filters.status} onChange={event => select({ ...filters, status: event.target.value as JobFilters['status'] })}><option value="open">Open</option><option value="">All statuses</option><option value="active">Active</option><option value="parked">Parked</option><option value="blocked">Blocked</option><option value="completed">Completed</option></select></label>{session.worker && <label className="checkbox-label"><input type="checkbox" checked={assigned} onChange={event => select({ ...filters, workerID: event.target.checked ? session.worker!.id : '' })} />Assigned to {selectedWorkerName ?? session.worker.name}</label>}{filters.workerID && !assigned && <span className="job-worker-filter">Assigned to {filters.workerID} <Link to={{ search: jobFilterSearch({ ...filters, workerID: '' }) }}>Clear worker filter</Link></span>}</div><JobList key={jobFilterSearch(filters)} filters={filters} /></>;
 }
 function JobList({ filters }: { filters: JobFilters }) {
   const { status, workerID } = filters;
@@ -810,8 +811,8 @@ function ChooseWorker() { return <section className="panel empty"><h3>Choose a w
 function Inbox() {
   const presentation = usePresentation();
   const label = useProjectHeading('inbox');
-  const { session } = useWorkspace();
-  return <><div className="page-heading"><p className="eyebrow">Conversations</p><h2>{session.worker ? presentation?.headings.inbox ? `${session.worker.name} · ${label}` : `${session.worker.name} inbox` : label}</h2><p>Read incoming messages without changing their seen or acknowledged state.</p></div>{session.worker ? <><MessageComposer /><InboxPage /></> : <ChooseWorker />}</>;
+  const { session, selectedWorkerName } = useWorkspace();
+  return <><div className="page-heading"><p className="eyebrow">Conversations</p><h2>{session.worker ? presentation?.headings.inbox ? `${selectedWorkerName ?? session.worker.name} · ${label}` : `${selectedWorkerName ?? session.worker.name} inbox` : label}</h2><p>Read incoming messages without changing their seen or acknowledged state.</p></div>{session.worker ? <><MessageComposer /><InboxPage /></> : <ChooseWorker />}</>;
 }
 function InboxPage() {
   const { session, key, home, ready } = useWorkspace();
@@ -826,9 +827,9 @@ function InboxRow({ item, home }: { item: InboxItem; home: string }) {
   return <li data-reading-anchor={`inbox-${item.id}`}><div className="message-top"><strong>{item.sender_worker_id}</strong><HistoricalImportAttribution historicalImport={item.historical_import} /><time dateTime={item.created_at}>{time(item.created_at)}</time></div><Link className="message-preview" aria-label={item.historical_import ? `Read historical conversation attributed to ${item.sender_worker_id}` : `Read conversation from ${item.sender_worker_id}`} to={`${home}/inbox/${encodeURIComponent(item.conversation_id)}`}>{item.preview || 'Open conversation'}{item.preview_truncated ? '…' : ''}</Link><div className="item-meta"><span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span><span>{item.acknowledged ? 'Acknowledged' : 'Not acknowledged'}</span></div><RecipientActions item={item} /></li>;
 }
 function Conversation() {
-  const { session, home } = useWorkspace();
+  const { session, home, selectedWorkerName } = useWorkspace();
   const { conversationId = '' } = useParams();
-  return <><Link className="back-link" to={`${home}/inbox`}>← Worker inbox</Link><div className="page-heading"><p className="eyebrow">{session.worker?.name ?? 'Worker inbox'}</p><h2>Conversation</h2><p>Reading leaves message state unchanged.</p></div>{session.worker ? <ConversationMessages key={conversationId} id={conversationId} /> : <ChooseWorker />}</>;
+  return <><Link className="back-link" to={`${home}/inbox`}>← Worker inbox</Link><div className="page-heading"><p className="eyebrow">{selectedWorkerName ?? session.worker?.name ?? 'Worker inbox'}</p><h2>Conversation</h2><p>Reading leaves message state unchanged.</p></div>{session.worker ? <ConversationMessages key={conversationId} id={conversationId} /> : <ChooseWorker />}</>;
 }
 function ConversationMessages({ id }: { id: string }) {
   const { session, key } = useWorkspace();

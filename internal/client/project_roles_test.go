@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -99,12 +100,12 @@ func TestRoleReadbackPreservesRetainedWorker(t *testing.T) {
 	if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, worker, "Retained worker"); err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, http.MethodPut, "/api/v1/projects/"+f.project+"/roles/contact", f.admin, f.sender, map[string]any{"expected_revision": 0, "worker_id": worker})
+	f.call(t, http.MethodPut, "/api/v1/projects/"+f.project+"/roles/coordinator", f.admin, f.sender, map[string]any{"expected_revision": 0, "worker_id": worker})
 	roles, err := c.ProjectRoles(t.Context())
 	if err != nil || len(roles.Items) != 1 || roles.Items[0].WorkerID != worker {
 		t.Fatal(roles, err)
 	}
-	history, err := c.ProjectRoleHistory(t.Context(), "contact", client.PageOptions{})
+	history, err := c.ProjectRoleHistory(t.Context(), "coordinator", client.PageOptions{})
 	if err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != worker {
 		t.Fatal(history, err)
 	}
@@ -171,6 +172,47 @@ func TestLegacyPrefixedDirectReceiptRecoveryDoesNotRedeliver(t *testing.T) {
 			if f.eventCount(t) != count {
 				t.Fatal("fresh ambiguous address delivered again")
 			}
+		})
+	}
+}
+
+func TestIndirectDeliveryReadersPreserveExactRetainedRecipient(t *testing.T) {
+	f := newMutationFixture(t, inbox.EnsureRolesSchema)
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	c := f.newClient(t, f.admin, f.sender, server.URL)
+	for _, sample := range []struct{ name, id string }{
+		{"opaque", "retained%worker"}, {"byte-bound", strings.Repeat("é", 128)},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			worker := sample.id
+			if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, worker, sample.name); err != nil {
+				t.Fatal(err)
+			}
+			job := f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, f.sender, map[string]string{"title": sample.name, "worker_id": worker})
+			jobID := job["id"].(string)
+			request := client.SendMessageRequest{RecipientWorkerID: "job:" + jobID, Body: "Exact retained delivery"}
+			first, err := c.SendMessage(t.Context(), "send-"+sample.name, request)
+			if err != nil || first.RecipientWorkerID != worker {
+				t.Fatal(first, err)
+			}
+			f.call(t, http.MethodPatch, "/api/v1/projects/"+f.project+"/jobs/"+jobID, f.admin, f.sender, map[string]any{"expected_revision": 1, "worker_id": f.sender})
+			replay, err := c.SendMessage(t.Context(), "send-"+sample.name, request)
+			if err != nil || replay != first {
+				t.Fatal(replay, err)
+			}
+			t.Run("conversation", func(t *testing.T) {
+				thread, err := c.Conversation(t.Context(), first.ConversationID, client.PageOptions{})
+				if err != nil || len(thread.Items) != 1 || thread.Items[0].ID != first.ID || thread.Items[0].RecipientWorkerID != worker || thread.Items[0].SenderWorkerID != f.sender || thread.Items[0].Body != request.Body {
+					t.Fatal(thread, err)
+				}
+			})
+			t.Run("delivery", func(t *testing.T) {
+				delivery, err := c.MessageDelivery(t.Context(), first.ID)
+				if err != nil || delivery.ID != first.ID || delivery.RecipientWorkerID != worker || delivery.SenderWorkerID != f.sender || delivery.ReceiptRevision != 1 {
+					t.Fatal(delivery, err)
+				}
+			})
 		})
 	}
 }

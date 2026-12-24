@@ -1,11 +1,14 @@
 package inbox_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
 	"github.com/benhook1013/FireController/internal/jobs"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -130,5 +133,82 @@ func TestProjectRoleLimitCountsVacantNames(t *testing.T) {
 	var count int
 	if err := f.store.DB().QueryRow("SELECT count(*) FROM project_roles WHERE project_id=?", f.a).Scan(&count); err != nil || count != 64 {
 		t.Fatal(count, err)
+	}
+}
+
+func TestRoleHistoryBoundedCursorRetainsExactScopeAndLegacy(t *testing.T) {
+	f := setup(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	create := func(project, name string, repository int64) string {
+		t.Helper()
+		tx, err := f.store.DB().BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,?,?,?)", project, name, repository, fmt.Sprintf("synthetic/role-cursor-%d", repository)); err != nil {
+			t.Fatal(err)
+		}
+		handle, err := core.AssignProjectHandle(t.Context(), tx, project, name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, "worker-cursor", "Worker"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		for i, holder := range []string{"worker-cursor", ""} {
+			decode(t, f.request(http.MethodPut, f.path(handle, "roles/contact"), f.admin, "worker-cursor", fmt.Sprintf("set-%d", i), map[string]any{"expected_revision": i, "worker_id": holder}), 200, nil)
+		}
+		return handle
+	}
+	project := "retained-role:" + strings.Repeat("p", 3400)
+	handle := create(project, "Wide role history", 707)
+	other := create(project+"-other", "Other wide role history", 708)
+	// A legal short ID resembling the compact binding must not share its cursor.
+	alias := create(fmt.Sprintf("inbox-role-project-sha256:%x", sha256.Sum256([]byte(project))), "Digest lookalike", 709)
+	pageAt := func(h, role, cursor string) inbox.RoleHistoryPage {
+		t.Helper()
+		var page inbox.RoleHistoryPage
+		path := f.path(h, "roles/"+role+"/history?limit=1")
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		decode(t, f.request(http.MethodGet, path, f.admin, "", "", nil), 200, &page)
+		return page
+	}
+	first := pageAt(handle, "contact", "")
+	if len(first.Items) != 1 || first.Items[0].Revision != 2 || !first.HasMore || first.Cursor == "" || len(first.Cursor) > 4096 {
+		t.Fatalf("unbounded or incorrect cursor: size=%d", len(first.Cursor))
+	}
+	second := pageAt(handle, "contact", first.Cursor)
+	if len(second.Items) != 1 || second.Items[0].Revision != 1 || second.HasMore || second.Cursor != "" {
+		t.Fatal(second)
+	}
+	for _, target := range []struct{ handle, role string }{{other, "contact"}, {alias, "contact"}, {handle, "other"}} {
+		errorCode(t, f.request(http.MethodGet, f.path(target.handle, "roles/"+target.role+"/history?limit=1&cursor="+url.QueryEscape(first.Cursor)), f.admin, "", "", nil), 400, "validation_failed")
+	}
+	// Even another authorized principal for this project cannot use the cursor.
+	otherToken := "synthetic-other-role-history-reader"
+	f.grant(handle, otherToken, []string{"read"})
+	errorCode(t, f.request(http.MethodGet, f.path(handle, "roles/contact/history?limit=1&cursor="+url.QueryEscape(first.Cursor)), otherToken, "", "", nil), 400, "validation_failed")
+	// A previously issued, still parser-sized raw cursor must remain usable.
+	mediumID := strings.Repeat("m", 200)
+	medium := create(mediumID, "Legacy role history", 710)
+	req := httptest.NewRequest(http.MethodGet, f.path(medium, "roles/contact/history"), nil)
+	req.SetPathValue("project_id", medium)
+	req.Header.Set("Authorization", "Bearer "+f.admin)
+	scope, err := f.store.Scope(req, "read")
+	if err != nil || scope.ProjectID != mediumID {
+		t.Fatal("retained scope unavailable", err)
+	}
+	legacy := f.store.Cursor(scope, "project.role.history:contact", "2")
+	last := pageAt(medium, "contact", legacy)
+	if len(last.Items) != 1 || last.Items[0].Revision != 1 || last.HasMore {
+		t.Fatal(last)
 	}
 }
