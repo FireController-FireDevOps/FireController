@@ -35,10 +35,11 @@ type handoverGate struct {
 	prepared atomic.Bool
 	ready    chan struct{}
 	hold     time.Duration
+	budget   time.Duration // to read the body and answer, once open
 }
 
 func newHandoverGate(hold time.Duration) *handoverGate {
-	return &handoverGate{ready: make(chan struct{}), hold: hold}
+	return &handoverGate{ready: make(chan struct{}), hold: hold, budget: 10 * time.Second}
 }
 
 // standby reports ready once the read-only preflight passed: the successor
@@ -72,14 +73,21 @@ func (g *handoverGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The server's read and write timeouts started when the request arrived;
 	// give the hold its own budget, then the handler its usual one.
 	control := http.NewResponseController(w)
-	_ = control.SetReadDeadline(time.Now().Add(g.hold + 10*time.Second))
-	_ = control.SetWriteDeadline(time.Now().Add(g.hold + 10*time.Second))
+	extend := func(budget time.Duration) {
+		// Without a body the server is already watching the connection for the
+		// client leaving, with no deadline. One set here would end that watch
+		// mid-request and leave the connection canceled for every later request.
+		if r.Body != nil && r.Body != http.NoBody {
+			_ = control.SetReadDeadline(time.Now().Add(budget))
+		}
+		_ = control.SetWriteDeadline(time.Now().Add(budget))
+	}
+	extend(g.hold + g.budget)
 	timer := time.NewTimer(g.hold)
 	defer timer.Stop()
 	select {
 	case <-g.ready:
-		_ = control.SetReadDeadline(time.Now().Add(10 * time.Second))
-		_ = control.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		extend(g.budget)
 		(*g.handler.Load()).ServeHTTP(w, r)
 	case <-r.Context().Done():
 	case <-timer.C:
