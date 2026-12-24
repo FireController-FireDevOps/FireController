@@ -873,6 +873,9 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	_, err = tx.Exec("INSERT INTO "+projectWords("project_one")+"(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
 	f.must(err)
 	f.must(tx.Commit())
+	// Ranking this many rows can pass the time limit under the race detector,
+	// and that refusal would hide the one tested here.
+	f.index.limit = time.Minute
 	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "search_too_broad") {
 		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
@@ -1111,7 +1114,7 @@ func TestSingletonSearchMatchesGroupedRanking(t *testing.T) {
 // performance witness: both index slots are occupied, not a slow test corpus.
 func TestSearchDeadlineRemainsBounded(t *testing.T) {
 	f := newFixture(t)
-	if queryTimeout != 2*time.Second {
+	if queryTimeout != 2*time.Second || f.index.limit != queryTimeout {
 		t.Fatalf("production search deadline changed: %s", queryTimeout)
 	}
 	// Exercise the same common-term ranking and exact cross-kind counts on
