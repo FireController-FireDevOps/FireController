@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/422482803336d6bfdd8d6236394973b4efbe55f0/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/7c7e1f5db61e7941d41da03a0d8d371ab2f7d27d/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -487,6 +487,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_queue_add` | write | |
 | `review_queue_edit` | write | |
 | `review_queue_move` | write | |
+| `review_queue_priority_read` | read | |
+| `review_queue_priority_set` | write | |
 | `review_queue_remove` | write | |
 | `review_queue_reorder` | write | |
 | `review_queue_restore` | write | |

@@ -30,7 +30,10 @@ Inbox messages are not searched, because they belong to their sender and recipie
 ```sh
 fc search all 'backup lock'
 fc search findings '"never released"' --limit 50
+fc search notes --limit 20 -- --force
 ```
+
+For words that look like options, put all options before the end-of-options marker `--`. Everything after the marker is query text, including `--profile` or `--limit`; shell grouping quotes alone do not escape option names.
 
 Read the full record with the job, note or review run tools.
 
