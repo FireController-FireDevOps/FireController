@@ -61,16 +61,15 @@ Before enabling scheduling, run one push, inspect compact status, fetch the late
 
 It never stores a login. Each set-up file is checked for this server's own secret values and for anything shaped like a secret, including tokens inside addresses. A file that looks secret is left out and counts as a failure. If the set-up files can't be read, the last good copy stays.
 
-Install it on the backup host as `operator-offsite-v1/backup_key.py`, with [its service](../tools/recovery/firecontroller-backup-key.service) and [timer](../tools/recovery/firecontroller-backup-key.timer). Every six hours it reads the files back and rewrites one that is missing or different. After changing a key, run the service at once and check its output:
+It is the last step of the hourly offsite batch, after the copies are made and the batch has let go of the storage. A deploy installs it as `operator-offsite-v1/backup_key.py`, with [the setting](../tools/recovery/95-backup-key.conf) that adds it to the batch. It reads the files back and rewrites one that is missing or different. After changing a key, run it at once on the host:
 
 ```sh
-systemctl start firecontroller-backup-key.service
-journalctl -u firecontroller-backup-key.service -n 10
+python3 -I /var/lib/firecontroller/operator-offsite-v1/backup_key.py
 ```
 
 The earlier key stays beside the new one as `backup-key-until-DATE.conf`, for the backups made with it. Retention can't remove any of these files: every name it uses goes through the encrypted remote, which cannot name a plain file.
 
-A run tries three times, five minutes apart. It writes how it went to `operator-health/backup-key.json`, which [instance health](instance-health.md) reads. A failed run opens a warning that names what failed. So does no run for 13 hours. The warning becomes critical, and reaches the phone, after a day.
+A run tries three times, five minutes apart. It writes how it went to `operator-health/backup-key.json`, which [instance health](instance-health.md) reads. A failed run never counts against the batch. It opens a warning that names what failed. So does no run for 13 hours. The warning becomes critical, and reaches the phone, after a day.
 
 ## Required proof
 

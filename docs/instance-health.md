@@ -37,7 +37,7 @@ Each check waits at most two seconds for the host's report files. A file that ta
 
 An open backup issue stays open while the next attempt runs and clears only once a copy is healthy again. A failed restore proof works the same way. A cooperative `cancelled_by_deploy` attempt does not open a backup failure issue. Snapshot freshness and independent failures still determine health.
 
-A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes reporter age. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
+A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes grace. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
 
 ## Watched branch CI
 
