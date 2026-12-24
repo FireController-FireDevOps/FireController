@@ -365,6 +365,11 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			if err != nil {
 				return err
 			}
+			if ciState == "failure" || ciCollected && target.due.ciFailedChecks > 0 {
+				if err = withdrawMergeCIPass(ctx, tx, target.project, target.number, display.HeadSHA); err != nil {
+					return err
+				}
+			}
 			if err = e.settleObservedPullBlockers(ctx, tx, target, gen, display.State, ciProof); err != nil {
 				return err
 			}

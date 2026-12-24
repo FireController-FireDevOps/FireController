@@ -28,7 +28,7 @@ func tellCoordinator(ctx context.Context, tx *sql.Tx, ops operators, issue Issue
 		return err
 	}
 	body := short(fmt.Sprintf("FireController: %s %s You get this once, as this project's coordinator, and it goes away by itself when the problem clears. If a step is refused, report that once with health_issue_report (kind controller_fault). Condition %s.", issue.Detail, steps, issue.ID), 2000)
-	_, err = inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, "health:"+issue.ID+":coordinator:"+worker, worker, body, issue.ID, true)
+	_, err = inbox.PublishHealthNoticeOnce(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, "health:"+issue.ID+":coordinator:"+worker, worker, body, issue.ID)
 	return err
 }
 

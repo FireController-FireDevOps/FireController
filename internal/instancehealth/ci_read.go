@@ -24,7 +24,8 @@ const ciReadSteps = "You don't have to wait for a FireController fix. What to do
 
 // ciPasses tells the user each time a coordinator let a PR through because
 // its CI could not be read (agreed on 24 Dec 2026), so it is critical,
-// which reaches the phone. It clears when the PR closes or gets a new commit.
+// which reaches the phone. It clears when the PR closes, gets a new commit or
+// its CI is read as failed.
 func ciPasses(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
 	f := finding{kind: ciPassedKind, ok: true}
 	rows, err := tx.QueryContext(ctx, `SELECT p.name,x.project_id,x.pull_number,x.head_sha,x.reason,x.passed_at,coalesce(w.name,x.worker_id),
