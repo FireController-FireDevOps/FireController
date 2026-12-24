@@ -8,7 +8,7 @@ A picture shows one screen. `scroll_to` starts it further down, at a position in
 
 The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
-To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/tools/pageshot/README.md).
+To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/tools/pageshot/README.md).
 
 ## What an agent can see
 
@@ -20,7 +20,7 @@ Pictures are returned to the agent and are not stored.
 
 ## Taking turns
 
-One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails by itself and the next one starts. Every picture gets a clean browser session.
+One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails without a picture. Every picture gets a clean browser session. A browser that is still closing keeps its place, so the next request can fail with `page_picture_failed` until it has closed. If it never closes, the service exits and its container restarts it.
 
 The browser starts for the first request, works through the line and closes shortly after it empties. Between pictures only the small service around it stays running.
 
@@ -35,7 +35,7 @@ The browser starts for the first request, works through the line and closes shor
 | --- | --- |
 | `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. Pictures of other origins are refused. Browser routing blocks direct foreign requests, but redirects can bypass that routing; use the network isolation below for the service. |
 | `FC_PAGE_PICTURE_SOCKETS` | The folder shared with FireController, for the `socket` connection. |
-| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. |
+| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. Without it or the sockets, the service itself must be able to look up and reach the origin address; where it has no DNS, add a fixed host entry for that name and keep certificate checks on. |
 | `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. Not used with the sockets. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
 | `FC_PAGE_PICTURE_LIMIT_MS` | Time for one picture, default and maximum useful value 30000. |
@@ -58,13 +58,13 @@ With `socket`, the service must run as the same user as `fcd`, have only that fo
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
+[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
 
 Connect FireController with a deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. That sets `socket`, and `fcd` makes the folder. Then apply the file in FireController's namespace. Until the folder exists the container waits, so the other order works too. `--page-picture-mode disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
 
 The browser container must be on FireController's own node, because the sockets exist nowhere else. The file asks for that. If FireController moves to another node, pictures are refused or fail until the browser container is started there; nothing is sent.
 
-The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
+The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
 
 The browser opens pages on `http://127.0.0.1`, which the service leads through FireController's socket, so no public address and no DNS is involved.
 

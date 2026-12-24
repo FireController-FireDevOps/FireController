@@ -22,6 +22,7 @@ Each entry has a `kind`, `created_at`, `worker_id` (who wrote it, or the agent F
 | `done_when` | The new ["Done when"](job-finish.md) | |
 | `check_needed` | | |
 | `check_dropped` | Why the check was switched off | |
+| `dropped` | Which job replaced it, and the note | The [reason](job-finish.md#done-or-dropped) |
 | `result` | What was delivered | How it was checked |
 | `check_matches`, `check_differs` | Who checked and what they compared | `same_worker` when the [worker that built it](job-finish.md#the-check) checked it |
 | `approved` | The [approved work](job-state.md#approved-work) left, or empty | |

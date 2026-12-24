@@ -19,6 +19,23 @@ When FireController review evidence holds a front PR, the GitHub status descript
 
 The gate reports `pending` while it waits for required CI, review rounds, running reviews, review results, or an agent to settle a Hosted review with [findings that could not be read](review-execution.md#unread-hosted-reviews-hold-their-lane). It reports `failure` for a failed required CI check, an open finding routed to the PR or a source obligation, or a review configuration or policy error. A GitHub rule requiring this status blocks on either state. The gate confirms a blocking `pending` status before its first success on a comparison.
 
+## When CI cannot be read
+
+FireController sometimes cannot read a PR's required CI, for example when its reader refuses a reply from GitHub (`ci_read_failed`). The gate then holds every PR it affects, whatever GitHub shows. The project's [coordinator](project-roles.md) can let one PR through:
+
+1. Open the PR's checks on GitHub and confirm that every required check passed on its newest commit.
+2. Pass that commit with the `review_ci_pass` MCP tool or `fc reviews ci-pass --file /private/pass.json --key KEY`: `pull_number`, `head_sha` and a `reason` that says what was checked. The endpoint is `POST /api/v1/projects/{project_id}/reviews/ci-passes`.
+
+The gate uses the pass on its next pass, within about three minutes, and says so in its status. Limits:
+
+- It counts only while the CI is unreadable. A required check that was read and has failed, is still running or never reported holds the PR as usual, and an approval is withdrawn if CI becomes readable and red. A commit whose stored CI result is a failure is refused at once.
+- It ends for good once FireController reads that commit's CI as failed, in the gate or in its regular PR checks. If the CI turns unreadable again later, the PR holds. After a rerun, passing CI counts as usual, and CI that cannot be read needs a new pass.
+- It is for that one commit. A push needs a new pass.
+- It never settles a review, a finding or any other review hold.
+- GitHub must still offer a verified test merge, because that is where the status goes. GitHub's own required checks are untouched.
+
+A pass is kept in `review_merge_ci_passes` with the worker, the reason and the time until a failure ends it (the events `review.merge_ci_passed` and `review.merge_ci_pass_withdrawn` stay), and opens a critical `ci_read_passed` [health issue](instance-health.md#detectors), which reaches the operators' phone. It clears when the PR closes, gets a new commit or its CI is read as failed.
+
 ## Configuration
 
 Install a dedicated GitHub App on the selected repositories with **Commit statuses: Read and write**. The App publishes status. Source, executable review and GitHub Actions observation use the private native review catalog already configured for the project. Use owner-private regular files with absolute paths for the JSON config and PEM key. Give the App a unique identity and one daemon. When the configured repositories belong to different accounts, the App must be public so each account can install it, and each project names its account's installation in its own `installation_id`; a project without one uses the top-level `installation_id`. The daemon mints tokens only for the configured repository and installation pairs and refuses any other repository, so other accounts installing a public App gain nothing. Values below are examples.
@@ -47,7 +64,7 @@ Install a dedicated GitHub App on the selected repositories with **Commit status
 
 Use the actual GitHub repository ID and canonical name, FireController project ID, default branch, and exact required native CI contexts. `accept_previous_base` is optional and off by default; see [what the signal proves](#what-the-signal-proves). Use their expected GitHub App IDs. An explicit zero permits an unrestricted source. Keep the list nonempty and omit FireController's own status. Review changes to this list alongside the CI workflow.
 
-`review_race` is optional. With it, once every review on a PR has closed, the gate's held status starts with `Reviews closed.`, and when the named check is still missing on that exact merge the gate reruns the PR's completed run of the named workflow, at most twice per merge. The CI workflow reads that status to choose its full run ([review-closed race](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/tools/ci/README.md#review-closed-race)). `check` must be one of `native_checks`. A failed run is not rerun.
+`review_race` is optional. With it, once every review on a PR has closed, the gate's held status starts with `Reviews closed.`, and when the named check is still missing on that exact merge the gate reruns the PR's completed run of the named workflow, at most twice per merge. The CI workflow reads that status to choose its full run ([review-closed race](https://github.com/FireController-FireDevOps/FireController/blob/d5a5f8b0d77f5f8fc807ce61c0ccbeec6c5d75f4/tools/ci/README.md#review-closed-race)). `check` must be one of `native_checks`. A failed run is not rerun.
 
 On the reference Kubernetes host, stage both files owner-private for the controller user (UID 65532) in `operator-hosted-v1/` as `merge-gate.json` and `merge-gate.pem`. The JSON names the key at its pod path, `/operator/merge-gate.pem`. Turn the gate on with `python3 tools/deploy/deploy.py --merge-gate-mode enable`, which adds `--merge-gate-config /operator/merge-gate.json`. Later plain deploys keep it as it is and refuse when it is on and a staged file is missing. `--merge-gate-mode disable` removes the flag. Publishing the status changes nothing on GitHub until a branch rule requires it, so an enabled gate without a rule is report-only.
 

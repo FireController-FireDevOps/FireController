@@ -17,14 +17,22 @@ That is enough for a stranger to finish it. A normal two-hour job is about four 
 - **Approved work (`approved_work`):** what the user said yes to that isn't finished, in a line. Write it when you won't do it straight away, and always before parking a job with approved parts left. Shorten it as parts finish, and empty it before you finish the job. If the user says not now, that takes the approval back: empty it when you park the job, and write their reason in progress. Don't put your own ideas there.
 - **Brief:** scope and constraints. Quote what the user asked for in their own words and say who said it. Don't replace it with your own design; keep that separate and say it is yours. Use useful Markdown headings and lists; ordinary prose needs no fixed template. Refer to existing authoritative workflow for reusable operating rules, retaining task-specific exceptions and the user's authority explicitly.
 - **Progress summary:** where it's up to, in a line or two, not a cumulative log of commands, reviews or test runs. Include what already failed and choices you made alone. FireController keeps the [history](docs/job-history.md).
-- **Result (`result`):** once, at the end: what was delivered and how you checked it. If nobody checked, leave `how_checked` out rather than guess.
+- **Result (`result`):** once, at the end: what was delivered and how you checked it. If nobody checked, leave `how_checked` out rather than guess. A job can't finish as done without it.
+- **What changed (`what_changed`):** needed with the result. Pick the `size` as the people who use the project would see it:
+  - `big`: they will use it or notice it. Add a short title and one to three plain sentences on what is different for them.
+  - `small`: worth a line. Add just a title.
+  - `none`: nothing to see, such as internal work, tests or a fix nobody met. Send it alone.
+  - If unsure between two, take the smaller.
+- **Dropped (`dropped`):** instead of a result, for work that won't be done. Pick `redundant`, `replaced` (with `replaced_by`, the job that takes over), `not_worth_it`, `not_needed` or `other` (with a `note`). Work that partly shipped is done, not dropped.
 - **Next:** the immediate useful action, or the action after a named dependency/resumption. Refer to an existing checklist step instead of copying the plan.
 - **Typed blocker:** a dependency that prevents the job from proceeding. Leave the list empty when nothing blocks the job. Add or clear a blocker by its structured fields rather than repeating the whole progress report.
 - **Evidence:** pointers to native findings, changes, tests or documents supporting the record. Keep exact technical recovery information with the work that needs it.
 - **Checklist, optional:** distinct unfinished steps worth checking off. It is not another copy of the brief.
 - **Attached note, optional:** a distinct unresolved reminder or source record. Resolve a reminder when handled; substantial separate work becomes another job. Do not move every technical paragraph into notes merely to make the card shorter.
 
-A shareable job summary is optional audience-facing prose with an independent publication boundary. When a change that people will notice goes live, describe it with `what_changed` on `job_update` (CLI `--what-changed` and `--what-changed-detail`): one short title and one to three plain sentences about what is different for them, without IDs, commits, tests or review progress. The website's What changed page shows it. Skip it for internal work. Delivery reads current progress for its overview; detailed instructions remain on the full job.
+A shareable job summary is optional audience-facing prose with an independent publication boundary. `what_changed` on `job_update` (CLI `--what-changed`, `--what-changed-detail` and `--change-size`) writes it, and the website's What changed page shows it. Leave out IDs, commits, tests and review progress. When part of a longer job goes live, write its entry then, without waiting for the end.
+
+**Coordinator:** with each release, look over the new entries (`job_changes_list`) and move the picks that are off: send the same title with only the other `size`. Delivery reads current progress for its overview; detailed instructions remain on the full job.
 
 ## Make the current position easy to understand
 
@@ -65,4 +73,4 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. For a checklist item ID that starts with `-`, put the flags before `--` and pass both IDs after it: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
 
-Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Complete a job when "Done when" is met, with its result and anything not proven. A worker's optional primary focus and pause remain separate from job status.
+Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Close a job when "Done when" is met and the work is live, with its result and anything not proven. If the code is finished but not live yet, keep the job open and say in `next` what it waits for. A worker's optional primary focus and pause remain separate from job status.

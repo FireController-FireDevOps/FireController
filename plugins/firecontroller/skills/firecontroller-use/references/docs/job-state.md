@@ -2,15 +2,17 @@
 
 **In short:** each job holds a standing brief (what the work is) and one current progress record and a list of live blockers. An agent updates progress as it works, and the next agent or session reads the job to carry on. Recent versions are kept as history, and a job can also have an optional [checklist](job-progress.md). The rest of this page is the detailed reference.
 
+**When changing how jobs work in FireController's code:** jobs exist so work isn't lost and people can see what's happening. Don't add states, fields or steps that someone has to keep tidy without good justification. This is about building the feature, not about keeping your own job up to date.
+
 ## Implementation status
 
 The service, CLI, MCP adapter and browser implement the selected model below, replacing separate everyday updates and checkpoints. Source checks cover conversion, guarded updates, current-context reads, backup/restore and actual packaged clients and browser behavior. Installed migration, matching-client rollout and active-job content normalization are qualified at the delivery owner. Automatic GitHub observation is service-owned; job writes do not maintain review metadata.
 
 ## One working record
 
-A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope in the brief, what finished looks like in ["Done when"](job-finish.md), and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
+A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`; a completed job was [done or dropped](job-finish.md#done-or-dropped). [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope in the brief, what finished looks like in ["Done when"](job-finish.md), and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
 
-`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result`, `check` and `check_off_reason`](job-finish.md), [`approved_work`](#approved-work) and [`asked_by`](#who-asked-for-it) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
+`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result`, `check`, `check_off_reason` and `dropped`](job-finish.md), [`approved_work`](#approved-work) and [`asked_by`](#who-asked-for-it) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
 
 The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
 
@@ -20,7 +22,7 @@ An actionable job with one or more live blockers shows as blocked. New writes ad
 
 | Kind | Add fields | Clear condition |
 | --- | --- | --- |
-| `job` | `job_id` | The same-project prerequisite completes. A completed prerequisite and dependency cycles are refused. |
+| `job` | `job_id` | The same-project prerequisite is done or dropped; the message says when it was dropped. A completed prerequisite and dependency cycles are refused. |
 | `pr_merged` | `pull_number` | GitHub confirms a merge in the project's bound repository. A closed, unmerged PR leaves the wait open for an explicit decision. |
 | `ci` | `pull_number` | The PR's current comparison passes the verified required gate for the repository's final branch. A push moves the comparison. Closed and merged PRs also end this wait, with the outcome recorded when passing CI was unproven. |
 | `command` | `command_id`, `wait_seconds`, `text` | A long command on the worker's machine ends, or the time limit passes. See [Sleeping while a command runs](#sleeping-while-a-command-runs). |

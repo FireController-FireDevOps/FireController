@@ -35,7 +35,7 @@ The canonical JSON configuration is at most 16 KiB, within the existing API requ
 
 ## Project introduction
 
-The private joined hero shows the project name and repository, an optional category (`headings.hero_eyebrow`) and an optional short introduction (`headings.hero_description`). These reuse the existing per-project presentation text used by the published hero; there is no second introduction record or extra service read. Only explicit category/introduction values appear in the private hero: missing values omit the text instead of inserting generic interface copy. Values remain bounded literal text and use the project’s hero colours. Appearance edits affect current private views; public appearance still changes only through its existing deliberate publication boundary.
+The private joined hero shows the project name and repository, an optional category (`headings.hero_eyebrow`) and an optional short introduction (`headings.hero_description`). A published project's name links to its public page. These reuse the existing per-project presentation text used by the published hero; there is no second introduction record or extra service read. Only explicit category/introduction values appear in the private hero: missing values omit the text instead of inserting generic interface copy. Values remain bounded literal text and use the project’s hero colours. Appearance edits affect current private views; public appearance still changes only through its existing deliberate publication boundary.
 
 ## Suggested maximum PR size
 
@@ -49,7 +49,7 @@ Worker selectors and Delivery apply ordering before their existing bounded pagin
 
 ## API and history
 
-Paths are under `/api/v1/projects/{project_id}`. Reads require project read access. Replacement requires existing administrator authority and an explicit worker binding; receiving a message never grants that authority. Browser appearance writes require an administrator session, its login-time permission ceiling and the existing worker binding; messaging follows the session's separate write permission.
+Paths are under `/api/v1/projects/{project_id}`. Reads require project read access. Replacement requires existing administrator authority and an explicit worker binding; receiving a message never grants that authority. Browser appearance writes require an administrator session and its login-time permission ceiling, but no worker: the website saves as its user; messaging follows the session's separate write permission.
 
 | Method and path | Contract |
 | --- | --- |
