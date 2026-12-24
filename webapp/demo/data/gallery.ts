@@ -322,6 +322,7 @@ add('Lanes not set up', (n) => {
   };
 });
 add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
+add('A saved review record that can’t be read', () => ({ unreadable: true }));
 add('A review FireController couldn’t read', (n) => ({
   hosted: { unread_reviews: true },
   attempts: [
@@ -348,6 +349,24 @@ add('Too many files to review', () => ({
   },
 }));
 
+add('Many review rounds', (n) => {
+  const unlimited = { minimum: 0, maximum: 0, maximum_unbounded: true };
+  const rounds = (channel: 'hosted' | 'cli', gap: number, accepted: number[]) =>
+    accepted.map((count, index) =>
+      run(at, n, channel, { minutesAgo: 32 + index * gap, found: count + 1, accepted: count }),
+    );
+  const items = [
+    ...rounds('hosted', 480, [0, 0, 1, 0, 2, 1, 3, 5, 6]),
+    ...rounds('cli', 104, [0, 0, 0, 2, 1, 0, 3, 1, 4, 2, 0, 3, 5, 2, 1, 3, 4, 2, 5, 3, 4, 1, 5, 3, 6, 4, 2, 5, 6, 4]),
+  ].sort((a, b) => Date.parse(b.finished_at) - Date.parse(a.finished_at));
+  return {
+    runs: items,
+    hosted: { used: 9, ...unlimited },
+    cli: { used: 30, ...unlimited },
+    // CLI has gone quiet while Hosted found a major two rounds ago.
+    extra: { levelled_off: { cli: { rounds: 3, average_score: 0 } } },
+  };
+});
 add('Every kind of review result', (n) => {
   const items = [
     run(at, n, 'hosted', { minutesAgo: 30 * hours, found: 7, accepted: 2, routed: 3 }),
@@ -594,7 +613,16 @@ const computer = (
   },
   events: events.map(([at, state, saw, did]) => ({ at: ago(at), state, saw, did })),
 });
+const unreadablePull = pulls.find((item) => item.unreadable)?.pull.number;
 const fault = issue('controller_fault', 'warning', 'A review was imported twice.', { subject: 'reviews' });
+const phoneTitles: Record<string, string> = {
+  disk_low: 'Server disk nearly full',
+  backup_offsite: 'Offsite backup late or failing: Cloud storage',
+  coderabbit_chat_limit: 'CodeRabbit chat limit reached: demo',
+  computer_quiet: 'Computer not responding: studio',
+  branch_ci_failed: 'Checks failing on a shared branch',
+  stuck_review_operation: 'Code review stuck',
+};
 const issues = [
   issue('disk_low', 'critical', 'The data disk has 9% free.'),
   issue('backup_offsite', 'critical', 'No copy has finished for 2 days.', {
@@ -612,7 +640,7 @@ const issues = [
     'computer_quiet',
     'critical',
     'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
-    { subject: 'laptop' },
+    { subject: 'wsl-on-laptop' },
   ),
   issue(
     'contact_missing',
@@ -630,11 +658,20 @@ const issues = [
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
   issue('overload', 'warning', 'Some reads were refused.'),
   issue('overload', 'warning', '3 GitHub deliveries were refused.', { subject: 'webhooks' }),
+  issue('ci_read_failed', 'warning', 'Required CI could not be read for 2 PRs since 09:10 UTC.'),
   issue('wake_failed', 'warning', 'A worker could not be woken.'),
   issue('wake_stuck', 'warning', 'A worker was woken but has not answered.'),
-  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: 'main' }),
+  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: `${own.id} main` }),
   issue('stuck_review_operation', 'critical', 'A Hosted review of PR #111 has shown no progress for an hour.'),
   fault,
+  issue(
+    'controller_fault',
+    'warning',
+    `FireController cannot read a saved review record of PR #${unreadablePull}. Only that PR is held; other PRs go on.`,
+    {
+      subject: `review_record_unreadable/${own.id}/${unreadablePull}`,
+    },
+  ),
   issue('unclean_restart', 'warning', 'The service restarted without closing down first.', {
     state: 'resolved',
     resolved_at: ago(5 * hours),
@@ -820,7 +857,7 @@ export const gallery: DemoProject = {
         .map((item, index) => ({
           id: 40 - index,
           sent_at: ago(20 + index * 5 * hours),
-          title: `FireController critical: ${item.kind}`,
+          title: phoneTitles[item.kind] ?? 'FireController needs attention',
           priority: 'urgent',
           body: item.detail,
           issue_id: item.id,
@@ -906,7 +943,7 @@ export const gallery: DemoProject = {
       project_id: own.id,
       view: 'attention',
       pull_number: 0,
-      counts: { open: 3, fixed: 1, rejected: 1, deferred: 1, resolved: 1 },
+      counts: { open: 3, open_major: 1, fixed: 1, rejected: 1, deferred: 1, resolved: 1 },
       items: routes,
       has_more: false,
     },

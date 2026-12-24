@@ -13,6 +13,7 @@ import (
 const (
 	CodeOff         = "page_pictures_off"
 	CodeUnavailable = "page_pictures_unavailable"
+	CodeUnprotected = "page_pictures_unprotected"
 	CodeBusy        = "page_pictures_busy"
 	CodeFailed      = "page_picture_failed"
 	CodeNoPage      = "page_picture_no_page"

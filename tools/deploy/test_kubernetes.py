@@ -278,6 +278,30 @@ class FixedFlagArgumentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.fixed_flag_args([first], "enable", flags)
 
+    def test_preserves_values_consumed_by_unrelated_daemon_options(self):
+        for flags in (deployment.HEALTH_FLAGS, deployment.MERGE_GATE_FLAGS, deployment.PAGE_PICTURE_FLAGS):
+            first = next(iter(flags))
+            for option in ("--github-token-file", "-review-catalog", "--backup-offsite-health-file"):
+                for value in (first, first[1:] + "=/literal-path"):
+                    for mode in ("enable", "disable"):
+                        with self.subTest(flags=flags, option=option, value=value, mode=mode):
+                            original = [option, value, first, "/old"]
+                            expected = [option, value] + deployment.fixed_flag_args([], mode, flags)
+                            self.assertEqual(deployment.fixed_flag_args(original, mode, flags), expected)
+        with self.assertRaises(ValueError):
+            deployment.fixed_flag_args(["--github-token-file"], "enable", deployment.PAGE_PICTURE_FLAGS)
+
+
+    def test_an_ordinary_deploy_moves_page_pictures_off_the_plain_address(self):
+        old = ["--data-dir", "/data", "--page-picture-service", "http://firecontroller-page-pictures:8090",
+               "--page-picture-origin", "http://127.0.0.1"]
+        mode = deployment.page_picture_mode(None, old)
+        self.assertEqual(deployment.fixed_flag_args(old, mode, deployment.PAGE_PICTURE_FLAGS),
+                         ["--data-dir", "/data", "--page-picture-service", "socket", "--page-picture-origin", "http://127.0.0.1"])
+        self.assertEqual(deployment.page_picture_mode("disable", old), "disable")
+        for other in (None, ["--data-dir", "/data"], ["--page-picture-service", "socket"]):
+            self.assertIsNone(deployment.page_picture_mode(None, other))
+
 
 class RemoteMCPArgumentTests(unittest.TestCase):
     ORIGIN = "https://controller.example"

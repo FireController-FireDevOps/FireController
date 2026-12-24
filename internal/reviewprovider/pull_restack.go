@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -133,9 +134,9 @@ func (g *GitHub) DispatchWorkflow(ctx context.Context, repository, workflow, bra
 // gate starts the full race once a PR's reviews close: the light run on the
 // same comparison is rerun and now selects full. It reruns only a completed
 // run and reports started=false while that run is still going or when no
-// run matches.
+// run matches. An empty base matches the PR's run on any base.
 func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (started bool, err error) {
-	if !validRepositorySelector(repository) || !validPullNumber(number) || !lowerCISHA(head) || !lowerCISHA(base) ||
+	if !validRepositorySelector(repository) || !validPullNumber(number) || !lowerCISHA(head) || base != "" && !lowerCISHA(base) ||
 		workflow == "" || strings.ContainsAny(workflow, "/?#%") {
 		return false, invalidSelector()
 	}
@@ -166,7 +167,7 @@ func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, n
 			continue
 		}
 		for _, pull := range run.PullRequests {
-			if pull.Number == number && pull.Base.SHA == base {
+			if pull.Number == number && (base == "" || pull.Base.SHA == base) {
 				newest, id, completed = run.RunNumber, run.ID, run.Status == "completed"
 			}
 		}
@@ -178,4 +179,83 @@ func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, n
 		return false, err
 	}
 	return true, nil
+}
+
+// validLabel is a GitHub label name FireController may add or remove.
+func validLabel(label string) bool {
+	return label != "" && len(label) <= 100 && strings.TrimSpace(label) == label && !strings.ContainsAny(label, "\x00\n\r")
+}
+
+// AddPullLabel adds one label to a PR. GitHub creates a label the
+// repository lacks, and adding a label the PR already has changes nothing.
+func (g *GitHub) AddPullLabel(ctx context.Context, repository string, number int64, label string) error {
+	if !validRepositorySelector(repository) || !validPullNumber(number) || !validLabel(label) {
+		return invalidSelector()
+	}
+	body, err := json.Marshal(map[string][]string{"labels": {label}})
+	if err != nil {
+		return err
+	}
+	return g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/issues/"+strconv.FormatInt(number, 10)+"/labels", nil, body, http.StatusOK, nil)
+}
+
+// RemovePullLabel removes one label from a PR; a label it lacks is no error.
+func (g *GitHub) RemovePullLabel(ctx context.Context, repository string, number int64, label string) error {
+	if !validRepositorySelector(repository) || !validPullNumber(number) || !validLabel(label) {
+		return invalidSelector()
+	}
+	err := g.requestJSON(ctx, http.MethodDelete, "/repos/"+repository+"/issues/"+strconv.FormatInt(number, 10)+"/labels/"+url.PathEscape(label), nil, nil, http.StatusOK, nil)
+	var providerErr *Error
+	if errors.As(err, &providerErr) && providerErr.Code == "provider_not_found" {
+		return nil
+	}
+	return err
+}
+
+// CommitStatusState is the newest state and description of one commit
+// status context on a commit, or empty when the commit has none.
+func (g *GitHub) CommitStatusState(ctx context.Context, repository, sha, statusContext string) (state, description string, err error) {
+	if !validRepositorySelector(repository) || !lowerCISHA(sha) || !validLabel(statusContext) {
+		return "", "", invalidSelector()
+	}
+	var statuses []struct {
+		State       string `json:"state"`
+		Context     string `json:"context"`
+		Description string `json:"description"`
+	}
+	query := url.Values{"per_page": {"100"}, "page": {"1"}}
+	if err := g.requestJSON(ctx, http.MethodGet, "/repos/"+repository+"/commits/"+sha+"/statuses", query, nil, http.StatusOK, &statuses); err != nil {
+		return "", "", err
+	}
+	// GitHub lists a commit's statuses newest first.
+	for _, status := range statuses {
+		if status.Context == statusContext {
+			switch status.State {
+			case "pending", "success", "failure", "error":
+				return status.State, status.Description, nil
+			}
+			return "", "", providerError("provider_invalid_response", "The provider returned an unknown commit status state.", 0, 0, false)
+		}
+	}
+	return "", "", nil
+}
+
+// PullTestMerge is GitHub's current test merge for an open PR, or empty
+// while GitHub has none (not computed yet, or conflicting).
+func (g *GitHub) PullTestMerge(ctx context.Context, repository string, number int64) (string, error) {
+	if !validRepositorySelector(repository) || !validPullNumber(number) {
+		return "", invalidSelector()
+	}
+	var pull struct {
+		State          string  `json:"state"`
+		Mergeable      *bool   `json:"mergeable"`
+		MergeCommitSHA *string `json:"merge_commit_sha"`
+	}
+	if err := g.requestJSON(ctx, http.MethodGet, "/repos/"+repository+"/pulls/"+strconv.FormatInt(number, 10), nil, nil, http.StatusOK, &pull); err != nil {
+		return "", err
+	}
+	if pull.State != "open" || pull.Mergeable == nil || !*pull.Mergeable || pull.MergeCommitSHA == nil || !lowerCISHA(*pull.MergeCommitSHA) {
+		return "", nil
+	}
+	return *pull.MergeCommitSHA, nil
 }

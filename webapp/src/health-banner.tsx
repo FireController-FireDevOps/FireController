@@ -12,13 +12,14 @@ const healthLabels: Record<string, string> = {
   backup_offsite: 'Offsite backup',
   unclean_restart: 'Unclean restart',
   stuck_review_operation: 'Review needs attention',
-  disk_low: 'Low disk space',
-  memory_high: 'High memory use',
+  disk_low: 'Low disk space on the server',
+  memory_high: 'High memory use on the server',
   overload: 'Server overloaded',
   coderabbit_chat_limit: 'CodeRabbit chat limit',
   computer_quiet: 'Computer gone quiet',
   contact_missing: 'Project has no coordinator',
   ci_read_passed: 'CI passed by a coordinator',
+  ci_read_failed: 'PR checks can’t be read',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',
@@ -26,12 +27,18 @@ const healthLabels: Record<string, string> = {
   branch_ci_failed: 'Branch CI is red',
 };
 
-// A plain label: never the raw kind or an internal ID. Only an offsite
-// backup's subject is a human label chosen by the operator.
+// A plain label: never the raw kind or an internal ID. An offsite backup's
+// subject is a label the operator chose; a branch's is "<project ID> <branch>".
 export function healthIssueLabel(issue: Pick<HealthIssue, 'kind' | 'subject'>): string {
   if (issue.kind === 'overload' && issue.subject === 'webhooks') return 'GitHub webhooks refused';
   const label = healthLabels[issue.kind] ?? 'Instance issue';
-  return issue.kind === 'backup_offsite' && issue.subject ? `${label} (${issue.subject})` : label;
+  const name =
+    issue.kind === 'backup_offsite'
+      ? issue.subject
+      : issue.kind === 'branch_ci_failed'
+        ? issue.subject?.split(' ')[1]
+        : undefined;
+  return name ? `${label} (${name})` : label;
 }
 
 export function isInstanceHealthIssue(issue: HealthIssue): boolean {

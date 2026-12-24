@@ -287,6 +287,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
 			return err
 		}
+		// A crash loop is critical while it lasts, not for the day its record
+		// stays open.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='warning' WHERE state='open' AND severity='critical' AND kind='unclean_restart' AND last_seen_at<=?`, stamp(now.Add(-crashLoopWindow))); err != nil {
+			return err
+		}
 		return pruneResolved(ctx, tx, now)
 	})
 	if err == nil {
@@ -408,7 +413,8 @@ func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 
 const (
 	keyCopySubject = "backup key copy"
-	// The copy runs every six hours, with 45 minutes to finish.
+	// The copy ends every hourly batch that succeeds. The backups themselves
+	// alert long before this when batches stop or fail.
 	keyCopyOverdue = 13 * time.Hour
 )
 
@@ -432,11 +438,11 @@ func (m *Monitor) keyCopy(ctx context.Context, f *finding, now time.Time) bool {
 	if check.FailingSince != "" {
 		detail = "The copy of the backup key, restore note and set-up files failed (" + check.Problem + ")."
 	} else if now.Sub(observed) > keyCopyOverdue {
-		detail = "The copy of the backup key, restore note and set-up files last ran " + duration(now.Sub(observed)) + " ago; it should run every six hours."
+		detail = "The copy of the backup key, restore note and set-up files last ran " + duration(now.Sub(observed)) + " ago; it should follow every hourly offsite backup."
 	}
 	if detail != "" {
 		f.problems = append(f.problems, observation{kind: f.kind, subject: keyCopySubject, severity: "warning", escalate: backupEscalate,
-			detail: detail + " The backups themselves are separate. On the host: journalctl -u firecontroller-backup-key.service -n 20"})
+			detail: detail + " The backups themselves are separate. On the host: journalctl -u firecontroller-offsite-batch.service -n 50"})
 	}
 	return true
 }
@@ -1111,10 +1117,10 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		if issue.ID == "" {
 			continue
 		}
-		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
+		title, priority, body := phoneTitle(issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+". Kind "+issue.Name()+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
+			priority, body, column = "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+". Kind "+issue.Name()+".", "clear_pushed_at"
 		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failed, err)

@@ -94,7 +94,7 @@ createRoot(document.getElementById('fixture')).render(
     h(MemoryRouter, null,
       h(WorkspaceContext.Provider, { value: workspace }, scenario === 'keyboard-obligations'
         ? h(ReviewObligations, { number: 9 })
-        : h(ReviewRoutedFindings, { number: scenario === 'empty-attention' || scenario === 'first-attention-retry' ? undefined : 9 })))),
+        : h(ReviewRoutedFindings, { number: scenario.endsWith('-attention') || scenario === 'first-attention-retry' ? undefined : 9 })))),
 );
 `;
 
@@ -296,6 +296,21 @@ test('first failed attention read keeps the heading focused through retry', asyn
     await page.evaluate(() => window.releaseRetryRead());
     await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
     assert.ok(await heading.evaluate((node) => document.activeElement === node));
+  });
+});
+
+test('the attention list folds and unfolds with keyboard focus kept', async () => {
+  await withRoutedFixture('folded-attention', async (page) => {
+    const panel = page.getByRole('region', { name: 'Routed findings requiring attention' });
+    const line = panel.getByRole('button', { name: 'Routed Findings Open: 1' });
+    await line.press('Enter');
+    await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+    const heading = panel.getByRole('heading', { name: 'Routed Findings', exact: true });
+    assert.ok(await heading.evaluate((node) => document.activeElement === node));
+    await panel.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+    await line.waitFor();
+    assert.ok(await line.evaluate((node) => document.activeElement === node));
+    assert.equal(await panel.getByRole('button', { name: 'Fixture finding' }).count(), 0);
   });
 });
 

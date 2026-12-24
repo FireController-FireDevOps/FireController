@@ -30,6 +30,17 @@ body {
   margin: 0;
   min-width: 320px;
 }
+/* The page paints its own colour, so only a stretch past the top shows the
+   document's: see header-edge.ts. */
+#root {
+  display: flow-root;
+  background: var(--fc-canvas_background, #e8e7e4);
+}
+@media (pointer: coarse) {
+  html.header-edge:has(.mast) {
+    background: var(--fc-header_background, #a21f29);
+  }
+}
 button,
 input,
 select {
@@ -66,9 +77,11 @@ button {
     background 0.15s,
     border-color 0.15s;
 }
-button:hover:not(:disabled) {
-  background: var(--fc-accent_soft_background, #f6f0ee);
-  border-color: var(--fc-surface_border, #a8272c);
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    background: var(--fc-accent_soft_background, #f6f0ee);
+    border-color: var(--fc-surface_border, #a8272c);
+  }
 }
 button:disabled {
   opacity: 0.48;
@@ -79,15 +92,19 @@ button.primary {
   border-color: var(--fc-accent_background, #a61f28);
   color: var(--fc-accent_text, #fff);
 }
-button.primary:hover:not(:disabled) {
-  background: var(--fc-accent_background, #861820);
+@media (hover: hover) {
+  button.primary:hover:not(:disabled) {
+    background: var(--fc-accent_background, #861820);
+  }
 }
 a {
   color: var(--fc-accent_background, #a51e28);
   text-decoration: none;
 }
-a:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
 }
 button:focus-visible,
 a:focus-visible,
@@ -153,8 +170,10 @@ ol {
   letter-spacing: 0;
   color: var(--fc-header_text, white);
 }
-.brand:hover {
-  text-decoration: none;
+@media (hover: hover) {
+  .brand:hover {
+    text-decoration: none;
+  }
 }
 .flame {
   height: 27px;
@@ -485,8 +504,10 @@ ol {
   overflow-wrap: anywhere;
   margin-top: 8px;
 }
-.job-title:hover {
-  color: var(--fc-accent_background, #a51e28);
+@media (hover: hover) {
+  .job-title:hover {
+    color: var(--fc-accent_background, #a51e28);
+  }
 }
 .badge {
   display: inline-block;
@@ -573,7 +594,7 @@ ol {
   font-size: 0.64rem;
 }
 .empty {
-  padding: 35px 23px;
+  padding: 16px 23px;
   color: var(--fc-surface_muted, #7d747b);
   font-size: 0.9rem;
 }
@@ -583,6 +604,10 @@ ol {
 }
 .empty p {
   margin-bottom: 0;
+}
+/* Outside a panel, it lines up with the rest of the page. */
+.empty:not(:is(.panel, .worker-panel) *) {
+  padding-inline: 0;
 }
 .notice {
   padding: 14px 16px;
@@ -1047,7 +1072,7 @@ select {
     width: 100%;
   }
   .empty {
-    padding: 27px 19px;
+    padding: 14px 19px;
   }
 }
 
@@ -1136,8 +1161,10 @@ select {
 .review-pull-heading h3 a {
   color: var(--fc-surface_text, #332d37);
 }
-.review-pull-heading h3 a:hover {
-  color: var(--fc-accent_background, #a4282c);
+@media (hover: hover) {
+  .review-pull-heading h3 a:hover {
+    color: var(--fc-accent_background, #a4282c);
+  }
 }
 .review-pull-facts {
   display: flex;
@@ -1180,10 +1207,12 @@ select {
   font-size: 0.68rem;
   overflow-wrap: anywhere;
 }
-.review-round:hover {
-  background: var(--fc-accent_soft_background, #f4dfd5);
-  text-decoration: none;
-  border-color: var(--fc-surface_border, #ba6655);
+@media (hover: hover) {
+  .review-round:hover {
+    background: var(--fc-accent_soft_background, #f4dfd5);
+    text-decoration: none;
+    border-color: var(--fc-surface_border, #ba6655);
+  }
 }
 .review-round > strong {
   font-size: 2.2rem;
@@ -1550,10 +1579,12 @@ select {
   color: var(--fc-accent_background, #9b6b3a);
   white-space: normal;
 }
-.review-round-pill:hover {
-  background: var(--fc-accent_soft_background, #f4dfd5);
-  border-color: var(--fc-surface_border, #ac5c50);
-  text-decoration: none;
+@media (hover: hover) {
+  .review-round-pill:hover {
+    background: var(--fc-accent_soft_background, #f4dfd5);
+    border-color: var(--fc-surface_border, #ac5c50);
+    text-decoration: none;
+  }
 }
 .review-pill-completed.review-pill-zero {
   background: var(--fc-accent_background, #a51f27);
@@ -1563,8 +1594,10 @@ select {
 .review-pill-zero time {
   color: var(--fc-accent_text, #f1cfcb);
 }
-.review-pill-zero:hover {
-  background: var(--fc-accent_background, #8e1922);
+@media (hover: hover) {
+  .review-pill-zero:hover {
+    background: var(--fc-accent_background, #8e1922);
+  }
 }
 .review-pill-failed,
 .review-pill-uncertain,
@@ -1728,9 +1761,11 @@ select {
 .review-round.review-outcome-uncertain .review-warning {
   color: var(--fc-blocked_text, #9d592d);
 }
-.review-round.review-outcome-failed:hover,
-.review-round.review-outcome-uncertain:hover {
-  background: var(--fc-blocked_background, #f4dfd5);
+@media (hover: hover) {
+  .review-round.review-outcome-failed:hover,
+  .review-round.review-outcome-uncertain:hover {
+    background: var(--fc-blocked_background, #f4dfd5);
+  }
 }
 .review-round.review-outcome-active,
 .review-round.review-outcome-posting,
@@ -1757,10 +1792,12 @@ select {
 .review-round.review-outcome-prepared .review-warning {
   color: var(--fc-parked_text, #9d592d);
 }
-.review-round.review-outcome-active:hover,
-.review-round.review-outcome-posting:hover,
-.review-round.review-outcome-prepared:hover {
-  background: var(--fc-parked_background, #f4dfd5);
+@media (hover: hover) {
+  .review-round.review-outcome-active:hover,
+  .review-round.review-outcome-posting:hover,
+  .review-round.review-outcome-prepared:hover {
+    background: var(--fc-parked_background, #f4dfd5);
+  }
 }
 
 .opening-project {
@@ -2122,9 +2159,11 @@ select {
   border-color: var(--fc-header_muted, #f3cbc8);
   color: var(--fc-header_text, #fff);
 }
-.header-utilities button:hover:not(:disabled) {
-  background: var(--fc-header_muted, #f3cbc8);
-  color: var(--fc-header_background, #a21f29);
+@media (hover: hover) {
+  .header-utilities button:hover:not(:disabled) {
+    background: var(--fc-header_muted, #f3cbc8);
+    color: var(--fc-header_background, #a21f29);
+  }
 }
 .hero.project-identity {
   display: block;

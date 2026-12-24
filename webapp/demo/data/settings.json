@@ -60,6 +60,60 @@
     "restart_required": false
   },
   {
+    "key": "settings.review.full_ci_workflow",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Workflow file, for example ci.yml, whose newest completed run on a PR head FireController reruns once the PR's reviews close while the head's full-CI status (settings.review.full_ci_status) is still pending, after adding the full-CI label. Needs the label and status settings too. Empty turns this off.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_full_ci_rerun",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.full_ci_label",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "PR label that asks the project's CI for its full checks, for example full-ci. FireController adds it before the rerun and removes it once the head's full-CI status is no longer pending, so later pushes start quick again. Empty turns this off.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_full_ci_rerun",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
+    "key": "settings.review.full_ci_status",
+    "type": "text",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Commit status context the project's CI sets on a PR head: pending after quick checks only, success or failure after the full checks, for example Full CI. Empty turns this off.",
+    "default": "",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_full_ci_rerun",
+    "instance_off_veto": false,
+    "restart_required": false
+  },
+  {
     "key": "settings.review.cli_dispatch",
     "type": "enum",
     "read_authority": "project_read",

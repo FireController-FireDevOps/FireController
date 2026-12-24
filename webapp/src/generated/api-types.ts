@@ -203,6 +203,7 @@ export interface AgentProblem {
 
 export interface MyQuestions {
   user: QuestionUser | null;
+  needs_name: boolean;
   needs_answer: MyQuestion[];
   waiting_for_agent: MyQuestion[];
   closed: MyQuestion[];
@@ -938,13 +939,18 @@ export interface ReviewLevelledOff {
   average_score: number;
 }
 
+export interface ReviewLevelledOffChannels {
+  hosted?: ReviewLevelledOff;
+  cli?: ReviewLevelledOff;
+}
+
 export interface ReviewPullSummary {
   priority?: true;
   priority_promoted?: boolean;
   parent_pull_number?: number;
   parent_base_moved?: true;
   stack_waits?: ReviewPullStackWait[];
-  levelled_off?: ReviewLevelledOff;
+  levelled_off?: ReviewLevelledOffChannels;
   review_size?: ReviewSize;
   merge_status?: ReviewMergeStatus;
   observation?: ReviewPullObservationHealth;
@@ -1432,6 +1438,7 @@ export interface ReviewProgressItem {
   pull_number: number;
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
+  unreadable?: boolean;
 }
 
 export interface ReviewProgress {
@@ -1681,7 +1688,7 @@ export const apiShapes = {
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
   MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
-  MyQuestions: { user: '~@QuestionUser', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
+  MyQuestions: { user: '~@QuestionUser', needs_name: 'b', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
   NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
   NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
   NextReviews: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@NextReviewChannel' },
@@ -1742,6 +1749,7 @@ export const apiShapes = {
   ReviewFindingRoute: { id: 's', target_pull_number: 'i', revision: 'i', state: 's', disposition: 's', reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', fixed_at: 's' },
   ReviewGroup: { title: 's', pull_numbers: '[]i' },
   ReviewLevelledOff: { rounds: 'i', average_score: 'n' },
+  ReviewLevelledOffChannels: { hosted: '?@ReviewLevelledOff', cli: '?@ReviewLevelledOff' },
   ReviewMergeStatus: { state: 's', reason: 's', auto_merge: '?@ReviewAutoMerge', unavailable_action: '?s' },
   ReviewObserverHealth: { state: 's', started_at: '?s' },
   ReviewOperationWait: { queue_ahead_pull_number: '?i', source_retry: '?@ReviewSourceRetry', cli_allowance: '?@ReviewAllowanceObservation', baseline_attempt_id: '?s', retry_not_before: '?s', paused: 'b' },
@@ -1749,12 +1757,12 @@ export const apiShapes = {
   ReviewPolicyAssessment: { source_obligations_pending: '?i', reason: '?s', incoming_routes_pending: '?i', incoming_routes_capacity: '?b', project_id: 's', evidence_id: 's', anchor: '@ReviewAnchor', source: 's', policy_revision: 'i', evaluated_at: 's', state: 's', channels: '[]@ReviewPolicyAssessmentChannel' },
   ReviewPolicyAssessmentChannel: { channel: 's', covered: 'b', pending: 'b', rounds_configured: '?b', rounds_complete: '?b' },
   ReviewProgress: { hosted_lane_hold: '?@HostedLaneHold', hosted_cooldown_until: '?s', hosted_cooldown_chat_limit: '?b', project_id: 's', evaluated_at: 's', items: '[]@ReviewProgressItem' },
-  ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i' },
+  ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i', unreadable: '?b' },
   ReviewPull: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull: '@ReviewPullSummary' },
   ReviewPullDiff: { files: 'i', additions: 'i', deletions: 'i' },
   ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', ci_timing: '?@ReviewCITiming', ci_review_check: '?s', hosted_checked_at: '?s', hosted_error: '?s' },
   ReviewPullStackWait: { channel: 's', pull_number: 'i', reason: 's' },
-  ReviewPullSummary: { priority: '?b', priority_promoted: '?b', parent_pull_number: '?i', parent_base_moved: '?b', stack_waits: '?[]@ReviewPullStackWait', levelled_off: '?@ReviewLevelledOff', review_size: '?@ReviewSize', merge_status: '?@ReviewMergeStatus', observation: '?@ReviewPullObservationHealth', queue_position: '?i', diff: '?@ReviewPullDiff', is_draft: '?b', merged_at: '?s', closed_at: '?s', number: 'i', title: 's', state: 's', head_sha: 's', base_ref: 's', base_sha: 's', ci_state: 's', mergeability: 's', complete: 'b', run_count: 'i', run_counts: '@ReviewRunCounts', attempt_count: 'i', recent_runs: '[]@ReviewRunSummary', latest_attempts: '[]@ReviewAttemptSummary' },
+  ReviewPullSummary: { priority: '?b', priority_promoted: '?b', parent_pull_number: '?i', parent_base_moved: '?b', stack_waits: '?[]@ReviewPullStackWait', levelled_off: '?@ReviewLevelledOffChannels', review_size: '?@ReviewSize', merge_status: '?@ReviewMergeStatus', observation: '?@ReviewPullObservationHealth', queue_position: '?i', diff: '?@ReviewPullDiff', is_draft: '?b', merged_at: '?s', closed_at: '?s', number: 'i', title: 's', state: 's', head_sha: 's', base_ref: 's', base_sha: 's', ci_state: 's', mergeability: 's', complete: 'b', run_count: 'i', run_counts: '@ReviewRunCounts', attempt_count: 'i', recent_runs: '[]@ReviewRunSummary', latest_attempts: '[]@ReviewAttemptSummary' },
   ReviewQueue: { observer: '?@ReviewObserverHealth', head_position: '?i', project_id: 's', configured: 'b', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewPullSummary', cursor: '?s', has_more: 'b' },
   ReviewQueuePriority: { pull_number: 'i', head_sha: 's', base_sha: 's', base_ref: 's' },
   ReviewQueuePrioritySettings: { project_id: 's', revision: 'i', priority_pulls: '[]i' },
@@ -1911,6 +1919,7 @@ export interface ApiShapeTypes {
   ReviewFindingRoute: ReviewFindingRoute;
   ReviewGroup: ReviewGroup;
   ReviewLevelledOff: ReviewLevelledOff;
+  ReviewLevelledOffChannels: ReviewLevelledOffChannels;
   ReviewMergeStatus: ReviewMergeStatus;
   ReviewObserverHealth: ReviewObserverHealth;
   ReviewOperationWait: ReviewOperationWait;

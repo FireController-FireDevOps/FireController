@@ -27,44 +27,63 @@ The browser starts for the first request, works through the line and closes shor
 ## Turning it on
 
 1. Build the service image from the repository root: `docker build -f tools/pageshot/Dockerfile .`
-2. Run it where FireController can reach it, with the settings below.
-3. Start `fcd` with `--page-picture-service http://HOST:PORT` and `--page-picture-origin` set to the same address as `FC_PAGE_PICTURE_ORIGIN`.
+2. Start `fcd` with `--page-picture-service` set to one of the connections below, and `--page-picture-origin` set to the same address as `FC_PAGE_PICTURE_ORIGIN`.
+3. Run the service with the settings below.
 4. Turn on [`settings.pages.pictures`](settings.md) for the instance.
 
 | Setting | Value |
 | --- | --- |
 | `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. Pictures of other origins are refused. Browser routing blocks direct foreign requests, but redirects can bypass that routing; use the network isolation below for the service. |
-| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network. |
-| `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. |
+| `FC_PAGE_PICTURE_SOCKETS` | The folder shared with FireController, for the `socket` connection. |
+| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. |
+| `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. Not used with the sockets. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
 | `FC_PAGE_PICTURE_LIMIT_MS` | Time for one picture, default and maximum useful value 30000. |
 
-While the setting is off, hosted connections don't list the tool, any call is told that page pictures are off, and the browser never starts. The local `fcmcp` adapter always lists the tool because its tool list never contacts the service. If the setting is on but no service is set up, a call says so.
+While the setting is off, hosted connections don't list the tool, any call is told that page pictures are off, and the browser never starts. The local `fcmcp` adapter always lists the tool because its tool list never contacts the service. If the setting is on but no service is set up, or its connection isn't protected, a call says so.
+
+### Connections
+
+For each picture a sign-in travels twice: to the picture service, and back when its browser opens the page. FireController sends it only where it can't be read on the way:
+
+| `--page-picture-service` | Use it when | What protects the sign-in |
+| --- | --- | --- |
+| `socket` | The service runs on the same machine, in a container or not. This is the usual choice. | Both ways use Unix sockets in `page-pictures`, a private folder that `fcd` makes in its data directory. The operating system connects such a socket only within one machine, and only `fcd`'s own user can open the folder. |
+| `http://127.0.0.1:PORT` | The service runs directly on the same machine. | It never leaves the machine. Any loopback address works, and `localhost` when it leads to one. |
+| `https://HOST` | The service is on another machine, behind a TLS proxy. | A verified certificate. The page picture origin must be FireController's own `https` address. |
+
+Anything else, such as plain `http` to another host, still lets `fcd` start, but every picture is refused with `page_pictures_unprotected` before a sign-in is made, and the server's log gives the reason. No setting overrides this: a host name or a promise that both are on one machine is not proof.
+
+With `socket`, the service must run as the same user as `fcd`, have only that folder mounted, and get its path in `FC_PAGE_PICTURE_SOCKETS`. A Unix socket's path can't be longer than about 100 characters. After replacing the data directory, for example with a restored one, restart the service so that it opens the new folder.
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](../examples/page-pictures.kubernetes.yaml) holds the container, its service and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file.
+[page-pictures.kubernetes.yaml](../examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
 
-This example requires the browser and controller to stay on the same node. Removing the default route intentionally prevents replies to remote-node pod addresses. Before applying the example, pin the authoritative controller Deployment to its persistent node using the node's `kubernetes.io/hostname` label and replace `REPLACE_CONTROLLER_NODE_HOSTNAME` in the browser Deployment with that same label value. The controller pods must have `app: firecontroller` in the same namespace, as already required by the network rule. Required pod affinity also prevents scheduling the browser without a matching controller pod on that node. Do not rely on pod affinity alone: Kubernetes does not evict an already scheduled browser when the controller moves. For a controller relocation, disable page pictures first and requalify both placements before enabling them again. Off-node routing is not supported by this isolation setup; do not restore the default route to make it work.
+Connect FireController with a deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. That sets `socket`, and `fcd` makes the folder. Then apply the file in FireController's namespace. Until the folder exists the container waits, so the other order works too. `--page-picture-mode disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
 
-The supported Kubernetes example requires a directly connected IPv4 pod subnet in the browser pod's network namespace. The cluster's network plugin must enforce Kubernetes NetworkPolicy. The page-picture NetworkPolicy is the only network-level control that blocks other pods on that subnet; do not enable this example on a cluster without that enforcement.
+The browser container must be on FireController's own node, because the sockets exist nowhere else. The file asks for that. If FireController moves to another node, pictures are refused or fail until the browser container is started there; nothing is sent.
 
-Before enabling pictures, independently verify the actual controller pod IPv4 addresses and pinned same-node placement. After the init container completes, verify that the browser pod's routing table retains a directly connected, on-link subnet route covering every serving controller pod address, and that the return path does not depend on a default route. Verify controller-to-browser connectivity and the health checks on that node. Repeat these checks after a controller replacement changes its pod address. Routed point-to-point pod networks, including Calico-style `/32` addressing with replies through the removed default route, and unverified network topologies are unsupported. The init script removes the default route but does not establish or validate this CNI prerequisite; the operator must leave pictures disabled if the prerequisite cannot be established. Do not restore a default route or broaden the permitted network to make an unsupported topology work.
+The container needs no network. A first step, [no-network.sh](../tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
 
-Apply the file in FireController's namespace and verify both ready pods are on the pinned node before enabling the connection, then connect FireController to it with the next deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. `disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
+The browser opens pages on `http://127.0.0.1`, which the service leads through FireController's socket, so no public address and no DNS is involved.
 
-There the browser opens pages on `http://127.0.0.1`, which leads straight to FireController inside the cluster. That way the network rule can allow FireController and nothing else, with no public address and no DNS.
+The image holds the rules for which addresses it opens, so rebuild it whenever `tools/pageshot` changes, and apply it with the FireController version that uses it.
 
-A network rule alone is not enough: it covers only IPv4 between containers. So a first step, [only-firecontroller.sh](../tools/pageshot/only-firecontroller.sh), removes the default IPv4 route, retains the FireController service route, turns IPv6 off before the browser starts, and leaves any existing connected pod-subnet route unchanged. The browser has no right to undo that. In the supported connected-subnet topology, the remaining network reaches the other containers' addresses and the server's address on that network. The enforced network rule blocks these except for ping and, on the server, ports 30000 to 32767. The server itself can also connect in, which the health checks need.
+The first version connected over plain HTTP inside the cluster. An ordinary deploy moves that connection to `socket` by itself. Apply the new file right after it, since pictures don't work in between, and delete the Service `firecontroller-page-pictures`, which nothing uses any more.
 
-The image holds the rules for which addresses it opens, so rebuild it whenever `tools/pageshot` changes, and apply it just before the FireController version that uses it.
+### Rolling back page pictures
 
-Going back to a FireController version from before page pictures needs `--page-picture-mode disable` in the same deploy, because the older version refuses the options and does not start.
+Before selecting an older release, turn off `settings.pages.pictures` and disconnect the service with a deploy using `--page-picture-mode disable` while the selected release and its source-pinned helpers still support that option. Verify the serving deployment has no picture connection options, picture calls cannot mint a sign-in, and every earlier process that could mint one has stopped. Do not rely on the renderer being removed or the deployment command succeeding alone.
+
+Keep picture-aware daemons serving until all earlier picture cookies have expired, including those issued by the former HTTP connection. Changing to sockets does not invalidate those cookies. A daemon from before picture-session restrictions can interpret such a cookie for an ordinary credential as a normal browser sign-in, losing the delegated worker and browser-wide restrictions.
+
+From the verified last possible issuance time, wait at least the two-minute signed lifetime plus the verified maximum clock difference between the issuing and rollback daemons. For a difference bounded by five seconds, wait at least two minutes and five seconds. Use reliable elapsed time and verify the rollback daemon's clock. If the stopping time, clock continuity or difference cannot be established, do not downgrade to a daemon that lacks the picture-session restrictions. Do not re-enable pictures during this drain.
+
+Only then select the older release and perform its normal rollback checks and deploy, without `--page-picture-mode`. The selected revision's deployment helper re-runs with the original arguments; a release predating the option rejects it, and releases that understand it may apply different connection settings. Keep pictures disabled throughout the rollback.
 
 ## Running the service safely
 
-The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController. The browser also blocks direct foreign requests and refuses captured foreign content; this is not a substitute for network-level isolation of HTTP redirects.
+The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume except the socket folder. With the sockets, give it no network at all. Otherwise allow connections in only from FireController, and out only to FireController. The browser also blocks direct foreign requests and refuses captured foreign content; this is not a substitute for network-level isolation of HTTP redirects.
 
-For the length of one picture it receives a sign-in that can read one project, so treat it as part of FireController: don't share it with anything else, and keep the link between them on a private network.
-
-HTTP is not encrypted, so use it only when both run on the same machine. For a service on another machine, put a TLS proxy in front of it and give its `https` address to `--page-picture-service`, and set the page picture origin to FireController's own `https` address without `FC_PAGE_PICTURE_CONNECT_TO`.
+For the length of one picture it receives a sign-in that can read one project, so treat it as part of FireController and don't share it with anything else.

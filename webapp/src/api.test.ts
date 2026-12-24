@@ -1731,7 +1731,9 @@ describe('Api binding and bounded reads', () => {
     expect((await client.workers()).items).toEqual([worker]);
     expect((await client.jobs({ status: 'active', worker_id: 'worker_one', limit: 10 })).items).toEqual([jobSummary]);
     expect((await client.job('job_one')).brief).toBe('private brief');
-    expect((await client.inbox('worker_one', { unread: true, unacknowledged: true })).items).toEqual([inboxItem]);
+    expect((await client.inbox('worker_one', { unread: true, unacknowledged: true, newest: true })).items).toEqual([
+      inboxItem,
+    ]);
     expect((await client.snapshot('worker_one')).event_cursor).toBe('signed_event_cursor');
     expect((await client.thread('conv_one')).items).toEqual([message]);
 
@@ -1751,6 +1753,7 @@ describe('Api binding and bounded reads', () => {
     expect(new Headers(calls[5].init.headers).get('x-fc-worker')).toBe('worker_one');
     expect(calls[5].url).toContain('unread=true');
     expect(calls[5].url).toContain('unacknowledged=true');
+    expect(calls[5].url).toContain('newest=true');
     expect(new Headers(calls[6].init.headers).get('x-fc-worker')).toBe('worker_one');
   });
 
@@ -2802,10 +2805,94 @@ describe('retained job search identities', () => {
     await expect(search({ ...jobItem, id: job_id })).rejects.toMatchObject({ code: 'invalid_response' });
     await expect(search({ ...noteItem, job_id }, 'note')).rejects.toMatchObject({ code: 'invalid_response' });
   });
-  it('keeps own note IDs strict', async () => {
-    await expect(search({ ...noteItem, id: 'legacy:note' }, 'note')).rejects.toMatchObject({
-      code: 'invalid_response',
-    });
+  const findingItem = {
+    ...jobItem,
+    kind: 'finding',
+    id: 'review_run_' + 'a'.repeat(32),
+    field: 'finding',
+    finding: 0,
+    source_finding_id: 'original-first',
+    pull_number: 1,
+  };
+  it.each(['legacy:note', 'note.retained', '工作', '😀'.repeat(32)])(
+    'opens retained note identities alongside job and finding hits: %s',
+    async (id) => {
+      setupLocation();
+      const client = api();
+      await connect(client);
+      const item = { ...noteItem, id, worker_id: 'worker_one' };
+      const result = {
+        project_id: 'project_one',
+        query: 'backup',
+        counts: { job: 1, note: 1, finding: 1 },
+        items: [jobItem, item, findingItem],
+        has_more: false,
+      };
+      const note = {
+        id,
+        project_id: 'project_one',
+        revision: 1,
+        worker_id: 'worker_one',
+        job_id: '',
+        phase: '',
+        kind: 'source',
+        status: 'pending',
+        created_at: item.at,
+        updated_at: item.at,
+        body: 'backup work',
+        status_reason: '',
+      };
+      const { body, status_reason: _reason, ...fields } = note;
+      const summary = { ...fields, body_preview: body, body_truncated: false };
+      const actor = { actor_id: 'principal_one', actor_worker_id: '', recorded_at: item.at };
+      const fetched = vi
+        .fn()
+        .mockResolvedValueOnce(json(result))
+        .mockResolvedValueOnce(json(note))
+        .mockResolvedValueOnce(json({ items: [summary], has_more: false }))
+        .mockResolvedValueOnce(json({ items: [{ ...summary, ...actor }], has_more: false }))
+        .mockResolvedValueOnce(json({ ...note, ...actor }));
+      vi.stubGlobal('fetch', fetched);
+      const found = await client.search({ query: 'backup' });
+      expect(found).toEqual(result);
+      await expect(client.note(found.items[1].id)).resolves.toEqual(note);
+      await expect(client.notes()).resolves.toEqual({ items: [summary], has_more: false });
+      await expect(client.noteHistory(id)).resolves.toEqual({ items: [{ ...summary, ...actor }], has_more: false });
+      await expect(client.noteRevision(id, 1)).resolves.toEqual({ ...note, ...actor });
+      const base = '/api/v1/projects/project_one/notes/' + encodeURIComponent(id);
+      expect(new URL(String(fetched.mock.calls[1][0])).pathname).toBe(base);
+      expect(new URL(String(fetched.mock.calls[3][0])).pathname).toBe(base + '/history');
+      expect(new URL(String(fetched.mock.calls[4][0])).pathname).toBe(base + '/history/1');
+    },
+  );
+
+  it.each([
+    '',
+    '.',
+    '..',
+    'a/b',
+    'a\\b',
+    'a%b',
+    'a?b',
+    'a#b',
+    'a b',
+    'a\u0085b',
+    'a\u0000b',
+    'a\u007fb',
+    '\ud800',
+    '😀'.repeat(33),
+    'a'.repeat(129),
+  ])('rejects unsafe retained note selectors before any request: %s', async (id) => {
+    await expect(search({ ...noteItem, id }, 'note')).rejects.toMatchObject({ code: 'invalid_response' });
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
+    await expect(client.note(id)).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(client.noteHistory(id)).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(client.noteRevision(id, 1)).rejects.toMatchObject({ code: 'invalid_request' });
+    expect(fetched).not.toHaveBeenCalled();
   });
 });
 

@@ -39,7 +39,7 @@ Each check waits at most two seconds for the host's report files. A file that ta
 
 An open backup issue stays open while the next attempt runs and clears only once a copy is healthy again. A failed restore proof works the same way. A cooperative `cancelled_by_deploy` attempt does not open a backup failure issue. Snapshot freshness and independent failures still determine health.
 
-A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes reporter age. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
+A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes grace. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
 
 ## Watched branch CI
 
@@ -99,7 +99,7 @@ Deploys keep instance health on without a flag: `tools/deploy/deploy_host.py` en
 
 ### Phone alerts
 
-Every alert the phone topic accepted, test alerts included, is recorded with its time, title, text and issue, so agents see what the user sees. The newest 200 are kept, for 90 days. The **Health** tab, `fc health phone-alerts` and `health_phone_alerts_list` show them to those who can see health issues. One alert can't be in the list: the [outside monitor's](#heartbeats) "site down".
+Every alert the phone topic accepted, test alerts included, is recorded with its time, title, text and issue, so agents see what the user sees. The title says in plain words what is wrong; the text ends with the kind. The newest 200 are kept, for 90 days. The **Health** tab, `fc health phone-alerts` and `health_phone_alerts_list` show them to those who can see health issues. One alert can't be in the list: the [outside monitor's](#heartbeats) "site down".
 
 ## Operator duties
 
@@ -132,7 +132,7 @@ API routes live under `/api/v1/projects/{project_id}/health/`: `issues`, `issues
 
 The issue list answers `visible: false` with no issues (not 403) to a caller without access, so browsers in other projects get no error. The browser shows the platform-fault notice on signed-in pages of every project to a caller with access while a warning or critical issue is open, expanding to a plain list. The stuck work notice shows on each project's own pages.
 
-The **Health** tab follows the issue list's visibility, so it appears in every project for a caller who can see platform faults. It defaults to open issues and keeps the All issues and Resolved filters in the URL. It shows the recent retained issues, links to individual details, and offers copyable handoff text. A browser session with write access may use the existing resolve endpoint with a note, subject to the same operator or manager check as other clients.
+The **Health** tab follows the issue list's visibility, so it appears in every project for a caller who can see platform faults. It has a tile for FireController and one for each of the project's [computers](computer-health.md), and shows only the picked one. It opens on the worst: FireController if it has a critical issue, then a computer that is very tight or has gone quiet, then FireController if anything is open, then a tight computer. A `computer_quiet` issue shows on its computer, or above the picked place when that computer isn't listed. FireController's issues are grouped by what they are about. They default to open issues, and the All issues and Resolved filters stay in the URL. The tab shows the recent retained issues, links to individual details, and offers copyable handoff text. A browser session with write access may use the existing resolve endpoint with a note, subject to the same operator or manager check as other clients.
 
 The issue-list API defaults to `state=open`, as does `fc health list`. Use this view for active issues; it is still bounded by the requested limit.
 The API's `state=all` (CLI `--all`) returns a bounded history with resolved rows first, so a full page need not contain both states.

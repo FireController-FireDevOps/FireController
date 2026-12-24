@@ -131,7 +131,7 @@ func TestQuietComputerAlertsTheUser(t *testing.T) {
 	now := start
 	var pushed []string
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if title := r.Header.Get("Title"); strings.Contains(title, "computer_quiet") {
+		if title := r.Header.Get("Title"); strings.Contains(title, "Computer not responding") {
 			pushed = append(pushed, title)
 		}
 	}))
@@ -171,7 +171,7 @@ func TestQuietComputerAlertsTheUser(t *testing.T) {
 	}
 	send(f.home, computerReport(0, 5000)) // one project hears it again
 	check(m, 4*time.Minute, 2)
-	if !strings.Contains(pushed[1], "cleared") {
+	if !strings.HasPrefix(pushed[1], "Cleared: ") {
 		t.Fatal(pushed)
 	}
 	bye := computerReport(0, 5000)

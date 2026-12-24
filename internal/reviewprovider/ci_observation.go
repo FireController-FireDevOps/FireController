@@ -101,6 +101,9 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 	commits := make(map[string]githubCIMerge, 2)
 	stage = "candidate"
 	candidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
+	if err == nil {
+		candidate = g.provenPreviousBase(ctx, candidate)
+	}
 	out.Candidate, out.MergeState = &candidate, candidate.MergeState
 	if err != nil {
 		out.Reason = "ci_source_unavailable"

@@ -107,7 +107,7 @@ func TestValidRejectsInvalidAssessments(t *testing.T) {
 		{"negative retained count", func(a *Assessment) { a.RetainedReviews = -1 }},
 		{"more completed than retained", func(a *Assessment) { a.CompletedReviews = n(3) }},
 		{"negative completed count", func(a *Assessment) { a.CompletedReviews = n(-1) }},
-		{"tampered message", func(a *Assessment) { a.Message = "Different contextual advice." }},
+		{"missing message", func(a *Assessment) { a.Message = "" }},
 		{"incorrect suggestion warning", func(a *Assessment) { a.AboveSuggested = false }},
 		{"unexpected overage", func(a *Assessment) { a.ExcessFiles = n(1) }},
 		{"unavailable plus data", func(a *Assessment) { *a = *Unavailable(7); a.Files = n(0) }},
@@ -119,6 +119,17 @@ func TestValidRejectsInvalidAssessments(t *testing.T) {
 				t.Fatalf("Valid accepted inconsistent assessment: %+v", got)
 			}
 		})
+	}
+}
+
+func TestValidAcceptsOtherWording(t *testing.T) {
+	files, one := int64(96), int64(1)
+	reworded := *Assess(7, Limits{80, 100}, &files, &one, 2)
+	reworded.Message = "Wording from another release."
+	unavailable := *Unavailable(7)
+	unavailable.Message = "Wording from another release."
+	if !Valid(reworded, 7) || !Valid(unavailable, 7) {
+		t.Fatal("a different message must not make the facts invalid")
 	}
 }
 

@@ -146,6 +146,7 @@ const serverErrorCodes = new Set([
   'response_too_large',
   'review_held',
   'review_capacity',
+  'search_cursor_changed',
   'search_too_broad',
   'search_unavailable',
   'resync_required',
@@ -184,7 +185,6 @@ const serverErrorCodes = new Set([
   'job_completed',
   'not_your_question',
   'not_your_conversation',
-  'no_login_user',
   'too_many_devices',
   'unsupported_device',
   'name_taken',
@@ -348,7 +348,7 @@ export interface QueueSortingReceipt {
 export interface BrowserMessageReceipt {
   id: string;
   conversation_id: string;
-  outcome: 'sent' | 'seen' | 'acknowledged' | 'unchanged';
+  outcome: 'sent';
   worker_notice?: WorkerNotice;
 }
 // The recipient won't act on the message soon: it is paused or nothing can wake it.
@@ -860,6 +860,7 @@ function validReviewScheduling(value: unknown, project: string): value is Review
 function validNoteSummary(value: unknown, project: string, history = false): value is NoteSummary | NoteHistorySummary {
   return (
     conforms(value, history ? 'NoteHistorySummary' : 'NoteSummary') &&
+    retainedPrimaryID((value as NoteSummary).id) &&
     (value as NoteSummary).project_id === project &&
     noteKinds.includes((value as NoteSummary).kind) &&
     noteStatuses.includes((value as NoteSummary).status)
@@ -1112,7 +1113,7 @@ function assessmentJSON(raw: string, allowDecimals = false): unknown {
   return value;
 }
 function reviewDisplayJSON(raw: string): unknown {
-  // levelled_off.average_score is a decimal.
+  // levelled_off's average_score is a decimal.
   const value = assessmentJSON(raw, true);
   const normalize = (pull: unknown) => {
     if (!record(pull)) return;
@@ -1761,7 +1762,7 @@ export class Api {
     replyTo: string,
     key: string,
     signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
+  ): Promise<BrowserMessageReceipt> {
     if (
       !id(worker) ||
       !id(recipient) ||
@@ -1781,7 +1782,7 @@ export class Api {
       key,
       { recipient_worker_id: recipient, body, reply_to_message_id: replyTo },
       201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
+      (value): value is BrowserMessageReceipt =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
         workerNotice(value.worker_notice) &&
@@ -1791,11 +1792,7 @@ export class Api {
       signal,
     );
   }
-  async askPageQuestion(
-    input: AskInput,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
+  async askPageQuestion(input: AskInput, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt> {
     if (
       !id(input.pageId) ||
       !boundedContentText(input.question, 8 << 10) ||
@@ -1820,7 +1817,7 @@ export class Api {
         ...(input.projectId ? { project_id: input.projectId } : {}),
       },
       201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
+      (value): value is BrowserMessageReceipt =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
         workerNotice(value.worker_notice) &&
@@ -1951,48 +1948,6 @@ export class Api {
       input,
       200,
       (value): value is QuestionUser => conforms(value, 'QuestionUser') && id(value.id),
-      signal,
-      true,
-    );
-  }
-  async markMessageSeen(
-    worker: string,
-    messageId: string,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    return this.messageTransition(worker, messageId, key, false, signal);
-  }
-  async acknowledgeMessage(
-    worker: string,
-    messageId: string,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    return this.messageTransition(worker, messageId, key, true, signal);
-  }
-  private async messageTransition(
-    worker: string,
-    messageId: string,
-    key: string,
-    acknowledge: boolean,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    if (!id(worker) || !id(messageId) || !mutationKey(key))
-      throw new ApiError('invalid_request', 'Use the selected recipient, message and original action key.');
-    return this.browserMutation(
-      this.projectRoute(`messages/${encodeURIComponent(messageId)}/${acknowledge ? 'ack' : 'seen'}`),
-      'POST',
-      worker,
-      key,
-      {},
-      200,
-      (value): value is BrowserMessageReceipt =>
-        record(value) &&
-        keys(value, ['id', 'conversation_id', 'outcome']) &&
-        value.id === messageId &&
-        id(value.conversation_id) &&
-        (value.outcome === 'unchanged' || value.outcome === (acknowledge ? 'acknowledged' : 'seen')),
       signal,
     );
   }
@@ -3165,7 +3120,7 @@ export class Api {
     return value;
   }
   async note(noteId: string, signal?: AbortSignal): Promise<Note> {
-    if (!id(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
+    if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`notes/${encodeURIComponent(noteId)}`),
       signal,
@@ -3182,7 +3137,7 @@ export class Api {
     options: PageOptions = {},
     signal?: AbortSignal,
   ): Promise<Page<NoteHistorySummary>> {
-    if (!id(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
+    if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`notes/${encodeURIComponent(noteId)}/history`), coordinationQuery(options)),
       signal,
@@ -3196,7 +3151,7 @@ export class Api {
     return value as Page<NoteHistorySummary>;
   }
   async noteRevision(noteId: string, revision: number, signal?: AbortSignal): Promise<NoteRevision> {
-    if (!id(noteId) || !Number.isSafeInteger(revision) || revision < 1)
+    if (!retainedPrimaryID(noteId) || !Number.isSafeInteger(revision) || revision < 1)
       throw new ApiError('invalid_request', 'The selected note revision is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`notes/${encodeURIComponent(noteId)}/history/${revision}`),
@@ -3529,6 +3484,7 @@ export class Api {
           include_deployment_draining: 'true',
           include_hosted_cooldown: 'true',
           include_chat_limit: 'true',
+          include_unreadable: 'true',
         }),
       ),
       signal,
@@ -3604,7 +3560,11 @@ export class Api {
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
-          (item.kind === 'job' ? retainedJobID(item.id) : idPattern.test(item.id)) &&
+          (item.kind === 'job'
+            ? retainedJobID(item.id)
+            : item.kind === 'note'
+              ? retainedPrimaryID(item.id)
+              : idPattern.test(item.id)) &&
           (item.kind !== 'note' || item.job_id === undefined || retainedJobID(item.job_id)) &&
           (item.kind === 'finding'
             ? /^review_run_[a-f0-9]{32}$/u.test(item.id) &&
@@ -3979,6 +3939,7 @@ export class Api {
         throw new ApiError('invalid_request', 'The inbox filter is invalid.');
       if (options.unacknowledged) query.set('unacknowledged', 'true');
     }
+    if (options.newest) query.set('newest', 'true');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`inbox/${encodeURIComponent(worker)}`), query),
       signal,
@@ -4015,6 +3976,7 @@ export class Api {
         throw new ApiError('invalid_request', 'The inbox filter is invalid.');
       if (options.unacknowledged) query.set('unacknowledged', 'true');
     }
+    if (options.newest) query.set('newest', 'true');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`inbox/${encodeURIComponent(worker)}/snapshot`), query),
       signal,

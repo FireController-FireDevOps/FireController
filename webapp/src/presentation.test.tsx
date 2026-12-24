@@ -190,10 +190,13 @@ describe('project appearance and metadata boundary', () => {
     // PR headings now use one uniformly styled number-and-title link.
     // Review lane boxes are square outer surfaces too; their tiles stay rounded.
     // Phone text fields stay at 16px so iOS Safari does not zoom on focus.
+    // The page paints its own colour, so the document can match the header.
+    // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
+    // An empty inbox no longer sits in a large gap.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      '68a0fd678eaa7a2dfd77cfd8a0f5066b1cf9f7288c1834fbaf59bf9b2687eb4d',
+      '36fe610090ce543658fe923d911b0e5ec309bdb910cf74dd07bd9da8614cf5e0',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));

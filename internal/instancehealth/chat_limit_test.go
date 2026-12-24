@@ -57,7 +57,7 @@ func TestChatLimitAlertsOncePerHitAndClears(t *testing.T) {
 	}
 	var pushed []string
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if title := r.Header.Get("Title"); strings.Contains(title, "chat_limit") {
+		if title := r.Header.Get("Title"); strings.Contains(title, "chat limit") {
 			pushed = append(pushed, title+"|"+r.Header.Get("Priority"))
 		}
 	}))
@@ -86,13 +86,12 @@ func TestChatLimitAlertsOncePerHitAndClears(t *testing.T) {
 			t.Fatalf("after %s: %d open, pushed %q; want %d, %q", at, count, pushed, open, wantPushed)
 		}
 	}
-	const opened, cleared = "FireController critical: coderabbit_chat_limit:", "FireController cleared: coderabbit_chat_limit:"
+	const opened, cleared = "CodeRabbit chat limit reached: ", "Cleared: CodeRabbit chat limit reached: "
 
 	check(0, 0)
 	hit(f.home, "one", start.Add(time.Minute), 19*time.Minute)
 	hit(f.other, "one", start.Add(2*time.Minute), 23*time.Minute) // the same limit, met by another project
-	first := "one 2026-12-23T05:01:00Z"
-	check(5*time.Minute, 1, opened+first+"|urgent")
+	check(5*time.Minute, 1, opened+"one|urgent")
 	var detail string
 	if err := f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='coderabbit_chat_limit'`).Scan(&detail); err != nil {
 		t.Fatal(err)
@@ -104,16 +103,15 @@ func TestChatLimitAlertsOncePerHitAndClears(t *testing.T) {
 	}
 	check(10*time.Minute, 1)
 	check(24*time.Minute, 1)
-	check(25*time.Minute, 0, cleared+first+"|default")
+	check(25*time.Minute, 0, cleared+"one|default")
 	check(30*time.Minute, 0)
 
 	// The retry meets the limit again, and another account meets its own: each
 	// is a new alert, also when it is over before the next check.
 	hit(f.home, "one", start.Add(31*time.Minute), 2*time.Minute)
 	hit(f.home, "two", start.Add(32*time.Minute), 20*time.Minute)
-	second, other := "one 2026-12-23T05:31:00Z", "two 2026-12-23T05:32:00Z"
-	check(35*time.Minute, 2, opened+second+"|urgent", opened+other+"|urgent")
-	check(40*time.Minute, 1, cleared+second+"|default")
-	check(55*time.Minute, 0, cleared+other+"|default")
+	check(35*time.Minute, 2, opened+"one|urgent", opened+"two|urgent")
+	check(40*time.Minute, 1, cleared+"one|default")
+	check(55*time.Minute, 0, cleared+"two|default")
 	check(3*time.Hour, 0)
 }

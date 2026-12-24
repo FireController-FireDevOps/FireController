@@ -19,7 +19,7 @@ COPY --from=packages /out/ /app/webapp/node_modules/
 RUN node /app/webapp/node_modules/playwright/cli.js install --with-deps --only-shell chromium \
     && apt-get install -y --no-install-recommends iproute2 tini \
     && rm -rf /var/lib/apt/lists/* /opt/browsers/ffmpeg-* /usr/local/lib/node_modules /root/.npm
-COPY tools/pageshot/capture.mjs tools/pageshot/service.mjs tools/pageshot/only-firecontroller.sh /app/tools/pageshot/
+COPY tools/pageshot/capture.mjs tools/pageshot/service.mjs tools/pageshot/no-network.sh /app/tools/pageshot/
 COPY LICENSE NOTICE /usr/share/doc/firecontroller/
 USER 65532:65532
 EXPOSE 8090

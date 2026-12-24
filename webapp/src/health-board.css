@@ -1,0 +1,330 @@
+.health-board {
+  display: grid;
+  gap: 22px;
+}
+.health-board > * {
+  min-width: 0;
+  margin: 0;
+}
+.health-board ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.health-board p {
+  margin: 0;
+}
+
+/* How a place or an issue is doing, for tiles and pills alike. */
+.place-ok,
+.issue-resolved {
+  --place: var(--fc-completed_background, #e1e7db);
+  --place-text: #42522f;
+}
+.place-tight,
+.issue-warning {
+  --place: #fbdcbf;
+  --place-text: #8f3c0c;
+}
+.place-worse,
+.place-quiet,
+.issue-critical {
+  --place: #c4202c;
+  --place-text: #fff;
+}
+.place-off {
+  --place: #e0dcd6;
+  --place-text: #55565f;
+}
+.health-pill {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 20px;
+  background: var(--place);
+  color: var(--place-text);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.55;
+  text-align: center;
+  white-space: nowrap;
+}
+.health-when {
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.health-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+/* Enough classes to win over the hover colour every button gets. */
+.health-tiles .health-tile.health-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 9px;
+  min-height: 66px;
+  padding: 10px 13px;
+  border: 2px solid transparent;
+  border-radius: 0;
+  background: var(--place);
+  color: #252833;
+  text-align: left;
+}
+.health-tiles .health-tile:is(.place-worse, .place-quiet) {
+  color: #fff;
+}
+@media (hover: hover) {
+  .health-tiles .health-tile:hover {
+    filter: brightness(0.96);
+  }
+}
+.health-tiles .health-tile[aria-pressed="true"] {
+  border-color: #252833;
+  box-shadow: inset 0 0 0 2px #fff;
+}
+.health-tile svg {
+  width: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.health-tile strong {
+  font-size: 0.98rem;
+  overflow-wrap: anywhere;
+}
+.health-tile span {
+  grid-column: 1 / -1;
+  font-size: 0.84rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.health-note-line {
+  color: var(--fc-canvas_muted, #666874);
+  font-size: 0.9rem;
+}
+
+.health-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 14px;
+  margin-bottom: 12px;
+}
+.health-title h3 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+.health-board .panel > .empty {
+  padding: 18px 20px;
+}
+.health-area {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+}
+.health-area + .health-area {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.health-area h4 {
+  margin: 0;
+  padding: 15px 0 0 18px;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.health-rows > li + li {
+  border-top: 1px solid color-mix(in srgb, var(--fc-surface_border, #cfccc7) 55%, transparent);
+}
+.health-issue > summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 18px;
+  cursor: pointer;
+  list-style: none;
+}
+.health-issue > summary::-webkit-details-marker {
+  display: none;
+}
+.health-issue > summary > .health-pill {
+  width: 76px;
+  padding-inline: 4px;
+}
+.health-issue > summary > svg {
+  flex: none;
+  width: 13px;
+  fill: none;
+  stroke: var(--fc-surface_muted, #666874);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.health-issue[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.health-what {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.health-what strong {
+  font-size: 0.98rem;
+  font-weight: 660;
+}
+.health-what span {
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.88rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.health-more {
+  display: grid;
+  gap: 8px;
+  margin: 0 18px 14px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fc-surface_text, #252833) 6%, var(--fc-surface_background, #f7f6f3));
+}
+.health-more .item-meta {
+  margin: 0;
+}
+.health-more > a {
+  justify-self: start;
+}
+.health-more a,
+.computer-alert a {
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+.health-more summary,
+.computer-card > details > summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 620;
+}
+
+.computer-card {
+  display: grid;
+  gap: 11px;
+  padding: 15px 17px;
+}
+.computer-card.place-worse,
+.computer-card.place-quiet {
+  border-color: var(--place);
+}
+.computer-card > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.computer-card h3 {
+  margin: 0;
+  font-size: 1.08rem;
+}
+.computer-card > header .health-when {
+  margin-left: auto;
+}
+.computer-alert {
+  padding: 10px 13px;
+  border-radius: 6px;
+  background: #fbe6d0;
+  color: #252833;
+  font-size: 0.92rem;
+}
+:is(.place-worse, .place-quiet) > .computer-alert {
+  background: #fbdcd8;
+}
+.computer-line {
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.computer-line strong {
+  color: var(--fc-surface_text, #252833);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.computer-old {
+  opacity: 0.5;
+}
+.computer-dials {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+  max-width: 560px;
+}
+.computer-dials > div {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  text-align: center;
+}
+.computer-dials svg {
+  width: 100%;
+  max-width: 84px;
+  fill: none;
+  stroke: #dedad3;
+  stroke-width: 11;
+  stroke-linecap: round;
+}
+.computer-dials strong {
+  font-size: 0.92rem;
+  font-weight: 720;
+}
+.computer-dials span {
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.78rem;
+  line-height: 1.3;
+}
+.dial-fine .dial-fill {
+  stroke: #7d9569;
+}
+.dial-warn .dial-fill {
+  stroke: #e0692f;
+}
+.dial-bad .dial-fill {
+  stroke: #c4202c;
+}
+.dial-bad strong {
+  color: #a51e28;
+}
+.computer-event {
+  margin-top: 10px;
+  font-size: 0.88rem;
+}
+.computer-event .item-meta {
+  margin-bottom: 2px;
+}
+
+@media (max-width: 700px) {
+  .health-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .health-area {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .health-area h4 {
+    padding: 12px 14px 0;
+  }
+  .health-issue > summary {
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 14px;
+  }
+  .health-issue > summary > .health-when {
+    display: none;
+  }
+}
+/* Room for "4 critical, 7 warnings" on one line. */
+@media (max-width: 359px) {
+  .health-tile:first-child {
+    grid-column: 1 / -1;
+  }
+}

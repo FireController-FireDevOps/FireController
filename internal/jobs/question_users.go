@@ -54,11 +54,13 @@ type myQuestion struct {
 }
 
 type myQuestionList struct {
-	// User is the person signed in.
-	User            *questionUser `json:"user"`
-	NeedsAnswer     []myQuestion  `json:"needs_answer"`
-	WaitingForAgent []myQuestion  `json:"waiting_for_agent"`
-	Closed          []myQuestion  `json:"closed"`
+	// User is the person signed in, or null before they have done anything.
+	User *questionUser `json:"user"`
+	// NeedsName is true until they say what agents should call them.
+	NeedsName       bool         `json:"needs_name"`
+	NeedsAnswer     []myQuestion `json:"needs_answer"`
+	WaitingForAgent []myQuestion `json:"waiting_for_agent"`
+	Closed          []myQuestion `json:"closed"`
 	// AgentProblems are not questions, so no count includes them.
 	AgentProblems []agentProblem `json:"agent_problems"`
 	// Replies are the conversations with a reply the person has not read.
@@ -160,8 +162,16 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 		out := myQuestionList{NeedsAnswer: []myQuestion{}, WaitingForAgent: []myQuestion{}, Closed: []myQuestion{}, AgentProblems: []agentProblem{}, Replies: []inbox.PersonReply{}}
 		err = store.ReadBrowserWritableProjects(r, func(ctx context.Context, tx *sql.Tx, projects []string) error {
 			var err error
-			if out.User, err = readLoginUser(ctx, tx, scope.PrincipalID); err != nil || out.User == nil {
+			if out.User, err = readLoginUser(ctx, tx, scope.PrincipalID); err != nil {
 				return err
+			}
+			// Someone new still sees what is for everyone on the project.
+			user := ""
+			if out.NeedsName = out.User == nil; out.User != nil {
+				user = out.User.ID
+				if out.NeedsName, err = core.UserNeedsName(ctx, tx, scope.PrincipalID, out.User.Name); err != nil {
+					return err
+				}
 			}
 			// A settled question still waits for an agent while its answer has
 			// reached nobody.
@@ -175,15 +185,15 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 				{&out.WaitingForAgent, `(q.state='replied' OR ` + undelivered + `) ORDER BY q.updated_at,q.id`, myQuestionsLimit},
 				{&out.Closed, `q.state IN ('answered','withdrawn') AND NOT ` + undelivered + ` ORDER BY q.updated_at DESC,q.id`, myQuestionsClosed},
 			} {
-				if *list.into, err = readMyQuestions(ctx, tx, out.User.ID, projects, only, list.where, list.limit); err != nil {
+				if *list.into, err = readMyQuestions(ctx, tx, user, projects, only, list.where, list.limit); err != nil {
 					return err
 				}
 			}
 			if only == "" {
-				if out.AgentProblems, err = readAgentProblems(ctx, tx, out.User.ID, projects); err != nil {
+				if out.AgentProblems, err = readAgentProblems(ctx, tx, user, projects); err != nil {
 					return err
 				}
-				if out.Replies, out.RepliesMore, err = inbox.PersonReplies(ctx, tx, out.User.ID, projects); err != nil {
+				if out.Replies, out.RepliesMore, err = inbox.PersonReplies(ctx, tx, user, projects); err != nil {
 					return err
 				}
 			}
@@ -192,7 +202,7 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 				return err
 			}
 			return tx.QueryRowContext(ctx, `SELECT count(*) FROM job_questions q WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND q.state='open' AND `+questionIsForSQL("q", "?1"),
-				out.User.ID, string(listed)).Scan(&out.NeedsAnswerCount)
+				user, string(listed)).Scan(&out.NeedsAnswerCount)
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -280,16 +290,13 @@ func answerQuestion(store *core.Store, config registration) http.HandlerFunc {
 // job's assignee. An option settles the question; a typed reply waits for the
 // agent to accept it.
 func saveAnswer(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, req answerRequest, config registration) (any, error) {
-	user, err := readLoginUser(ctx, tx, scope.PrincipalID)
+	user, err := actingUser(ctx, tx, scope)
 	if err != nil {
 		return nil, err
 	}
 	q, err := readQuestion(ctx, tx, scope.ProjectID, id)
 	if err != nil {
 		return nil, err
-	}
-	if user == nil {
-		return nil, core.Fail("no_login_user", "Sign in again to answer.", http.StatusConflict)
 	}
 	if q.settled() {
 		return nil, questionSettled()
@@ -377,7 +384,7 @@ func saveProfile(store *core.Store) http.HandlerFunc {
 			return
 		}
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "users.profile", Target: scope.PrincipalID, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			user, err := requireLoginUser(ctx, tx, scope)
+			user, err := actingUser(ctx, tx, scope)
 			if err != nil {
 				return nil, err
 			}

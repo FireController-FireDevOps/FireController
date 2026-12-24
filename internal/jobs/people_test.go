@@ -45,33 +45,56 @@ func (f *questionFixture) people() []string {
 	return names
 }
 
-func TestSigningInMakesOnePerson(t *testing.T) {
+// Agents open the website too, to look at pages, so reading it makes nobody.
+func TestOnlyActingMakesAPerson(t *testing.T) {
 	f := newQuestionFixture(t)
 	job := f.job(f.builder, "active")
-	// Asked before anybody has signed in: it waits for whoever comes.
+	// Asked before anybody is on the project: it waits for whoever comes.
 	id := f.ask(job, map[string]any{"question": "Go on?", "held_step": "Go on"})
-	if got := f.people(); len(got) != 0 {
-		t.Fatalf("an agent's login became a person: %v", got)
-	}
 	f.grant(f.project, samLogin, "read", "write")
-	results := make(chan browser, 2)
-	for range 2 {
-		go func() { results <- f.login(samLogin, f.project) }()
+	if _, err := f.store.DB().Exec(`INSERT INTO credential_labels(credential_id,label,updated_at,actor_id) SELECT id,'Login on the PC','2026-12-24T00:00:00Z','' FROM credentials WHERE principal_id NOT IN (SELECT principal_id FROM credentials WHERE is_admin=1)`); err != nil {
+		t.Fatal(err)
 	}
-	first, second := <-results, <-results
-	a, b := f.inbox(first), f.inbox(second)
-	if a.User == nil || b.User == nil || a.User.ID != b.User.ID || a.User.Name == "" || len(a.NeedsAnswer) != 1 || a.NeedsAnswer[0].ID != id || a.NeedsAnswer[0].UserName != "" {
-		t.Fatalf("two devices of one login: %+v and %+v", a, b)
+	first, second := f.login(samLogin, f.project), f.login(samLogin, f.project)
+	got := f.inbox(first)
+	if got.User != nil || !got.NeedsName || len(got.NeedsAnswer) != 1 || got.NeedsAnswer[0].ID != id || got.Count != 1 {
+		t.Fatalf("a new sign-in: %+v", got)
 	}
-	if got := f.people(); len(got) != 1 || got[0] != a.User.Name {
-		t.Fatalf("people: %v", got)
+	if people := f.people(); len(people) != 0 {
+		t.Fatalf("reading made a person: %v", people)
 	}
+
+	// Two devices of one login act at once, and are one person.
 	profile := "/api/v1/projects/" + f.project + "/my-profile"
-	f.want(f.browse(first, "POST", profile, map[string]any{"name": "Sam"}), 200, "")
-	kim := f.person(kimLogin, "Kim")
+	done := make(chan int, 2)
+	for i, device := range []browser{first, second} {
+		go func() { done <- f.browseAs(device, fmt.Sprintf("name-%d", i), profile, map[string]any{"name": "Sam"}) }()
+	}
+	if a, b := <-done, <-done; a != http.StatusOK || b != http.StatusOK {
+		t.Fatalf("naming on two devices: %d and %d", a, b)
+	}
+	if got := f.inbox(second); got.User == nil || got.User.Name != "Sam" || got.NeedsName {
+		t.Fatalf("named: %+v", got)
+	}
+
+	// Answering makes a person too, with a plain name until they give theirs.
+	f.grant(f.project, kimLogin, "read", "write")
+	kim := f.login(kimLogin, f.project)
+	f.want(f.answer(kim, id, 1, "reply", "Yes"), 200, "")
+	if got := f.inbox(kim); got.User == nil || got.User.Name != "User 1" || !got.NeedsName || len(got.WaitingForAgent) != 1 {
+		t.Fatalf("answered before giving a name: %+v", got)
+	}
 	f.want(f.browse(kim, "POST", profile, map[string]any{"name": "sam"}), 409, "name_taken")
-	if got := f.people(); strings.Join(got, ",") != "Kim,Sam" {
-		t.Fatalf("people: %v", got)
+	f.want(f.browse(kim, "POST", profile, map[string]any{"name": "Kim"}), 200, "")
+	if people := f.people(); strings.Join(people, ",") != "Kim,Sam" {
+		t.Fatalf("people: %v", people)
+	}
+	// People used to start with their login's label, and are asked as well.
+	if _, err := f.store.DB().Exec(`UPDATE users SET name='Login on the PC' WHERE name='Sam'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.inbox(first); !got.NeedsName {
+		t.Fatalf("a login's label counts as a name: %+v", got)
 	}
 	// Someone who can only read is not on the project, and is asked nothing.
 	const reader = "synthetic-people-reader-login-token-1"
@@ -332,6 +355,14 @@ func TestInboxShowsAgentsThatDidNotAnswer(t *testing.T) {
 	want("it moved", sam)
 }
 
+// What jobs v22 had where v23 differs.
+const (
+	oldProjectUsersTableSQL = `CREATE TABLE project_users (project_id TEXT PRIMARY KEY REFERENCES projects(id),user_id TEXT NOT NULL REFERENCES users(id),set_at TEXT NOT NULL,actor_id TEXT NOT NULL)`
+	oldJobQuestionsTableSQL = `CREATE TABLE job_questions (project_id TEXT NOT NULL,id TEXT NOT NULL,job_id TEXT NOT NULL,worker_id TEXT NOT NULL,actor_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),
+	 question TEXT NOT NULL,detail TEXT NOT NULL,options_json TEXT NOT NULL,recommended TEXT NOT NULL,held_step TEXT NOT NULL,blocker_id TEXT NOT NULL,state TEXT NOT NULL,
+	 withdraw_reason TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,id))`
+)
+
 // The version before had one person per project, and several logins could say
 // they were that person without a check.
 func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
@@ -345,10 +376,25 @@ func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
 			t.Fatalf("%s: %v", query, err)
 		}
 	}
+	rows, err := f.store.DB().Query(`SELECT sql FROM sqlite_schema WHERE tbl_name IN ('job_question_replies','question_pushes') AND sql IS NOT NULL ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := []string{oldProjectUsersTableSQL, oldJobQuestionsTableSQL}
+	for rows.Next() {
+		var statement string
+		if err := rows.Scan(&statement); err != nil {
+			t.Fatal(err)
+		}
+		old = append(old, statement)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{"question_pushes", "job_question_replies", "job_questions", "job_requesters"} {
 		exec(`DROP TABLE ` + table)
 	}
-	for _, statement := range append(append([]string{}, core.JobQuestionsStep[2:]...), core.UserDevicesStep[2:]...) {
+	for _, statement := range old {
 		exec(statement)
 	}
 	var sam, samPrincipal, kimPrincipal string

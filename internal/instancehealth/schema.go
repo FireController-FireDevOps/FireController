@@ -14,5 +14,5 @@ import (
 const Domain = "instance_health"
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, Domain, core.InstanceHealthJobBlockerStep, core.InstanceHealthJobAttentionStep, core.InstanceHealthDeployWaitStep, core.InstanceHealthCPUStep, core.InstanceHealthChatLimitStep, core.InstanceHealthComputersStep, core.InstanceHealthPhoneAlertsStep, core.InstanceHealthContactStep, core.InstanceHealthCIPassStep)
+	return store.EnsureSchema(ctx, Domain, core.InstanceHealthComputersStep, core.InstanceHealthPhoneAlertsStep, core.InstanceHealthCIReadStep, core.InstanceHealthContactStep)
 }

@@ -33,6 +33,7 @@ type questionView struct {
 
 type questionInbox struct {
 	User            *struct{ ID, Name string }
+	NeedsName       bool           `json:"needs_name"`
 	NeedsAnswer     []questionView `json:"needs_answer"`
 	WaitingForAgent []questionView `json:"waiting_for_agent"`
 	Closed          []questionView

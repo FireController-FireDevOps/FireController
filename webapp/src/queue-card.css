@@ -113,14 +113,42 @@
 .header-menu > summary::-webkit-details-marker {
   display: none;
 }
-.header-utilities .header-icon-button:hover:not(:disabled),
 .header-menu[open] > .header-icon-button {
   background: var(--fc-header_muted, #f3cbc8);
   color: var(--fc-header_background, #a21f29);
 }
+@media (hover: hover) {
+  .header-utilities .header-icon-button:hover:not(:disabled) {
+    background: var(--fc-header_muted, #f3cbc8);
+    color: var(--fc-header_background, #a21f29);
+  }
+}
 .header-utilities .header-icon-button:disabled {
   opacity: 0.6;
   cursor: wait;
+}
+.refresh-icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Loading fills the button, so it also reads without motion. */
+.header-utilities .header-icon-button[aria-busy="true"] {
+  opacity: 1;
+  background: var(--fc-header_text, #fff);
+  color: var(--fc-header_background, #a21f29);
+}
+.header-icon-button[aria-busy="true"] > .refresh-icon {
+  animation: loading-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .header-icon-button[aria-busy="true"] > .refresh-icon {
+    animation: none;
+  }
 }
 .header-menu {
   position: relative;
@@ -177,10 +205,12 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.header-utilities .header-menu-panel > a:hover,
-.header-utilities .header-menu-panel > button:hover:not(:disabled) {
-  background: var(--fc-canvas_background, #e8e7e4);
-  color: var(--fc-surface_text, #252833);
+@media (hover: hover) {
+  .header-utilities .header-menu-panel > a:hover,
+  .header-utilities .header-menu-panel > button:hover:not(:disabled) {
+    background: var(--fc-canvas_background, #e8e7e4);
+    color: var(--fc-surface_text, #252833);
+  }
 }
 @media (max-width: 650px) {
   .workspace-mast .mast-inner {
@@ -444,6 +474,10 @@
   display: none;
 }
 @media (max-width: 650px) {
+  /* Without its last word, the size line fits one row on a phone. */
+  .review-diff-unit {
+    display: none;
+  }
   .review-pull-facts {
     flex-wrap: wrap;
   }
@@ -517,8 +551,10 @@
   background: var(--fc-parked_background, #e5e0d4);
   color: var(--fc-parked_text, #82704c);
 }
-.review-round-pill.review-pill-waiting:hover {
-  background: color-mix(in srgb, var(--fc-parked_background, #e5e0d4) 82%, var(--fc-parked_text, #82704c));
+@media (hover: hover) {
+  .review-round-pill.review-pill-waiting:hover {
+    background: color-mix(in srgb, var(--fc-parked_background, #e5e0d4) 82%, var(--fc-parked_text, #82704c));
+  }
 }
 .review-pill-waiting :is(strong, time, .review-pill-age, .review-pill-status) {
   color: var(--fc-parked_text, #82704c);
@@ -758,10 +794,12 @@
     overflow-wrap: normal;
   }
 }
-.review-pull-schedule
-  .review-split
-  :is(.review-priority-toggle:hover:not(:disabled), .review-scheduling-menu > summary:hover) {
-  color: var(--fc-link, #9c2028);
+@media (hover: hover) {
+  .review-pull-schedule
+    .review-split
+    :is(.review-priority-toggle:hover:not(:disabled), .review-scheduling-menu > summary:hover) {
+    color: var(--fc-link, #9c2028);
+  }
 }
 .review-pull-schedule
   .review-split

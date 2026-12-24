@@ -195,8 +195,8 @@ HEALTH_FLAGS = {"--health-push-url-file": "/operator/health-push.url",
                 "--restore-proof-health-file": "/operator-health/restore-proof.json"}
 
 MERGE_GATE_FLAGS = {"--merge-gate-config": "/operator/merge-gate.json"}
-# The Service and the origin in examples/page-pictures.kubernetes.yaml.
-PAGE_PICTURE_FLAGS = {"--page-picture-service": "http://firecontroller-page-pictures:8090",
+# The connection and the origin in examples/page-pictures.kubernetes.yaml.
+PAGE_PICTURE_FLAGS = {"--page-picture-service": "socket",
                       "--page-picture-origin": "http://127.0.0.1"}
 
 
@@ -228,6 +228,13 @@ def managed_backup_args(current, option, value):
     return args + [option, str(value)]
 
 
+def page_picture_mode(requested, current):
+    """An ordinary deploy moves the first version's plain address, which fcd now refuses, to the sockets."""
+    if requested is None and "http://firecontroller-page-pictures:8090" in (current or []):
+        return "enable"
+    return requested
+
+
 def fixed_flag_args(current, mode, flags):
     """Set or remove only the given daemon flags at their fixed values."""
     if mode is None:
@@ -237,12 +244,31 @@ def fixed_flag_args(current, mode, flags):
     if mode not in ("enable", "disable"):
         raise ValueError("invalid Controller option mode")
     names = set(flags) | {flag[1:] for flag in flags}
+    # Keep the daemon's non-boolean options in sync with cmd/fcd/main.go:
+    # Go's flag parser consumes their next token even if it looks like a flag.
+    value_options = {
+        "--data-dir", "--listen", "--proxy-listen", "--page-picture-service",
+        "--page-picture-origin", "--remote-mcp-origin", "--remote-mcp-allowed-origin",
+        "--github-token-file", "--github-webhook-secret-file", "--merge-gate-config",
+        "--review-cli-parallel", "--review-catalog", "--backup-destination",
+        "--backup-interval", "--backup-phase-lease", "--backup-max-bytes", "--backup-keep",
+        "--backup-offsite-health-file", "--restore-proof-health-file", "--health-push-url-file",
+        "--client-bundles", "--retention-interval", "--retention-review-history",
+        "--retention-job-history", "--retention-receipts", "--retention-diagnostics",
+        "--retention-review-internals", "--backup-timeout", "--schema-migration-timeout",
+    }
+    value_names = value_options | {flag[1:] for flag in value_options}
     result, index = [], 0
     while index < len(current):
         flag, equals, _ = current[index].partition("=")
         index += 1
         if flag not in names:
             result.append(current[index - 1])
+            if flag in value_names and not equals:
+                if index == len(current):
+                    raise ValueError("missing value of an existing Controller option")
+                result.append(current[index])
+                index += 1
         elif not equals:
             if index == len(current):
                 raise ValueError("missing value of an existing Controller option")
@@ -491,10 +517,11 @@ def main():
     desired_args = managed_backup_args(desired_args, "--backup-max-bytes", args.backup_max_bytes)
     desired_args = managed_backup_args(desired_args, "--backup-keep", args.backup_keep)
     desired_args = fixed_flag_args(desired_args, args.merge_gate_mode, MERGE_GATE_FLAGS)
-    desired_args = fixed_flag_args(desired_args, args.page_picture_mode, PAGE_PICTURE_FLAGS)
+    picture_mode = page_picture_mode(args.page_picture_mode, desired_args)
+    desired_args = fixed_flag_args(desired_args, picture_mode, PAGE_PICTURE_FLAGS)
     change_args = (args.backup_max_bytes is not None or args.backup_keep is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
                    or args.instance_health_mode is not None or args.merge_gate_mode is not None
-                   or args.page_picture_mode is not None)
+                   or picture_mode is not None)
     if not args.recover_crashloop:
         if api("GET", "/api/v1/instance").get("instance_id") != args.instance_id:
             p.error("unexpected service instance")

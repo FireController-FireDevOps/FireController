@@ -67,3 +67,37 @@ func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+// sameContentParent is the earlier base GitHub kept the test merge on in the
+// observation fixture's same_merge_content mode.
+const sameContentParent = "9999999999999999999999999999999999999999"
+
+// 24 Dec 2026, FireMUD #3601: after a retarget GitHub kept the test merge on
+// the old parent, whose tree the new base had. The merge gate already judged
+// that merge; agents' CI reads still reported ci_merge_base_mismatch, and the
+// PR got a develop merge only to refresh it. A CI read now judges the same
+// merge with the same proof, and still reports the mismatch without it.
+func TestObserveRequiredCIJudgesProvablySameEarlierMerge(t *testing.T) {
+	sameMergeContents.Lock()
+	clear(sameMergeContents.known)
+	sameMergeContents.Unlock()
+	f := newCIObservationFixture(t, "same_merge_content")
+	got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+	if err != nil || got.Candidate == nil {
+		t.Fatal(got, err)
+	}
+	c := got.Candidate
+	if c.State != "complete" || c.MergeState != "verified" || c.MergeSHA != candidateMerge || c.MergeBaseParentSHA != sameContentParent || c.MergeBaseMismatch != nil {
+		t.Fatalf("the earlier merge was not judged as itself: %+v", c)
+	}
+	if got.Reason == "ci_merge_base_mismatch" || got.Selection != "test_merge" || got.SelectedCommitSHA != candidateMerge {
+		t.Fatalf("CI was not read from the proven merge: state=%s reason=%s selection=%s sha=%s", got.State, got.Reason, got.Selection, got.SelectedCommitSHA)
+	}
+
+	// Without the proof (another tree) the mismatch stands and nothing is credited.
+	stale := newCIObservationFixture(t, "stale_merge_parent")
+	got, err = stale.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+	if err != nil || got.Reason != "ci_merge_base_mismatch" || got.Candidate == nil || got.Candidate.MergeBaseMismatch == nil || got.Results != nil {
+		t.Fatal("an unproven earlier merge was credited", got, err)
+	}
+}

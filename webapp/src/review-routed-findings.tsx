@@ -9,6 +9,7 @@ import { CarriedObligationContent } from './review-obligations';
 import { ReviewDeferredFindings, useDeferredTotal } from './review-deferred-findings';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 import type { ReviewFinding } from './types';
+import { notifyReadingNavigation } from './reading-position';
 import { retryOverloaded } from './read-retry';
 import './review-routed-findings.css';
 
@@ -29,7 +30,7 @@ export type ReviewRoutedFindingsPage = {
   project_id: string;
   view: 'pull' | 'attention';
   pull_number: number;
-  counts: { open: number; fixed: number; rejected: number; deferred?: number; resolved: number };
+  counts: { open: number; open_major?: number; fixed: number; rejected: number; deferred?: number; resolved: number };
   items: ReviewRoutedFindingItem[];
   cursor?: string;
   has_more: boolean;
@@ -465,6 +466,24 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   const page = query.data;
   const deferredTotal = useDeferredTotal(number, ready && !query.isPending);
   const [showDeferred, setShowDeferred] = useState(false);
+  // Above the queue the list folds to one line, so the queue comes first.
+  const folds = number === undefined;
+  const [unfolded, setUnfolded] = useState(false);
+  const folded = folds && !unfolded;
+  const unfold = useRef<HTMLButtonElement>(null);
+  const toggled = useRef(false);
+  const fold = (open: boolean) => {
+    // Opens and closes in place: the page must not follow the queue below it.
+    notifyReadingNavigation();
+    toggled.current = true;
+    setUnfolded(open);
+  };
+  // The button just used is gone, so keep keyboard focus on its counterpart.
+  useLayoutEffect(() => {
+    if (!toggled.current) return;
+    toggled.current = false;
+    (unfolded ? heading : unfold).current?.focus({ preventScroll: true });
+  }, [unfolded]);
   // Refresh drops every other cached page of this view, so Previous loads a
   // fresh page instead of showing the old snapshot; the current cursor
   // reloads in place and keeps its rows until the new read arrives.
@@ -492,6 +511,32 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
         !deferredTotal))
   )
     return null;
+  const major = page?.counts.open_major ?? 0;
+  if (folded && page && !query.error)
+    return (
+      <section
+        className={`review-routed-folded${major ? ' review-routed-folded-major' : ''}`}
+        aria-label="Routed findings requiring attention"
+      >
+        <button ref={unfold} type="button" aria-expanded={false} onClick={() => fold(true)}>
+          <strong>Routed Findings</strong>
+          {page.counts.open === 0 && deferredTotal ? (
+            <span className="review-routed-count review-routed-count-deferred">
+              Deferred: <strong>{deferredTotal}</strong>
+            </span>
+          ) : (
+            <span className="review-routed-count review-routed-count-open">
+              Open: <strong>{page.counts.open}</strong>
+            </span>
+          )}
+          {major > 0 && (
+            <span className="review-routed-count review-routed-count-major">
+              Major: <strong>{major}</strong>
+            </span>
+          )}
+        </button>
+      </section>
+    );
   return (
     <section
       className="panel review-routed-findings"
@@ -534,6 +579,11 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
             Refresh routed findings
           </button>
         )}
+        {folds && !query.error && (
+          <button type="button" aria-expanded onClick={() => fold(false)}>
+            Close
+          </button>
+        )}
       </div>
       {showDeferred ? (
         <ReviewDeferredFindings number={number} />
@@ -541,7 +591,11 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
         <>
           <ReadFailure
             error={query.error}
-            retry={() => void query.refetch()}
+            retry={() => {
+              // Whoever retries here sees the list, not the folded line.
+              setUnfolded(true);
+              void query.refetch();
+            }}
             busy={query.isFetching}
             controlRef={refreshRef}
           />
