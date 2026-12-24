@@ -141,7 +141,7 @@ func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
 		}()
 		for _, name := range sharedHomeFiles {
 			data, err := readSmall(filepath.Join(h.dir, name))
-			if err != nil || len(data) == 0 || bytes.Equal(data, h.copied[name]) || strings.HasSuffix(name, ".json") && !json.Valid(data) {
+			if err != nil || len(data) == 0 || bytes.Equal(data, h.copied[name]) || strings.HasSuffix(name, ".json") && !loginStillHeld(h.copied[name], data) {
 				continue
 			}
 			target := filepath.Join(h.shared, name)
@@ -294,4 +294,28 @@ func writeHomeFile(path string, data []byte, replace bool) error {
 		return err
 	}
 	return nil
+}
+
+// loginStillHeld accepts a changed JSON login only when it is a complete
+// object that keeps every credential field the copied login had. A run can
+// end at any exit code, including a rate limit after rotating its refresh
+// token, so the exit status does not decide write-back; this check does. A
+// logged-out, truncated or emptied file never replaces a good login.
+func loginStillHeld(copied, data []byte) bool {
+	var next map[string]any
+	if json.Unmarshal(data, &next) != nil || len(next) == 0 {
+		return false
+	}
+	var previous map[string]any
+	if json.Unmarshal(copied, &previous) != nil {
+		return true // Nothing usable was there to protect.
+	}
+	for key, value := range previous {
+		if text, ok := value.(string); ok && text != "" {
+			if now, ok := next[key].(string); !ok || now == "" {
+				return false
+			}
+		}
+	}
+	return true
 }

@@ -33,7 +33,8 @@ const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
 async function privateFile(file, limit, what) {
   let handle;
   try {
-    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // Open nonblocking so a FIFO cannot stall before the descriptor's regular-file check.
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
     const info = await handle.stat();
     if (!info.isFile() || info.size > limit || (info.mode & 0o077) !== 0) throw new Error();
     return await handle.readFile('utf8');
@@ -112,7 +113,7 @@ async function outputDirectory(selected) {
   return actual;
 }
 
-async function signIn({ origin, instance, project, token }) {
+export async function signIn({ origin, instance, project, token }) {
   const sessionID = randomBytes(16).toString('hex');
   let response, view;
   try {
@@ -123,11 +124,21 @@ async function signIn({ origin, instance, project, token }) {
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
-    view = await response.json();
   } catch {
     stop('The server could not be reached for sign-in.');
   }
-  if (!response.ok) stop(`The server refused the sign-in (HTTP ${response.status}).`);
+  if (!response.ok) {
+    // A proxy can return HTML or an incomplete body. The HTTP refusal is
+    // already known; do not parse or print its contents.
+    void response.body?.cancel().catch(() => undefined);
+    stop(`The server refused the sign-in (HTTP ${response.status}).`);
+  }
+  try {
+    view = await response.json();
+    if (!view || typeof view !== 'object' || Array.isArray(view)) throw new Error();
+  } catch {
+    stop('The server returned an invalid sign-in response.');
+  }
   // The server enforces view-only. This refusal stops anyone pointing the
   // command at a login that could change something.
   if (view.allow_writes !== false || view.can_edit_presentation !== false)
@@ -201,7 +212,7 @@ async function main() {
     const base = path.join(directory, `${stamp}-${slug}-${values.size}-${randomBytes(3).toString('hex')}`);
     await writeFile(`${base}.png`, image, { mode: 0o600, flag: 'wx' });
     await writeFile(`${base}.txt`, text, { mode: 0o600, flag: 'wx' });
-    await prune(directory);
+    await prune(directory, path.basename(base));
     console.log(
       JSON.stringify({
         image: `${base}.png`,
@@ -215,9 +226,11 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Stop ? error.message : 'The page picture failed for an unexpected reason.');
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Stop ? error.message : 'The page picture failed for an unexpected reason.');
+    process.exitCode = 1;
+  }
 }

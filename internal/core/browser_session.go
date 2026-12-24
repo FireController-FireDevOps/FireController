@@ -88,8 +88,8 @@ func browserSessionCookie(r *http.Request, id string) *http.Cookie {
 }
 
 // CreateBrowserSession derives an attenuated encrypted transport session from a
-// current bearer credential, pinning its effective initial capabilities. It
-// allocates no durable mutation or user receipt.
+// current bearer credential, pinning its effective initial capabilities. The
+// first one a login gets also makes the person it signs in as.
 func (s *Store) CreateBrowserSession(r *http.Request, id string) (BrowserSession, *http.Cookie, error) {
 	return s.CreateBrowserSessionWithProjectSwitching(r, id, false)
 }
@@ -132,6 +132,9 @@ func (s *Store) CreateBrowserSessionWithProjectSwitching(r *http.Request, id str
 		return err
 	})
 	if err != nil {
+		return BrowserSession{}, nil, err
+	}
+	if err = s.ensureLoginUser(r.Context(), scope.PrincipalID); err != nil {
 		return BrowserSession{}, nil, err
 	}
 	cookie := browserSessionCookie(r, id)
@@ -199,6 +202,12 @@ func (s *Store) RenewBrowserSession(r *http.Request) (BrowserSession, *http.Cook
 	now := time.Now().UTC()
 	if !browserSessionExpiryValid(claims.ExpiresAt, now) {
 		return BrowserSession{}, nil, Fail("unauthorized", "The browser session has expired; connect again.", 401)
+	}
+	// Someone who signed in before people had profiles gets theirs here.
+	if !claims.Picture {
+		if err := s.ensureLoginUser(r.Context(), scope.PrincipalID); err != nil {
+			return BrowserSession{}, nil, err
+		}
 	}
 	expires := now.Truncate(time.Second).Add(browserSessionLifetime)
 	if claims.Picture {

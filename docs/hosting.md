@@ -6,7 +6,7 @@
 
 One FireController service serves the API, live event transport and embedded browser. Local and remote installations use the same application and project permissions. Hosting remotely does not make private project data public. The [public project website](public-site.md) implements an explicit opt-in projection; private hosting or a service upgrade alone does not publish project data.
 
-The current daemon accepts only loopback listeners. Remote deployment places a TLS reverse proxy in front of that listener. The Go CLI and local stdio MCP adapter can use an HTTPS service URL in their private profiles; a remote controller does not require a remotely exposed MCP endpoint. See [client binding](agent-client.md) and [MCP configuration](mcp.md#configure-one-agent-binding).
+The daemon always listens on loopback, and never terminates TLS itself. Remote deployment places a TLS reverse proxy in front of it: on the same host or in the same pod against that listener, or elsewhere against a [second listener](#proxy-listener). The Go CLI and local stdio MCP adapter can use an HTTPS service URL in their private profiles; a remote controller does not require a remotely exposed MCP endpoint. See [client binding](agent-client.md) and [MCP configuration](mcp.md#configure-one-agent-binding).
 
 The [container runtime guide](container-runtime.md) provides the supported Linux/amd64 image build, Git HTTPS dependencies and private-volume run configuration. The image’s default command listens on `127.0.0.1:8081`; set the proxy upstream to the daemon’s actual `--listen` address. Native hosted reviews require Git even when no provider CLI is installed.
 
@@ -37,6 +37,18 @@ controller.example.com {
 ```
 
 Replace the example hostname with the operator's configured hostname. Existing ingress installations can provide the equivalent routing and certificate lifecycle. In Kubernetes, a proxy in the same pod can reach the daemon's loopback listener while exposing only the proxy through a ClusterIP service. The application data volume belongs only to the controller container. Keep the deployment separate from disposable preview namespaces and cleanup.
+
+## Proxy listener
+
+`--proxy-listen IP:PORT` (off by default) adds a second listener for a TLS proxy that runs elsewhere, such as a cluster's ingress, so no proxy is needed inside the pod. In a pod use `0.0.0.0:PORT`. It serves the same handlers as the loopback listener, with these request body limits on top of each handler's own:
+
+| Path | Limit |
+| --- | --- |
+| `/mcp` | 2,064 KiB |
+| `/api/v1/hooks/github` | 26 MiB |
+| everything else | 256 KiB |
+
+Everything that can reach the address can try to sign in, and traffic to it isn't encrypted. Only a private network may reach it, and the public must only ever get the proxy's HTTPS address. The proxy must keep the public Host header, not buffer responses, and allow 935 seconds for a quiet response. The Nginx locations below are only for a proxy that uses the loopback listener.
 
 ## Persistence, streams and updates
 
@@ -157,7 +169,9 @@ Local [operator backup, inspection, inactive restore and managed scheduling](bac
 
 After the [migration rehearsal](#startup-schema-migrations) and the [review replay](review-replay.md), the deploy starts the new release once on the same private copy of the live database, before anything live changes. It waits for the service to serve, reads the site's front page with its browser files, and the main API reads of every project, then stops it and expects a clean exit. The deploy logs `trial_started` with the times. A failure stops the deploy with the live service unchanged. `--accept-trial-start 'REASON'` deploys anyway and logs the reason. `--recover-crashloop` only logs a failure, because the live service is already down.
 
-The copy can't act on the world. It runs in a network of its own that has no way out, under the replay's low limits, for at most three minutes. It gets the live controller's options except every file (keys, webhook secret, catalog, alert address, health records) and the backup schedule. Those options are only checked to exist in the new release. The reader signs in with an administrator that exists only in the copy.
+If the server has the [page picture](page-pictures.md) browser, the trial then opens real pages of the copy in it, for up to two minutes: every project's main pages, then the PRs at the front of each review queue. A page that can't read one of the server's answers, or crashes, stops the deploy, and the log names the page. The browser joins the copy's sealed network, with at most one core and 1 GB. If it can't run, the log says `not_run` and the deploy goes on.
+
+The copy can't act on the world. It runs in a network of its own that has no way out, under the replay's low limits, for at most seven minutes. It gets the live controller's options except every file (keys, webhook secret, catalog, alert address, health records) and the backup schedule. Those options are only checked to exist in the new release. The reader signs in with an administrator that exists only in the copy.
 
 What it can't catch:
 

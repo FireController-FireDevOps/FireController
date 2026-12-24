@@ -222,6 +222,7 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     notes: { items: notes.slice(0, 5), has_more: false },
     blockers: job.blockers ?? [],
     questions: questionsOn(jobID(at, job.key)),
+    ...(questionsOn(jobID(at, job.key)).length ? { asked_by: myQuestions.user! } : {}),
     finish: finishOf(at, job),
     ...(workOf(at, job) && { work: workOf(at, job) }),
     quiet_timeout_seconds: 3600,
@@ -342,6 +343,18 @@ function threadPage(at: DemoProject, thread: string, query: URLSearchParams) {
     ...forwardedOf(at, item),
   }));
   return ok({ conversation_id: thread, root_message_id: root, ...paged(items, query) });
+}
+
+// The server's rule: the agent with the job, or whoever takes it next. A PR or
+// a finished job without an agent goes to the coordinator.
+function messageGoesTo(at: DemoProject, page?: string) {
+  const agents = at.workers.filter((worker) => !worker.retired);
+  const job = page && at.jobs.find((item) => jobID(at, item.key) === page);
+  const holder = job && agents.find((worker) => worker.key === job.worker);
+  if (holder) return { kind: 'holder', worker_name: holder.name };
+  if (job && job.status !== 'completed') return { kind: 'next_holder' };
+  const coordinator = agents.find((worker) => worker.role === 'coordinator');
+  return coordinator ? { kind: 'coordinator', worker_name: coordinator.name } : { kind: 'nobody' };
 }
 
 function jobAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSearchParams): DemoAnswer {
@@ -1300,14 +1313,17 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
       return ok(myQuestions);
     case 'question-devices':
       return ok({ key: '', devices: [] });
-    case 'page-questions':
-      return ok(
-        at.reads[`page-questions/${query.get('page')}/${query.get('page_id')}`] ?? {
-          project_id: at.project.id,
-          items: [],
-          truncated: false,
-        },
-      );
+    case 'page-questions': {
+      const page = query.get('page');
+      const pageID = query.get('page_id') ?? '';
+      return ok({
+        project_id: at.project.id,
+        items: [],
+        truncated: false,
+        ...(at.reads[`page-questions/${page}/${pageID}`] as object | undefined),
+        to: messageGoesTo(at, page === 'job' ? pageID : undefined),
+      });
+    }
     case 'changes':
       return ok(at.reads.changes ?? { project_id: at.project.id, days: 14, items: [] });
     case 'credentials':
@@ -1322,6 +1338,7 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
         },
       );
     case 'health': {
+      if (path === 'health/phone-alerts') return ok(at.reads[path] ?? { items: [] });
       if (path === 'health/computers') return ok(at.reads[path] ?? { project_id: at.project.id, items: [] });
       const list = quietHealth(at);
       const issues = list.issues as Listed[];

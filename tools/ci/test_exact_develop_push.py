@@ -60,5 +60,58 @@ class ExactDevelopProof(unittest.TestCase):
             self.evaluate([run(200, 7), run(201, 8, **changed)], [], False)
         self.evaluate([run(200, 8), run(201, 8)], [], False)
 
+class ExactBatchProof(unittest.TestCase):
+    BRANCH = "claude/batch-test-7"
+    NO_MAC = {"runner_id": 0, "steps": []}
+
+    def evaluate(self, runs=None, mac=None, validate="success", repeat=None, **other):
+        runs = [run(201, 8, head_branch=self.BRANCH)] if runs is None else runs
+        jobs = {name: {"conclusion": "success"} for name in proof.BATCH_JOBS}
+        jobs |= {proof.MACOS: mac or {"conclusion": "success"}, "validate": {"conclusion": validate}}
+        jobs |= {"Publish tested container": {"conclusion": "skipped"}}
+        jobs |= {name.replace("_", " "): changes for name, changes in other.items()}
+        jobs = [{**job(id=n, name=name, runner_id=5, steps=[{}]), **changes}
+                for n, (name, changes) in enumerate(jobs.items(), 1) if changes is not None]
+        listings = [runs, runs if repeat is None else repeat]
+
+        def read(endpoint):
+            if "/jobs?" in endpoint:
+                self.assertIn("/actions/runs/201/attempts/2/jobs?", endpoint)
+                return {"total_count": len(jobs), "jobs": jobs}
+            chosen = listings.pop(0)
+            return {"total_count": len(chosen), "workflow_runs": chosen}
+        return proof.exact_batch_push(SHA, read)
+
+    def test_a_green_batch_branch_run_of_the_exact_commit_passes(self):
+        self.assertEqual(self.evaluate(), (True, "run 201 passed"))
+        own = run(201, 8, head_branch=self.BRANCH)
+        self.assertTrue(self.evaluate([own, run(202, 9)])[0])  # develop's own run is another proof
+        self.assertTrue(self.evaluate([own, run(200, 7, head_branch="claude/batch-test-6")])[0])
+        for runs in ([], [run(201, 8)], [run(201, 8, head_branch="claude/other")]):
+            self.assertFalse(self.evaluate(runs)[0])
+        with self.assertRaises(ValueError):
+            self.evaluate([dict(own, head_sha="b" * 40)])
+        self.assertFalse(self.evaluate(repeat=[own, run(202, 9, head_branch=self.BRANCH)])[0])
+
+    def test_every_other_job_must_be_green(self):
+        for changes in ({"conclusion": "failure"}, {"conclusion": None, "status": "in_progress"},
+                        {"conclusion": "skipped"}, {"conclusion": "cancelled", **self.NO_MAC}, None):
+            passed, detail = self.evaluate(Container_runtime=changes)
+            self.assertFalse(passed)
+            self.assertIn("Container runtime", detail)
+        self.assertFalse(self.evaluate(New_job={"conclusion": "failure"})[0])
+
+    def test_only_a_mac_job_no_machine_took_is_let_through(self):
+        for mac in ({"conclusion": "cancelled", **self.NO_MAC}, {"conclusion": "cancelled", "runner_id": None, "steps": []},
+                    {"status": "queued", "conclusion": None, **self.NO_MAC}):
+            passed, detail = self.evaluate(mac=mac, validate="failure")
+            self.assertTrue(passed)
+            self.assertIn("without Native smoke (macos-latest)", detail)
+        for mac in ({"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "timed_out"},
+                    {"status": "in_progress", "conclusion": None}, {"conclusion": "skipped", **self.NO_MAC}):
+            self.assertFalse(self.evaluate(mac=mac, validate="failure")[0])
+        self.assertFalse(self.evaluate(validate="failure")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

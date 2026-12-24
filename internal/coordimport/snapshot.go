@@ -82,6 +82,15 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	if err != nil {
 		return err
 	}
+	// An empty project is never a real mapping owner, and the initial strict
+	// cursor below would skip a record keyed ('','','').
+	var emptyProject bool
+	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM coordination_import_records WHERE project_id='' COLLATE BINARY)`).Scan(&emptyProject); err != nil {
+		return err
+	}
+	if emptyProject {
+		return conflict()
+	}
 	// Page provenance before nested original-row checks. Memory stays bounded
 	// independently of retained import history, including on one SQL connection.
 	type retained struct {

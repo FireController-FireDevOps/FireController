@@ -10,9 +10,9 @@ import (
 
 func jobQuestionOption(operation, flag string) bool {
 	if operation == "question" {
-		return slices.Contains([]string{"--key", "--expect-revision", "--follow-up", "--withdraw"}, flag)
+		return slices.Contains([]string{"--key", "--expect-revision", "--follow-up", "--withdraw", "--send-to"}, flag)
 	}
-	return operation == "ask" && slices.Contains([]string{"--key", "--question", "--detail", "--option", "--recommended", "--held-step"}, flag)
+	return operation == "ask" && slices.Contains([]string{"--key", "--question", "--detail", "--option", "--recommended", "--held-step", "--for"}, flag)
 }
 
 // parseJobQuestion reads `jobs ask` and `jobs question`.
@@ -59,7 +59,7 @@ func parseJobQuestion(operation string, args []string) (*mutationInvocation, boo
 	call.id = positions[0]
 	if operation == "ask" {
 		call.ask = client.AskJobQuestionRequest{Question: values["--question"], Detail: values["--detail"], Options: options,
-			Recommended: values["--recommended"], HeldStep: values["--held-step"], WholeJob: switches["--whole-job"]}
+			Recommended: values["--recommended"], HeldStep: values["--held-step"], WholeJob: switches["--whole-job"], ForUser: strings.TrimSpace(values["--for"])}
 		return call, len(positions) == 1 && client.ValidateAskJobQuestion(call.ask) == nil
 	}
 	if len(positions) != 2 || !validResourceID(positions[1]) {
@@ -80,6 +80,10 @@ func parseJobQuestion(operation string, args []string) (*mutationInvocation, boo
 			call.question.Action, call.question.Text = action, text
 			chosen++
 		}
+	}
+	if person, ok := values["--send-to"]; ok {
+		call.question.Action, call.question.ForUser = "send_to", strings.TrimSpace(person)
+		chosen++
 	}
 	return call, chosen == 1 && client.ValidateUpdateJobQuestion(call.question) == nil
 }

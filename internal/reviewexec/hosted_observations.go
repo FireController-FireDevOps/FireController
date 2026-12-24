@@ -308,7 +308,14 @@ func (e *Engine) ReadHostedObservations(ctx context.Context, project, attemptID 
 			}
 			records = append(records, record)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// A pruned prefix with no retained suffix is not an empty journal.
+		if pruned != 0 && len(records) == 0 {
+			return hostedObservationUnavailable()
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

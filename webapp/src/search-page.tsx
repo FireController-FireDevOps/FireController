@@ -148,16 +148,27 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
       : undefined;
   if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
     return (
-      <div className="notice" role="alert">
-        <p>
-          {read.error instanceof ApiError && read.error.code === 'search_unavailable'
-            ? 'Search is starting up. Try again in a minute.'
-            : errorText(read.error)}
-        </p>
-        <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
-          Retry
-        </button>
-      </div>
+      <>
+        <div className="notice" role="alert">
+          <p>
+            {read.error instanceof ApiError && read.error.code === 'search_unavailable'
+              ? 'Search is starting up. Try again in a minute.'
+              : read.error instanceof ApiError && read.error.code === 'search_too_broad'
+                ? 'Too many matching documents. Narrow the query.'
+                : errorText(read.error)}
+          </p>
+          {!(read.error instanceof ApiError && read.error.code === 'search_too_broad') && (
+            <button
+              type="button"
+              disabled={read.isFetching}
+              onClick={() => void read.refetch({ cancelRefetch: false })}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+        {kind && paging.number > 1 && <Pager paging={paging} label="matches" busy={read.isFetching} />}
+      </>
     );
   const found = results ? results.counts.job + results.counts.note + results.counts.finding : 0;
   return (
@@ -218,8 +229,8 @@ export function SearchPage() {
   const invalidWords = terms.length === 0 || terms.length > maxWords;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    (document.activeElement as HTMLElement | null)?.blur?.();
     const next = draft.trim();
+    setDraft(next);
     const refresh = refreshSameSearch(client, key, query, next, kind, !tooManyBytes && !invalidWords);
     if (refresh) {
       void refresh;
@@ -232,7 +243,13 @@ export function SearchPage() {
       <div className="page-heading tab-heading">
         <h2>Search</h2>
       </div>
-      <form className="search-form" role="search" onSubmit={submit}>
+      <form
+        className="search-form"
+        role="search"
+        data-browser-draft
+        data-browser-dirty={draft !== query}
+        onSubmit={submit}
+      >
         <input
           type="search"
           name="q"

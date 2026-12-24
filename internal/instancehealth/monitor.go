@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -72,10 +73,11 @@ type Config struct {
 	OffsiteFiles     []string
 	RestoreProofFile string
 	DeployWaitFile   string
-	OutsideCheckFile string
+	KeyCopyFile      string
 	CgroupDir        string
 	LocalBackup      func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
 	Pusher           *Pusher
+	Alive            *Alive
 	// BranchCI returns the CI reader for a project's watched branches, or
 	// nil when the project has none; nil disables the branch CI check.
 	BranchCI func(context.Context, string) BranchCIReader
@@ -94,9 +96,13 @@ type Monitor struct {
 	config         Config
 	openCgroupFile func(string) (io.ReadCloser, error)
 	mirrorReads    *backuphealth.Reads[backuphealth.Mirror]
-	outsideReads   *backuphealth.Reads[backuphealth.OutsideCheck]
+	keyCopyReads   *backuphealth.Reads[backuphealth.KeyCopy]
 	proofReads     *backuphealth.Reads[backuphealth.RestoreProof]
 	waitReads      *backuphealth.Reads[backuphealth.DeployWait]
+
+	// Only the Run goroutine uses these two.
+	checked   bool // the current round recorded its results
+	aliveTold bool
 
 	mu                   sync.Mutex
 	unknownSince         map[string]time.Time
@@ -134,7 +140,7 @@ func New(store *core.Store, config Config) *Monitor {
 	config.OffsiteFiles = append([]string(nil), config.OffsiteFiles...)
 	return &Monitor{
 		store: store, config: config, started: config.Now().UTC(), unknownSince: map[string]time.Time{},
-		mirrorReads: backuphealth.NewReads(backuphealth.ReadMirror), outsideReads: backuphealth.NewReads(backuphealth.ReadOutsideCheck),
+		mirrorReads: backuphealth.NewReads(backuphealth.ReadMirror), keyCopyReads: backuphealth.NewReads(backuphealth.ReadKeyCopy),
 		proofReads: backuphealth.NewReads(backuphealth.ReadRestoreProof), waitReads: backuphealth.NewReads(backuphealth.ReadDeployWait),
 	}
 }
@@ -152,13 +158,34 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 				return
 			case <-timer.C:
 			}
+			m.checked = false
 			if err := m.Check(ctx); err != nil && ctx.Err() == nil {
 				m.config.Report(err)
 			}
+			m.reportAlive(ctx)
 			timer.Reset(Tick)
 		}
 	}()
 	return done
+}
+
+// reportAlive tells the outside monitor only after a full round of checks, so
+// a controller that serves pages while its checks are stuck falls silent too.
+func (m *Monitor) reportAlive(ctx context.Context) {
+	if m.config.Alive == nil || !m.checked {
+		return
+	}
+	err := m.config.Alive.Ping(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		m.aliveTold = false
+		m.config.Report(err)
+	} else if !m.aliveTold {
+		m.aliveTold = true
+		slog.Info("Outside monitor told that the controller is alive")
+	}
 }
 
 // Check runs every detector once, records the result and sends due pushes.
@@ -254,6 +281,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	m.checked = true
 	pushErr := errors.Join(m.push(ctx, now), inbox.RemindFrictionReviews(ctx, m.store, now), reviews.NotifyStackBreaks(ctx, m.store, now))
 	for _, f := range findings {
 		if f.branches != nil && f.branches.noticeErr != nil {
@@ -352,8 +380,8 @@ func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 		}
 		m.backupFinding(&f, "backup_offsite", subject, row, now)
 	}
-	if m.outsideCheck(readCtx, &f, now) {
-		verified[outsideCheckSubject] = true
+	if m.keyCopy(readCtx, &f, now) {
+		verified[keyCopySubject] = true
 	}
 	if !complete {
 		// An unreadable report has no verified destination label. Its
@@ -363,34 +391,38 @@ func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 	return f
 }
 
-const outsideCheckSubject = "outside check"
+const (
+	keyCopySubject = "backup key copy"
+	// The copy runs every six hours, with 45 minutes to finish.
+	keyCopyOverdue = 13 * time.Hour
+)
 
-// outsideCheck reports a host heartbeat whose backup check stays failed while
-// the copies themselves look fine, so it could not warn about a stale one. A
-// heartbeat that stops running is the external monitor's to report. It returns
-// whether there is a current result.
-func (m *Monitor) outsideCheck(ctx context.Context, f *finding, now time.Time) bool {
-	if m.config.OutsideCheckFile == "" {
+// keyCopy reports the host job that keeps the backup key, restore note and
+// set-up files beside the offsite copies, when it failed or stopped running.
+// It returns whether there is a current result; without the job there is none.
+func (m *Monitor) keyCopy(ctx context.Context, f *finding, now time.Time) bool {
+	if m.config.KeyCopyFile == "" {
 		return false
 	}
-	check, err := m.outsideReads.Start(m.config.OutsideCheckFile).Wait(ctx)
+	check, err := m.keyCopyReads.Start(m.config.KeyCopyFile).Wait(ctx)
 	if unfinished(err) {
-		f.keep[outsideCheckSubject] = true
+		f.keep[keyCopySubject] = true
 		return false
 	}
-	observed, since := parse(check.ObservedAt), parse(check.FailingSince)
-	if err != nil || observed.IsZero() || observed.After(now) || now.Sub(observed) > 30*time.Minute {
+	observed := parse(check.ObservedAt)
+	if err != nil || observed.IsZero() || observed.After(now) {
 		return false
 	}
-	if since.IsZero() || now.Sub(since) < unknownGrace {
-		return true
+	detail := ""
+	if check.FailingSince != "" {
+		detail = "The copy of the backup key, restore note and set-up files failed (" + check.Problem + ")."
+	} else if now.Sub(observed) > keyCopyOverdue {
+		detail = "The copy of the backup key, restore note and set-up files last ran " + duration(now.Sub(observed)) + " ago; it should run every six hours."
 	}
-	if len(f.problems) > 0 {
-		f.keep[outsideCheckSubject] = true
-		return true
+	if detail != "" {
+		f.problems = append(f.problems, observation{kind: f.kind, subject: keyCopySubject, severity: "warning", escalate: backupEscalate,
+			detail: detail + " The backups themselves are separate. On the host: journalctl -u firecontroller-backup-key.service -n 20"})
 	}
-	f.problems = append(f.problems, observation{kind: f.kind, subject: outsideCheckSubject, severity: "warning", escalate: backupEscalate,
-		detail: "The heartbeat's backup check has failed for " + duration(now.Sub(since)) + " (" + check.Problem + ") while the copies look fine here, so it could not warn about an old copy. Check operator-heartbeat/heartbeats.json on the host."})
 	return true
 }
 
@@ -1052,7 +1084,7 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+" ("+issue.ResolutionNote+"). Issue "+issue.ID+".", "clear_pushed_at"
+			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
 		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failed, err)
@@ -1075,6 +1107,9 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		var receiptConstraint bool
 		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
+			if err == nil {
+				err = recordPhoneAlert(ctx, tx, m.config.Now().UTC(), PhoneAlert{Title: title, Priority: priority, Body: body, IssueID: issue.ID})
+			}
 			var sqlite interface{ Code() int }
 			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
@@ -1113,8 +1148,15 @@ func (m *Monitor) TestPush(ctx context.Context) error {
 		m.lastTestPush = now
 	}
 	m.mu.Unlock()
-	if err := m.config.Pusher.Send(ctx, "FireController test alert", "default", "Test push from FireController instance health. No action needed."); err != nil {
+	alert := PhoneAlert{Title: "FireController test alert", Priority: "default", Body: "Test push from FireController instance health. No action needed."}
+	if err := m.config.Pusher.Send(ctx, alert.Title, alert.Priority, alert.Body); err != nil {
 		return core.Fail("health_push_failed", "The test push could not be delivered.", 502)
+	}
+	// The alert is already on the phone, so failing to list it is not a failed push.
+	if err := m.store.BackgroundWrite(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		return recordPhoneAlert(ctx, tx, m.config.Now().UTC(), alert)
+	}); err != nil {
+		m.config.Report(err)
 	}
 	return nil
 }

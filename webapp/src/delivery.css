@@ -32,6 +32,21 @@
   padding: 23px 26px;
   min-width: 0;
 }
+/* The person's inbox folds the banner to one bar, so questions come first. */
+.folded-hero > summary,
+.folded-hero-loading {
+  box-sizing: border-box;
+  min-height: 44px;
+  background: var(--fc-hero_background, #a51f27);
+}
+.folded-hero > summary {
+  padding: 11px 18px;
+  color: var(--fc-hero_text, #fff);
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 22px;
+  cursor: pointer;
+}
 .delivery-merge-head .eyebrow {
   margin-bottom: 8px;
 }

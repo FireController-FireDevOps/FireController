@@ -166,6 +166,9 @@ describe('neutral stable loading', () => {
     expect(full).toContain('role="status"><span class="visually-hidden">Opening project</span>');
     expect(full).toContain('project-main');
     expect(full).not.toContain('<aside');
+    const folded = renderToStaticMarkup(<WorkspaceSkeleton folded />);
+    expect(folded).toContain('folded-hero-loading');
+    expect(folded).not.toContain('skeleton-hero');
     const inbox = renderToStaticMarkup(<WorkspaceSkeleton sidebar />);
     expect(inbox).toContain('workspace-grid');
     expect(inbox).toContain('<aside');

@@ -34,7 +34,7 @@ type session struct {
 }
 
 func openSession(c Config, t transport) (*session, error) {
-	return openSessionWithAdmission(c, t, nil)
+	return openSessionWithAdmission(context.Background(), c, t, nil)
 }
 
 func lockSession(c Config) (*session, error) {
@@ -104,10 +104,12 @@ func (s *session) reclaimCompletedSpool(ctx context.Context) error {
 		return failure("offsite_state_invalid")
 	}
 	last := *s.state.LastSuccess
-	if err := receiptTransferSize(ctx, last, s.c); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return failure("offsite_cancelled")
 	}
-	file, hash, size, err := openHashedArchive(ctx, path, s.c.MaxBundleBytes)
+	// This only removes an exact already-published local spool. Lowering the
+	// transfer cap must not orphan it or permit reading beyond the old receipt.
+	file, hash, size, err := openHashedArchive(ctx, path, last.ArchiveBytes)
 	if err != nil {
 		return cancelOrFailure(ctx, "offsite_state_invalid")
 	}
@@ -153,7 +155,7 @@ func (s *session) reclaimUncommittedPreparation() error {
 	return nil
 }
 
-func openSessionWithAdmission(c Config, t transport, admit func() error) (*session, error) {
+func openSessionWithAdmission(ctx context.Context, c Config, t transport, admit func() error) (*session, error) {
 	s, err := lockSession(c)
 	if err != nil {
 		return nil, err
@@ -169,6 +171,13 @@ func openSessionWithAdmission(c Config, t transport, admit func() error) (*sessi
 	}
 	if admit != nil {
 		if err = s.reclaimUncommittedPreparation(); err != nil {
+			s.close()
+			return nil, err
+		}
+		// A completed spool still counts against this state directory's
+		// space. Clear it before headroom admission, or a destination on its
+		// own small volume could be refused forever by its own leftover.
+		if err = s.reclaimCompletedSpool(ctx); err != nil {
 			s.close()
 			return nil, err
 		}
@@ -615,7 +624,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		}
 		return shared.admit(c.StateDir, 0)
 	}
-	s, err := openSessionWithAdmission(c, t, admit)
+	s, err := openSessionWithAdmission(ctx, c, t, admit)
 	if err != nil {
 		return result, err
 	}

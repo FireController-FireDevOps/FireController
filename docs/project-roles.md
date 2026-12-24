@@ -48,7 +48,7 @@ Retiring a worker does not move its roles. They show as `vacant_holder_retired`,
 
 ### Surfaces
 
-- CLI: `fc roles list`, `fc roles set NAME WORKER_ID --expect-revision N`, `fc roles set NAME --vacate --expect-revision N` and `fc roles history NAME`.
+- CLI: `fc roles list`, `fc roles people` ([who is on the project](job-questions.md#people-and-their-inboxes)), `fc roles set NAME WORKER_ID --expect-revision N`, `fc roles set NAME --vacate --expect-revision N` and `fc roles history NAME`.
 - MCP: `project_roles_list`, `project_role_set` and `project_role_history`.
 - Browser: a worker's details page lists the project's roles with their state. It moves a role to that worker, vacates one the worker holds, or assigns a new role by name.
 

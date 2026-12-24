@@ -76,6 +76,8 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		ALTER TABLE inbox_messages DROP COLUMN kind;
 		CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence)
 		WHERE origin_kind='worker' AND outbox_state<3;
+		DROP TABLE page_replies;
+		DROP TABLE page_question_people;
 		DROP TABLE page_questions;
 		DROP INDEX inbox_branch_notices_red;
 		ALTER TABLE inbox_branch_notices RENAME TO inbox_contact_notices;
@@ -113,7 +115,7 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
 		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
-		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "13" || preserved != 2 {
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "14" || preserved != 2 {
 		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
 	}
 }
@@ -133,7 +135,7 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	schema := func(db *sql.DB) string {
 		t.Helper()
 		var text string
-		if err := db.QueryRow(`SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('inbox_branch_notices','review_ci_waits','review_ci_results') AND sql IS NOT NULL ORDER BY name)`).Scan(&text); err != nil {
+		if err := db.QueryRow(`SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('inbox_branch_notices','page_replies','page_question_people','review_ci_waits','review_ci_results') AND sql IS NOT NULL ORDER BY name)`).Scan(&text); err != nil {
 			t.Fatal(err)
 		}
 		return text
@@ -149,7 +151,7 @@ func TestMigrateAddsCINotices(t *testing.T) {
 	if _, err := db.Exec(`PRAGMA foreign_keys=OFF;
 		DROP TABLE review_ci_waits; DROP TABLE review_ci_results;
 		UPDATE metadata SET value='1' WHERE key='schema:review_notifications';
-		DROP TABLE inbox_branch_notices;
+		DROP TABLE inbox_branch_notices; DROP TABLE page_replies; DROP TABLE page_question_people;
 		CREATE TABLE inbox_contact_notices (project_id TEXT NOT NULL, message_id TEXT NOT NULL,
 		 kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge')), branch TEXT NOT NULL, pull_number INTEGER NOT NULL,
 		 checks TEXT NOT NULL, quiet INTEGER NOT NULL, inactive INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project_id,message_id));

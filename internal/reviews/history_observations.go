@@ -3,6 +3,7 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -68,7 +69,29 @@ func (w *historySnapshotWrite) observation(ctx context.Context, tx *sql.Tx, req 
 		for i := len(pull.Runs) - 1; i >= 0 && len(recent) < 3; i-- {
 			recent = append(recent, summarizeRun(w.project, req.Source, pull.Number, pull.Runs[i]))
 		}
-		body := []any{pull.Title, pull.State, pull.HeadSHA, pull.BaseRef, pull.BaseSHA, pull.CIState, pull.Mergeability, pull.Complete, len(pull.Runs), len(pull.Attempts), mustJSON(recent), mustJSON(latestAttempts(pull.Attempts)), mustJSON(pullMetadata(pull)), int64(1)}
+		metadata := pullMetadata(pull)
+		if pull.State == "closed" && metadata.ClosedAt == "" {
+			// Only native verified observations can establish a finish time.
+			// A full replacement of the same closed head must not erase it.
+			const retainedCloseSQL = `SELECT v.metadata_json
+FROM review_current_pulls c
+JOIN review_pull_memberships m USING (project_id, number, start_revision)
+JOIN review_pull_versions v USING (project_id, number, version_revision)
+WHERE c.project_id=? AND c.number=? AND v.state='closed' AND v.head_sha=?`
+			var raw string
+			switch err := tx.QueryRowContext(ctx, retainedCloseSQL, w.project, pull.Number, pull.HeadSHA).Scan(&raw); {
+			case err == nil:
+				prior, err := ReadPullMetadata(raw, "closed")
+				if err != nil {
+					return err
+				}
+				metadata.ClosedAt = prior.ClosedAt
+			case errors.Is(err, sql.ErrNoRows):
+			default:
+				return err
+			}
+		}
+		body := []any{pull.Title, pull.State, pull.HeadSHA, pull.BaseRef, pull.BaseSHA, pull.CIState, pull.Mergeability, pull.Complete, len(pull.Runs), len(pull.Attempts), mustJSON(recent), mustJSON(latestAttempts(pull.Attempts)), mustJSON(metadata), int64(1)}
 		for order, run := range pull.Runs {
 			if err := w.run(ctx, tx, req.Source, pull.Number, order, run); err != nil {
 				return err

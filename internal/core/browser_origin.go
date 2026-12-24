@@ -56,7 +56,7 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
-	if r.URL.Path == base+"messages" || r.URL.Path == base+"page-questions" {
+	if r.URL.Path == base+"messages" || r.URL.Path == base+"page-questions" || r.URL.Path == base+"page-questions/read" || r.URL.Path == base+"my-profile" {
 		return true
 	}
 	if r.URL.Path == base+"reviews/queue-priority" {
@@ -105,7 +105,7 @@ func browserManagerRoute(r *http.Request, project string) bool {
 		return r.URL.Path == root || inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1])
 	case http.MethodPost:
 		switch {
-		case r.URL.Path == base+"archive", r.URL.Path == base+"restore", r.URL.Path == base+"workers", r.URL.Path == base+"question-user":
+		case r.URL.Path == base+"archive", r.URL.Path == base+"restore", r.URL.Path == base+"workers":
 			return true
 		case inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1]):
 			return true

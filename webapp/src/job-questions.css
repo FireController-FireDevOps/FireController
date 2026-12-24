@@ -14,7 +14,7 @@
 .job-questions {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 16px;
 }
 .user-inbox,
 .job-questions {
@@ -26,7 +26,10 @@
   margin: 0;
 }
 .question-section + .question-section {
-  margin-top: 10px;
+  margin-top: 20px;
+}
+.question-section > h3 {
+  font-size: 1.12rem;
 }
 .job-questions details > .question-card,
 .user-inbox details > .question-section {
@@ -35,52 +38,143 @@
 .user-inbox details .question-section > h3 {
   display: none;
 }
+/* Each part of a card is its own zone: what it holds up, its job, the question,
+   the messages, and the answer on a tint of its own. */
 .question-card {
+  --zone-line: var(--fc-surface_border, #cfccc7);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 11px;
   overflow: hidden;
-  padding: 0 18px 15px;
-  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border: 1px solid color-mix(in srgb, var(--fc-surface_text, #252833) 15%, var(--zone-line));
   border-radius: 8px;
   background: var(--fc-surface_background, #fff);
   overflow-wrap: anywhere;
 }
-.question-card > * {
+.question-card > *,
+.question-card h4 {
   margin: 0;
 }
-.question-card > .question-strip {
-  margin: 0 -18px;
-  padding: 7px 18px;
+.question-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 14px;
+  padding: 8px 18px;
   font-size: 0.9rem;
   font-weight: 650;
 }
+.question-when {
+  font-weight: 400;
+  white-space: nowrap;
+}
 .question-whole {
-  background: var(--fc-accent_background, #292c36);
+  background: var(--fc-accent_background, #a51e28);
   color: var(--fc-accent_text, #fff);
 }
 .question-step {
-  background: var(--fc-accent_soft_background, #f2eeea);
-  color: var(--fc-surface_text, #292c36);
+  background: var(--fc-accent_soft_background, #f0dfd8);
+  color: var(--fc-accent_background, #a51e28);
 }
 .question-wait {
   background: var(--fc-blocked_background, #ecd9dc);
   color: var(--fc-blocked_text, #a32234);
 }
+.question-news {
+  background: var(--fc-canvas_text, #252833);
+  color: var(--fc-canvas_background, #e8e7e4);
+}
+.question-agent {
+  background: var(--fc-parked_background, #e5e0d4);
+  color: var(--fc-parked_text, #685637);
+}
 .question-done {
   background: var(--fc-completed_background, #dfe8dc);
   color: var(--fc-completed_text, #44643b);
 }
-.question-job {
-  font-size: 1.25rem;
-  line-height: 1.3;
-  letter-spacing: -0.015em;
+.question-jobbar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--zone-line);
+}
+.question-jobbar h4 {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.question-jobbar small {
+  flex: none;
+  max-width: 45%;
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.82rem;
+}
+.question-ask {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 16px 18px;
+}
+.question-ask p,
+.question-message p {
+  margin: 0;
 }
 .question-text {
-  font-size: 1.02rem;
-  font-weight: 600;
-  line-height: 1.5;
+  font-weight: 650;
+  line-height: 1.4;
   white-space: pre-line;
+}
+.question-ask .question-text {
+  font-size: 1.22rem;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+}
+.question-message {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  padding: 13px 18px;
+}
+.question-ask + .question-message,
+.question-message + .question-message,
+.question-earlier + .question-message {
+  border-top: 1px solid var(--zone-line);
+}
+.question-own {
+  background: color-mix(in srgb, var(--fc-surface_text, #252833) 5%, var(--fc-surface_background, #fff));
+}
+.question-earlier,
+.question-foot {
+  padding: 9px 18px;
+  border-top: 1px solid var(--zone-line);
+}
+.question-card > .question-answer,
+.question-add {
+  padding: 14px 18px 16px;
+  border-top: 1px solid var(--zone-line);
+}
+.question-card > .question-answer {
+  background: color-mix(in srgb, var(--fc-accent_soft_background, #f0dfd8) 45%, var(--fc-surface_background, #fff));
+}
+.question-add {
+  padding-block: 10px;
+}
+.question-add > .question-answer {
+  margin-top: 12px;
+}
+.question-name .question-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fc-link, #9c2028);
+  font: inherit;
+  font-weight: 600;
+}
+.question-name .question-meta {
+  margin: 0;
+  color: var(--fc-canvas_muted, #5d5f6b);
 }
 .question-answer,
 .question-answer form,
@@ -102,7 +196,8 @@
 }
 /* iOS zooms the page into a focused field with smaller text. */
 .question-answer textarea,
-.question-setup input {
+.question-setup input,
+.question-name input {
   width: 100%;
   font: inherit;
   font-size: 16px;

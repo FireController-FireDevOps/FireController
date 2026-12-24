@@ -1,5 +1,6 @@
 """Contract checks and a bounded model, not hosted runner timing tests."""
 from collections import Counter
+import importlib.util
 import os
 import re
 import subprocess
@@ -238,7 +239,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn('make test-budgets', qualification)
         self.assertNotIn("race_mode", qualification.split('steps:', 1)[0])
 
-    def test_develop_pushes_skip_macos_and_main_bound_runs_keep_it(self):
+    def test_develop_pushes_skip_macos_and_other_full_runs_keep_it(self):
         def native(event, ref, mode='full', reuse='false'):
             with tempfile.NamedTemporaryFile('r') as out:
                 env = {**os.environ, 'EVENT_NAME': event, 'SOURCE_REF': ref, 'RACE_MODE': mode,
@@ -248,6 +249,7 @@ class SchedulingTests(unittest.TestCase):
                 return out.read().strip()
         windows, both = 'os=["windows-latest"]', 'os=["windows-latest","macos-latest"]'
         self.assertEqual(native('push', 'refs/heads/develop'), windows)
+        self.assertEqual(native('push', 'refs/heads/claude/batch-test-7'), both)
         self.assertEqual(native('push', 'refs/heads/main'), both)
         self.assertEqual(native('pull_request', 'refs/pull/7/merge'), both)
         self.assertEqual(native('pull_request', 'refs/pull/7/merge', mode='light'), windows)
@@ -275,6 +277,18 @@ class SchedulingTests(unittest.TestCase):
             self.assertEqual('native-macos' in run.jobs, branch == 'main')
         self.assertIn('- main', self.text)
         self.assertIn('- develop', self.text)
+        self.assertIn("- 'claude/batch-test-*'", self.text)
+
+    def test_batch_gate_expects_every_job_of_a_full_push(self):
+        spec = importlib.util.spec_from_file_location('proof', ROOT / 'tools/ci/exact-ci-proof.py')
+        proof = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proof)
+        names = dict(re.findall(r'^  ([\w-]+):\n(?:    .*\n)*?    name: (.*)$', self.text, re.M))
+        full = {names[job] for job in ('changes', 'static', 'qualification', 'container')}
+        full |= {names['native-smoke'].replace('${{ matrix.os }}', 'windows-latest')}
+        full |= {names['linux'].replace('${{ matrix.shard }}', str(n)) for n in range(DevelopmentDag(event='push').race_shards)}
+        self.assertEqual(proof.BATCH_JOBS, full)
+        self.assertEqual(proof.MACOS, names['native-smoke'].replace('${{ matrix.os }}', 'macos-latest'))
 
     def test_develop_website_and_docs_gate_exceptions(self):
         website = DevelopmentDag(event='push', base='develop', website=True)

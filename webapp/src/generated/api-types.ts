@@ -135,6 +135,7 @@ export interface JobQuestionReply {
   body: string;
   created_at: string;
   delivered: boolean;
+  user_id?: string;
 }
 
 export interface JobQuestion {
@@ -189,13 +190,26 @@ export interface MyQuestion {
   job_status: JobStatus;
 }
 
+export interface AgentProblem {
+  project_id: string;
+  project_handle: string;
+  project_name: string;
+  job_id: string;
+  job_title: string;
+  worker_name: string;
+  reason: 'unreachable'|'no_answer';
+  last_moved_at: string;
+}
+
 export interface MyQuestions {
   user: QuestionUser | null;
-  project_user: QuestionUser | null;
   needs_answer: MyQuestion[];
   waiting_for_agent: MyQuestion[];
   closed: MyQuestion[];
-  elsewhere: number;
+  agent_problems: AgentProblem[];
+  replies: PersonReply[];
+  replies_more: boolean;
+  needs_answer_count: number;
 }
 
 export interface QuestionDevice {
@@ -217,6 +231,7 @@ export interface QuestionReceipt {
   revision: number;
   state: 'open'|'replied'|'answered'|'withdrawn';
   outcome: string;
+  sent_to?: string;
 }
 
 export interface JobLogEntry {
@@ -290,6 +305,7 @@ export interface Job {
   finish?: JobFinish;
   work?: JobWork;
   summary_revision?: number;
+  asked_by?: QuestionUser;
 }
 
 export interface JobPublicSummary {
@@ -619,12 +635,31 @@ export interface ConversationPage {
   has_more: boolean;
 }
 
+export interface PageRecipient {
+  kind: 'holder'|'coordinator'|'next_holder'|'nobody';
+  worker_name?: string;
+}
+
+export interface PersonReply {
+  project_id: string;
+  project_handle: string;
+  project_name: string;
+  page: 'pull'|'job';
+  page_id: string;
+  job_title?: string;
+  conversation_id: string;
+  to: PageRecipient;
+  questions: PageQuestion[];
+}
+
 export interface PageReply {
   id: string;
   worker_id: string;
   worker_name: string;
   body: string;
   created_at: string;
+  unread?: boolean;
+  late?: boolean;
 }
 
 export interface PageQuestion {
@@ -633,16 +668,20 @@ export interface PageQuestion {
   state: 'open'|'answered'|'closed';
   close_reason?: string;
   created_at: string;
+  waiting?: boolean;
   replies: PageReply[];
 }
 
 export interface PageConversation {
   conversation_id: string;
+  user_name?: string;
+  mine?: boolean;
   questions: PageQuestion[];
 }
 
 export interface PageQuestions {
   project_id: string;
+  to: PageRecipient;
   items: PageConversation[];
   truncated: boolean;
 }
@@ -1233,6 +1272,19 @@ export interface Computers {
   items: Computer[];
 }
 
+export interface PhoneAlert {
+  id: number;
+  sent_at: string;
+  title: string;
+  priority: string;
+  body: string;
+  issue_id?: string;
+}
+
+export interface PhoneAlertList {
+  items: PhoneAlert[];
+}
+
 export interface WorkerContact {
   worker_id: string;
   attached: boolean;
@@ -1578,6 +1630,7 @@ export interface ReviewAllowanceObservation {
 // are accepted. Field codes: ? optional, ~ nullable, s string, i safe integer,
 // n number, b boolean, u any value, @Name nested shape, []X array, {}X object map.
 export const apiShapes = {
+  AgentProblem: { project_id: 's', project_handle: 's', project_name: 's', job_id: 's', job_title: 's', worker_name: 's', reason: 's', last_moved_at: 's' },
   BackupHealth: { version: 'i', checked_at: 's', local: '@BackupHealthRow', offsite: '[]@BackupHealthRow', restore: '?@BackupHealthRow' },
   BackupHealthRow: { label: '?s', state: 's', last_success_at: '?s', last_attempt_at: '?s', last_transfer_at: '?s', reason: '?s' },
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
@@ -1602,7 +1655,7 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
@@ -1615,7 +1668,7 @@ export const apiShapes = {
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
   JobQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i' },
-  JobQuestionReply: { writer: 's', name: 's', body: 's', created_at: 's', delivered: 'b' },
+  JobQuestionReply: { writer: 's', name: 's', body: 's', created_at: 's', delivered: 'b', user_id: '?s' },
   JobResult: { delivered: 's', how_checked: 's', worker_id: 's', created_at: 's' },
   JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b', work: '?@JobWork' },
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
@@ -1628,7 +1681,7 @@ export const apiShapes = {
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
   MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
-  MyQuestions: { user: '~@QuestionUser', project_user: '~@QuestionUser', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', elsewhere: 'i' },
+  MyQuestions: { user: '~@QuestionUser', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
   NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
   NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
   NextReviews: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@NextReviewChannel' },
@@ -1637,10 +1690,14 @@ export const apiShapes = {
   NotePage: { items: '[]@NoteSummary', cursor: '?s', has_more: 'b' },
   NoteRevision: { id: 's', project_id: 's', worker_id: 's', job_id: 's', phase: 's', kind: 's', body: 's', status: 's', status_reason: 's', revision: 'i', created_at: 's', updated_at: 's', actor_id: 's', actor_worker_id: 's', recorded_at: 's' },
   NoteSummary: { id: 's', project_id: 's', revision: 'i', worker_id: 's', job_id: 's', phase: 's', kind: 's', status: 's', created_at: 's', updated_at: 's', body_preview: 's', body_truncated: 'b' },
-  PageConversation: { conversation_id: 's', questions: '[]@PageQuestion' },
-  PageQuestion: { id: 's', question: 's', state: 's', close_reason: '?s', created_at: 's', replies: '[]@PageReply' },
-  PageQuestions: { project_id: 's', items: '[]@PageConversation', truncated: 'b' },
-  PageReply: { id: 's', worker_id: 's', worker_name: 's', body: 's', created_at: 's' },
+  PageConversation: { conversation_id: 's', user_name: '?s', mine: '?b', questions: '[]@PageQuestion' },
+  PageQuestion: { id: 's', question: 's', state: 's', close_reason: '?s', created_at: 's', waiting: '?b', replies: '[]@PageReply' },
+  PageQuestions: { project_id: 's', to: '@PageRecipient', items: '[]@PageConversation', truncated: 'b' },
+  PageRecipient: { kind: 's', worker_name: '?s' },
+  PageReply: { id: 's', worker_id: 's', worker_name: 's', body: 's', created_at: 's', unread: '?b', late: '?b' },
+  PersonReply: { project_id: 's', project_handle: 's', project_name: 's', page: 's', page_id: 's', job_title: '?s', conversation_id: 's', to: '@PageRecipient', questions: '[]@PageQuestion' },
+  PhoneAlert: { id: 'i', sent_at: 's', title: 's', priority: 's', body: 's', issue_id: '?s' },
+  PhoneAlertList: { items: '[]@PhoneAlert' },
   Presentation: { project_id: 's', revision: 'i', name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s', updated_at: 's' },
   PresentationModelConfig: { name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s' },
   PresentationRevision: { revision: 'i', actor_id: 's', created_at: 's', state: '@Presentation' },
@@ -1668,7 +1725,7 @@ export const apiShapes = {
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
   QuestionDevice: { id: 's', endpoint: 's', silent: 'b', failed_at: 's', created_at: 's' },
   QuestionDevices: { key: 's', devices: '[]@QuestionDevice' },
-  QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's' },
+  QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's', sent_to: '?s' },
   QuestionUser: { id: 's', name: 's' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
   ReviewAcceptedSeverity: { major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
@@ -1742,6 +1799,7 @@ export const apiShapes = {
 } as const;
 
 export interface ApiShapeTypes {
+  AgentProblem: AgentProblem;
   BackupHealth: BackupHealth;
   BackupHealthRow: BackupHealthRow;
   ChecklistHistoryEntry: ChecklistHistoryEntry;
@@ -1804,7 +1862,11 @@ export interface ApiShapeTypes {
   PageConversation: PageConversation;
   PageQuestion: PageQuestion;
   PageQuestions: PageQuestions;
+  PageRecipient: PageRecipient;
   PageReply: PageReply;
+  PersonReply: PersonReply;
+  PhoneAlert: PhoneAlert;
+  PhoneAlertList: PhoneAlertList;
   Presentation: Presentation;
   PresentationModelConfig: PresentationModelConfig;
   PresentationRevision: PresentationRevision;

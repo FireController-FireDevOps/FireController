@@ -18,6 +18,32 @@ func TestLiteralEllipsisIsPartOfLeadingTitle(t *testing.T) {
 	}
 }
 
+func TestPlainTextPreservesCodeAndDropsHiddenComments(t *testing.T) {
+	for _, fixture := range []struct{ body, title, want string }{
+		{"Before <!-- secret\nmore secret --> after", "", "Before  after"},
+		{"Before <!-- hidden `secret`\n**private** --> after", "", "Before  after"},
+		{"Use `Promise<string>`, `docs/**`, or `Map[int](x)`.", "", "Use Promise<string>, docs/**, or Map[int](x)."},
+		{"``literal `code` and <!-- visible -->`` **bold**", "", "literal `code` and <!-- visible --> bold"},
+		{"<span>visible</span> [label](https://example.test) **bold**", "", "visible label bold"},
+		{"[`Map<int>`](https://example.test)", "", "Map<int>"},
+		{"Unmatched ` before <!-- hidden\ntext --> next", "", "Unmatched ` before  next"},
+		{"Escaped \\` before <!-- hidden --> next `", "", "Escaped \\` before  next `"},
+		{"`Promise<string>` then details", "`Promise<string>`", "then details"},
+		{"Unmatched ` before paragraph\n\n<!-- hidden --> after `", "", "Unmatched ` before paragraph\n\n after `"},
+		{"`  multiple\nlines  `", "", "multiple lines"},
+		{"[label <!-- hidden](dest) private --> after", "", "[label  after"},
+		{"[prefix `literal](target) <tag>` tail", "", "[prefix literal](target) <tag> tail"},
+		{"[prefix ``literal](target) ` <tag>`` tail", "", "[prefix literal](target) ` <tag> tail"},
+		{"[escaped \\`literal](dest) next `", "", "escaped \\`literal next `"},
+		{"[before `<!-- visible -->`](dest) after", "", "before <!-- visible --> after"},
+		{"[before <!-- hidden `x --> text](dest) next `", "", "before  text next `"},
+	} {
+		if got := plainText(fixture.body, fixture.title); got != fixture.want {
+			t.Errorf("plainText(%q, %q) = %q; want %q", fixture.body, fixture.title, got, fixture.want)
+		}
+	}
+}
+
 func TestSearchPreservesLiteralEllipsisAndGeneratedShortenedNoteTitle(t *testing.T) {
 	f := newFixture(t)
 	job := f.job("one", "Deploy…", "Deploy now")

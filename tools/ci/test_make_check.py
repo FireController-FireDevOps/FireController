@@ -22,7 +22,7 @@ class MakeGatePreviewTest(unittest.TestCase):
                 env.pop(name, None)
             # If make attempts any real command instead of showing the preview,
             # record it and fail; the recursive make process itself is real.
-            for name in ("python3", "go", "gofmt", "npm", "actionlint", "fixture-lock"):
+            for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "fixture-lock"):
                 command = root / name
                 command.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> calls\nexit 99\n")
                 command.chmod(0o755)
@@ -70,6 +70,14 @@ class MakeGatePreviewTest(unittest.TestCase):
                 self.assertIn(f"\n{goal}:\n\t$(CHECK_MACHINE_LOCK) $(MAKE) {goal}-steps\n", makefile)
                 self.assertIn(" test ", self.preview("-n", goal))
 
+    def test_hosted_ci_runs_what_only_the_batch_gate_used_to(self):
+        self.assertIn("-run '^TestPackagedReviewArchiveSmoke$'", self.preview("-n", "browser-smoke-steps"))
+        core = "github.com/FireController-FireDevOps/FireController/internal/core"
+        backfill = "TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect"
+        self.assertIn(f"{core}) budget_tests='{backfill}'", self.preview("-n", "test-budgets-steps"))
+        # The race suite keeps its smaller run of the same test.
+        self.assertNotIn(backfill, self.preview("-n", "test-race"))
+
 DOCS_GO_STEP = "go test -count=1 -run ^TestDocumentedCommandsAndToolsExist$ ./internal/cli"
 BROWSER_TYPES_STEP = "go test -count=1 ./tools/browsertypes"
 BROWSER_SNAPSHOT_STEP = "npm --prefix webapp run snapshot --"
@@ -95,6 +103,8 @@ SELECTION_FIXTURES = (
 SELECTION_STEPS = (
     *(marker for _, _, marker in SELECTION_FIXTURES),
     "coverage-selection",
+    "node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs"
+    " tools/pageshot/retention-and-failures.test.mjs tools/pageshot/service-startup.test.mjs",
 )
 
 
@@ -150,7 +160,7 @@ class MakeCheckTest(unittest.TestCase):
                 + "        with Path('calls').open('a') as calls:\n"
                 f"            calls.write({(marker + chr(10))!r})\n"
             )
-        for name in ("go", "gofmt", "actionlint", "npm"):
+        for name in ("go", "gofmt", "actionlint", "npm", "node"):
             command = self.root / name
             script = f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> calls\n'
             if name == "go":

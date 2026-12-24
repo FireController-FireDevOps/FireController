@@ -41,6 +41,28 @@ const (
 )`
 	pageQuestionsPageIndexSQL         = `CREATE INDEX page_questions_page ON page_questions(project_id,page,page_id)`
 	pageQuestionsConversationIndexSQL = `CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id)`
+	// Whose conversation it is. One without a row is from before people had inboxes.
+	pageQuestionPeopleTableSQL = `CREATE TABLE page_question_people (
+ project_id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ user_id TEXT NOT NULL REFERENCES users(id),
+ PRIMARY KEY(project_id,conversation_id),
+ FOREIGN KEY(project_id,conversation_id) REFERENCES inbox_conversations(project_id,id) ON DELETE CASCADE
+)`
+	// The message each reply answers, and whether its person has read it. late is 1
+	// when its agent no longer had the job.
+	pageRepliesTableSQL = `CREATE TABLE page_replies (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ question_id TEXT NOT NULL,
+ read INTEGER NOT NULL DEFAULT 0 CHECK(read IN (0,1)),
+ late INTEGER NOT NULL DEFAULT 0 CHECK(late IN (0,1)),
+ PRIMARY KEY(project_id,message_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(project_id,question_id) REFERENCES page_questions(project_id,message_id) ON DELETE CASCADE
+)`
+	pageRepliesQuestionIndexSQL = `CREATE INDEX page_replies_question ON page_replies(project_id,question_id)`
+	pageRepliesUnreadIndexSQL   = `CREATE INDEX page_replies_unread ON page_replies(project_id) WHERE read=0`
 )
 
 const (
@@ -281,10 +303,9 @@ var baselineSchema = []string{
 	WorkerStartupDueSQL,
 	usersTableSQL,
 	userLoginsTableSQL,
-	projectUsersTableSQL,
 	jobQuestionsTableSQL,
 	jobQuestionsJobIndexSQL,
-	jobQuestionsUserIndexSQL,
+	jobQuestionsStateIndexSQL,
 	jobQuestionRepliesTableSQL,
 	jobQuestionRepliesIndexSQL,
 	userDevicesTableSQL,
@@ -295,6 +316,7 @@ var baselineSchema = []string{
 	jobFinishTableSQL,
 	jobLogTableSQL,
 	jobLogJobIndexSQL,
+	jobRequestersTableSQL,
 	`CREATE TABLE worker_wake_locations (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
@@ -534,6 +556,10 @@ var baselineSchema = []string{
 	pageQuestionsTableSQL,
 	pageQuestionsPageIndexSQL,
 	pageQuestionsConversationIndexSQL,
+	pageQuestionPeopleTableSQL,
+	pageRepliesTableSQL,
+	pageRepliesQuestionIndexSQL,
+	pageRepliesUnreadIndexSQL,
 	`CREATE TABLE inbox_attention (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
@@ -1038,6 +1064,7 @@ var baselineSchema = []string{
 	`CREATE TABLE history_collection_pages(id TEXT NOT NULL PRIMARY KEY,project_id TEXT NOT NULL,collection_id TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),pass_number INTEGER NOT NULL CHECK(pass_number>0),reader_fingerprint TEXT NOT NULL,pull_number INTEGER NOT NULL,resource TEXT NOT NULL,page_number INTEGER NOT NULL CHECK(page_number>0),record_count INTEGER NOT NULL CHECK(record_count>=0),body_sha256 TEXT NOT NULL,body_json TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(project_id,collection_id) REFERENCES history_collections(project_id,id),UNIQUE(project_id,collection_id,id),UNIQUE(collection_id,sequence),UNIQUE(collection_id,pass_number,page_number))`,
 	`CREATE TABLE history_collection_seen(project_id TEXT NOT NULL,collection_id TEXT NOT NULL,pass_number INTEGER NOT NULL CHECK(pass_number>0),record_id TEXT NOT NULL,page_id TEXT NOT NULL,PRIMARY KEY(collection_id,pass_number,record_id),FOREIGN KEY(project_id,collection_id,page_id) REFERENCES history_collection_pages(project_id,collection_id,id))`,
 	computersTable,
+	phoneAlertsTable,
 	`CREATE TABLE instance_health_settings (id INTEGER PRIMARY KEY CHECK(id=1),operations_home_project_id TEXT NOT NULL REFERENCES projects(id),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	`CREATE TABLE instance_operators (project_id TEXT NOT NULL,worker_id TEXT NOT NULL,PRIMARY KEY(project_id,worker_id),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`,
 	`CREATE TABLE instance_boots (id TEXT PRIMARY KEY,instance_id TEXT NOT NULL,started_at TEXT NOT NULL,clean_shutdown INTEGER NOT NULL CHECK(clean_shutdown IN (0,1)),stopped_at TEXT NOT NULL)`,
@@ -1340,11 +1367,11 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             13,
+	"inbox":                             14,
 	"inbox_attention":                   4,
-	"instance_health":                   11,
+	"instance_health":                   12,
 	"job_progress_retention":            1,
-	"jobs":                              22,
+	"jobs":                              23,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1528,6 +1555,10 @@ var InboxFrictionReviewStep = []string{
 	InboxBranchNoticeRedIndexSQL,
 }
 
+// InboxPageRepliesStep upgrades inbox v13 to v14: a page conversation belongs
+// to a person, who gets its replies in their inbox. Remove it after it is live.
+var InboxPageRepliesStep = []string{pageQuestionPeopleTableSQL, pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL}
+
 // CoordinatorRoleStep upgrades project_roles v1 to v2: the contact role becomes
 // the coordinator, with its history, its feed setting and any red-branch notice
 // still waiting to be sent. Remove it after it is live.
@@ -1636,6 +1667,14 @@ var InstanceHealthComputersStep = []string{
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
 	computersTable,
 }
+
+// phoneAlertsTable lists what was sent to the operators' phone, newest 200 for
+// 90 days.
+const phoneAlertsTable = `CREATE TABLE phone_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT,sent_at TEXT NOT NULL,title TEXT NOT NULL CHECK(length(CAST(title AS BLOB))<=200),priority TEXT NOT NULL,body TEXT NOT NULL CHECK(length(CAST(body AS BLOB))<=800),issue_id TEXT NOT NULL)`
+
+// InstanceHealthPhoneAlertsStep upgrades instance_health v11 to v12 with the
+// list of sent phone alerts. Remove it after it is live.
+var InstanceHealthPhoneAlertsStep = []string{phoneAlertsTable}
 
 // InstanceHealthDeployWaitStep adds the host deployment custody wait kind.
 var InstanceHealthDeployWaitStep = []string{

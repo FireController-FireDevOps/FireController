@@ -603,6 +603,11 @@ func hostedAllowanceFailureReason(stage string, err error) string {
 		if details, ok := held.Details.(map[string]string); ok && details["reason"] == "hosted_chat_cooldown" {
 			return "hosted_chat_cooldown"
 		}
+		// Incoming routed findings stop the review; keep that reason so the
+		// hold clears when they are resolved, not as an unproven allowance.
+		if details, ok := held.Details.(map[string]string); ok && details["reason"] == "routed_findings_pending" && held.Status == 409 {
+			return "routed_findings_pending"
+		}
 	}
 	switch stage {
 	case "query_history_incomplete":

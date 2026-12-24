@@ -370,3 +370,50 @@ func TestIsolatedHomeTreatsObservedSharedLoginLinksAsReadOnly(t *testing.T) {
 		})
 	}
 }
+
+// A rate-limited run can rotate its login before exiting non-zero: that new
+// login must still reach the shared home. A run that leaves a logged-out or
+// emptied login must not replace the good one, whatever its exit code.
+func TestIsolatedHomeLoginWritebackOnAnyExitKeepsOnlyCompleteLogins(t *testing.T) {
+	for _, tc := range []struct {
+		name, written, want string
+		exit                int
+	}{
+		{"rotated before rate limit", `{"accessToken":"rotated","expiresAt":"later"}`, `{"accessToken":"rotated","expiresAt":"later"}`, 1},
+		{"rotated on success", `{"accessToken":"rotated","expiresAt":"later"}`, `{"accessToken":"rotated","expiresAt":"later"}`, 0},
+		{"logged out", `{"accessToken":"","expiresAt":"later"}`, `{"accessToken":"old","expiresAt":"soon"}`, 1},
+		{"credential dropped", `{"expiresAt":"later"}`, `{"accessToken":"old","expiresAt":"soon"}`, 0},
+		{"emptied", `{}`, `{"accessToken":"old","expiresAt":"soon"}`, 1},
+		{"truncated", `{"accessToken":"rot`, `{"accessToken":"old","expiresAt":"soon"}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProcessFixture(t)
+			shared := filepath.Join(f.dir, "shared-home")
+			if err := os.MkdirAll(filepath.Join(shared, ".coderabbit"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			auth := filepath.Join(shared, ".coderabbit", "auth.json")
+			if err := os.WriteFile(auth, []byte(`{"accessToken":"old","expiresAt":"soon"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; exit 0; fi
+printf '%%s' %q > "$HOME/.coderabbit/auth.json"
+printf 'Rate limit exceeded' >&2
+exit %d`, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000), tc.written, tc.exit)
+			r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared}, WithIsolatedHomes(filepath.Join(f.dir, "homes")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			capture, err := r.Review(context.Background(), f.workspace)
+			if err != nil || !capture.Exited || capture.ExitCode != tc.exit {
+				t.Fatal("review fixture did not exit as planned", err, capture.ExitCode)
+			}
+			if data, _ := os.ReadFile(auth); string(data) != tc.want {
+				t.Fatalf("shared login = %s, want %s", data, tc.want)
+			}
+		})
+	}
+}

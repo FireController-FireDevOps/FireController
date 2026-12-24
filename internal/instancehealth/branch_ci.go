@@ -229,7 +229,7 @@ func verdictOf(inv reviewprovider.CIResultInventory) branchVerdict {
 			at = c.CompletedAt
 		}
 		switch c.Conclusion {
-		case "failure", "timed_out", "startup_failure":
+		case "failure", "timed_out", "startup_failure", "action_required":
 			keep(fmt.Sprintf("check:%d:%d:%s", c.SuiteID, c.AppID, c.Name), run{at, c.ID, true, c.Name, c.Status == "completed", false})
 		default:
 			keep(fmt.Sprintf("check:%d:%d:%s", c.SuiteID, c.AppID, c.Name), run{at, c.ID, false, c.Name, c.Status == "completed", c.Conclusion == "success"})

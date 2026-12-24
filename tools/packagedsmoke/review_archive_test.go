@@ -392,6 +392,8 @@ func TestPackagedReviewArchiveSmoke(t *testing.T) {
 		// The new snapshot links the derived active queue projection; its one
 		// open PR forms a new one-member version.
 		"review_active_queue_snapshots": 1, "review_active_queue_versions": 1, "review_active_queue_positions": 1,
+		// The browser's first sign-in makes the login's profile.
+		"users": 1, "user_logins": 1,
 		"events": 1, "receipts": 1, "sqlite_sequence": 0,
 	}
 	if len(before.tables) != len(after.tables) || !reflect.DeepEqual(before.metadata, after.metadata) || oldSnapshot != packagedArchiveSnapshotHash(t, ctx, data, project, snapshot) {

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Run the pre-deploy batch gate and remember which commits passed it on this machine.
+"""Check a release candidate before develop gets it, and remember it on this machine.
 
-`make batch-gate` runs this from a checkout with clean tracked files. deploy.py
-only deploys a commit recorded here.
+`make batch-gate` runs this from a checkout with clean tracked files. It passes when
+CI's newest full run on a claude/batch-test-* branch is green for exactly this commit.
+`make batch-gate-local` runs the checks here instead, for an urgent live fix that
+can't wait for CI. deploy.py only deploys a commit recorded here.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-TARGETS = ("check-predeploy", "build", "browser-smoke")
+LOCAL_TARGETS = ("check-predeploy", "build", "browser-smoke")
 KEEP = 40  # deploy.py looks no further back than this
 
 
@@ -44,9 +47,26 @@ def clean_head():
     return git("rev-parse", "HEAD")
 
 
-def main():
+def hosted_run(commit):
+    spec = importlib.util.spec_from_file_location("fc_exact_ci_proof", Path(__file__).with_name("exact-ci-proof.py"))
+    proof = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(proof)
+    try:
+        return proof.exact_batch_push(commit, proof.github_reader())
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+        return False, "GitHub could not be read: %s" % error
+
+
+def main(argv):
+    if argv not in ([], ["--local"]):
+        raise SystemExit("usage: batch_gate.py [--local]")
     commit = clean_head()
-    for target in TARGETS:
+    if not argv:
+        green, detail = hosted_run(commit)
+        print("batch gate:", detail, file=sys.stdout if green else sys.stderr)
+        if not green:
+            return 1
+    for target in LOCAL_TARGETS if argv else ():
         code = subprocess.run([os.environ.get("MAKE", "make"), target]).returncode
         if code:
             print("batch gate failed at", target, "for", commit, file=sys.stderr)
@@ -59,4 +79,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

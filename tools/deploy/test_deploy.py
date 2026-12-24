@@ -1474,9 +1474,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = {"/": '<script src="/assets/app.js"></script>', "/api/v1/instance": '{"instance_id":"instance_1"}',
                 "/api/v1/projects": '{"items":[{"id":"project_1"}]}'}.get(path, "{}")
         known = path in ("/", "/readyz", "/assets/app.js") or self.headers["Authorization"].startswith("Bearer fc_admin_")
+        if path.endswith("/reviews/queue"):
+            body = '{"items":[{"number":7},{"number":9}]}'
         self.send_response(500 if mode == "breaks" and path.endswith("/reviews/queue") else 200 if known else 401)
         self.end_headers()
         self.wfile.write(body.encode())
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(201)
+        self.send_header("Set-Cookie", "fc-local-browser-" + "a" * 32 + "=secret; Path=/; HttpOnly")
+        self.end_headers()
     def log_message(self, *_):
         pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -1515,7 +1522,7 @@ class TrialStart(unittest.TestCase):
         accepted = self.start(code=1, accept="known slow page")[0]
         self.assertEqual((accepted["state"], accepted["failure_accepted_because"]), ("failed", "known slow page"))
 
-    def trial(self, mode):
+    def trial(self, mode, browser_image=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "fcd").write_text(FAKE_SERVICE)
@@ -1523,7 +1530,7 @@ class TrialStart(unittest.TestCase):
             (root / "mode").write_text(mode)
             with contextlib.closing(sqlite3.connect(root / "firecontroller.sqlite")) as db, db:
                 db.execute("CREATE TABLE credentials(id,principal_id,token_sha256,is_admin,revoked)")
-            return trial_start.trial(root / "fcd", root, [])
+            return trial_start.trial(root / "fcd", root, [], browser_image)
 
     def test_it_must_start_answer_and_stop(self):
         result = self.trial("works")
@@ -1532,6 +1539,35 @@ class TrialStart(unittest.TestCase):
                              ("breaks", "while answering: .*/reviews/queue answered 500"), ("untidy", "while stopping: it exited with 3")):
             with self.subTest(mode=mode), self.assertRaisesRegex(trial_start.TrialError, reason):
                 self.trial(mode)
+
+    def open_pages(self, answer):
+        """The trial with a browser that gives this answer; returns the pages asked for too."""
+        asked, real = [], subprocess.run
+
+        def run(command, **options):
+            if command[0] != "k3s":
+                return real(command, **options)
+            if "run" not in command:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            source = next(part for part in command if "dst=/tmp/pages.json" in part).split("src=")[1].split(",")[0]
+            asked.append(json.loads(Path(source).read_text()))
+            return subprocess.CompletedProcess(command, 0 if answer else 1, json.dumps(answer), "no such image")
+        with patch.object(trial_start.subprocess, "run", side_effect=run), \
+                patch.object(trial_start, "WALK", h.HERE.parent / "pageshot" / "walk.mjs"):
+            return self.trial("works", "pages@sha256:1"), asked[0]
+
+    def test_a_browser_opens_the_pages_and_a_broken_one_stops_the_deploy(self):
+        answer = {"opened": 11, "not_opened": 0, "slow": [], "broken": []}
+        result, asked = self.open_pages(answer)
+        self.assertEqual((result["pages"]["state"], result["pages"]["opened"]), ("passed", 11))
+        self.assertEqual([page["path"] for page in asked["pages"]][-2:],
+                         ["/projects/project_1/reviews/pulls/7", "/projects/project_1/reviews/pulls/9"])
+        self.assertEqual(asked["pages"][0]["cookie"], {"name": "fc-local-browser-" + "a" * 32, "value": "secret"})
+        broken = [{"path": "/projects/project_1/reviews/pulls/7", "faults": ["Unreadable answer: The service returned invalid JSON."]}]
+        with self.assertRaisesRegex(trial_start.TrialError, "1 of 11 pages could not use .*pulls/7.*invalid JSON"):
+            self.open_pages({**answer, "broken": broken})
+        # A browser that can't run says nothing about the release.
+        self.assertEqual(self.open_pages(None)[0]["pages"]["state"], "not_run")
 
     def test_it_refuses_a_network_with_a_way_out(self):
         with patch.object(trial_start.socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]), \

@@ -16,7 +16,7 @@ Each message keeps its ID, sender, body, conversation, reply link, original time
 
 ## Messages sent after retirement
 
-A new message to a retired worker, including a reply to one of its earlier messages, is refused with `409 worker_retired`. Nothing is stored, forwarded or woken, so the sender has to send it again to an active worker or to a [role](project-roles.md). Only a reply on a [page question](page-questions.md#answering) is still accepted, because its sender is a worker that starts out retired.
+A new message to a retired worker, including a reply to one of its earlier messages, is refused with `409 worker_retired`. Nothing is stored, forwarded or woken, so the sender has to send it again to an active worker or to a [role](project-roles.md). Only a reply to a [message from a page](page-questions.md#replying) is still accepted, because its sender is a worker that starts out retired.
 
 ## Host chat archive
 

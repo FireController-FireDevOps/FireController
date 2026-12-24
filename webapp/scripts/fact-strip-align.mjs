@@ -1,7 +1,11 @@
 // Behaviour B25: in the desktop review queue, optional facts take their own
 // full-width lines below the slots, so Diff, CI and Merge stay aligned across rows.
-// Draws the real fact strip with the built CSS (make build) in Chromium.
+// Draws the real queue rows with the built CSS (make build) in Chromium.
 import { chromium } from '@playwright/test';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { createServer } from 'vite';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -22,8 +26,35 @@ const problems = [];
 let browser;
 try {
   const { ReviewPullFacts } = await vite.ssrLoadModule('/src/review-workspace.tsx');
-  const { createElement } = await vite.ssrLoadModule('react');
-  const { renderToStaticMarkup } = await vite.ssrLoadModule('react-dom/server');
+  const { ReviewRowDisplay } = await vite.ssrLoadModule('/src/review-display.tsx');
+  const { WorkspaceContext } = await vite.ssrLoadModule('/src/workspace.tsx');
+  // What the page gives the strip around it: a router, a query cache and a project.
+  const workspace = {
+    session: { project: { repository: 'example/project' } },
+    key: [],
+    home: '',
+    selectWorker() {},
+    fail() {},
+    ready: true,
+  };
+  const draw = ([id, pull]) =>
+    renderToStaticMarkup(
+      [
+        [MemoryRouter, {}],
+        [QueryClientProvider, { client: new QueryClient() }],
+        [WorkspaceContext.Provider, { value: workspace }],
+      ].reduceRight(
+        (inner, [part, props]) => createElement(part, props, inner),
+        createElement(ReviewRowDisplay, {
+          id,
+          lifecycle: 'open',
+          position: '+01',
+          number: pull.number,
+          title: pull.title,
+          facts: createElement(ReviewPullFacts, { pull }),
+        }),
+      ),
+    );
   const sha = 'a'.repeat(40);
   const pull = {
     number: 1,
@@ -41,11 +72,9 @@ try {
   const rows = {
     plain: pull,
     observed: { ...pull, observation: { state: 'unavailable', error: 'provider_unavailable' } },
-    both: { ...pull, diff: undefined, observation: { state: 'unavailable', error: 'provider_unavailable' } },
+    both: { ...pull, base_sha: '', observation: { state: 'unavailable', error: 'provider_unavailable' } },
   };
-  const strip = ([name, value]) =>
-    `<li class="review-queue-row" id="${name}">${renderToStaticMarkup(createElement(ReviewPullFacts, { pull: value }))}</li>`;
-  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(strip).join('')}</ul>`;
+  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul>`;
   browser = await chromium.launch();
   const page = await browser.newPage();
   await page.setContent(html);

@@ -120,6 +120,11 @@ function nonce(): string {
 function terminal(error: unknown): boolean {
   return error instanceof ApiError && terminalBrowserSession(error);
 }
+// The health banner polls on its own, so a terminal failure there must end
+// the session like any other read, unless this session is already closing.
+export function forwardTerminalHealthFailure(error: unknown, signal: AbortSignal, fail: (error: unknown) => void) {
+  if (!signal.aborted && terminal(error)) fail(error);
+}
 const discardActionWarning =
   'An action is still pending or its result is unknown. Keep this connection open to retry its original key and content. Leave this connection and discard that local recovery context?';
 
@@ -1039,7 +1044,7 @@ function PrivateApp() {
       )}
       {connected ? (
         switchBusy ? (
-          <WorkspaceSkeleton />
+          <WorkspaceSkeleton folded={ownInboxOpen(location.pathname, location.search)} />
         ) : (
           <Workspace
             key={session.nonce}
@@ -1506,6 +1511,20 @@ export function ProjectIdentityHero({
   );
 }
 
+/** Keeps the banner one tap away where the page's own content has to come first. */
+export function FoldedHero({ name, label, children }: { name: string; label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      {!open && <h1 className="visually-hidden">{name}</h1>}
+      <details className="folded-hero" onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary>{label}</summary>
+        {open && children}
+      </details>
+    </>
+  );
+}
+
 export function ProjectUpdateNotice({ status, reconnect }: { status: LiveStatus; reconnect(): void }) {
   if (status !== 'closed') return null;
   return (
@@ -1591,6 +1610,9 @@ export function Workspace({
   }, [fail]);
   const onFailure = useCallback((error: unknown) => failRef.current(error), []);
   useEffect(() => {
+    forwardTerminalHealthFailure(health.error, session.controller.signal, onFailure);
+  }, [health.error, session.controller, onFailure]);
+  useEffect(() => {
     if (!session.worker) return;
     const controller = new AbortController();
     const signal = signalFor(session, controller.signal);
@@ -1668,21 +1690,30 @@ export function Workspace({
         : live === 'closed'
           ? 'Inbox disconnected'
           : 'Connecting inbox…';
+  const projectName = presentation?.name ?? session.project.name;
+  const hero = (
+    <DeliveryHero>
+      <ProjectIdentityHero
+        name={projectName}
+        repository={session.project.repository}
+        category={presentation?.headings.hero_eyebrow}
+        introduction={presentation?.headings.hero_description}
+        overviewHref={`${home}/project`}
+      />
+    </DeliveryHero>
+  );
   return (
     <WorkspaceContext.Provider value={value}>
       <RestoringReadingPosition.Provider value={restoringPosition}>
         <main ref={readingRoot} className="workspace">
-          {!publicPreview && (
-            <DeliveryHero>
-              <ProjectIdentityHero
-                name={presentation?.name ?? session.project.name}
-                repository={session.project.repository}
-                category={presentation?.headings.hero_eyebrow}
-                introduction={presentation?.headings.hero_description}
-                overviewHref={`${home}/project`}
-              />
-            </DeliveryHero>
-          )}
+          {!publicPreview &&
+            (ownInboxOpen(pathname, location.search) ? (
+              <FoldedHero name={projectName} label={reviewsHeading}>
+                {hero}
+              </FoldedHero>
+            ) : (
+              hero
+            ))}
           <nav className="navigation" aria-label="Project navigation">
             <NavLink to={`${home}/project`}>{projectHeading}</NavLink>
             <Link
@@ -2193,6 +2224,7 @@ export function JobDetail() {
                     }
                   />
                 </span>
+                {job.asked_by && <span>Asked for by {job.asked_by.name}</span>}
               </p>
               <ApprovedWork job={job} />
             </div>
@@ -2559,6 +2591,10 @@ function workerInboxOpen(pathname: string, search: string): boolean {
     matchPath('/projects/:projectId/inbox/:conversationId', pathname) ||
     (matchPath('/projects/:projectId/inbox', pathname) && new URLSearchParams(search).has('worker_id')),
   );
+}
+/** The signed-in person's own inbox, not an agent's. */
+function ownInboxOpen(pathname: string, search: string): boolean {
+  return Boolean(matchPath('/projects/:projectId/inbox', pathname)) && !workerInboxOpen(pathname, search);
 }
 export function Inbox() {
   const [params] = useSearchParams();
