@@ -1379,6 +1379,7 @@ export interface ReviewProgressItem {
   pull_number: number;
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
+  unreadable?: boolean;
 }
 
 export interface ReviewProgress {
@@ -1691,7 +1692,7 @@ export const apiShapes = {
   ReviewPolicyAssessment: { source_obligations_pending: '?i', reason: '?s', incoming_routes_pending: '?i', incoming_routes_capacity: '?b', project_id: 's', evidence_id: 's', anchor: '@ReviewAnchor', source: 's', policy_revision: 'i', evaluated_at: 's', state: 's', channels: '[]@ReviewPolicyAssessmentChannel' },
   ReviewPolicyAssessmentChannel: { channel: 's', covered: 'b', pending: 'b', rounds_configured: '?b', rounds_complete: '?b' },
   ReviewProgress: { hosted_lane_hold: '?@HostedLaneHold', hosted_cooldown_until: '?s', hosted_cooldown_chat_limit: '?b', project_id: 's', evaluated_at: 's', items: '[]@ReviewProgressItem' },
-  ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i' },
+  ReviewProgressItem: { pull_number: 'i', channels: '[]@ReviewRoundProgress', incoming_routes_pending: '?i', unreadable: '?b' },
   ReviewPull: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull: '@ReviewPullSummary' },
   ReviewPullDiff: { files: 'i', additions: 'i', deletions: 'i' },
   ReviewPullObservationHealth: { state: 's', checked_at: '?s', last_success_at: '?s', next_check_at: '?s', error: '?s', ci_checked_at: '?s', ci_gate_state: '?s', ci_gate_ref: '?s', ci_error: '?s', ci_required_checks: '?i', ci_failed_checks: '?i', ci_timing: '?@ReviewCITiming', ci_review_check: '?s', hosted_checked_at: '?s', hosted_error: '?s' },

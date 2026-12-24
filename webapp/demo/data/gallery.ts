@@ -320,6 +320,7 @@ add('Lanes not set up', (n) => {
   };
 });
 add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
+add('A saved review record that can’t be read', () => ({ unreadable: true }));
 add('A review FireController couldn’t read', (n) => ({
   hosted: { unread_reviews: true },
   attempts: [

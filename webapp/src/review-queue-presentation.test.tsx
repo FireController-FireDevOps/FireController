@@ -330,7 +330,12 @@ describe('truthful stored review presentation', () => {
         },
       ],
     };
+    const unreadable = markup(
+      <ReviewQueueRow pull={row} snapshot="snapshot" progress={{ pull_number: 2, channels: [], unreadable: true }} />,
+    );
+    expect(unreadable).toContain('Can’t read this PR’s review record. Reported to operations.');
     const stopped = markup(<ReviewQueueRow pull={row} snapshot="snapshot" progress={rounds} />);
+    expect(stopped).not.toContain('Can’t read');
     // The lane shows its current state; the stale stop moves into the detail.
     expect(stopped).toContain('>1 more review</span>');
     expect(stopped).not.toContain('>Last stop ·');

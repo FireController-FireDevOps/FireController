@@ -131,3 +131,26 @@ func TestUnreadableSharedRowKeepsSelectionWorkerRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnreadableRecordMarksOnlyItsOwnQueueRow(t *testing.T) {
+	f := newTurnFixture(t, "cli", 2, 4)
+	faults := f.recordFaults()
+	damaged := f.ask(t, 2)
+	f.ask(t, 4)
+	admissionSQL(t, f.attemptFixture, `UPDATE review_operations SET reason='source_rate_limit_wait' WHERE id=?`, damaged.ID)
+	scope := f.scope(t, attemptProject, f.writer, false)
+	if _, err := f.e.readRoundProgress(t.Context(), scope, []int64{2, 4}, roundProgressView{stages: true, sourceRetry: true}); err == nil {
+		t.Fatal("a reader that cannot show the mark was not told")
+	}
+	got, err := f.e.readRoundProgress(t.Context(), scope, []int64{2, 4}, roundProgressView{stages: true, sourceRetry: true, unreadable: true})
+	if err != nil || len(got.Items) != 2 {
+		t.Fatal(got, err)
+	}
+	if bad := got.Items[0]; !bad.Unreadable || bad.Channels == nil || len(bad.Channels) != 0 {
+		t.Fatal("the unreadable PR is not marked", bad)
+	}
+	if good := got.Items[1]; good.Unreadable || len(good.Channels) != 2 || good.Channels[1].Pending != 1 {
+		t.Fatal("another PR lost its status", good)
+	}
+	faults.only(t, f.e, "2")
+}

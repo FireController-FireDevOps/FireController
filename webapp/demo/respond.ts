@@ -665,7 +665,8 @@ function progressAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     return (
       found && {
         pull_number: found.pull.number,
-        channels: [found.hosted, found.cli],
+        channels: found.unreadable ? [] : [found.hosted, found.cli],
+        ...(found.unreadable ? { unreadable: true } : {}),
         ...(found.incoming === undefined ? {} : { incoming_routes_pending: found.incoming }),
       }
     );

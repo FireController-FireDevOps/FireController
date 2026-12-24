@@ -1221,6 +1221,11 @@ export function ReviewQueueRow({
         }
       >
         {inCard && schedule}
+        {progress?.unreadable && (
+          <p className="notice" role="status">
+            Can’t read this PR’s review record. Reported to operations.
+          </p>
+        )}
         <ReviewRunsView
           summaryPreview={deferPreview ? 'nearby' : 'eager'}
           readingPrefix={anchor ? `review-pr-${pull.number}` : undefined}

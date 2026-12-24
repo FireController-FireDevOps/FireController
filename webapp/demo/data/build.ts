@@ -110,6 +110,8 @@ export type DemoPull = {
   hosted: ReviewRoundProgress;
   cli: ReviewRoundProgress;
   incoming?: number;
+  /** A saved review record of this PR can’t be read. */
+  unreadable?: true;
   runs: DemoRun[];
   attempts: ReviewAttemptItem[];
 };
@@ -184,6 +186,8 @@ type PullInput = {
   hosted?: Partial<ReviewRoundProgress>;
   cli?: Partial<ReviewRoundProgress>;
   incoming?: number;
+  /** A saved review record of this PR can’t be read. */
+  unreadable?: true;
   runs?: DemoRun[];
   attempts?: ReviewAttemptItem[];
 };
@@ -226,6 +230,7 @@ export function pull(at: string, input: PullInput): DemoPull {
     hosted: lane('hosted', input.hosted),
     cli: lane('cli', input.cli),
     ...(input.incoming === undefined ? {} : { incoming: input.incoming }),
+    ...(input.unreadable ? { unreadable: input.unreadable } : {}),
     runs,
     attempts,
   };
