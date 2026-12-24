@@ -104,7 +104,7 @@ SELECTION_STEPS = (
     *(marker for _, _, marker in SELECTION_FIXTURES),
     "coverage-selection",
     "node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs"
-    " tools/pageshot/retention-and-failures.test.mjs",
+    " tools/pageshot/retention-and-failures.test.mjs tools/pageshot/service-startup.test.mjs",
 )
 
 
