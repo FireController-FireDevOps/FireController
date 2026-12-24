@@ -9,8 +9,7 @@ const usersTableSQL = `CREATE TABLE users (
  actor_id TEXT NOT NULL
 )`
 
-// Each login is one person. The profile is made when the login first signs in to
-// the website; see ensureLoginUser.
+// Each login is one person. See EnsureLoginUser for when the profile is made.
 const userLoginsTableSQL = `CREATE TABLE user_logins (
  principal_id TEXT PRIMARY KEY REFERENCES credentials(principal_id),
  user_id TEXT NOT NULL REFERENCES users(id),

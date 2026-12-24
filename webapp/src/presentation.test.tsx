@@ -192,6 +192,7 @@ describe('project appearance and metadata boundary', () => {
     // Phone text fields stay at 16px so iOS Safari does not zoom on focus.
     // The page paints its own colour, so the document can match the header.
     // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
+    // An empty inbox no longer sits in a large gap.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(

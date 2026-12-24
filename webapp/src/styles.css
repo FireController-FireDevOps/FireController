@@ -594,7 +594,7 @@ ol {
   font-size: 0.64rem;
 }
 .empty {
-  padding: 35px 23px;
+  padding: 16px 23px;
   color: var(--fc-surface_muted, #7d747b);
   font-size: 0.9rem;
 }
@@ -604,6 +604,10 @@ ol {
 }
 .empty p {
   margin-bottom: 0;
+}
+/* Outside a panel, it lines up with the rest of the page. */
+.empty:not(:is(.panel, .worker-panel) *) {
+  padding-inline: 0;
 }
 .notice {
   padding: 14px 16px;
@@ -1068,7 +1072,7 @@ select {
     width: 100%;
   }
   .empty {
-    padding: 27px 19px;
+    padding: 14px 19px;
   }
 }
 

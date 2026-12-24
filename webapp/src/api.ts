@@ -184,7 +184,6 @@ const serverErrorCodes = new Set([
   'job_completed',
   'not_your_question',
   'not_your_conversation',
-  'no_login_user',
   'too_many_devices',
   'unsupported_device',
   'name_taken',
@@ -348,7 +347,7 @@ export interface QueueSortingReceipt {
 export interface BrowserMessageReceipt {
   id: string;
   conversation_id: string;
-  outcome: 'sent' | 'seen' | 'acknowledged' | 'unchanged';
+  outcome: 'sent';
   worker_notice?: WorkerNotice;
 }
 // The recipient won't act on the message soon: it is paused or nothing can wake it.
@@ -1762,7 +1761,7 @@ export class Api {
     replyTo: string,
     key: string,
     signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
+  ): Promise<BrowserMessageReceipt> {
     if (
       !id(worker) ||
       !id(recipient) ||
@@ -1782,7 +1781,7 @@ export class Api {
       key,
       { recipient_worker_id: recipient, body, reply_to_message_id: replyTo },
       201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
+      (value): value is BrowserMessageReceipt =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
         workerNotice(value.worker_notice) &&
@@ -1792,11 +1791,7 @@ export class Api {
       signal,
     );
   }
-  async askPageQuestion(
-    input: AskInput,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
+  async askPageQuestion(input: AskInput, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt> {
     if (
       !id(input.pageId) ||
       !boundedContentText(input.question, 8 << 10) ||
@@ -1821,7 +1816,7 @@ export class Api {
         ...(input.projectId ? { project_id: input.projectId } : {}),
       },
       201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
+      (value): value is BrowserMessageReceipt =>
         record(value) &&
         keys(value, ['id', 'conversation_id', 'outcome']) &&
         workerNotice(value.worker_notice) &&
@@ -1952,47 +1947,6 @@ export class Api {
       input,
       200,
       (value): value is QuestionUser => conforms(value, 'QuestionUser') && id(value.id),
-      signal,
-    );
-  }
-  async markMessageSeen(
-    worker: string,
-    messageId: string,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    return this.messageTransition(worker, messageId, key, false, signal);
-  }
-  async acknowledgeMessage(
-    worker: string,
-    messageId: string,
-    key: string,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    return this.messageTransition(worker, messageId, key, true, signal);
-  }
-  private async messageTransition(
-    worker: string,
-    messageId: string,
-    key: string,
-    acknowledge: boolean,
-    signal?: AbortSignal,
-  ): Promise<BrowserMessageReceipt> {
-    if (!id(worker) || !id(messageId) || !mutationKey(key))
-      throw new ApiError('invalid_request', 'Use the selected recipient, message and original action key.');
-    return this.browserMutation(
-      this.projectRoute(`messages/${encodeURIComponent(messageId)}/${acknowledge ? 'ack' : 'seen'}`),
-      'POST',
-      worker,
-      key,
-      {},
-      200,
-      (value): value is BrowserMessageReceipt =>
-        record(value) &&
-        keys(value, ['id', 'conversation_id', 'outcome']) &&
-        value.id === messageId &&
-        id(value.conversation_id) &&
-        (value.outcome === 'unchanged' || value.outcome === (acknowledge ? 'acknowledged' : 'seen')),
       signal,
     );
   }
@@ -3962,6 +3916,7 @@ export class Api {
         throw new ApiError('invalid_request', 'The inbox filter is invalid.');
       if (options.unacknowledged) query.set('unacknowledged', 'true');
     }
+    if (options.newest) query.set('newest', 'true');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`inbox/${encodeURIComponent(worker)}`), query),
       signal,
@@ -3998,6 +3953,7 @@ export class Api {
         throw new ApiError('invalid_request', 'The inbox filter is invalid.');
       if (options.unacknowledged) query.set('unacknowledged', 'true');
     }
+    if (options.newest) query.set('newest', 'true');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`inbox/${encodeURIComponent(worker)}/snapshot`), query),
       signal,
