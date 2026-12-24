@@ -1,5 +1,6 @@
 """Contract checks and a bounded model, not hosted runner timing tests."""
 from collections import Counter
+import importlib.util
 import os
 import re
 import subprocess
@@ -277,6 +278,17 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn('- main', self.text)
         self.assertIn('- develop', self.text)
         self.assertIn("- 'claude/batch-test-*'", self.text)
+
+    def test_batch_gate_expects_every_job_of_a_full_push(self):
+        spec = importlib.util.spec_from_file_location('proof', ROOT / 'tools/ci/exact-ci-proof.py')
+        proof = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proof)
+        names = dict(re.findall(r'^  ([\w-]+):\n(?:    .*\n)*?    name: (.*)$', self.text, re.M))
+        full = {names[job] for job in ('changes', 'static', 'qualification', 'container')}
+        full |= {names['native-smoke'].replace('${{ matrix.os }}', 'windows-latest')}
+        full |= {names['linux'].replace('${{ matrix.shard }}', str(n)) for n in range(DevelopmentDag(event='push').race_shards)}
+        self.assertEqual(proof.BATCH_JOBS, full)
+        self.assertEqual(proof.MACOS, names['native-smoke'].replace('${{ matrix.os }}', 'macos-latest'))
 
     def test_develop_website_and_docs_gate_exceptions(self):
         website = DevelopmentDag(event='push', base='develop', website=True)
