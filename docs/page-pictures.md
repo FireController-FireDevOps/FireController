@@ -2,7 +2,7 @@
 
 **In short:** a connected agent can ask for a picture of a live FireController page and look at it. It is mainly for working on FireController's own pages, so it is off until an operator turns it on, and it needs a small separate browser service.
 
-An agent calls the `page_picture` tool with a kind of page, an ID when the page shows one item, and `desktop` or `phone`. It gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed.
+An agent calls the `page_picture` tool with a kind of page, an ID when the page shows one item, and `desktop` or `phone`. It gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. The failed-request list is limited to ten distinct entries and is not exhaustive; returned page text is capped at 64 KiB (UTF-8 bytes), so later words may be omitted. Neither limit has a separate truncation indicator.
 
 To take a picture from a computer instead, with its own view-only key, use the [picture command](../tools/pageshot/README.md).
 

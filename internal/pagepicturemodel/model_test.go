@@ -45,3 +45,22 @@ func TestPathSupportsRetainedProjectIdentityWithoutRelaxingItemIDs(t *testing.T)
 		t.Fatal("item identity was broadened")
 	}
 }
+
+func TestWorkerPictureMatchesBrowserWorkerIdentityOnly(t *testing.T) {
+	for _, id := range []string{"_legacy_worker", "-legacy-worker", "_", "-", strings.Repeat("_", 128)} {
+		got, ok := (Request{Page: "worker", ID: id, Size: "desktop"}).Path("p")
+		if !ok || got != "/projects/p/workers/"+id {
+			t.Errorf("worker %q: %q %v", id, got, ok)
+		}
+		for _, page := range []string{"job", "note", "conversation", "pull_request", "review_run"} {
+			if _, ok := (Request{Page: page, ID: id, Size: "desktop"}).Path("p"); ok {
+				t.Errorf("broadened %s ID %q", page, id)
+			}
+		}
+	}
+	for _, id := range []string{"", ".", "..", "a/b", "a\\b", "a%b", "a?b", "a#b", "a b", "a\n", "雪", strings.Repeat("_", 129)} {
+		if _, ok := (Request{Page: "worker", ID: id, Size: "desktop"}).Path("p"); ok {
+			t.Errorf("accepted unsafe worker ID %q", id)
+		}
+	}
+}

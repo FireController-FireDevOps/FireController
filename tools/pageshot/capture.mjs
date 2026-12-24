@@ -299,6 +299,23 @@ export async function capture(browser, { origin, target, size, full = false, coo
       };
     }
   } finally {
-    await context.close();
+    if (requestDeadline !== undefined) {
+      // The service owns an outer deadline and retires the entire browser on failure.
+      await context.close();
+    } else {
+      // The standalone command owns the browser. A renderer that ignores context
+      // closure must not prevent the command's finally from closing that browser.
+      let timer;
+      try {
+        await Promise.race([
+          context.close(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Stop('The browser context did not close. No picture was taken.')), 3000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
 }
