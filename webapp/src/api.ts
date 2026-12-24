@@ -1952,7 +1952,6 @@ export class Api {
       200,
       (value): value is QuestionUser => conforms(value, 'QuestionUser') && id(value.id),
       signal,
-      true,
     );
   }
   async markMessageSeen(
