@@ -49,19 +49,25 @@ var errManagedRetentionSafetyFloor = errors.New("managed retention safety copy e
 var errManagedRetentionKeeperDropped = errors.New("managed retention dropped an unusable keeper")
 
 // managedKeeperUnusable is a protected copy proven missing or corrupt.
-type managedKeeperUnusable struct{ id, reason string }
+type managedKeeperUnusable struct {
+	id, reason string
+	root       os.FileInfo // the witnessed destination, for a missing copy
+}
 
 func (e *managedKeeperUnusable) Error() string { return "managed keeper " + e.reason }
 
 // classifyKeeperFailure separates proof of a bad protected copy from a check
-// that could not finish. Only a missing root or a definite validation failure
-// is proof; cancellation, deadlines and other errors remain unknown.
-func classifyKeeperFailure(ctx context.Context, path, id string, err error) error {
+// that could not finish. Only a missing root beside a witnessed destination or
+// a definite validation failure is proof; cancellation, deadlines and other
+// errors remain unknown.
+func (m *Manager) classifyKeeperFailure(ctx context.Context, id string, err error) error {
 	if ctx.Err() != nil || errors.Is(err, errManagedVerificationInterrupted) && !isBackupInvalid(err) {
 		return err
 	}
-	if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-		return &managedKeeperUnusable{id: id, reason: "missing"}
+	if _, missing, witnessErr := m.witnessedMissing(ctx, id); witnessErr != nil {
+		return witnessErr
+	} else if missing != nil {
+		return missing
 	}
 	if isBackupInvalid(err) {
 		return &managedKeeperUnusable{id: id, reason: "corrupt"}
@@ -101,6 +107,9 @@ func (m *Manager) recordUnusableKeeper(ctx context.Context, bad *managedKeeperUn
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), managedSettlementTimeout)
 	defer cancel()
 	return m.store.BackgroundWrite(settle, func(ctx context.Context, tx *sql.Tx) error {
+		if bad.reason == "missing" && !m.stillWitnessedMissing(bad) {
+			return unavailable()
+		}
 		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO managed_backup_unusable(bundle_id,destination,source_instance_id,manifest_sha256,reason,recorded_at) SELECT id,destination,source_instance_id,manifest_sha256,?,? FROM managed_backup_bundles WHERE id=? AND destination=? AND source_instance_id=? AND state='retained'`, bad.reason, managedStamp(m.now()), bad.id, m.config.Destination, m.store.InstanceID())
 		if err != nil {
 			return err
@@ -262,6 +271,14 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 				}
 				return err
 			}
+			// A missing candidate is not a failed deletion: set it aside
+			// like a missing keeper, once a sibling witnesses the destination.
+			// Without one, nothing is recorded and retention stops here.
+			if _, missing, witnessErr := m.witnessedMissing(ctx, b.id); witnessErr != nil {
+				return witnessErr
+			} else if missing != nil {
+				return missing
+			}
 			return m.cleanupFailed(ctx, b.id)
 		}
 		candidates++
@@ -333,7 +350,7 @@ func (m *Manager) verifyKeepersObserved(ctx context.Context, keep int, verified 
 	}
 	if !m.justValidated(b) {
 		if _, _, err := m.verifyOwnedBundleForRetention(ctx, b, true); err != nil {
-			return classifyKeeperFailure(ctx, filepath.Join(b.destination, b.id), b.id, err)
+			return m.classifyKeeperFailure(ctx, b.id, err)
 		}
 	}
 	if verified != nil {
