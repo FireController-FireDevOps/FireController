@@ -53,7 +53,7 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 
 ## Fixing related findings
 
-When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
+When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR or moving code to fit a file limit. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
 
 ## Stack updates
 

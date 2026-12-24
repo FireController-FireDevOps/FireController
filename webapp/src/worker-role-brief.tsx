@@ -31,8 +31,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input) return;
-    void action.run({ ...input, actor: session.worker?.id ?? '' });
+    if (!input || !editable) return;
+    void action.run(action.retained?.input ?? { ...input, actor: session.worker?.id ?? '' });
   }
   return (
     <section className="panel worker-role-brief">
@@ -89,7 +89,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <button
               className="primary"
               type="submit"
-              disabled={action.busy || (!action.locked && input.body === brief.data?.body)}
+              disabled={!editable || action.busy || (!action.locked && input.body === brief.data?.body)}
             >
               {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save role brief'}
             </button>

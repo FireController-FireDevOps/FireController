@@ -20,7 +20,7 @@ var discoveryGroups = map[string]string{
 	"publication":               "read preview prepare apply unpublish",
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
-	"roles":                     "list set history",
+	"roles":                     "list people set history",
 	"health":                    "list read stuck backups computers resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
@@ -125,7 +125,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/client-updates.md"
 	case "search all", "search jobs", "search notes", "search findings":
 		args = "WORDS [--limit N]"
-		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every unquoted word must match independently; punctuation and emoji separate words. A word longer than one Unicode code point after folding also matches longer words starting with it; one-code-point words match exactly. A \"quoted phrase\" matches consecutive exact words in order. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
+		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every unquoted word must match independently; punctuation and emoji separate words. A word longer than one Unicode code point after folding also matches longer words starting with it; one-code-point words match exactly. A \"quoted phrase\" matches consecutive exact words in order. The query must contain literal double quotes; shell grouping quotes alone do not create a phrase. The example uses POSIX shell quoting. Use 1–12 terms and at most 200 UTF-8 bytes; use a cursor only with the same query and kind. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
 		if operation == "search all" {
 			semantics += " Returns the best 5 of each kind and the counts; page one kind with search jobs, notes or findings."
 		} else {
@@ -253,7 +253,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 			args = "KEY [--project] [--limit N] [--cursor CURSOR]"
 		}
 		semantics += " Set/unset generate a key when omitted; --project selects the bound project's override for writes/history."
-	case "roles list", "roles set", "roles history":
+	case "roles list", "roles people", "roles set", "roles history":
 		out.Documentation = "docs/project-roles.md"
 		semantics = "Project roles: named responsibilities (coordinator, review-queue-owner or any lowercase slug) each pointing at one worker. Message a role as role:NAME (coordinator = role:coordinator) or a job as job:JOB_ID with inbox send. Set needs write access and generates a key when omitted."
 		switch strings.TrimPrefix(operation, "roles ") {
@@ -355,5 +355,8 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 	}
 	out.Semantics = []string{semantics}
 	out.Example = out.Usage
+	if strings.HasPrefix(operation, "search ") {
+		out.Example = "fc " + operation + ` '"restore backup"'`
+	}
 	return out, true
 }

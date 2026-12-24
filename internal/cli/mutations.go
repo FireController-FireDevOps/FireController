@@ -109,7 +109,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	case "inbox seen":
 		allowed["--through"] = true
 	case "jobs create":
-		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status", "--done-when", "--needs-check", "--approved-work"} {
+		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status", "--done-when", "--needs-check", "--approved-work", "--asked-by"} {
 			allowed[flag] = true
 		}
 	case "inbox send":
@@ -224,7 +224,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 		if _, present := values["--title"]; !present {
 			return nil, false
 		}
-		call.create = client.CreateJobRequest{Title: values["--title"], Brief: values["--brief"], WorkerID: values["--worker"], Status: values["--status"], DoneWhen: values["--done-when"], ApprovedWork: values["--approved-work"]}
+		call.create = client.CreateJobRequest{Title: values["--title"], Brief: values["--brief"], WorkerID: values["--worker"], Status: values["--status"], DoneWhen: values["--done-when"], ApprovedWork: values["--approved-work"], AskedBy: values["--asked-by"]}
 		if raw, present := values["--needs-check"]; present {
 			if raw != "true" && raw != "false" {
 				return nil, false

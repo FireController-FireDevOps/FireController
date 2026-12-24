@@ -125,7 +125,7 @@ The optional `TestPackagedTransferSmoke` runs, using an actual administrator pro
 
 ## Retained review archive pages
 
-The optional `TestPackagedReviewArchiveSmoke` runs against the already built binaries. Its disposable retained-data fixture deliberately exceeds the old per-PR count ceiling; this proves bounded reads and continuation, not admission or cap-free publication. The fixture preserves original producer identities, including overlapping external attempt IDs. Explicit CLI/MCP pages and Chromium Load more actions retain their selected snapshot after a newer observation, while a current-view refresh starts a new first page. The workload bounds requests, checks read-only effects apart from counted fixture/session writes, rejects external traffic and cleans up owned processes. Executed proof belongs in the [review workspace](../../docs/review-workspace.md#bounded-archive-implementation).
+`make browser-smoke` also runs `TestPackagedReviewArchiveSmoke` against the already built binaries. Its disposable retained-data fixture deliberately exceeds the old per-PR count ceiling; this proves bounded reads and continuation, not admission or cap-free publication. The fixture preserves original producer identities, including overlapping external attempt IDs. Explicit CLI/MCP pages and Chromium Load more actions retain their selected snapshot after a newer observation, while a current-view refresh starts a new first page. The workload bounds requests, checks read-only effects apart from counted fixture/session writes, rejects external traffic and cleans up owned processes. Executed proof belongs in the [review workspace](../../docs/review-workspace.md#bounded-archive-implementation).
 
 ## Selected history acquisition
 

@@ -13,11 +13,15 @@ import (
 
 // prunableConversations selects conversations whose every message is older
 // than the cutoff and acknowledged by its recipient, and that no coordination
-// import names.
-const prunableConversations = `SELECT c.id,c.project_id FROM inbox_conversations c
+// import names. A reply its person has not read yet keeps the conversation, as
+// long as that person is still on the project.
+var prunableConversations = `SELECT c.id,c.project_id FROM inbox_conversations c
 WHERE (c.project_id,c.id)>(?1,?2)
 AND NOT EXISTS(SELECT 1 FROM inbox_messages m WHERE m.project_id=c.project_id AND m.conversation_id=c.id AND (julianday(m.created_at)>=julianday(?3)
  OR NOT EXISTS(SELECT 1 FROM inbox_recipient_state r WHERE r.project_id=m.project_id AND r.message_id=m.id AND r.worker_id=m.recipient_worker_id AND r.acknowledged=1)))
+AND NOT EXISTS(SELECT 1 FROM page_question_people o JOIN page_questions q ON q.project_id=o.project_id AND q.conversation_id=o.conversation_id
+ JOIN page_replies r ON r.project_id=q.project_id AND r.question_id=q.message_id AND r.read=0
+ WHERE o.project_id=c.project_id AND o.conversation_id=c.id AND ` + core.WritableByUserSQL("o.user_id", "o.project_id") + `)
 @IMPORTS
 ORDER BY c.project_id,c.id LIMIT ?4`
 

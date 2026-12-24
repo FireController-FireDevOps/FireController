@@ -67,7 +67,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
 	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil &&
-		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil {
+		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil && p.AskedBy == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {
@@ -92,12 +92,19 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		p.QuietTimeoutSeconds != nil && (*p.QuietTimeoutSeconds < 0 || *p.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
 		return p, mutationValidation()
 	}
-	if p.WhatChanged != nil && !validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) {
+	if p.WhatChanged != nil && (!validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) || p.WhatChanged.ExpectedRevision != nil && (*p.WhatChanged.ExpectedRevision < 0 || *p.WhatChanged.ExpectedRevision == math.MaxInt64)) {
 		return p, mutationValidation()
 	}
 	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.ApprovedWork != nil && !validApprovedWork(*p.ApprovedWork) || p.Result != nil && !p.Result.valid() || p.Check != nil && (p.Result != nil || !p.Check.valid()) ||
 		p.CheckOffReason != nil && (p.NeedsCheck == nil || *p.NeedsCheck || !checkpointText(*p.CheckOffReason, 2000, true)) {
 		return p, mutationValidation()
+	}
+	if p.AskedBy != nil {
+		v := strings.TrimSpace(*p.AskedBy)
+		if !validPersonName(v, false) {
+			return p, mutationValidation()
+		}
+		p.AskedBy = &v
 	}
 	if p.Status != nil && !validStatus(*p.Status) {
 		return p, mutationValidation()
@@ -197,7 +204,7 @@ func validProgressPreview(text string, truncated bool) bool {
 }
 
 func (c *Client) validJobCurrent(v Job) bool {
-	if !validJobQuestions(v.ID, v.Questions) || !validJobFinish(v.Finish) || !validJobWork(v.Work) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
+	if !validJobQuestions(v.ID, v.Questions) || !validJobFinish(v.Finish) || !validJobWork(v.Work) || v.AskedBy != nil && !validPerson(*v.AskedBy) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
 		return false
 	}
 	check := v.Checklist

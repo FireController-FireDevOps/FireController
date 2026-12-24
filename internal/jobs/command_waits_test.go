@@ -165,7 +165,9 @@ func TestCommandWaitUpgradeKeepsLiveWaits(t *testing.T) {
 		`CREATE TABLE kept AS SELECT project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail FROM job_typed_blockers`,
 		`DROP TABLE job_typed_blockers`,
 		`ALTER TABLE kept RENAME TO job_typed_blockers`,
-		`UPDATE metadata SET value=CAST(value AS INTEGER)-1 WHERE key='schema:jobs'`,
+		`DROP TABLE job_requesters`,
+		core.JobQuestionsStep[2],
+		`UPDATE metadata SET value='21' WHERE key='schema:jobs'`,
 	} {
 		if _, err := f.a.store.DB().Exec(statement); err != nil {
 			t.Fatal(err)

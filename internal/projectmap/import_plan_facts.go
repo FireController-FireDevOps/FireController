@@ -37,7 +37,9 @@ type importRevisionRow struct {
 // 100-entry preview used to make about 700 single-row reads inside one 2 s
 // read budget, which a slow machine could exceed (23 Dec 2026). Rows are kept
 // as read; planImport checks each exactly as the single-row readers did, in
-// the same order, so its plan and refusals are unchanged.
+// the same order, so its plan and refusals are unchanged. Every row loop
+// checks Err: a read cut short (deadline, cancel, busy database) must refuse,
+// not pass as a shorter list that would plan a mapped item as new.
 type importPlanFacts struct {
 	mappings, approvals, history map[string]ImportMapping
 	identities                   map[string]string
@@ -61,8 +63,10 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		return f, err
 	}
 	source := doc.Source.Key
+	// Keep requested keys outermost even without planner statistics, so each
+	// row is reached by its exact project/source/item primary-key seek.
 	byKey := func(table, columns, also string, scan func(*sql.Rows) error) error {
-		rows, err := q.QueryContext(ctx, `SELECT t.item_key,`+columns+` FROM json_each(?) j JOIN `+table+` t ON t.project_id=? AND t.source_key=? AND t.item_key=j.value`+also, string(encoded), project, source)
+		rows, err := q.QueryContext(ctx, `SELECT t.item_key,`+columns+` FROM json_each(?) j CROSS JOIN `+table+` t ON t.project_id=? AND t.source_key=? AND t.item_key=j.value`+also, string(encoded), project, source)
 		if err != nil {
 			return err
 		}
@@ -71,6 +75,9 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 			if err := scan(rows); err != nil {
 				return err
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
 		}
 		return rows.Close()
 	}
@@ -130,7 +137,7 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		return f, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT e.id,e.kind,e.title,e.state,e.archived,e.revision,CASE WHEN length(CAST(e.state_json AS BLOB))<=? THEN e.state_json ELSE NULL END
- FROM json_each(?) j JOIN project_map_entries e ON e.project_id=? AND e.id=j.value`, maxEntryBytes, string(encoded), project)
+ FROM json_each(?) j CROSS JOIN project_map_entries e ON e.project_id=? AND e.id=j.value`, maxEntryBytes, string(encoded), project)
 	if err != nil {
 		return f, err
 	}
@@ -144,6 +151,9 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		f.entries[row.summary.ID] = row
 		pairs = append(pairs, [2]any{row.summary.ID, row.summary.Revision})
 	}
+	if err = rows.Err(); err != nil {
+		return f, err
+	}
 	if err = rows.Close(); err != nil {
 		return f, err
 	}
@@ -154,7 +164,7 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		return f, err
 	}
 	history, err := q.QueryContext(ctx, `SELECT h.entry_id,h.revision,h.actor_id,h.created_at,CASE WHEN length(CAST(h.state_json AS BLOB))<=? THEN h.state_json ELSE NULL END
- FROM json_each(?) j JOIN project_map_entry_history h ON h.project_id=? AND h.entry_id=json_extract(j.value,'$[0]') AND h.revision=json_extract(j.value,'$[1]')`, maxEntryBytes, string(encoded), project)
+ FROM json_each(?) j CROSS JOIN project_map_entry_history h ON h.project_id=? AND h.entry_id=json_extract(j.value,'$[0]') AND h.revision=json_extract(j.value,'$[1]')`, maxEntryBytes, string(encoded), project)
 	if err != nil {
 		return f, err
 	}
@@ -166,6 +176,9 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 			return f, err
 		}
 		f.revisions[importRevisionKey{id, row.value.Revision}] = row
+	}
+	if err = history.Err(); err != nil {
+		return f, err
 	}
 	return f, history.Close()
 }

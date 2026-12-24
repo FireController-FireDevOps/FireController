@@ -90,6 +90,14 @@ func (e *Engine) checkCLIDraft(ctx context.Context, o Operation, drivers map[str
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND operation_id=?)`, o.ProjectID, o.ID).Scan(&selected); err != nil || selected {
 			return err
 		}
+		// A rebound operation keeps the automatic selection held on its root.
+		automatic, err := automaticOperationSelection(ctx, tx, current)
+		if err != nil {
+			return err
+		}
+		if selected = automatic != ""; selected {
+			return nil
+		}
 		execution, err = e.currentExecutionContext(ctx, tx, current)
 		return err
 	})

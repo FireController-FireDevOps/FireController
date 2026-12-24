@@ -76,10 +76,6 @@ func New(args []string, env map[string]string) (*mcp.Server, error) {
 	return boundServer(binding), nil
 }
 
-type writerCloser struct{ io.Writer }
-
-func (writerCloser) Close() error { return nil }
-
 // Run owns an SDK IO transport; callers should provide a closable stdin when
 // they need cancellation to interrupt a blocked input read.
 func Run(ctx context.Context, args []string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -104,7 +100,10 @@ func Run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 	// The largest admitted body is the combined job PATCH. Leave bounded space
 	// for its tool selectors and JSON-RPC envelope; per-tool parsers retain their
 	// own smaller limits for every other operation.
-	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writerCloser{stdout}, MaxLineLength: client.ReviewBatchMaxBytes + 16<<10}); err != nil {
+	// Progress keepalives must never block a result behind a stalled pipe.
+	writer, releaseWriter := newProgressStdioWriter(stdout)
+	defer releaseWriter()
+	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writer, MaxLineLength: client.ReviewBatchMaxBytes + 16<<10}); err != nil {
 		if ctx.Err() != nil {
 			return 6
 		}

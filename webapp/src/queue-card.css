@@ -814,6 +814,15 @@
 .review-rounds-close {
   justify-self: start;
 }
+.review-rounds-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+.review-rounds-status > p {
+  margin: 0;
+}
 .review-pull-schedule-readonly:not(:has(.review-scheduling-warning)) {
   display: none;
 }

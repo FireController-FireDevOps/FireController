@@ -260,7 +260,19 @@ function StuckWorkLine({
         {stuck.map((work) =>
           work.kind === 'stuck_review_operation' ? (
             <li key={work.issue_id}>
-              <strong>{criticalReviewIDs.has(work.issue_id ?? '') ? 'Critical: ' : ''}Review needs attention.</strong>{' '}
+              {session && work.issue_id ? (
+                <strong>
+                  {criticalReviewIDs.has(work.issue_id) ? 'Critical: ' : ''}
+                  <a
+                    href={`${projectHome(session.project)}/health/${encodeURIComponent(work.issue_id)}${healthStatus ? `?status=${healthStatus}` : ''}`}
+                  >
+                    Review needs attention
+                  </a>
+                  .
+                </strong>
+              ) : (
+                <strong>{criticalReviewIDs.has(work.issue_id ?? '') ? 'Critical: ' : ''}Review needs attention.</strong>
+              )}{' '}
               {work.detail}{' '}
               <span className="health-banner-meta">
                 First seen <RelativeTime value={work.since} />.

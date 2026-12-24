@@ -153,12 +153,14 @@ func jobUpdateSchema() map[string]any {
 	properties["what_changed"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"title", "body"},
 		"description": "Once a change people will notice is live, say in plain words what is different for them: no IDs, commits or review progress. It appears on the What changed page and is stored as the job's shareable summary. A new title adds an entry, the same title corrects it, both empty withdraws them.",
 		"properties": map[string]any{
-			"title": map[string]any{"type": "string", "maxLength": 240, "description": "At most 240 UTF-8 bytes (fewer characters when they use multiple bytes)."},
-			"body":  map[string]any{"type": "string", "maxLength": 2000, "description": "At most 2,000 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"title":             map[string]any{"type": "string", "maxLength": 240, "description": "At most 240 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"body":              map[string]any{"type": "string", "maxLength": 2000, "description": "At most 2,000 UTF-8 bytes (fewer characters when they use multiple bytes)."},
+			"expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1), "description": "Optional: the job read's summary_revision. When given, a summary changed since then is refused with summary_revision_conflict."},
 		}}
 	properties["done_when"] = doneWhenSchema()
 	properties["needs_check"] = needsCheckSchema()
 	properties["approved_work"] = approvedWorkSchema()
+	properties["asked_by"] = askedBySchema()
 	properties["check_off_reason"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 2000, "description": "With needs_check false: why this job no longer needs its check, such as being obsolete. It stays in the job's history."}
 	properties["result"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"delivered"},
 		"description": "What was delivered and how you checked it, once, at the end. Leave how_checked out if nobody checked; the job then says so.",
@@ -179,6 +181,10 @@ func doneWhenSchema() map[string]any {
 
 func approvedWorkSchema() map[string]any {
 	return map[string]any{"type": "string", "maxLength": 1000, "description": "What the user has said yes to on this job and isn't finished, in a line. While it is set, FireController alerts when nobody is working on the job, even if it is parked. Shorten it as parts finish and empty it when they are done. If the user says not now, that takes the approval back: empty it when you park the job, and write the reason in progress. A job can't finish while it is set."}
+}
+
+func askedBySchema() map[string]any {
+	return map[string]any{"type": "string", "maxLength": 128, "description": "The person who asked for this job, when one did: a name from people_list. Questions on the job go to them. Empty means nobody in particular."}
 }
 
 func needsCheckSchema() map[string]any {

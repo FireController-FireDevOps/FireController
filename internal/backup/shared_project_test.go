@@ -308,3 +308,104 @@ func TestSharedProjectLinkedPublicationBackupRefusesResealedPinnedSourceDamage(t
 		t.Fatal("resealed corruption proof changed canonical source")
 	}
 }
+
+func TestSharedProjectBackupRequiresProvablyActiveChangeTitles(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4, "title": "Earlier still active", "body": "First text"})
+	f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 5, "title": "Latest active", "body": "Second text"})
+	bundle := restoreBundle(t, f)
+	copyBundle := historyInventoryBundleCopies(bundle)
+	t.Run("missing earlier active title", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_change_entries WHERE title='Earlier still active'`)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+	t.Run("pruned source for a durable active title", func(t *testing.T) {
+		retained := copyBundle(t)
+		// Revision four was authored after the clear and is still an active entry,
+		// even though its source revision has been legitimately pruned.
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision=4`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(t.TempDir(), "inactive")
+		if got, err := Restore(t.Context(), retained.Path, dest); err != nil || got.State != "inactive" {
+			t.Fatal(got, err)
+		}
+		db, err := openSnapshot(t.Context(), filepath.Join(dest, "firecontroller.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if got := restoreRows(t, db, `SELECT count(*) FROM job_change_entries`)[0][0].(int64); got != 3 {
+			t.Fatalf("retained active entries %d", got)
+		}
+	})
+}
+
+func TestSharedProjectBackupRejectsLaterRetainedTitleCorrectionAcrossGap(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	for i, change := range []struct{ title, body string }{
+		{"Earlier title", "Old text"},
+		{"Earlier title", "Corrected text"},
+		{"Another title", "Separate text"},
+		{"Current title", "Latest text"},
+	} {
+		f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4 + i, "title": change.title, "body": change.body})
+	}
+	bundle := restoreBundle(t, f)
+	copyBundle := historyInventoryBundleCopies(bundle)
+	t.Run("valid gap with latest retained correction", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision=7`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("stale corrected entry before gap", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_summary_history WHERE revision=7; UPDATE job_change_entries SET last_revision=5,body='Old text' WHERE title='Earlier title'`)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+}
+func TestJobChangeEntryHistoryConsistencyUsesBoundedHistoryProbes(t *testing.T) {
+	f := newRestoreFixture(t)
+	seedBackupJobSummaries(t, f)
+	plan := restoreRows(t, f.store.DB(), "EXPLAIN QUERY PLAN "+jobChangeEntryHistoryConsistency)
+	scans, indexedAggregates := 0, 0
+	for _, step := range plan {
+		detail := step[3].(string)
+		t.Log(detail)
+		if strings.Contains(detail, "CORRELATED SCALAR SUBQUERY") {
+			t.Errorf("per-entry correlated history probe: %s", detail)
+		}
+		if strings.HasPrefix(detail, "SCAN h ") {
+			scans++
+		}
+		if (strings.HasPrefix(detail, "SEARCH corrected ") || strings.HasPrefix(detail, "SEARCH cleared ")) &&
+			strings.Contains(detail, "COVERING INDEX") {
+			indexedAggregates++
+		}
+	}
+	if scans != 1 || indexedAggregates != 2 {
+		t.Fatalf("expected one history scan and two indexed aggregate lookups, got %d and %d", scans, indexedAggregates)
+	}
+}
+
+func TestSharedProjectBackupRejectsWithdrawnChangeAcrossGap(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4, "title": "Current title", "body": "Current text"})
+	bundle := restoreBundle(t, f)
+	// A retained clear at revision 3 withdraws the first title even if a gap
+	// removes a different source revision. Do not resurrect it from history.
+	mutateBundleSQL(t, bundle.Path, `DELETE FROM job_summary_history WHERE revision=2;
+	 INSERT INTO job_change_entries(project_id,job_id,title,body,original_at,first_revision,last_revision,at_is_latest_possible_start)
+	 SELECT project_id,job_id,title,body,created_at,revision,revision,0 FROM job_summary_history WHERE revision=1`)
+	assertSharedProjectBundleRefused(t, bundle.Path)
+}

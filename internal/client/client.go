@@ -497,7 +497,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "2")
 		r.Header.Set("X-FC-Job-Questions", "1")
+		r.Header.Set("X-FC-Job-People", "1")
 		r.Header.Set("X-FC-Job-Finish", "1")
+		r.Header.Set("X-FC-Job-Summary-Revision", "1")
 	}
 	if method == http.MethodGet && len(segments) == 5 && segments[4] == "jobs" {
 		r.Header.Set("X-FC-Job-Finish", "1")
@@ -907,6 +909,15 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "no_role_holder":
 			result.Message = "That role has no active holder in this project, so nothing was sent."
 			result.Action = "List roles with roles list (MCP project_roles_list). Address a worker directly, or set the role with roles set (MCP project_role_set) first."
+		case "person_not_on_project":
+			result.Message = "That person can't change this project, so nobody would see it. Nothing was changed."
+			result.Action = "List who is on the project with people_list (CLI: roles people) and name one of them. A question can also go to everyone. To move an existing one, use job_question_update with action send_to (CLI: jobs question --send-to)."
+		case "person_unclear":
+			result.Message = "More than one person has that name, so nothing was changed."
+			result.Action = "List who is on the project with people_list (CLI: roles people) and give the ID of the one you mean."
+		case "messages_waiting":
+			result.Message = "A person's message on this job has not been answered, and nobody would get it once the job is finished. Nothing was changed."
+			result.Action = "Give the job to an agent who can answer it, or set the project's coordinator role with roles set (MCP project_role_set), then finish the job."
 		case "job_unassigned":
 			result.Message = "That job has no assignee, so nothing was sent."
 			result.Action = "Read the job (jobs read) and address a worker or role:NAME instead, or assign the job first."
@@ -914,8 +925,8 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Message = "The role changed since the selected revision."
 			result.Action = "Read it with roles list (MCP project_roles_list) and retry with its current revision and a new idempotency key if the move is still intended."
 		case "role_limit":
-			result.Message = "This project already has the maximum of 64 roles."
-			result.Action = "Reuse or vacate an existing role (roles list, roles set NAME --vacate)."
+			result.Message = "This project already has the maximum of 64 role names. Vacating a role does not free its name."
+			result.Action = "Reuse an existing role name (roles list, then roles set NAME)."
 		case "worker_retired":
 			result.Message = "This worker is retired."
 			result.Action = "Select an active worker for new assignments or messages; retained historical records remain readable."

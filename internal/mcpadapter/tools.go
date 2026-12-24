@@ -63,7 +63,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 	if err != nil || json.Unmarshal(data, &fields) != nil || fields == nil {
 		return response
 	}
-	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds, "next_action": fmt.Sprintf("MCP waits run at most %d seconds. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", mcpWaitCeilingSeconds, maxToolWaitSeconds)}
+	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds, "next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", mcpWaitCeilingSeconds, maxToolWaitSeconds)}
 	return result(fields, false)
 }
 
@@ -549,6 +549,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.RoleBrief(ctx, args.worker)
 				case "worker_role_replace":
 					value, err = service.ReplaceRoleBrief(ctx, args.key, args.roleBrief, args.worker)
+				case "people_list":
+					value, err = service.People(ctx)
 				case "project_roles_list":
 					value, err = service.ProjectRoles(ctx)
 				case "project_role_set":

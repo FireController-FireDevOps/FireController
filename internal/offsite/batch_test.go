@@ -918,3 +918,17 @@ func TestBatchMutationPathThroughDanglingLinkFailsClosed(t *testing.T) {
 		t.Fatal("a source beside a dangling state link was proven disjoint")
 	}
 }
+
+func TestSameRemoteCredentialFoldsPathCase(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(config, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := func(remote string) Config { return Config{Remote: remote, RcloneConfig: config} }
+	if !sameRemoteCredential(c("cloud:Backups/fc"), c("cloud:backups/FC")) {
+		t.Fatal("case-variant paths on one remote were treated as two destinations")
+	}
+	if sameRemoteCredential(c("cloud:backups"), c("Cloud:backups")) {
+		t.Fatal("differently named remotes were treated as one")
+	}
+}

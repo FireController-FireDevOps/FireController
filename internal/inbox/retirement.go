@@ -25,14 +25,9 @@ func ForwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, work
 	if err != nil {
 		return err
 	}
-	type delivery struct {
-		id, conversation, sender, origin string
-		seen                             bool
-		revision                         int64
-	}
-	var pending []delivery
+	var pending []pendingDelivery
 	for rows.Next() {
-		var item delivery
+		var item pendingDelivery
 		if err = rows.Scan(&item.id, &item.conversation, &item.sender, &item.origin, &item.seen, &item.revision); err != nil {
 			break
 		}
@@ -57,24 +52,36 @@ func ForwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, work
 	}
 
 	for _, item := range pending {
-		if _, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET recipient_worker_id=? WHERE project_id=? AND id=?`, recipient, scope.ProjectID, item.id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE inbox_recipient_state SET worker_id=?,seen=0,revision=revision+1 WHERE project_id=? AND message_id=? AND worker_id=?`, recipient, scope.ProjectID, item.id, worker); err != nil {
-			return err
-		}
-		payload := map[string]any{
-			"conversation_id": item.conversation, "sender_worker_id": item.sender, "recipient_worker_id": recipient,
-			"forwarded_from_worker_id": worker, "forwarded_by_worker_id": scope.WorkerID, "previously_seen": item.seen,
-		}
-		if item.origin == "controller" {
-			payload["origin_kind"] = item.origin
-		}
-		if err := core.AppendEvent(ctx, tx, scope, "message.sent", item.id, item.revision+1, payload); err != nil {
+		if err := item.forward(ctx, tx, scope, worker, recipient); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// pendingDelivery is a message its recipient has not dealt with yet.
+type pendingDelivery struct {
+	id, conversation, sender, origin string
+	seen                             bool
+	revision                         int64
+}
+
+// forward gives the message to another worker as a new, unseen delivery.
+func (item pendingDelivery) forward(ctx context.Context, tx *sql.Tx, scope core.Scope, from, to string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET recipient_worker_id=? WHERE project_id=? AND id=?`, to, scope.ProjectID, item.id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE inbox_recipient_state SET worker_id=?,seen=0,revision=revision+1 WHERE project_id=? AND message_id=? AND worker_id=?`, to, scope.ProjectID, item.id, from); err != nil {
+		return err
+	}
+	payload := map[string]any{
+		"conversation_id": item.conversation, "sender_worker_id": item.sender, "recipient_worker_id": to,
+		"forwarded_from_worker_id": from, "forwarded_by_worker_id": scope.WorkerID, "previously_seen": item.seen,
+	}
+	if item.origin == "controller" {
+		payload["origin_kind"] = item.origin
+	}
+	return core.AppendEvent(ctx, tx, scope, "message.sent", item.id, item.revision+1, payload)
 }
 
 const forwardingEvent = core.InboxForwardingEvent

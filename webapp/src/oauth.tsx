@@ -57,7 +57,15 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new PageError('FireController could not be reached. Check your connection and try again.', 0);
   }
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new PageError(
+      'FireController could not finish sending the response. Check your connection and try again.',
+      response.status,
+    );
+  }
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : {};

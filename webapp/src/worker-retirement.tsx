@@ -64,12 +64,13 @@ export async function refreshRetirementViews(
     ['delivery'],
     ['worker', workerId],
     ['worker-retirement', workerId],
+    ['project-roles'],
     ['inbox'],
     ['thread'],
   ])
     await client.invalidateQueries({ queryKey: [...key, ...suffix] });
 }
-export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
+export function WorkerRetirementPanel({ worker, current = true }: { worker: Worker; current?: boolean }) {
   const { session, key, home } = useWorkspace();
   const client = useQueryClient();
   const preview = useQuery({
@@ -91,7 +92,7 @@ export function WorkerRetirementPanel({ worker }: { worker: Worker }) {
       await refreshRetirementViews(client, key, worker.id);
     },
   );
-  const canWrite = session.api.browserCapabilities.allow_writes;
+  const canWrite = current && session.api.browserCapabilities.allow_writes && !session.worker?.retired;
   return (
     <section className="panel retirement-panel" aria-label={`Retirement for ${worker.name}`}>
       <h3>Worker retirement</h3>
