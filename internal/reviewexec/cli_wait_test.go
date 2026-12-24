@@ -313,7 +313,7 @@ func TestCLIWaitDoesNotReopenTerminalQuotaHold(t *testing.T) {
 	assertCLIWaitNoCredit(t, f)
 }
 
-func TestCLIWaitRecoveryDoesNotRetryPositiveUnusedPermit(t *testing.T) {
+func TestCLIWaitRecoveryDoesNotReusePositiveUnusedPermit(t *testing.T) {
 	f, a, in := cliAllowanceFixture(t)
 	if err := f.e.RecordCLIAllowance(t.Context(), attemptProject, a.ID, a.Revision, in); err != nil {
 		t.Fatal(err)
@@ -322,8 +322,18 @@ func TestCLIWaitRecoveryDoesNotRetryPositiveUnusedPermit(t *testing.T) {
 	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if o := cliWaitRead(t, f, a.OperationID); o.State != "cancelled" || o.Wait != nil {
-		t.Fatal("startup reused a positive old permit", o)
+	if o := cliWaitRead(t, f, a.OperationID); o.State != "queued" || o.Wait != nil {
+		t.Fatal("startup lost the unused request", o)
+	}
+	next := f.start(t, attemptProject, Receipt{ID: a.OperationID})
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := readCLIAllowanceRecord(ctx, tx, cliWaitRead(t, f, a.OperationID), next)
+		if !errors.Is(err, errAllowanceObservationAbsent) {
+			t.Fatal("next attempt inherited the old permit", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -130,22 +130,31 @@ type hostedReplyCandidate struct {
 	pull                                                      int64
 }
 
+// hostedReplyChain returns an operation's place in its replacement chain and how
+// long its question may stay unanswered.
+func hostedReplyChain(ctx context.Context, tx *sql.Tx, operation string) (int64, time.Duration, error) {
+	var parent int64
+	var outcome string
+	err := tx.QueryRowContext(ctx, `SELECT generation,outcome FROM review_hosted_reply_waits WHERE replacement_operation_id=?`, operation).Scan(&parent, &outcome)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, hostedReplyFirstWait, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if outcome == hostedReplyReasked {
+		return parent + 1, hostedReplyReaskWait, nil
+	}
+	return parent + 1, hostedReplyFirstWait, nil
+}
+
 func (e *Engine) adoptHostedReplyCandidate(ctx context.Context, tx *sql.Tx, c hostedReplyCandidate, now, floor time.Time) error {
 	held := replyWaitTime(c.updated)
 	if held.IsZero() {
 		return nil
 	}
-	generation := int64(0)
-	var parent int64
-	var parentOutcome string
-	window := hostedReplyFirstWait
-	err := tx.QueryRowContext(ctx, `SELECT generation,outcome FROM review_hosted_reply_waits WHERE replacement_operation_id=?`, c.id).Scan(&parent, &parentOutcome)
-	if err == nil {
-		generation = parent + 1
-		if parentOutcome == hostedReplyReasked {
-			window = hostedReplyReaskWait
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	generation, window, err := hostedReplyChain(ctx, tx, c.id)
+	if err != nil {
 		return err
 	}
 	var newer bool

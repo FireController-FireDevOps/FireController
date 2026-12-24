@@ -112,6 +112,7 @@ func TestHostedRestartUnconfirmedAndCorruptProofStayFailClosed(t *testing.T) {
 			if channel == "cli" {
 				f, a, _ = evidenceFixture(t, "cli", true)
 			}
+			markLaunched(t, f.e, a)
 			if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 				t.Fatal(err)
 			}

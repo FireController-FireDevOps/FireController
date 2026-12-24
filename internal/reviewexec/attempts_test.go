@@ -498,12 +498,14 @@ func TestAttemptRestartRecoveryIsIdempotentAndNeverRedispatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, posting)
 	activeReceipt := f.enqueue(t, otherAttemptProject, "active-before-restart", "cli", 4, 1)
 	active := f.start(t, otherAttemptProject, activeReceipt)
 	active, err = f.e.Admit(context.Background(), otherAttemptProject, active.ID, 1, attemptAnchor(otherAttemptProject, 4), "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, active)
 	var databasePath string
 	var sequence int
 	var databaseName string
@@ -557,8 +559,14 @@ func TestAttemptRestartRecoveryIsIdempotentAndNeverRedispatches(t *testing.T) {
 		if tc.a.Anchor != nil && anchor != encoded(tc.a.Anchor) {
 			t.Fatal("restart changed admitted identity")
 		}
-		_, err := f.e.StartAttempt(context.Background(), tc.a.ProjectID, tc.receipt.ID)
-		attemptCode(t, err, "review_conflict")
+		if tc.a.ID == preparing.ID {
+			if o, err := readOperationSnapshot(context.Background(), reopened.DB(), tc.a.ProjectID, tc.receipt.ID); err != nil || o.State != "queued" || o.AttemptID != "" {
+				t.Fatal("unused preparation did not return to its queue", o, err)
+			}
+		} else {
+			_, err := f.e.StartAttempt(context.Background(), tc.a.ProjectID, tc.receipt.ID)
+			attemptCode(t, err, "review_conflict")
+		}
 		states[tc.a.ID] = attemptState(t, f, tc.a)
 	}
 	if err := f.e.RecoverInterrupted(context.Background()); err != nil {
@@ -573,7 +581,7 @@ func TestAttemptRestartRecoveryIsIdempotentAndNeverRedispatches(t *testing.T) {
 		t.Fatal("recovery created a replacement attempt")
 	}
 	// CLI preparing was proven undispatched, so its released account is reusable.
-	f.start(t, attemptProject, f.enqueue(t, attemptProject, "released-cli-slot", "cli", 4, 1))
+	f.start(t, attemptProject, preparingReceipt)
 	// Uncertain posting/active accounts and targets remain occupied.
 	for _, tc := range []struct {
 		project, channel string
@@ -617,13 +625,8 @@ func TestAttemptTerminalStatesReleaseWithoutManufacturingCoverage(t *testing.T) 
 	}
 }
 
-func TestDispatchHoldBlocksSelectionReservationAndAdmission(t *testing.T) {
-	f := newAttemptFixture(t)
-	f.configure(t, attemptProject, "test-capability", 0, false)
-	operation := f.enqueue(t, attemptProject, "dispatch-hold-preparing", "cli", 2, 1)
-	preparing := f.start(t, attemptProject, operation)
-	queued := f.enqueue(t, attemptProject, "dispatch-hold-queued", "cli", 4, 1)
-
+func holdCLIDispatch(t *testing.T, f *attemptFixture) {
+	t.Helper()
 	mux := http.NewServeMux()
 	opvars.Register(mux, f.store)
 	request := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+settingsmodel.CLIDispatch,
@@ -635,6 +638,16 @@ func TestDispatchHoldBlocksSelectionReservationAndAdmission(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
+}
+
+func TestDispatchHoldBlocksSelectionReservationAndAdmission(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	operation := f.enqueue(t, attemptProject, "dispatch-hold-preparing", "cli", 2, 1)
+	preparing := f.start(t, attemptProject, operation)
+	queued := f.enqueue(t, attemptProject, "dispatch-hold-queued", "cli", 4, 1)
+
+	holdCLIDispatch(t, f)
 
 	_, eligible, err := f.e.pendingCandidate(t.Context(), pendingCandidateID{project: attemptProject, operation: queued.ID})
 	if err != nil || eligible {

@@ -223,6 +223,17 @@ func TestStoppedNoticeFailureRestartReportsOnlyInterruptedPreparation(t *testing
 		t.Fatal(err)
 	}
 	recovered := stoppedRead(t, f, r.ID)
+	if recovered.State != "queued" || recovered.AttemptID != "" || completionNoticeCount(t, f) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+		t.Fatal("restart did not quietly return the unused request", recovered)
+	}
+	// Only a request that keeps being interrupted stops, with one notice.
+	for range interruptedPreparationLimit {
+		f.start(t, attemptProject, r)
+		if err = f.e.RecoverInterrupted(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovered = stoppedRead(t, f, r.ID)
 	var body string
 	if err = f.store.DB().QueryRow(`SELECT body FROM inbox_messages`).Scan(&body); err != nil || recovered.State != "cancelled" || recovered.Reason != "supervisor_interrupted" || !strings.Contains(body, "original preparation outcome is unavailable") || strings.Contains(body, "attempt_publication") || strings.Contains(body, "private") || completionNoticeCount(t, f) != 1 {
 		t.Fatal("restart invented original failure or lost interruption notice", recovered, err)
@@ -325,6 +336,7 @@ func TestStoppedNoticeObserverHoldAndOperatorSettlement(t *testing.T) {
 
 func TestStoppedNoticeInterruptedIssuedWorkDoesNotClaimPreparation(t *testing.T) {
 	f, a := captureAttentionFixture(t, "cli")
+	markLaunched(t, f.e, a)
 	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 		t.Fatal(err)
 	}

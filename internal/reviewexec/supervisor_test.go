@@ -288,9 +288,11 @@ func TestSupervisorBusyQueueDoesNotEnterWriterAndCoordinationStaysUsable(t *test
 	}
 	r := f.enqueue(t, attemptProject, "reserved", "cli", 2, 2)
 	busy := f.start(t, attemptProject, r)
-	if _, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), ""); err != nil {
+	launched, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, launched)
 	for i := range 31 {
 		f.enqueue(t, attemptProject, fmt.Sprintf("busy-%02d", i), "cli", int64(100+i), 2)
 	}
@@ -840,10 +842,10 @@ func TestSupervisorCooperativeShutdownRetainsInterruptedDispatch(t *testing.T) {
 			}
 			state, reservations := "uncertain", 1
 			if phase == "prepare" {
-				state, reservations = "cancelled", 0
+				state = "preparing" // Startup returns it to the queue.
 			}
 			if supervisorOperationState(t, f, r.ID) != state || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != reservations {
-				t.Fatal("shutdown lost dispatch ambiguity or retained undispatched work")
+				t.Fatal("shutdown lost dispatch ambiguity or decided undispatched work")
 			}
 		})
 	}
@@ -916,6 +918,7 @@ func TestSupervisorStartCommitsRecoveryBeforeReturning(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLaunched(t, f.e, a)
 			}
 			beforeTransitions := attemptCount(t, f.store, `SELECT count(*) FROM review_execution_transitions WHERE attempt_id=?`, a.ID)
 			driver := &controlledDriver{}
@@ -929,9 +932,12 @@ func TestSupervisorStartCommitsRecoveryBeforeReturning(t *testing.T) {
 			// Start returns, before an HTTP listener would accept a new request.
 			want, reservations := "uncertain", 1
 			if state == "preparing" {
+				// The request is queued again, so a worker may already hold a new attempt.
 				want, reservations = "cancelled", 0
+			} else if supervisorOperationState(t, f, r.ID) != want || driver.prepares.Load() != 0 || driver.calls.Load() != 0 {
+				t.Fatal("startup dispatched possibly sent work")
 			}
-			if supervisorOperationState(t, f, r.ID) != want || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, a.ID) != reservations || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_transitions WHERE attempt_id=?`, a.ID) != beforeTransitions+1 || driver.prepares.Load() != 0 || driver.calls.Load() != 0 {
+			if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts WHERE id=? AND state=?`, a.ID, want) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, a.ID) != reservations || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_transitions WHERE attempt_id=?`, a.ID) != beforeTransitions+1 {
 				t.Fatal("Start returned before recovery or dispatched interrupted work")
 			}
 			requireSupervisorCompletion(t, f, cancel, done)
@@ -959,7 +965,7 @@ func TestSupervisorStartRecoveryFailureHasNoWorkersAndAllowsRetry(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done, err = f.e.Start(ctx, drivers)
-	if err != nil || supervisorOperationState(t, f, r.ID) != "cancelled" {
+	if err != nil || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts WHERE id=? AND state='cancelled'`, a.ID) != 1 {
 		t.Fatal("valid startup could not retry recovery", err)
 	}
 	requireSupervisorCompletion(t, f, cancel, done)
@@ -968,7 +974,7 @@ func TestSupervisorStartRecoveryFailureHasNoWorkersAndAllowsRetry(t *testing.T) 
 func TestSupervisorStartWaitsForRecoveryTransaction(t *testing.T) {
 	f := supervisorFixture(t)
 	r := f.enqueue(t, attemptProject, "recovery-behind-owned-write", "cli", 2, 1)
-	f.start(t, attemptProject, r)
+	a := f.start(t, attemptProject, r)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	releaseWrite := func() { releaseOnce.Do(func() { close(release) }) }
@@ -1022,7 +1028,7 @@ func TestSupervisorStartWaitsForRecoveryTransaction(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("startup did not complete after writer release")
 	}
-	if result.err != nil || result.done == nil || supervisorOperationState(t, f, r.ID) != "cancelled" || driver.prepares.Load() != 0 || driver.calls.Load() != 0 {
+	if result.err != nil || result.done == nil || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts WHERE id=? AND state='cancelled'`, a.ID) != 1 {
 		t.Fatal("startup did not commit recovery before success", result.err)
 	}
 	requireSupervisorCompletion(t, f, cancel, result.done)
@@ -1309,12 +1315,12 @@ func TestSupervisorAdmissionStorageFailureRetainsPreparingAttempt(t *testing.T) 
 	if err := f.store.DB().QueryRow(`SELECT a.state,a.revision,a.anchor_json,a.intent,o.reason FROM review_execution_attempts a JOIN review_operations o ON o.id=a.operation_id WHERE o.id=?`, receipt.ID).Scan(&state, &revision, &anchor, &intent, &reason); err != nil || state != "preparing" || revision != 1 || anchor != "null" || intent != "" || reason != "" {
 		t.Fatal("failed admission partially changed original facts", state, revision, anchor, intent, reason, err)
 	}
-	// Explicit normal startup recovery can cancel undispatched preparation; this
+	// Explicit normal startup recovery returns undispatched preparation to its queue; this
 	// failure path itself must not invent that later lifecycle decision.
 	if err := f.e.RecoverInterrupted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if supervisorOperationState(t, f, receipt.ID) != "cancelled" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 || driver.calls.Load() != 0 {
+	if supervisorOperationState(t, f, receipt.ID) != "queued" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 || driver.calls.Load() != 0 {
 		t.Fatal("retained preparation was not safely recoverable")
 	}
 }
@@ -1392,7 +1398,7 @@ func TestSupervisorRetainedConfigurationFailureRetainsPreparingAttempt(t *testin
 	}
 }
 
-func TestSupervisorShutdownAfterSuccessfulPrepareCancelsBeforeAdmission(t *testing.T) {
+func TestSupervisorShutdownAfterSuccessfulPrepareLeavesUnadmittedForStartup(t *testing.T) {
 	f := supervisorFixture(t)
 	receipt := f.enqueue(t, attemptProject, "shutdown-before-admission", "cli", 2, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1415,7 +1421,7 @@ func TestSupervisorShutdownAfterSuccessfulPrepareCancelsBeforeAdmission(t *testi
 	}
 	var state, reason, anchor, intent string
 	var revision int64
-	if err := f.store.DB().QueryRow(`SELECT a.state,a.revision,a.anchor_json,a.intent,o.reason FROM review_execution_attempts a JOIN review_operations o ON o.id=a.operation_id WHERE o.id=?`, receipt.ID).Scan(&state, &revision, &anchor, &intent, &reason); err != nil || state != "cancelled" || revision != 2 || anchor != "null" || intent != "" || reason != "supervisor_stopping" || driver.prepares.Load() != 1 || driver.calls.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+	if err := f.store.DB().QueryRow(`SELECT a.state,a.revision,a.anchor_json,a.intent,o.reason FROM review_execution_attempts a JOIN review_operations o ON o.id=a.operation_id WHERE o.id=?`, receipt.ID).Scan(&state, &revision, &anchor, &intent, &reason); err != nil || state != "preparing" || revision != 1 || anchor != "null" || intent != "" || reason != "" || driver.prepares.Load() != 1 || driver.calls.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 1 {
 		t.Fatal("undispatched shutdown was incorrectly held or admitted", state, reason, revision, err)
 	}
 }
@@ -1438,6 +1444,9 @@ func TestSupervisorAdmissionValidationRefusalRemainsHeld(t *testing.T) {
 }
 
 func TestSupervisorAdmissionWriterOverloadRetainsPreparation(t *testing.T) {
+	previousBackoff := interruptedPreparationBackoff
+	interruptedPreparationBackoff = time.Millisecond
+	t.Cleanup(func() { interruptedPreparationBackoff = previousBackoff })
 	f := supervisorFixture(t)
 	receipt := f.enqueue(t, attemptProject, "admission-writer-overload", "cli", 2, 1)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -1458,7 +1467,7 @@ func TestSupervisorAdmissionWriterOverloadRetainsPreparation(t *testing.T) {
 			<-writerDone
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	done, err := f.e.Start(ctx, map[string]Driver{"test-capability": driver, "other-account": driver})
 	if err == nil {
