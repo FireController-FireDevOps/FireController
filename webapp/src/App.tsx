@@ -500,7 +500,7 @@ function Connect({ projectId, busy, notice, onConnect, reconnect, cancel }: { pr
       {reconnect && !busy && <button type="button" onClick={reconnect}>Reconnect to project</button>}
       <form onSubmit={submit} autoComplete="off"><label htmlFor="project-id">Project ID</label><input id="project-id" name="project-id" value={project} onChange={event => setProject(event.target.value)} required maxLength={128} spellCheck={false} autoCapitalize="none" disabled={busy} />
         <label htmlFor="project-credential">Project credential</label><input id="project-credential" name="project-credential" type="password" value={token} onChange={event => setToken(event.target.value)} required maxLength={4096} autoComplete="off" disabled={busy} />
-        <label className="write-consent"><input type="checkbox" checked={allowWrites} onChange={event => setAllowWrites(event.target.checked)} disabled={busy} /><span>Enable message and appearance changes</span></label>
+        <label className="write-consent"><input type="checkbox" checked={allowWrites} onChange={event => setAllowWrites(event.target.checked)} disabled={busy} /><span>Allow changes (messages, appearance, workers and roles)</span></label>
         <label className="write-consent"><input type="checkbox" checked={allowProjectSwitching} onChange={event => setAllowProjectSwitching(event.target.checked)} disabled={busy} /><span>Allow switching to my other authorized projects</span></label><p className="field-note">Stay logged in for up to 24 hours. Disconnect to log out.</p>
         <button className="primary" type="submit" disabled={busy}>{busy ? 'Connecting…' : 'Connect to project'}</button>{busy && <button type="button" onClick={cancel}>Cancel connection</button>}
       </form></section></main>;
