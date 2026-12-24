@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The role brief store, its API, typed client, CLI, MCP tools and the doctor field are implemented. The browser shows and edits it on the worker's heading details on the Delivery board.
+The role brief store, its API, typed client, CLI, MCP tools and the doctor field are implemented. The browser shows it on [the worker's page](browser-guide.md#a-workers-page), where anyone whose sign-in can write to the project can edit it.
 
 ## Contract
 

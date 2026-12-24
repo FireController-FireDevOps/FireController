@@ -10,6 +10,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
+var browserRoleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+
 var browserHealthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
 
 // BrowserSessionOrigin checks the actual serving origin, without trusting
@@ -44,7 +46,7 @@ func BrowserSessionOrigin(r *http.Request, required bool) error {
 func browserMutationAllowed(r *http.Request, project string) bool {
 	base := "/api/v1/projects/" + project + "/"
 	if r.Method == http.MethodPut {
-		if r.URL.Path == base+"presentation" || r.URL.Path == base+"work-style" {
+		if r.URL.Path == base+"presentation" || r.URL.Path == base+"work-style" || browserRoleChange(r, project) {
 			return true
 		}
 		// Any shared project-scope setting; its handler checks the authority
@@ -85,6 +87,19 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 		return len(parts) == 1 || browserSessionIdentity.MatchString(parts[1])
 	}
 	return strings.HasPrefix(r.URL.Path, base) && len(parts) == 3 && parts[0] == "messages" && browserSessionIdentity.MatchString(parts[1]) && (parts[2] == "seen" || parts[2] == "ack")
+}
+
+// browserRoleChange matches the two role writes on a worker's page: who holds a
+// project role, and a worker's role brief. Like the API, both need project
+// write, not management.
+func browserRoleChange(r *http.Request, project string) bool {
+	tail, inProject := strings.CutPrefix(r.URL.Path, "/api/v1/projects/"+project+"/")
+	if !inProject || r.Method != http.MethodPut {
+		return false
+	}
+	parts := strings.Split(tail, "/")
+	return len(parts) == 2 && parts[0] == "roles" && browserRoleName.MatchString(parts[1]) ||
+		len(parts) == 3 && parts[0] == "workers" && browserSessionIdentity.MatchString(parts[1]) && parts[2] == "role-brief"
 }
 
 // browserManagerRoute lists the project lifecycle routes that a manager's
