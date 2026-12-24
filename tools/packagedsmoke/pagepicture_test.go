@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -105,15 +106,69 @@ func playwrightBrowserRoot(t *testing.T) string {
 	return filepath.Join(cache, "ms-playwright")
 }
 
-func pictureHeadlessShell(root string) (string, error) {
-	found, err := filepath.Glob(filepath.Join(root, "chromium_headless_shell-*", "*", "*headless*shell"))
-	if err != nil {
-		return "", err
+// The stuck-browser wrapper must use the same default headless shell as the
+// pinned Playwright driver, never a newer or older revision left in the cache.
+func pictureHeadlessShell(root, webapp string) (string, error) {
+	var lock struct {
+		Packages map[string]struct{ Version string } `json:"packages"`
 	}
-	if len(found) == 0 {
-		return "", fmt.Errorf("browser executable not found")
+	var installed struct{ Version string }
+	var manifest struct {
+		Browsers []struct {
+			Name, Revision    string
+			RevisionOverrides map[string]string
+		}
 	}
-	return found[len(found)-1], nil
+	core := filepath.Join(webapp, "node_modules", "playwright-core")
+	for _, input := range []struct {
+		path  string
+		value any
+	}{
+		{filepath.Join(webapp, "package-lock.json"), &lock},
+		{filepath.Join(core, "package.json"), &installed},
+		{filepath.Join(core, "browsers.json"), &manifest},
+	} {
+		raw, err := os.ReadFile(input.path)
+		if err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal(raw, input.value); err != nil {
+			return "", err
+		}
+	}
+	if installed.Version == "" || lock.Packages["node_modules/playwright-core"].Version != installed.Version {
+		return "", fmt.Errorf("installed Playwright differs from package lock")
+	}
+	var revision string
+	for _, browser := range manifest.Browsers {
+		if browser.Name != "chromium-headless-shell" {
+			continue
+		}
+		// The pinned Linux headless-shell manifest has no platform-specific
+		// revisions. A future change must explicitly account for that mapping.
+		number, err := strconv.Atoi(browser.Revision)
+		if revision != "" || err != nil || number <= 0 || strconv.Itoa(number) != browser.Revision || len(browser.RevisionOverrides) != 0 {
+			return "", fmt.Errorf("unsupported Playwright headless-shell revision")
+		}
+		revision = browser.Revision
+	}
+	if revision == "" {
+		return "", fmt.Errorf("Playwright headless-shell revision not found")
+	}
+	var platform string
+	switch runtime.GOARCH {
+	case "amd64":
+		platform = "linux64"
+	case "arm64":
+		platform = "linux-arm64"
+	default:
+		return "", fmt.Errorf("unsupported Playwright headless-shell architecture")
+	}
+	executable := filepath.Join(root, "chromium_headless_shell-"+revision, "chrome-headless-shell-"+platform, "chrome-headless-shell")
+	if info, err := os.Stat(executable); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return "", fmt.Errorf("pinned Playwright headless-shell executable unavailable: %s", executable)
+	}
+	return executable, nil
 }
 
 func pictureRequest(ctx context.Context, method, url string, body io.Reader) (*http.Response, error) {
@@ -388,6 +443,42 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	}
 }
 
+func pictureBrowserWrapperScript(marker, executable string) string {
+	return fmt.Sprintf("#!/bin/sh\nif [ ! -e %s ]; then : > %s; exec /bin/sleep 60; fi\nexec %s \"$@\"\n",
+		runSelectionShellQuote(marker), runSelectionShellQuote(marker), runSelectionShellQuote(executable))
+}
+
+func TestPictureBrowserWrapperQuotesPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "O'Neil files")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper, marker, executable := filepath.Join(dir, "browser'wrapper"), filepath.Join(dir, "started'once"), filepath.Join(dir, "fake'browser")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrapper, []byte(pictureBrowserWrapperScript(marker, executable)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// First start must create the intended marker and enter the controlled sleep;
+	// the context kills that process without waiting for a real browser.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, wrapper).CombinedOutput(); ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("first wrapper did not hang: %v %q", err, output)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("first wrapper did not create the exact marker", err)
+	}
+	// A later invocation executes the inert fake binary, preserving arguments.
+	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, wrapper, "two words", "O'Neil").CombinedOutput()
+	if err != nil || string(output) != "two words\nO'Neil\n" {
+		t.Fatalf("recovery wrapper output %q: %v", output, err)
+	}
+}
+
 // TestPagePictureServiceRecoversFromAStuckBrowser: a browser that never starts,
 // or stops answering, costs its own picture only and does not hold up the next.
 func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
@@ -415,14 +506,14 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	executable, _ := playwrightEnvironment(t, env)
 	if executable == "" {
 		var err error
-		executable, err = pictureHeadlessShell(playwrightBrowserRoot(t))
+		executable, err = pictureHeadlessShell(playwrightBrowserRoot(t), "../../webapp")
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	// The first start hangs, later ones are the real browser.
 	wrapper, marker := filepath.Join(in.private, "browser"), filepath.Join(in.private, "started")
-	script := fmt.Sprintf("#!/bin/sh\nif [ ! -e '%s' ]; then : > '%s'; exec /bin/sleep 60; fi\nexec '%s' \"$@\"\n", marker, marker, executable)
+	script := pictureBrowserWrapperScript(marker, executable)
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -496,15 +587,53 @@ func TestPictureHarnessUsesExactPlaywrightRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "custom-cache")
 	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
 	t.Setenv("FC_BROWSER_EXECUTABLE", "")
-	executable := filepath.Join(root, "chromium_headless_shell-123", "chrome-linux", "chrome-headless-shell")
-	if err := os.MkdirAll(filepath.Dir(executable), 0700); err != nil {
+	webapp := filepath.Join(t.TempDir(), "webapp")
+	core := filepath.Join(webapp, "node_modules", "playwright-core")
+	if err := os.MkdirAll(core, 0700); err != nil {
 		t.Fatal(err)
+	}
+	for path, data := range map[string]string{
+		filepath.Join(webapp, "package-lock.json"): `{"packages":{"node_modules/playwright-core":{"version":"1.65.1"}}}`,
+		filepath.Join(core, "package.json"):        `{"version":"1.65.1"}`,
+		filepath.Join(core, "browsers.json"):       `{"browsers":[{"name":"chromium-headless-shell","revision":"1255"}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	platform := "linux64"
+	if runtime.GOARCH == "arm64" {
+		platform = "linux-arm64"
+	}
+	shell := func(revision string) string {
+		return filepath.Join(root, "chromium_headless_shell-"+revision, "chrome-headless-shell-"+platform, "chrome-headless-shell")
+	}
+	executable := shell("1255")
+	for _, file := range []string{shell("1254"), shell("9999"), executable} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := pictureHeadlessShell(playwrightBrowserRoot(t), webapp); err != nil || got != executable {
+		t.Fatalf("custom shell %q %v", got, err)
+	}
+	if err := os.Remove(executable); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pictureHeadlessShell(playwrightBrowserRoot(t), webapp); err == nil || got != "" {
+		t.Fatalf("accepted different cached revision %q %v", got, err)
 	}
 	if err := os.WriteFile(executable, nil, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := pictureHeadlessShell(playwrightBrowserRoot(t)); err != nil || got != executable {
-		t.Fatalf("custom shell %q %v", got, err)
+	if err := os.WriteFile(filepath.Join(core, "package.json"), []byte(`{"version":"1.65.2"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pictureHeadlessShell(playwrightBrowserRoot(t), webapp); err == nil || got != "" {
+		t.Fatalf("accepted unpinned Playwright package %q %v", got, err)
 	}
 	if got := playwrightBrowserRoot(t); got != root {
 		t.Fatalf("custom cache root %q", got)

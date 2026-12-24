@@ -44,7 +44,7 @@ const serverErrorCodes = new Set([
   'idempotency_conflict', 'idempotency_key_required', 'instance_mismatch', 'internal_error', 'invalid_brief',
   'invalid_cursor', 'invalid_filter', 'invalid_query', 'invalid_revision', 'invalid_status', 'invalid_title',
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
-  'schema_unsupported', 'search_too_broad', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
+  'schema_unsupported', 'search_cursor_changed', 'search_too_broad', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured', 'worker_name_changed',
   'no_role_holder', 'job_unassigned', 'ambiguous_recipient', 'role_limit', 'worker_retired',
   'project_presentation_revision_conflict', 'role_brief_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',

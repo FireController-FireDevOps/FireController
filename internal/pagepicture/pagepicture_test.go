@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,6 +144,34 @@ func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
 	}
 	f.reply <- 200
 	code(t, <-done, 401, "unauthorized")
+}
+
+func TestPictureResolvesAuthorizedRetainedProjectHandleAndBindsExactID(t *testing.T) {
+	f := setup(t)
+	const retained = "legacy.project,one:old"
+	for _, statement := range []string{
+		`INSERT INTO projects VALUES('` + retained + `','Retained',3,'synthetic/legacy')`,
+		`INSERT INTO project_handles VALUES('` + retained + `','legacy-project')`,
+		`INSERT INTO workers VALUES('` + retained + `','worker','Worker')`,
+		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent-0','` + retained + `',1,0,0)`,
+	} {
+		if _, err := f.store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A handle cannot lend this separate project to the original connector credential.
+	code(t, f.get(t.Context(), "legacy-project", "worker", jobsPage), 403, "forbidden")
+	f.reply <- 200
+	response := f.getAs(t.Context(), agentToken+"agent-0", "legacy-project", "worker", jobsPage)
+	var picture pagepicturemodel.Picture
+	want := "/projects/" + url.PathEscape(retained)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &picture) != nil || picture.Path != want {
+		t.Fatalf("retained picture: %d %s", response.Code, response.Body)
+	}
+	asked := <-f.asked
+	if asked["project_id"] != retained || asked["path"] != want {
+		t.Fatalf("wrong retained project binding: %v", asked)
+	}
 }
 
 func TestOffUnavailableAndFailedAnswers(t *testing.T) {
@@ -341,5 +370,73 @@ func TestConfigNamesOneSite(t *testing.T) {
 		if err := tc.config.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%+v: %v", tc.config, err)
 		}
+	}
+}
+
+func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		ok     bool
+	}{
+		{"https://fc.example.net", true}, {"https://fc.example.net:8443", true}, {"https://fc.example.net:80", true},
+		{"https://fc.example.net:65535", true}, {"http://localhost", true}, {"http://127.0.0.1:8081", true}, {"http://[::1]:443", true},
+		{"https://fc.example.net:443", false}, {"https://fc.example.net:0443", false},
+		{"http://localhost:80", false}, {"http://127.0.0.1:80", false}, {"http://[::1]:080", false},
+		{"https://fc.example.net:08443", false}, {"https://fc.example.net:65536", false}, {"https://fc.example.net:", false}, {"http://[::1]:", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			cfg := Config{Enabled: true, Service: "http://pictures:8090", Origin: tc.origin}
+			if err := cfg.Validate(); (err == nil) != tc.ok {
+				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestConfigRequiresBrowserSerializedSiteHost(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		ok     bool
+	}{
+		{"https://fc.example.net", true},
+		{"https://fc.example.net.", true},
+		{"https://xn--bcher-kva.example", true},
+		{"https://127.0.0.2", true},
+		{"https://192.0.2.42:8443", true},
+		{"https://[2001:db8::1]", true},
+		{"https://[::ffff:7f00:1]", true},
+		{"https://[1::2:0:0:3:4]", true},
+		{"http://localhost", true},
+		{"http://127.0.0.1:8081", true},
+		{"http://[::1]:443", true},
+		{"https://FC.example.net", false},
+		{"https://bücher.example", false},
+		{"https://XN--BCHER-KVA.example", false},
+		{"https://127.1", false},
+		{"https://0177.0.0.1", false},
+		{"https://0x7f000001", false},
+		{"https://2130706433", false},
+		{"https://127.0.0.1.", false},
+		{"https://foo.42", false},
+		{"https://[2001:DB8::1]", false},
+		{"https://[2001:db8:0:0:0:0:0:1]", false},
+		{"https://[::ffff:127.0.0.1]", false},
+		{"https://[1:0:0:2::3:4]", false},
+		{"https://[fe80::1%25eth0]", false},
+		{"https://[example.net]", false},
+		{"http://127.0.0.2", false},
+		{"http://127.12.1.2:8081", false},
+		{"http://LOCALHOST", false},
+		{"http://localhost.", false},
+		{"http://[0:0:0:0:0:0:0:1]", false},
+		{"http://[::ffff:7f00:1]", false},
+		{"http://fc.example.net", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			cfg := Config{Enabled: true, Service: "http://pictures:8090", Origin: tc.origin}
+			if err := cfg.Validate(); (err == nil) != tc.ok {
+				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
+			}
+		})
 	}
 }

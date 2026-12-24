@@ -79,17 +79,19 @@ type Index struct {
 	path  string
 
 	mu             sync.RWMutex // guards reader against close
+	rankGeneration string       // changes on every opened side-file generation
 	reader         *sql.DB
 	writer         *sql.DB
 	built          atomic.Bool
 	startupPending atomic.Bool // this opened generation has not completed its first comparison
 	readerDamaged  atomic.Bool
 	slots          chan struct{}
+	limit          time.Duration // for one index query; tests on a slow machine raise it
 }
 
 // New prepares an index stored under dir. Run opens and fills it.
 func New(store *core.Store, dir string) *Index {
-	return &Index{store: store, path: filepath.Join(dir, "search-index", "words.sqlite"), slots: make(chan struct{}, 2)}
+	return &Index{store: store, path: filepath.Join(dir, "search-index", "words.sqlite"), slots: make(chan struct{}, 2), limit: queryTimeout}
 }
 
 // Run keeps the index current until ctx ends. A failure only leaves search
@@ -184,6 +186,7 @@ func (x *Index) open(ctx context.Context) error {
 			x.mu.Lock()
 			x.built.Store(built == "1")
 			x.startupPending.Store(true)
+			x.rankGeneration = core.NewID("rank")
 			x.writer = writer
 			x.reader = reader
 			x.mu.Unlock()
@@ -486,6 +489,9 @@ func (x *Index) pruneProjects(ctx context.Context) error {
 			return err
 		}
 		for project, has := range gone {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM state WHERE key=?`, rankRevisionKey(project)); err != nil {
+				return err
+			}
 			if has {
 				if _, err := tx.ExecContext(ctx, `DROP TABLE `+projectWords(project)); err != nil {
 					return err
@@ -688,12 +694,13 @@ func (x *Index) update(ctx context.Context, refs []ref) error {
 			return err
 		}
 		if err := x.write(ctx, func(tx *sql.Tx) error {
+			projects := map[string]bool{}
 			for i, r := range batch {
-				if err := replace(ctx, tx, r, records[i].found, records[i].version, records[i].docs); err != nil {
+				if err := replaceTracked(ctx, tx, r, records[i].found, records[i].version, records[i].docs, projects); err != nil {
 					return err
 				}
 			}
-			return nil
+			return writeRankRevisions(ctx, tx, projects)
 		}); err != nil {
 			return err
 		}
@@ -701,7 +708,28 @@ func (x *Index) update(ctx context.Context, refs []ref) error {
 	return nil
 }
 
+// The rank revision belongs to the same SQLite transaction as the indexed
+// document changes. A follower checkpoint alone cannot invalidate a page.
+func rankRevisionKey(project string) string { return "rank:" + projectWords(project) }
+
+func writeRankRevisions(ctx context.Context, tx *sql.Tx, projects map[string]bool) error {
+	for project := range projects {
+		if err := writeState(ctx, tx, rankRevisionKey(project), core.NewID("rank")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceVersion, docs []doc) error {
+	projects := map[string]bool{}
+	if err := replaceTracked(ctx, tx, r, found, version, docs, projects); err != nil {
+		return err
+	}
+	return writeRankRevisions(ctx, tx, projects)
+}
+
+func replaceTracked(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceVersion, docs []doc, projects map[string]bool) error {
 	hasWords, err := projectHasWords(ctx, tx, r.project)
 	if err != nil {
 		return err
@@ -711,6 +739,9 @@ func replace(ctx context.Context, tx *sql.Tx, r ref, found bool, version sourceV
 	err = tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE project=? AND source=? AND key=?`, r.project, r.source, r.key).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if found || err == nil {
+		projects[r.project] = true
 	}
 	if err == nil {
 		if hasWords {

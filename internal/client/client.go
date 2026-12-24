@@ -784,6 +784,9 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	if status == http.StatusBadRequest && result.Code == "search_too_broad" {
 		result.Message = "Too many matching documents in this search page."
 		result.Action = "Narrow the query or reduce the page size before retrying."
+	} else if status == http.StatusConflict && result.Code == "search_cursor_changed" {
+		result.Message = "Search results changed."
+		result.Action = "Restart the search from the first page without a cursor."
 	} else if status == http.StatusServiceUnavailable && result.Code == "search_unavailable" {
 		result.Message = "Search is starting up."
 		result.Action = "Try the search again in a minute."

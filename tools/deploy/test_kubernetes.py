@@ -1025,6 +1025,20 @@ class PagePictureArgumentTests(unittest.TestCase):
             deployment.page_picture_args(["--page-picture-service","--other"],"enable")
 
 
+    def test_preserves_values_of_unrelated_daemon_options(self):
+        for flag in ("--github-token-file", "-review-catalog",
+                     "--backup-offsite-health-file", "-remote-mcp-allowed-origin"):
+            for value in ("--page-pictures-enabled", "-page-picture-origin",
+                          "--page-picture-service=http://example"):
+                for mode in ("enable", "disable"):
+                    with self.subTest(flag=flag, value=value, mode=mode):
+                        original = [flag, value, "--page-pictures-enabled=false"]
+                        expected = [flag, value] + deployment.page_picture_args([], mode)
+                        self.assertEqual(deployment.page_picture_args(original, mode), expected)
+        with self.assertRaises(ValueError):
+            deployment.page_picture_args(["--github-token-file"], "enable")
+
+
     def test_daemon_boolean_grammar(self):
         valid = ("1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False")
         for value in valid:

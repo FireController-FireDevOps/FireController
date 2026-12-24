@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
 
+const old = new Date(Date.now() - 3600e3);
+const writeOld = async (file) => {
+  await writeFile(file, '');
+  await utimes(file, old, old);
+};
+
 test('concurrent pruners tolerate missing files but do not swallow real removal errors', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-prune-'));
   try {
     const names = Array.from({ length: 202 }, (_, i) =>
       `20260101T000000-page-${i.toString(16).padStart(6, '0')}.png`);
-    await Promise.all(names.map((name) => writeFile(path.join(directory, name), '')));
+    await Promise.all(names.map((name) => writeOld(path.join(directory, name))));
     await writeFile(path.join(directory, 'unrelated'), '');
     // Both pruners snapshot the same files; the second starts removing
     // its stale snapshot only after the first has finished.
@@ -35,7 +41,8 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
     assert.deepEqual((await readdir(directory)).sort(), [...names.slice(2), 'unrelated']);
     // A matching but non-file entry is a genuine non-ENOENT failure.
     await mkdir(path.join(directory, names[0]));
-    await writeFile(path.join(directory, names[1]), '');
+    await utimes(path.join(directory, names[0]), old, old);
+    await writeOld(path.join(directory, names[1]));
     await assert.rejects(prune(directory), (error) => error.code !== 'ENOENT');
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -49,7 +56,7 @@ test('a capture survives its own retention pass after the clock moves backwards'
       `20990101T000000-page-${i.toString(16).padStart(6, '0')}`);
     const current = '20260101T000000-page-aabbcc';
     const names = [...future, current].flatMap((base) => [`${base}.png`, `${base}.txt`]);
-    await Promise.all(names.map((name) => writeFile(path.join(directory, name), '')));
+    await Promise.all(names.map((name) => writeOld(path.join(directory, name))));
     await writeFile(path.join(directory, 'unrelated'), '');
 
     await prune(directory, current);
@@ -57,6 +64,34 @@ test('a capture survives its own retention pass after the clock moves backwards'
     await assert.rejects(prune(directory, '../' + current), /Invalid picture basename/);
     const retained = (await readdir(directory)).sort();
     assert.deepEqual(retained, [...names.filter((name) => !name.startsWith(future[0] + '.')), 'unrelated'].sort());
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('concurrent fresh pairs survive grace; a larger clock rollback can expire another pair', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-grace-'));
+  try {
+    const pair = (base) => ['png', 'txt'].map((kind) => `${base}.${kind}`);
+    const older = Array.from({ length: 100 }, (_, i) =>
+      pair(`20990101T000000-page-${i.toString(16).padStart(6, '0')}`)).flat();
+    const a = '20260101T000000-page-aabbcc';
+    const b = '20260101T000000-page-bbccdd';
+    const fresh = [...pair(a), ...pair(b)];
+    await Promise.all(older.map((name) => writeOld(path.join(directory, name))));
+    await Promise.all(fresh.map((name) => writeFile(path.join(directory, name), '')));
+
+    // Simulate a small backwards clock correction via future mtimes.
+    const withinGrace = new Date(Date.now() + 5 * 60 * 1000);
+    for (const name of fresh) await utimes(path.join(directory, name), withinGrace, withinGrace);
+    await Promise.all([prune(directory, a), prune(directory, b)]);
+    assert.deepEqual((await readdir(directory)).sort(), [...older.slice(2), ...fresh].sort());
+
+    // The other command's pair may expire across a larger rollback.
+    const outsideGrace = new Date(Date.now() + 15 * 60 * 1000);
+    for (const name of fresh) await utimes(path.join(directory, name), outsideGrace, outsideGrace);
+    await prune(directory, a);
+    assert.deepEqual((await readdir(directory)).sort(), [...older.slice(2), ...pair(a)].sort());
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -56,8 +56,8 @@ func TestStdioProgressDeadlineAndUnsupportedWriter(t *testing.T) {
 		}
 	}
 }
-func TestStdioProgressPartialAndResetFailurePoison(t *testing.T) {
-	for _, underlying := range []*progressDeadlineTestWriter{{partial: true}, {resetFailure: true}} {
+func TestStdioProgressResetFailurePoisons(t *testing.T) {
+	for _, underlying := range []*progressDeadlineTestWriter{{resetFailure: true}} {
 		w := &progressStdioWriter{writer: underlying}
 		if _, err := w.Write(progressFrame); err == nil {
 			t.Fatal("unsafe write succeeded")
@@ -88,8 +88,20 @@ func TestStdioProgressActualBlockedPipe(t *testing.T) {
 	if err = out.SetWriteDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = out.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("pipe did not block: %v", err)
+	// Pipe capacity depends on the host page size. Fill it under the
+	// original deadline rather than assuming one write will block.
+	chunk := make([]byte, 64<<10)
+	for {
+		n, err := out.Write(chunk)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("fill pipe: %v", err)
+		}
+		if n != len(chunk) {
+			t.Fatalf("short pipe write: %d of %d", n, len(chunk))
+		}
 	}
 	if err = out.SetWriteDeadline(time.Time{}); err != nil {
 		t.Fatal(err)
@@ -172,5 +184,80 @@ func TestStdioProgressQueuedBehindOrdinaryWriteCancels(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("queued progress ignored cancellation")
+	}
+}
+
+// A short optional write is not a discarded frame: only the bounded, owned
+// suffix can precede the next ordinary response, with no optional I/O meanwhile.
+func TestStdioProgressPartialRetainedUntilRequiredFrame(t *testing.T) {
+	var underlying bytes.Buffer
+	attempts := 0
+	w := &progressStdioWriter{writer: &underlying, tryProgress: func(data []byte) (int, error) {
+		attempts++
+		return underlying.Write(data[:2])
+	}}
+	// bytes.Buffer.Write returns nil with the short count relative to original data.
+	frame := append([]byte(nil), progressFrame...)
+	if n, err := w.Write(frame); n != len(frame) || err != nil {
+		t.Fatalf("partial progress %d %v", n, err)
+	}
+	copy(frame, bytes.Repeat([]byte{'x'}, len(frame)))
+	if n, err := w.Write(progressFrame); n != len(progressFrame) || err != nil || attempts != 1 {
+		t.Fatalf("second progress %d %v, attempts %d", n, err, attempts)
+	}
+	if underlying.Len() != 2 {
+		t.Fatal("optional progress attempted additional I/O")
+	}
+	if n, err := w.Write(resultFrame); n != len(resultFrame) || err != nil {
+		t.Fatalf("ordinary response %d %v", n, err)
+	}
+	if want := append(append([]byte(nil), progressFrame...), resultFrame...); !bytes.Equal(underlying.Bytes(), want) {
+		t.Fatalf("wire %q, want %q", underlying.Bytes(), want)
+	}
+}
+
+func TestStdioProgressPartialDeadlineRetainedUntilResult(t *testing.T) {
+	underlying := &progressDeadlineTestWriter{partial: true}
+	w := &progressStdioWriter{writer: underlying}
+	if n, err := w.Write(progressFrame); n != len(progressFrame) || err != nil {
+		t.Fatalf("partial deadline %d %v", n, err)
+	}
+	if n, err := w.Write(resultFrame); n != len(resultFrame) || err != nil {
+		t.Fatalf("ordinary result %d %v", n, err)
+	}
+	want := append(append([]byte(nil), progressFrame...), resultFrame...)
+	if !bytes.Equal(underlying.Bytes(), want) {
+		t.Fatalf("wire %q, want %q", underlying.Bytes(), want)
+	}
+}
+
+type failedProgressFlushWriter struct {
+	bytes.Buffer
+	calls int
+}
+
+func (w *failedProgressFlushWriter) Write(data []byte) (int, error) {
+	w.calls++
+	n, _ := w.Buffer.Write(data[:1])
+	return n, io.ErrClosedPipe
+}
+
+func TestStdioProgressFailedSuffixFlushPoisonsBeforeResult(t *testing.T) {
+	underlying := &failedProgressFlushWriter{}
+	w := &progressStdioWriter{writer: underlying, tryProgress: func(data []byte) (int, error) {
+		return underlying.Buffer.Write(data[:2])
+	}}
+	if _, err := w.Write(progressFrame); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.Write(resultFrame); n != 0 || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("failed flush %d %v", n, err)
+	}
+	wire := underlying.String()
+	if n, err := w.Write(resultFrame); n != 0 || !errors.Is(err, io.ErrClosedPipe) || underlying.calls != 1 || underlying.String() != wire {
+		t.Fatalf("corrupted wire continued %d %v", n, err)
+	}
+	if wire != string(progressFrame[:3]) {
+		t.Fatalf("ordinary bytes appended to a broken suffix: %q", wire)
 	}
 }

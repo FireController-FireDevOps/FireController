@@ -6,7 +6,10 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -66,16 +69,32 @@ func Sizes() []string { return []string{"desktop", "phone"} }
 
 var identity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
+// Worker pages accept the browser's bounded retained worker ID grammar.
+var workerIdentity = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// validRetainedProjectID mirrors core.ValidRetainedProjectID without making
+// the shared client model depend on the server's storage package. Item IDs
+// retain their own stricter grammar.
+func validRetainedProjectID(id string) bool {
+	return id != "" && len(id) <= 128 && utf8.ValidString(id) && id != "." && id != ".." &&
+		!strings.ContainsAny(id, "/\\%?#") &&
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
 // Path builds the page's address below the site, or reports an invalid request.
 func (r Request) Path(project string) (string, bool) {
 	below, ok := pages[r.Page]
-	if !ok || r.Size != "desktop" && r.Size != "phone" || !identity.MatchString(project) {
+	if !ok || r.Size != "desktop" && r.Size != "phone" || !validRetainedProjectID(project) {
 		return "", false
 	}
 	if takesID := below != "" && below[len(below)-1] == '/'; takesID != (r.ID != "") {
 		return "", false
 	}
-	if r.ID != "" && !identity.MatchString(r.ID) {
+	itemIdentity := identity
+	if r.Page == "worker" {
+		itemIdentity = workerIdentity
+	}
+	if r.ID != "" && !itemIdentity.MatchString(r.ID) {
 		return "", false
 	}
 	if r.Page == "pull_request" {

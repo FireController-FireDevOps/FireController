@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { capture, launch, SIZES, Stop, stop, MAX_FULL_HEIGHT } from './capture.mjs';
 import { prune } from './retention.mjs';
 
@@ -85,17 +86,43 @@ function localCopy(value) {
   return { origin: url.origin };
 }
 
-// Accepts only a page of the selected server.
-function pagePath(page, project) {
-  if (page.startsWith('/') && !page.startsWith('//')) {
-    if (!/^\/projects\/[A-Za-z0-9]/u.test(page)) stop('A page path must start with /projects/.');
-    return page;
+// Match the safe retained project segment used for browser identities. The
+// named and full-path forms are equivalent, including local demo identities.
+function validProjectSegment(project) {
+  return typeof project === 'string' && project.length > 0 && Buffer.byteLength(project, 'utf8') <= 128 &&
+    project !== '.' && project !== '..' && !/[\/\\%?#\p{White_Space}\p{Control}\p{Surrogate}]/u.test(project);
+}
+
+function checkedProjectPath(page) {
+  const invalid = () => stop('A page path must start with /projects/ and contain one safe project segment.');
+  if (!page.startsWith('/projects/')) return invalid();
+  const parts = page.split(/[?#]/u, 1)[0].slice('/projects/'.length).split('/');
+  try {
+    if (!validProjectSegment(decodeURIComponent(parts[0]))) return invalid();
+    // Check the original segments, before URL can normalize traversal or
+    // interpret a backslash as a separator. Queries/fragments retain their
+    // existing semantics; only the navigated path needs this boundary.
+    for (const part of parts.slice(1)) {
+      const decoded = decodeURIComponent(part);
+      if (decoded === '.' || decoded === '..' || /[\/\\%\p{White_Space}\p{Control}\p{Surrogate}]/u.test(decoded))
+        return invalid();
+    }
+  } catch {
+    return invalid();
   }
+  return page;
+}
+
+// Accepts only a page of the selected server.
+export function pagePath(page, project) {
+  if (page.startsWith('//')) stop(`Unknown page "${page}".\n\n${USAGE}`);
+  if (page.startsWith('/')) return checkedProjectPath(page);
   if (!project) stop('Name the project with --project, or give the full /projects/... path.');
+  if (!validProjectSegment(project)) stop('The project must be one safe path segment.');
   const home = `/projects/${encodeURIComponent(project)}`;
   if (page === 'delivery' || page === 'jobs') return home;
   if (!PAGES.includes(page.split(/[/?#]/u)[0])) stop(`Unknown page "${page}".\n\n${USAGE}`);
-  return `${home}/${page}`;
+  return checkedProjectPath(`${home}/${page}`);
 }
 
 // Pictures hold private data, so they may never land inside a Git checkout.
@@ -223,7 +250,22 @@ async function main() {
   }
 }
 
-if (import.meta.main) {
+// Node releases before 24.2 do not expose import.meta.main. Compare the
+// actual entry file on those releases, including direct symlink invocations.
+// An eval/print argument is not a script even if it happens to name this file.
+export async function isEntryPoint(meta, entry, execArgs) {
+  if (typeof meta.main === 'boolean') return meta.main;
+  if (!entry || entry === '-' || execArgs.some(arg =>
+    /^-(?:e|p)/u.test(arg) || /^--(?:eval|print)(?:=|$)/u.test(arg))) return false;
+  try {
+    const [script, module] = await Promise.all([realpath(entry), realpath(fileURLToPath(meta.url))]);
+    return script === module;
+  } catch {
+    return false;
+  }
+}
+
+if (await isEntryPoint(import.meta, process.argv[1], process.execArgv)) {
   try {
     await main();
   } catch (error) {

@@ -188,10 +188,28 @@ async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture t
   }
 }
 
+// The hosted request names the canonical project ID. Compare decoded path
+// segments individually: Go PathEscape and browser encodeURIComponent may
+// spell legacy IDs differently, but an escaped separator is not another segment.
+function requireSettledTarget(origin, target, observed) {
+  let matches = false;
+  try {
+    const expected = new URL(origin + target);
+    const actual = new URL(observed);
+    const segments = (url) => url.pathname.split('/').map(segment => decodeURIComponent(segment));
+    matches = actual.origin === expected.origin &&
+      JSON.stringify(segments(actual)) === JSON.stringify(segments(expected)) &&
+      actual.search === expected.search && actual.hash === expected.hash;
+  } catch {
+    // Malformed or unparseable routes cannot prove the requested identity.
+  }
+  if (!matches) stop('The page opened a different route. No picture was taken.');
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
-export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, settleBudget = 25000, captureDeadline: requestDeadline }) {
+export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, requireRequestedRoute = false, settleBudget = 25000, captureDeadline: requestDeadline }) {
   const context = await browser.newContext({
     ...SIZES[size],
     ...(scale ? { deviceScaleFactor: scale } : {}),
@@ -240,6 +258,9 @@ export async function capture(browser, { origin, target, size, full = false, coo
     // Never retry into another route, even if it has the same height, or
     // accept a transient navigation that returned to the original URL.
     const settledURL = page.url();
+    // Authentication may navigate before settling. The final route must be
+    // the one the hosted daemon labels, not another same-origin page.
+    if (requireRequestedRoute) requireSettledTarget(origin, target, settledURL);
     let navigated = false;
     page.on('framenavigated', frame => {
       if (frame === page.mainFrame()) navigated = true;
@@ -279,6 +300,8 @@ export async function capture(browser, { origin, target, size, full = false, coo
       if (before.waiting || after.waiting) state = 'still-loading';
       const layoutChanged = height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX));
       // Same-sized live updates can change the meaning of the picture without changing its geometry.
+      // Equality is a bounded sampling check, not an atomic renderer snapshot:
+      // a transient A-to-B-to-A update can be missed.
       if (layoutChanged || beforeText !== text) {
         if (attempt === 1) stop(layoutChanged
           ? 'The page layout changed during capture. No picture was taken.'
@@ -297,6 +320,23 @@ export async function capture(browser, { origin, target, size, full = false, coo
       };
     }
   } finally {
-    await context.close();
+    if (requestDeadline !== undefined) {
+      // The service owns an outer deadline and retires the entire browser on failure.
+      await context.close();
+    } else {
+      // The standalone command owns the browser. A renderer that ignores context
+      // closure must not prevent the command's finally from closing that browser.
+      let timer;
+      try {
+        await Promise.race([
+          context.close(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Stop('The browser context did not close. No picture was taken.')), 3000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
 }
