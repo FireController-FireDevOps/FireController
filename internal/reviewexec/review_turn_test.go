@@ -708,6 +708,28 @@ func TestReviewTurnReleaseAfterAllowanceQuestion(t *testing.T) {
 	}
 }
 
+// A CLI request can be released after its login's remaining reviews were saved.
+// That answer stays valid history: on 24 Dec 2026 it stopped every CLI review.
+func TestReviewTurnReleaseAfterCLIAllowance(t *testing.T) {
+	f := newTurnFixture(t, "cli", 2, 4)
+	request := f.ask(t, 2)
+	a := f.claim(t, request)
+	f.ask(t, 4)
+	f.promote(t, 4)
+	f.release(t, a, admitWithAllowance(t, f.attemptFixture, a, attemptProject, 2, 2))
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("the saved answer is not valid history", err)
+	}
+	remaining, at, err := latestCLICapacityAllowance(t.Context(), f.store.DB(), a.Provider, a.Account)
+	if err != nil || remaining != 2 || at.IsZero() {
+		t.Fatal("the login lost its newest answer", remaining, at, err)
+	}
+	moved, _ := f.queued(t, 4)
+	if b := f.claim(t, moved); b.ID == "" {
+		t.Fatal("the moved PR did not get the slot")
+	}
+}
+
 // A request that waited out a CodeRabbit cooldown and was then released keeps
 // both parts of its history valid.
 func TestReviewTurnReleaseAfterCooldown(t *testing.T) {
