@@ -734,8 +734,10 @@ func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWa
 func toolCallBudget(name string, args arguments) time.Duration {
 	timeout := 5 * time.Second
 	switch name {
-	case "actions_liveness_read", "actions_run_read", "actions_job_log_read":
+	case "actions_liveness_read", "actions_job_log_read":
 		timeout = client.ActionsDiagnosticBudget
+	case "actions_run_read":
+		timeout = client.ActionsRunBudget(args.actionsRunDiagnostic.WaitSeconds)
 	case pagePictureTool:
 		timeout = pagepicturemodel.RequestBudget
 	case "wait_for_messages":

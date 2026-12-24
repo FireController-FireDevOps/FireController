@@ -12,7 +12,7 @@ func parseActionsRunDiagnostic(args []string) (*client.ActionsRunDiagnosticOptio
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		flag, raw, assigned := strings.Cut(args[i], "=")
-		if (flag != "--run" && flag != "--attempt" && flag != "--limit") || seen[flag] {
+		if (flag != "--run" && flag != "--attempt" && flag != "--limit" && flag != "--wait-seconds") || seen[flag] {
 			return nil, false
 		}
 		seen[flag] = true
@@ -37,6 +37,11 @@ func parseActionsRunDiagnostic(args []string) (*client.ActionsRunDiagnosticOptio
 				return nil, false
 			}
 			o.Limit = int(value)
+		case "--wait-seconds":
+			if value > 900 {
+				return nil, false
+			}
+			o.WaitSeconds = int(value)
 		}
 	}
 	return o, client.ValidateActionsRunDiagnosticOptions(*o) == nil
