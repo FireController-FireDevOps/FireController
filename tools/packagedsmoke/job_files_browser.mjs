@@ -129,7 +129,7 @@ try {
       const called = tab.getByLabel('What should agents call you?');
       if (name === 'inbox' && (await called.isVisible())) {
         await called.fill('Sam');
-        await tab.getByRole('button', { name: 'Save' }).click();
+        await tab.getByRole('button', { name: 'Save', exact: true }).click();
         await called.waitFor({ state: 'detached' });
       }
       await tab.evaluate(() => scrollTo(0, 0));
