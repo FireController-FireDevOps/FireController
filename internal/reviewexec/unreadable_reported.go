@@ -2,8 +2,6 @@ package reviewexec
 
 import (
 	"context"
-	"strconv"
-	"strings"
 )
 
 const unreadableSubject = "review_record_unreadable/"
@@ -18,15 +16,16 @@ type UnreadableReview struct {
 type reportedUnreadableKey struct{}
 
 // WithReportedUnreadable lets the snapshot checks in this package pass over
-// records of the PRs whose damage is already an open health issue in the same
+// records of the PRs whose damage is, or was, a health issue in the same
 // database, and returns those PRs. One damaged record would otherwise fail
-// every backup of the installation. Damage nobody has reported still fails.
+// every backup of the installation, also after its PR has been put right,
+// because the record is kept. Damage nobody has reported still fails.
 func WithReportedUnreadable(ctx context.Context, q EvidenceQuery) (context.Context, []UnreadableReview, error) {
 	known, err := hasHealthIssues(ctx, q)
 	if err != nil || !known {
 		return ctx, nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT subject `+reportedUnreadableSQL+` ORDER BY subject`, len(unreadableSubject), unreadableSubject)
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT subject `+reportedUnreadableSQL+` ORDER BY subject`, len(unreadableSubject), unreadableSubject)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -38,12 +37,10 @@ func WithReportedUnreadable(ctx context.Context, q EvidenceQuery) (context.Conte
 		if err := rows.Scan(&subject); err != nil {
 			return ctx, nil, err
 		}
-		project, number, ok := strings.Cut(strings.TrimPrefix(subject, unreadableSubject), "/")
-		pull, err := strconv.ParseInt(number, 10, 64)
-		if !ok || err != nil || !identifier.MatchString(project) || pull < 0 {
+		review, ok := parseUnreadableSubject(subject)
+		if !ok {
 			continue
 		}
-		review := UnreadableReview{ProjectID: project, PullNumber: pull}
 		if !reported[review] {
 			reported[review] = true
 			list = append(list, review)
@@ -55,7 +52,7 @@ func WithReportedUnreadable(ctx context.Context, q EvidenceQuery) (context.Conte
 	return context.WithValue(ctx, reportedUnreadableKey{}, reported), list, nil
 }
 
-const reportedUnreadableSQL = `FROM instance_health_issues WHERE state='open' AND kind='controller_fault' AND substr(subject,1,?)=?`
+const reportedUnreadableSQL = `FROM instance_health_issues WHERE kind='controller_fault' AND substr(subject,1,?)=?`
 
 // hasHealthIssues is false for a backup from before health issues.
 func hasHealthIssues(ctx context.Context, q EvidenceQuery) (known bool, err error) {
@@ -70,7 +67,7 @@ func OldestReportedUnreadable(ctx context.Context, q EvidenceQuery) (since strin
 	if err != nil || !known {
 		return "", err
 	}
-	err = q.QueryRowContext(ctx, `SELECT COALESCE(min(first_seen_at),'') `+reportedUnreadableSQL, len(unreadableSubject), unreadableSubject).Scan(&since)
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(min(first_seen_at),'') `+reportedUnreadableSQL+` AND state='open'`, len(unreadableSubject), unreadableSubject).Scan(&since)
 	return since, err
 }
 

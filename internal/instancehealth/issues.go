@@ -83,6 +83,8 @@ type observation struct {
 	// coordinatorOf and coordinatorSteps also tell that project's coordinator
 	// what to do, once, about an operator issue it can clear.
 	coordinatorOf, coordinatorSteps string
+	// toldWorker of the same project hears once that its coordinator was asked.
+	toldWorker, toldBody string
 	// coordinatorRepositories is coordinatorOf for an issue that hits several
 	// projects, by repository name.
 	coordinatorRepositories []string
@@ -303,7 +305,10 @@ func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o ob
 		return err
 	}
 	if o.coordinatorOf != "" {
-		return tellCoordinator(ctx, tx, ops, issue, o.coordinatorOf, "", o.coordinatorSteps)
+		if err := tellCoordinator(ctx, tx, ops, issue, o.coordinatorOf, "", o.coordinatorSteps); err != nil {
+			return err
+		}
+		return tellWorker(ctx, tx, issue, o.coordinatorOf, o.toldWorker, o.toldBody)
 	}
 	for _, repository := range o.coordinatorRepositories {
 		var project string
@@ -676,9 +681,10 @@ func scanIssues(rows *sql.Rows) ([]Issue, error) {
 	return out, rows.Close()
 }
 
-// pruneResolved drops old resolved rows in one bounded batch.
+// pruneResolved drops old resolved rows in one bounded batch. It keeps the
+// reports of unreadable review records: backups pass over the records they name.
 func pruneResolved(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM instance_health_issues WHERE id IN (SELECT id FROM instance_health_issues WHERE state='resolved' AND last_seen_at<? ORDER BY last_seen_at LIMIT 100)`, stamp(now.Add(-resolvedRetention)))
+	_, err := tx.ExecContext(ctx, `DELETE FROM instance_health_issues WHERE id IN (SELECT id FROM instance_health_issues WHERE state='resolved' AND last_seen_at<? AND subject NOT LIKE 'review\_record\_unreadable/%' ESCAPE '\' ORDER BY last_seen_at LIMIT 100)`, stamp(now.Add(-resolvedRetention)))
 	return err
 }
 

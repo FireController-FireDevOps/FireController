@@ -113,12 +113,6 @@ func validFindingRouteID(id string) bool { return hostedObservationID(id, "revie
 func validRouteTarget(n int64) bool      { return n >= 0 && n <= 2147483647 }
 func validRoutePull(n int64) bool        { return n > 0 && n <= 2147483647 }
 
-// routeAuthorityUnavailable identifies only the receiving-PR facts refusal.
-// A failed SQL query or shared storage error must not become a local hold.
-type routeAuthorityUnavailable struct{ error }
-
-func (e *routeAuthorityUnavailable) Unwrap() error { return e.error }
-
 func routeStorageError() error {
 	return core.Fail("storage_unavailable", "Stored finding route is unavailable.", 500)
 }
@@ -618,7 +612,7 @@ func pendingIncomingRoutes(ctx context.Context, tx *sql.Tx, project string, pull
 	}
 	pending += entries
 	if dirty || pending < 0 || pending > 1<<53-1 {
-		return 0, &automaticProjectStateError{&routeAuthorityUnavailable{routeStorageError()}}
+		return 0, &automaticProjectStateError{routeStorageError()}
 	}
 	return pending, nil
 }

@@ -463,7 +463,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		deployWaitFile = filepath.Join(filepath.Dir(*restoreProofFile), "deploy-wait.json")
 		keyCopyFile = filepath.Join(filepath.Dir(*restoreProofFile), "backup-key.json")
 	}
-	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, KeyCopyFile: keyCopyFile, Alive: alive, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), RefusedWebhooks: refusedWebhooks, Report: func(err error) { diagnosticError(stderr, err) }})
+	monitor := instancehealth.New(store, instancehealth.Config{DataDir: *dataDir, OffsiteFiles: backupHealthFiles, RestoreProofFile: *restoreProofFile, DeployWaitFile: deployWaitFile, KeyCopyFile: keyCopyFile, Alive: alive, LocalBackup: backup.ReadHealthRecord, Pusher: pusher, BranchCI: branchCIReaders(execution, drivers), UnreadableRecords: execution.ReportUnreadable, RefusedWebhooks: refusedWebhooks, Report: func(err error) { diagnosticError(stderr, err) }})
 	questions := jobs.NewQuestionPusher(store, nil, func(err error) { diagnosticError(stderr, err) })
 	if err = boot.ReportPrevious(ctx); err != nil {
 		diagnosticError(stderr, err)

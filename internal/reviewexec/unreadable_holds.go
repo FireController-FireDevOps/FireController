@@ -24,6 +24,7 @@ const (
 	recordRounds   = "rounds"
 	recordPause    = "pause"
 	recordSettings = "settings"
+	recordResult   = "result"
 
 	fixTreatAsEnded  = "treat_as_ended"
 	fixSetRounds     = "set_reviews_left"
@@ -33,7 +34,6 @@ const (
 	fixEndedByItself = "ended_by_itself"
 	fixCounted       = "counted_from_history"
 	fixReturned      = "returned_to_queue"
-	fixKnown         = "kept_as_known"
 )
 
 // RecordHold is one hold that a saved record nobody can read causes.
@@ -44,9 +44,14 @@ type RecordHold struct {
 	Channel     string `json:"channel,omitempty"`
 	OperationID string `json:"operation_id,omitempty"`
 	// Revision is what a normal save over this record must expect.
-	Revision int64    `json:"revision,omitempty"`
-	Used     int64    `json:"used,omitempty"`
-	Actions  []string `json:"actions"`
+	Revision int64 `json:"revision,omitempty"`
+	Used     int64 `json:"used,omitempty"`
+	// Problem and Actions are written for people.
+	Problem string            `json:"problem"`
+	Actions []RecordFixOption `json:"actions"`
+	// SettlesByItself is true while FireController is still expected to put it
+	// right, so nobody has been asked yet.
+	SettlesByItself bool `json:"settles_by_itself,omitempty"`
 	// Token names the damaged rows as they are now. An action repeats it and
 	// is refused once any of them has changed.
 	Token string `json:"token"`
@@ -54,7 +59,7 @@ type RecordHold struct {
 	kept string
 	lost lostSettings
 	left *roundsLeft
-	// settles says that the hold ends without anyone, once it is noticed.
+	// settles says that the next sweep ends the hold.
 	settles bool
 }
 
@@ -119,18 +124,16 @@ func keptValue(value any) any {
 	return text
 }
 
-func (k keptRows) seal() (kept, token string, err error) {
+func (h *RecordHold) seal(k keptRows) error {
 	body, err := json.Marshal(k)
 	if err != nil {
-		return "", "", err
+		return err
 	}
-	sum := sha256.Sum256(body)
-	return string(body), hex.EncodeToString(sum[:]), nil
-}
-
-func (h *RecordHold) seal(k keptRows) (err error) {
-	h.kept, h.Token, err = k.seal()
-	return err
+	h.kept = string(body)
+	sum := sha256.Sum256(append([]byte(h.key()+"\x00"), body...))
+	h.Token = hex.EncodeToString(sum[:])
+	h.describe()
+	return nil
 }
 
 // damagedRecord separates a row that cannot be read from failed storage. Only
@@ -167,9 +170,28 @@ func (e *Engine) recordHolds(ctx context.Context, tx *sql.Tx, project string, pu
 			if err != nil {
 				return nil, err
 			}
+			if hold == nil {
+				if hold, err = resultHold(ctx, tx, project, number, channel); err != nil {
+					return nil, err
+				}
+			}
 			if hold != nil {
 				holds = append(holds, *hold)
 			}
+		}
+		found, err := readSentFindings(ctx, tx, project, number)
+		if err != nil {
+			return nil, err
+		}
+		if found.hold == nil {
+			continue
+		}
+		checked, err := findingsChecked(ctx, tx, *found.hold)
+		if err != nil {
+			return nil, err
+		}
+		if !checked {
+			holds = append(holds, *found.hold)
 		}
 	}
 	running, err := e.runningHolds(ctx, tx, project, pull)
@@ -203,7 +225,7 @@ func pauseHold(ctx context.Context, tx *sql.Tx, project string, pull int64) (*Re
 	if damaged, err := damagedRecord(ctx, err); err != nil || !damaged {
 		return nil, err
 	}
-	hold := RecordHold{ProjectID: project, PullNumber: pull, Record: recordPause, Actions: []string{fixKeepPaused, fixResume}}
+	hold := RecordHold{ProjectID: project, PullNumber: pull, Record: recordPause}
 	kept := keptRows{}
 	if err := kept.add(ctx, tx, "review_pull_scheduling", `project_id=? AND pull_number=?`, project, pull); err != nil {
 		return nil, err
@@ -264,7 +286,7 @@ func (e *Engine) settingsHolds(ctx context.Context, tx *sql.Tx, project string) 
 	if !configurationLost && !scheduleLost && !policyLost {
 		return nil, queue, nil
 	}
-	hold := RecordHold{ProjectID: project, Record: recordSettings, Actions: []string{fixSaveSettings}}
+	hold := RecordHold{ProjectID: project, Record: recordSettings}
 	kept := keptRows{}
 	if configurationLost {
 		if err := kept.add(ctx, tx, "review_execution_config", `project_id=?1 AND revision=(SELECT max(revision) FROM review_execution_config WHERE project_id=?1)`, project); err != nil {

@@ -183,6 +183,8 @@ type Engine struct {
 	unreadableMu             sync.Mutex
 	unreadableNext           map[string]time.Time
 	unreadablePending        map[string]unreadableRecord
+	unreadableSeen           map[UnreadableReview]time.Time
+	sweepStarted             time.Time
 	// driving holds the requests that a driver of this process works on now,
 	// and unreadableRunning the running reviews whose records it had to skip.
 	driving                    map[string]bool

@@ -25,6 +25,8 @@ const (
 	// unreadableHostedLimit is how long GitHub must show no running check
 	// before a Hosted review counts as ended without one.
 	unreadableHostedLimit = 2 * time.Hour
+	// unreadableAskAfter is the time that GitHub's answer may still take then.
+	unreadableAskAfter = 15 * time.Minute
 )
 
 func runningState(state string) bool {
@@ -216,7 +218,7 @@ func (e *Engine) runningHolds(ctx context.Context, tx *sql.Tx, project string, p
 	}
 	var candidates []RecordHold
 	for rows.Next() {
-		hold := RecordHold{Record: recordRunning, Actions: []string{fixTreatAsEnded}}
+		hold := RecordHold{Record: recordRunning}
 		if err := rows.Scan(&hold.ProjectID, &hold.PullNumber, &hold.Channel, &hold.OperationID); err != nil {
 			rows.Close()
 			return nil, err
@@ -261,10 +263,22 @@ func (e *Engine) fillRunningHold(ctx context.Context, tx *sql.Tx, hold *RecordHo
 			return err
 		}
 	}
-	if !e.reviewDriven(hold.OperationID) {
+	if e.reviewDriven(hold.OperationID) {
+		hold.SettlesByItself = true
+	} else {
 		// Our process is gone, or the request was only being prepared.
 		if err := tx.QueryRowContext(ctx, `SELECT o.state='preparing' OR EXISTS(SELECT 1 FROM review_execution_reservations r WHERE r.attempt_id=o.attempt_id AND r.action_class='cli' AND r.execution_ended_at<>'') FROM review_operations o WHERE o.id=?`, hold.OperationID).Scan(&hold.settles); err != nil {
 			return err
+		}
+		hold.SettlesByItself = hold.settles
+		if hold.Channel == "hosted" && !hold.settles {
+			// GitHub settles most of these, at the latest after the limit.
+			var updated string
+			if err := tx.QueryRowContext(ctx, `SELECT CAST(updated_at AS TEXT) FROM review_operations WHERE id=?`, hold.OperationID).Scan(&updated); err != nil {
+				return err
+			}
+			since, known := attemptRecordedTime(updated)
+			hold.SettlesByItself = known && time.Since(since) < unreadableHostedLimit+unreadableAskAfter
 		}
 	}
 	return hold.seal(kept)
@@ -493,6 +507,9 @@ const unreadableSweepInterval = 2 * time.Minute
 // RunUnreadableSweep puts damage right that needs nobody, soon after it is
 // known to be safe.
 func (e *Engine) RunUnreadableSweep(ctx context.Context) {
+	e.unreadableMu.Lock()
+	e.sweepStarted = time.Now()
+	e.unreadableMu.Unlock()
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
 	for {

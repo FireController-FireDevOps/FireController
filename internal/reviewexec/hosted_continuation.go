@@ -197,7 +197,7 @@ func (e *Engine) pendingHostedContinuation(ctx context.Context, tx *sql.Tx, proj
 				}
 				if r.Reason == "routed_findings_pending" {
 					clear, err := continuationRouteWaitClear(r, func() (int64, error) {
-						return pendingIncomingRoutes(ctx, tx, project, pull)
+						return readableIncomingRoutes(ctx, tx, project, pull)
 					})
 					if err != nil {
 						return nil, err

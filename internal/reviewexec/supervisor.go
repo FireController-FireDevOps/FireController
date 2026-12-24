@@ -763,11 +763,6 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			var unavailable *routeAuthorityUnavailable
-			if errors.As(err, &unavailable) {
-				// Admission rolled back without recording external intent.
-				return e.finishPreparation(ctx, a, "held", "routed_findings_unavailable")
-			}
 			var refusal *core.Error
 			if errors.As(err, &refusal) && refusal.Code == ReviewOrderChangedReason {
 				return nil // already released, in the write that refused it

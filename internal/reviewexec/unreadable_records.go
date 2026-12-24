@@ -111,6 +111,7 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 	now := time.Now()
 	e.unreadableMu.Lock()
 	defer e.unreadableMu.Unlock()
+	e.seenUnreadable(project, pull, now)
 	if e.unreadableNext[key].After(now) {
 		if _, waiting := e.unreadablePending[key]; waiting && record.shared {
 			e.unreadablePending[key] = record

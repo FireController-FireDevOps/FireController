@@ -37,7 +37,7 @@ func roundsHold(ctx context.Context, tx *sql.Tx, project string, pull int64, cha
 	if damaged, err := damagedRecord(ctx, err); err != nil || !damaged {
 		return nil, err
 	}
-	hold := RecordHold{ProjectID: project, PullNumber: pull, Record: recordRounds, Channel: channel, Actions: []string{fixSetRounds}}
+	hold := RecordHold{ProjectID: project, PullNumber: pull, Record: recordRounds, Channel: channel}
 	kept := keptRows{}
 	for _, table := range []string{"review_round_controls", "review_round_changes", "review_round_operation_bindings"} {
 		if err := kept.add(ctx, tx, table, `project_id=? AND pull_number=? AND channel=?`, project, pull, channel); err != nil {
@@ -49,6 +49,7 @@ func roundsHold(ctx context.Context, tx *sql.Tx, project string, pull int64, cha
 		return nil, err
 	}
 	hold.left, hold.settles, hold.Used = &left, left.known, left.control.Used
+	hold.SettlesByItself = hold.settles
 	if err := hold.seal(kept); err != nil {
 		return nil, err
 	}
@@ -233,7 +234,7 @@ func (e *Engine) settleRounds(ctx context.Context, hold RecordHold) error {
 	if err != nil || !fixed {
 		return err
 	}
-	lane := map[string]string{"cli": "CLI", "hosted": "Hosted"}[hold.Channel]
+	lane := laneNames[hold.Channel]
 	e.noteSettled(hold, fmt.Sprintf("FireController could not read how many %s reviews PR #%d has left. It counted them again from the limit and the reviews already done. Nobody needs to do anything. ", lane, hold.PullNumber))
 	slog.WarnContext(ctx, "Review limit counted again", "project_id", hold.ProjectID, "pull_number", hold.PullNumber, "channel", hold.Channel)
 	e.wakeMergeGate()
