@@ -86,11 +86,12 @@ type Index struct {
 	startupPending atomic.Bool // this opened generation has not completed its first comparison
 	readerDamaged  atomic.Bool
 	slots          chan struct{}
+	limit          time.Duration // for one index query; tests on a slow machine raise it
 }
 
 // New prepares an index stored under dir. Run opens and fills it.
 func New(store *core.Store, dir string) *Index {
-	return &Index{store: store, path: filepath.Join(dir, "search-index", "words.sqlite"), slots: make(chan struct{}, 2)}
+	return &Index{store: store, path: filepath.Join(dir, "search-index", "words.sqlite"), slots: make(chan struct{}, 2), limit: queryTimeout}
 }
 
 // Run keeps the index current until ctx ends. A failure only leaves search
