@@ -29,7 +29,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		case "review_execution":
 			steps = [][]string{core.AttemptStartedAheadStep}
 		case "review_scheduling":
-			steps = [][]string{core.AutoEnrollStep}
+			steps = [][]string{core.AutoEnrollStep, core.MergeCIPassStep}
 		case "review_route_policy":
 			steps = [][]string{core.RouteEntriesStep}
 		case "review_execution_indexes":

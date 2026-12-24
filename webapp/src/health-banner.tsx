@@ -18,6 +18,7 @@ const healthLabels: Record<string, string> = {
   coderabbit_chat_limit: 'CodeRabbit chat limit',
   computer_quiet: 'Computer gone quiet',
   contact_missing: 'Project has no coordinator',
+  ci_read_passed: 'CI passed by a coordinator',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
   wake_stuck: 'Worker wake stuck',

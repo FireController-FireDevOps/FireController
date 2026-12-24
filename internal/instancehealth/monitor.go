@@ -224,6 +224,14 @@ func (m *Monitor) Check(ctx context.Context) error {
 		return err
 	}
 	findings = append(findings, chat)
+	passed := finding{kind: ciPassedKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		passed, err = ciPasses(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	findings = append(findings, passed)
 	partly := []string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
 		partly, err = partlyReadReviews(ctx, tx, now)

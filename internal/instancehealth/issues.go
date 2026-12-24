@@ -83,6 +83,9 @@ type observation struct {
 	// coordinatorOf and coordinatorSteps also tell that project's coordinator
 	// what to do, once, about an operator issue it can clear.
 	coordinatorOf, coordinatorSteps string
+	// coordinatorRepositories is coordinatorOf for an issue that hits several
+	// projects, by repository name.
+	coordinatorRepositories []string
 }
 
 // finding is one detector's complete result for a kind. Open issues of an
@@ -292,14 +295,30 @@ func readOpenIssue(ctx context.Context, tx *sql.Tx, kind, subject string) (Issue
 }
 
 func observe(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
-	if err := recordObservation(ctx, tx, ops, now, o); err != nil || o.coordinatorOf == "" {
+	if err := recordObservation(ctx, tx, ops, now, o); err != nil || o.coordinatorOf == "" && len(o.coordinatorRepositories) == 0 {
 		return err
 	}
 	issue, err := readOpenIssue(ctx, tx, o.kind, short(o.subject, 160))
 	if err != nil {
 		return err
 	}
-	return tellCoordinator(ctx, tx, ops, issue, o.coordinatorOf, "", o.coordinatorSteps)
+	if o.coordinatorOf != "" {
+		return tellCoordinator(ctx, tx, ops, issue, o.coordinatorOf, "", o.coordinatorSteps)
+	}
+	for _, repository := range o.coordinatorRepositories {
+		var project string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM projects WHERE lower(repository)=lower(?) AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=projects.id)`, repository).Scan(&project)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err == nil {
+			err = tellCoordinator(ctx, tx, ops, issue, project, "", o.coordinatorSteps)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func recordObservation(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, o observation) error {
