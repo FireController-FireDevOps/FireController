@@ -9,6 +9,76 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { pagePath, signIn } from './pageshot.mjs';
 
+test('isolation initialization requires each successful route and address inspection',
+  { skip: process.platform !== 'linux' }, async t => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-isolation-'));
+    try {
+      // Only inert ip/awk commands may be resolved. No host network query or mutation
+      // is possible, even when the script fails or invokes an unexpected command.
+      const trace = path.join(directory, 'trace');
+      await writeFile(path.join(directory, 'ip'), `#!/bin/sh
+printf '%s\n' "$*" >> "$TRACE"
+case "$*" in
+  '-4 route show default dev eth0')
+    case "$SCENARIO" in
+      initial-fail) exit 7;;
+      initial-partial) printf '%s\n' 'default via 192.0.2.1 dev eth0'; exit 7;;
+      default-present) printf '%s\n' 'default via 192.0.2.1 dev eth0';;
+    esac;;
+  '-4 route show default')
+    case "$SCENARIO" in
+      final-ipv4-fail) exit 8;;
+      final-ipv4-present) printf '%s\n' 'default via 192.0.2.2 dev eth1';;
+    esac;;
+  '-6 addr show dev eth0')
+    case "$SCENARIO" in
+      final-ipv6-fail) exit 9;;
+      final-ipv6-present) printf '%s\n' 'inet6 2001:db8::1/64';;
+    esac;;
+  '-4 route replace 192.0.2.10/32 via 192.0.2.1 dev eth0' | '-4 route del default dev eth0' | 'link set dev eth0 addrgenmode none' | '-6 addr flush dev eth0' | '-6 route flush table local dev eth0') ;;
+  *) exit 99;;
+esac
+`, { mode: 0o700 });
+      await writeFile(path.join(directory, 'awk'), `#!/bin/sh
+printf '%s\n' 'awk' >> "$TRACE"
+[ "$SCENARIO" != awk-fail ] || exit 10
+read -r first second gateway rest || exit 0
+printf '%s\n' "$gateway"
+`, { mode: 0o700 });
+      const script = fileURLToPath(new URL('./only-firecontroller.sh', import.meta.url));
+      for (const scenario of [
+        'initial-fail', 'initial-partial', 'awk-fail', 'final-ipv4-fail', 'final-ipv6-fail',
+        'final-ipv4-present', 'final-ipv6-present', 'already-isolated', 'default-present',
+      ]) {
+        await t.test(scenario, async () => {
+          await writeFile(trace, '');
+          const run = spawnSync('/bin/sh', [script], {
+            env: { PATH: directory, TRACE: trace, SCENARIO: scenario, FIRECONTROLLER_SERVICE_HOST: '192.0.2.10' },
+            encoding: 'utf8', timeout: 3000,
+          });
+          assert.equal(run.error, undefined, scenario);
+          const commands = (await readFile(trace, 'utf8')).trim().split('\n');
+          const expected = {
+            'initial-fail': 7, 'initial-partial': 7, 'awk-fail': 10, 'final-ipv4-fail': 8, 'final-ipv6-fail': 9,
+            'final-ipv4-present': 1, 'final-ipv6-present': 1, 'already-isolated': 0, 'default-present': 0,
+          }[scenario];
+          assert.equal(run.status, expected, scenario);
+          if (scenario.startsWith('initial-')) {
+            assert.deepEqual(commands, ['-4 route show default dev eth0'], scenario);
+          } else if (scenario === 'awk-fail') {
+            assert.deepEqual(commands, ['-4 route show default dev eth0', 'awk'], scenario);
+          } else if (expected === 0) {
+            assert.equal(commands.includes('-4 route del default dev eth0'), scenario === 'default-present');
+            assert.equal(commands.includes('-4 route replace 192.0.2.10/32 via 192.0.2.1 dev eth0'), scenario === 'default-present');
+            assert.deepEqual(commands.slice(-2), ['-4 route show default', '-6 addr show dev eth0']);
+          }
+        });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
 test('empty profile credentials refuse before creating output or opening a browser', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-profile-'));
   try {
