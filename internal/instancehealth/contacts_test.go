@@ -60,7 +60,7 @@ func TestMissingCoordinatorHealthLifecycle(t *testing.T) {
 	if state, _, _ := row(f.home); state != "resolved" {
 		t.Fatal("a paused coordinator counted as missing")
 	}
-	if w := f.do(http.MethodPost, "/api/v1/projects/"+f.home+"/workers/"+f.observer+"/retire", f.admin, "", map[string]any{"reason": "done"}); w.Code >= 300 {
+	if w := f.do(http.MethodPost, "/api/v1/projects/"+f.home+"/workers/"+f.observer+"/retire", f.admin, "", map[string]any{}); w.Code >= 300 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	row(f.home)

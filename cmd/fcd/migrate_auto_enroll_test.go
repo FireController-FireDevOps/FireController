@@ -9,8 +9,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// The review_scheduling 2 to 3 step adds the author queueing table exactly as
-// the baseline creates it, and keeps the scheduling rows already there.
+// The review_scheduling 2 to 4 steps add the author queueing and CI pass tables
+// exactly as the baseline creates them, and keep the scheduling rows already
+// there.
 func TestMigrateAddsAutoEnrollTable(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	var stdout, stderr bytes.Buffer
@@ -21,7 +22,7 @@ func TestMigrateAddsAutoEnrollTable(t *testing.T) {
 	schema := func(db *sql.DB) string {
 		t.Helper()
 		var text string
-		if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='review_auto_enroll'`).Scan(&text); err != nil {
+		if err := db.QueryRow(`SELECT group_concat(sql,char(10)) FROM (SELECT sql FROM sqlite_schema WHERE name IN ('review_auto_enroll','review_merge_ci_passes') ORDER BY name)`).Scan(&text); err != nil {
 			t.Fatal(err)
 		}
 		return text
@@ -32,6 +33,7 @@ func TestMigrateAddsAutoEnrollTable(t *testing.T) {
 	}
 	baseline := schema(db)
 	if _, err := db.Exec(`DROP TABLE review_auto_enroll;
+		DROP TABLE review_merge_ci_passes;
 		UPDATE metadata SET value='2' WHERE key='schema:review_scheduling';
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture')`); err != nil {
 		t.Fatal(err)
@@ -58,7 +60,7 @@ func TestMigrateAddsAutoEnrollTable(t *testing.T) {
 	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_scheduling'),(SELECT count(*) FROM projects),(SELECT count(*) FROM review_auto_enroll)`).Scan(&version, &after, &rows); err != nil {
 		t.Fatal(err)
 	}
-	if version != "3" || after != before || rows != 0 {
+	if version != "4" || after != before || rows != 0 {
 		t.Fatalf("review_scheduling v%s, projects %d->%d, rules rows %d", version, before, after, rows)
 	}
 }
