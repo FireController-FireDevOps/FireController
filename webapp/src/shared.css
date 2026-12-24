@@ -1,6 +1,17 @@
 /* Pieces that look the same wherever they are used. A page's own stylesheet
    places them; it doesn't restyle them. See docs/design-rules/gui.md. */
 
+/* Text sizes. The review queue's dense tiles, page titles and the public pages
+   keep their own. */
+:root {
+  --text-title: 1.1rem;
+  --text-xl: 1rem;
+  --text-l: 0.92rem;
+  --text-m: 0.86rem;
+  --text-s: 0.8rem;
+  --text-xs: 0.72rem;
+}
+
 /* What a colour says. Everything that shows one of these uses these values. */
 .tone-plain {
   --tone-fill: #edf0f4;
@@ -39,14 +50,14 @@
   border-radius: 5px;
   background: var(--tone-fill);
   color: var(--tone-ink);
-  font-size: 0.73rem;
+  font-size: var(--text-xs);
   font-weight: 600;
   line-height: 1.35;
   white-space: nowrap;
 }
 .chip-large {
   padding: 4px 9px;
-  font-size: 0.84rem;
+  font-size: var(--text-m);
 }
 
 /* One closed bar that opens in place: a `details`, or a section whose button
@@ -69,7 +80,7 @@
   border-radius: 0;
   background: transparent;
   color: var(--fc-surface_text, #242832);
-  font-size: 0.9rem;
+  font-size: var(--text-l);
   font-weight: 700;
   list-style: none;
   text-align: left;
@@ -119,5 +130,5 @@ summary {
 .empty-line {
   margin: 0;
   color: var(--fc-surface_muted, #666874);
-  font-size: 0.85rem;
+  font-size: var(--text-m);
 }

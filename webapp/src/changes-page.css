@@ -9,19 +9,19 @@
 }
 .change-day h4 {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--text-xl);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
 .change-body {
   margin: 5px 0 0;
-  font-size: 0.9rem;
+  font-size: var(--text-l);
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
 .change-detail {
   margin: 6px 0 0;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--fc-surface_muted, #817983);
 }

@@ -71,7 +71,7 @@ button {
   background: var(--fc-surface_background, #fff);
   color: var(--fc-surface_text, #343641);
   padding: 9px 13px;
-  font-size: 0.86rem;
+  font-size: var(--text-m);
   font-weight: 650;
   transition:
     background 0.15s,
@@ -220,14 +220,14 @@ ol {
   overflow-wrap: anywhere;
 }
 .repository {
-  font-size: 1.1rem;
+  font-size: var(--text-title);
   font-weight: 600;
   color: var(--fc-hero_muted, #ffd0af);
   overflow-wrap: anywhere;
   margin-bottom: 20px;
 }
 .identity {
-  font-size: 0.73rem;
+  font-size: var(--text-xs);
   color: var(--fc-hero_muted, #eabfbb);
   overflow-wrap: anywhere;
   margin-bottom: 0;
@@ -361,10 +361,10 @@ ol {
   border: 1px solid var(--fc-surface_border, #d3d0ca);
   border-radius: 6px;
   background: var(--fc-surface_background, #f1f0ec);
-  font-size: 0.77rem;
+  font-size: var(--text-s);
 }
 .feed-card strong {
-  font-size: 0.78rem;
+  font-size: var(--text-s);
 }
 .feed-card p {
   margin: 7px 0 0;
@@ -399,7 +399,7 @@ ol {
 }
 .page-heading p:last-child {
   color: var(--fc-canvas_muted, #74717b);
-  font-size: 0.89rem;
+  font-size: var(--text-l);
 }
 .panel {
   background: var(--fc-surface_background, #f7f6f3);
@@ -418,7 +418,7 @@ ol {
   margin-bottom: 16px;
 }
 .filters label {
-  font-size: 0.77rem;
+  font-size: var(--text-s);
   font-weight: 650;
   color: var(--fc-canvas_muted, #645e66);
   display: flex;
@@ -499,13 +499,13 @@ ol {
   flex-wrap: wrap;
   gap: 15px;
   color: var(--fc-surface_muted, #817983);
-  font-size: 0.73rem;
+  font-size: var(--text-xs);
   margin: 10px 0 0;
   overflow-wrap: anywhere;
 }
 .detail-link {
   flex-shrink: 0;
-  font-size: 0.76rem;
+  font-size: var(--text-s);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -521,7 +521,7 @@ ol {
   border-top: 1px solid var(--fc-surface_border, #d8d3cd);
   background: var(--fc-surface_background, #efede8);
   color: var(--fc-surface_muted, #716970);
-  font-size: 0.71rem;
+  font-size: var(--text-xs);
 }
 .pager small {
   font-size: 0.63rem;
@@ -536,7 +536,7 @@ ol {
 .pager button,
 .small-buttons button {
   padding: 6px 10px;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
 }
 .worker-panel .pager {
   padding: 12px 11px;
@@ -549,7 +549,7 @@ ol {
 .empty {
   padding: 35px 23px;
   color: var(--fc-surface_muted, #7d747b);
-  font-size: 0.9rem;
+  font-size: var(--text-l);
 }
 .empty h3 {
   color: var(--fc-surface_text, #4e4752);
@@ -564,7 +564,7 @@ ol {
   border-radius: 6px;
   color: var(--fc-accent_background, #8c362e);
   background: var(--fc-surface_background, #f9e7df);
-  font-size: 0.85rem;
+  font-size: var(--text-m);
   margin: 15px 0;
 }
 .error-copy {
@@ -572,7 +572,7 @@ ol {
 }
 .back-link {
   display: inline-block;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   font-weight: 650;
   margin-bottom: 21px;
 }
@@ -580,7 +580,7 @@ ol {
   padding: 25px;
 }
 .brief h3 {
-  font-size: 1.1rem;
+  font-size: var(--text-title);
   color: var(--fc-surface_text, #514851);
   border-bottom: 1px solid var(--fc-surface_border, #ded8d0);
   padding-bottom: 14px;
@@ -588,7 +588,7 @@ ol {
 .full-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 0.94rem;
+  font-size: var(--text-l);
   line-height: 1.8;
   margin: 0;
 }
@@ -599,7 +599,7 @@ ol {
   display: flex;
   flex-wrap: wrap;
   gap: 20px 35px;
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--fc-surface_muted, #817781);
 }
 .metadata div {
@@ -628,7 +628,7 @@ ol {
   align-items: baseline;
   justify-content: space-between;
   gap: 15px;
-  font-size: 0.77rem;
+  font-size: var(--text-s);
   margin-bottom: 11px;
 }
 .message-top strong {
@@ -637,14 +637,14 @@ ol {
 }
 .message-top time {
   color: var(--fc-surface_muted, #8b8187);
-  font-size: 0.68rem;
+  font-size: var(--text-xs);
   flex-shrink: 0;
 }
 .message-preview {
   display: block;
   color: var(--fc-surface_text, #413d47);
   line-height: 1.65;
-  font-size: 0.94rem;
+  font-size: var(--text-l);
   overflow-wrap: anywhere;
 }
 .conversation-list > li {
@@ -729,7 +729,7 @@ textarea {
   width: 100%;
 }
 .field-note {
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   color: var(--fc-surface_muted, #8a7c83);
   margin: 12px 0 20px;
 }
@@ -840,7 +840,7 @@ textarea {
     font-size: clamp(1.9rem, 9.5vw, 2.35rem);
   }
   .repository {
-    font-size: 0.94rem;
+    font-size: var(--text-l);
     margin-bottom: 15px;
   }
   .navigation {
@@ -892,7 +892,7 @@ textarea {
   .feed-card p {
     display: inline;
     margin-left: 8px;
-    font-size: 0.72rem;
+    font-size: var(--text-xs);
   }
   .feed-card .error-copy {
     display: block;
@@ -905,13 +905,13 @@ textarea {
     font-size: 2.4rem;
   }
   .page-heading p:last-child {
-    font-size: 0.83rem;
+    font-size: var(--text-s);
   }
   .filters {
     gap: 12px;
   }
   .filters label {
-    font-size: 0.74rem;
+    font-size: var(--text-xs);
   }
   .filters select {
     min-width: 132px;
@@ -933,7 +933,7 @@ textarea {
     gap: 17px;
   }
   .message-top {
-    font-size: 0.75rem;
+    font-size: var(--text-xs);
     flex-direction: column;
   }
   .inbox-list > li,
@@ -942,7 +942,7 @@ textarea {
   }
   .message-preview,
   .full-text {
-    font-size: 0.87rem;
+    font-size: var(--text-m);
   }
   .connect-layout {
     display: block;
@@ -1117,7 +1117,7 @@ textarea {
   border-color: var(--fc-parked_background, #d7c4a4);
 }
 .review-warning {
-  font-size: 0.68rem;
+  font-size: var(--text-xs);
   font-weight: 650;
   color: var(--fc-accent_background, #9d592d);
   white-space: normal;
@@ -1132,20 +1132,20 @@ textarea {
 }
 .review-ref-grid {
   margin-top: 18px;
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .review-ref-grid code {
   display: block;
   overflow-wrap: anywhere;
-  font-size: 0.68rem;
+  font-size: var(--text-xs);
 }
 .review-history {
   margin-bottom: 19px;
 }
 .review-history .section-heading h3,
 .review-findings .section-heading h3 {
-  font-size: 1rem;
+  font-size: var(--text-xl);
   margin: 0;
 }
 .review-history > .review-rounds {
@@ -1157,7 +1157,7 @@ textarea {
 .review-attempts summary {
   padding: 16px 19px;
   font-weight: 750;
-  font-size: 0.9rem;
+  font-size: var(--text-l);
   cursor: pointer;
   color: var(--fc-surface_muted, #6b4650);
 }
@@ -1167,7 +1167,7 @@ textarea {
   gap: 13px;
   padding: 15px 19px;
   border-top: 1px solid var(--fc-surface_border, #ded4cd);
-  font-size: 0.7rem;
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 .review-attempts li strong,
@@ -1209,14 +1209,14 @@ textarea {
   color: var(--fc-parked_text, #977033);
 }
 .review-finding .full-text {
-  font-size: 0.86rem;
+  font-size: var(--text-m);
 }
 .review-coverage {
   padding: 21px 24px;
   margin-bottom: 19px;
 }
 .review-coverage h3 {
-  font-size: 1rem;
+  font-size: var(--text-xl);
   margin-bottom: 13px;
 }
 .review-coverage ul {
@@ -1224,7 +1224,7 @@ textarea {
   padding-left: 18px;
 }
 .review-coverage li {
-  font-size: 0.82rem;
+  font-size: var(--text-s);
   color: var(--fc-surface_muted, #806659);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1273,10 +1273,10 @@ textarea {
     padding: 19px;
   }
   .review-finding h3 {
-    font-size: 1.1rem;
+    font-size: var(--text-title);
   }
   .review-finding .full-text {
-    font-size: 0.81rem;
+    font-size: var(--text-s);
   }
   .review-attempts li {
     padding: 14px;
@@ -1286,7 +1286,7 @@ textarea {
     padding: 19px;
   }
   .review-coverage li {
-    font-size: 0.78rem;
+    font-size: var(--text-s);
   }
 }
 
@@ -1294,7 +1294,7 @@ textarea {
 .review-count-key {
   display: block;
   margin-top: 7px;
-  font-size: 0.69rem;
+  font-size: var(--text-xs);
   color: var(--fc-surface_muted, #897578);
 }
 .review-history {
@@ -1450,7 +1450,7 @@ textarea {
 .review-assessment .section-heading p {
   margin: 6px 0 0;
   color: var(--fc-surface_muted, #65564e);
-  font-size: 0.88rem;
+  font-size: var(--text-m);
 }
 .review-assessment .section-heading button {
   flex-shrink: 0;
@@ -1481,7 +1481,7 @@ textarea {
   margin: 0;
 }
 .review-assessment-channels dt {
-  font-size: 0.78rem;
+  font-size: var(--text-s);
   color: var(--fc-surface_muted, #65564e);
 }
 .review-assessment-channels dd {
@@ -1874,7 +1874,7 @@ textarea {
 
 .contextual-notes-history {
   margin: 0 0 18px;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
 }
 
 .mast {
@@ -2129,7 +2129,7 @@ textarea {
 }
 .mobile-notices .health-banner {
   margin: 0;
-  font-size: 0.86rem;
+  font-size: var(--text-m);
 }
 .mobile-notices .health-banner + .health-banner {
   margin-top: 6px;
@@ -2246,14 +2246,14 @@ textarea {
   flex-basis: 100%;
   margin: 0;
   color: var(--fc-canvas_muted, #74717b);
-  font-size: 0.89rem;
+  font-size: var(--text-l);
 }
 @media (max-width: 650px) {
   .tab-heading h2 {
     font-size: 1.8rem;
   }
   .tab-heading > p {
-    font-size: 0.83rem;
+    font-size: var(--text-s);
   }
 }
 
@@ -2304,7 +2304,7 @@ textarea {
   border: 1px solid var(--fc-surface_border, #ddd);
   border-radius: 0.6rem;
   box-shadow: 0 2px 12px #0002;
-  font-size: 0.85rem;
+  font-size: var(--text-m);
   color: var(--fc-surface_text, #343641);
 }
 .browser-update button {

@@ -41,17 +41,17 @@
   outline-offset: -3px;
 }
 .review-history-kind {
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   font-weight: 750;
 }
 .review-history-counts {
-  font-size: 0.82rem;
+  font-size: var(--text-s);
   font-variant-numeric: tabular-nums;
 }
 .review-history-age,
 .review-history-details-link,
 .review-history-disclosure {
-  font-size: 0.73rem;
+  font-size: var(--text-xs);
 }
 .review-history-age {
   color: var(--fc-surface_muted, #666874);
@@ -68,7 +68,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
 }
 .review-history-flags:not(:empty) {
   padding: 0 14px 12px;
@@ -111,7 +111,7 @@
     margin: 0 14px 12px;
   }
   .review-history-counts {
-    font-size: 0.78rem;
+    font-size: var(--text-s);
   }
   .review-history-findings {
     padding: 14px;
@@ -131,7 +131,7 @@
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
 }
 .review-timeline {
   min-width: 0;
@@ -145,7 +145,7 @@
 }
 .review-timeline .review-history-kind {
   min-width: 68px;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
 }
 .review-history-counts {
   display: flex;
@@ -166,7 +166,7 @@
   white-space: nowrap;
 }
 .review-timeline .review-history-disclosure {
-  font-size: 1rem;
+  font-size: var(--text-xl);
 }
 .review-timeline .review-history-details-link {
   font-weight: 700;
@@ -175,7 +175,7 @@
   padding: 0 12px 8px;
 }
 .review-comparison-details {
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   margin-top: 10px;
 }
 .review-finding-compact {
@@ -198,7 +198,7 @@
 }
 .review-finding-compact-title {
   flex: 1 1 220px;
-  font-size: 0.9rem;
+  font-size: var(--text-l);
   line-height: 1.4;
   margin: 0;
 }
@@ -206,22 +206,22 @@
   font-size: 0.65rem;
 }
 .review-finding-compact-rationale {
-  font-size: 0.83rem;
+  font-size: var(--text-s);
   margin-top: 8px;
 }
 .review-finding-compact-decision {
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   margin: 8px 0;
 }
 .review-finding-compact-decision > strong {
-  font-size: 0.73rem;
+  font-size: var(--text-xs);
 }
 .review-finding-compact-decision .editorial-markdown,
 .review-finding-disclosure .editorial-markdown {
   font-size: inherit;
 }
 .review-finding-disclosure {
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   margin-top: 8px;
   min-width: 0;
 }
@@ -234,7 +234,7 @@
   gap: 8px;
 }
 .review-finding-technical dt {
-  font-size: 0.7rem;
+  font-size: var(--text-xs);
 }
 .review-finding-technical dd {
   margin: 0;
@@ -243,7 +243,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-width: 100%;
-  font-size: 0.72rem;
+  font-size: var(--text-xs);
 }
 .review-finding-disclosure pre {
   overflow-x: auto;
@@ -259,12 +259,12 @@
     gap: 8px;
   }
   .review-timeline .review-history-age {
-    font-size: 0.7rem;
+    font-size: var(--text-xs);
   }
   .review-timeline .review-history-counts {
     grid-column: 1/-1;
     grid-row: 2;
-    font-size: 0.75rem;
+    font-size: var(--text-xs);
   }
   .review-timeline .review-history-disclosure {
     grid-column: 3;
@@ -379,7 +379,7 @@
   gap: 12px 24px;
   border-top: 1px solid var(--fc-surface_border, #d5d0cb);
   padding-top: 12px;
-  font-size: 0.78rem;
+  font-size: var(--text-s);
 }
 .review-detail-technical .review-comparison-details {
   margin-top: 0;
@@ -424,7 +424,7 @@
 .review-detail-technical > .review-attempts > details > summary {
   padding: 0;
   margin: 0;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   line-height: 1.4;
   font-weight: 650;
   color: inherit;
@@ -482,7 +482,7 @@
   margin: 0;
   padding: 10px 12px 10px 0;
   align-self: center;
-  font-size: 0.73rem;
+  font-size: var(--text-xs);
 }
 @media (max-width: 650px) {
   .review-timeline .review-history-toggle {
@@ -522,7 +522,7 @@
     top: 0;
     right: 0;
     padding: 10px 12px 4px 8px;
-    font-size: 0.7rem;
+    font-size: var(--text-xs);
   }
 }
 .review-score-graphs {
@@ -775,7 +775,7 @@
   padding: 10px 12px;
   background: #b3202f;
   color: #fff;
-  font-size: 0.86rem;
+  font-size: var(--text-m);
   overflow-wrap: anywhere;
 }
 .review-run-title {
@@ -790,7 +790,7 @@
   line-height: 1.25;
 }
 .review-run-pull {
-  font-size: 0.95rem;
+  font-size: var(--text-l);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -807,7 +807,7 @@
 }
 .review-run-decided {
   margin-left: 8px;
-  font-size: 0.86rem;
+  font-size: var(--text-m);
 }
 .review-run-decided > span {
   white-space: nowrap;
@@ -826,7 +826,7 @@
   border: 0;
 }
 .review-run-record .review-assessment h3 {
-  font-size: 1rem;
+  font-size: var(--text-xl);
 }
 @media (max-width: 650px) {
   .review-run-heading {
@@ -839,6 +839,6 @@
 }
 @media (max-width: 359px) {
   .review-run-title h2 {
-    font-size: 1.15rem;
+    font-size: var(--text-title);
   }
 }

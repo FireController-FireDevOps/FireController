@@ -19,7 +19,7 @@
   border: 1px solid var(--fc-canvas_border, #c8c7c4);
   border-radius: 20px;
   padding: 6px 13px;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   font-weight: 650;
   color: var(--fc-canvas_text, #343641);
 }
@@ -39,7 +39,7 @@
   margin: 0;
 }
 .search-group .section-heading a {
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   font-weight: 650;
   white-space: nowrap;
 }
@@ -59,13 +59,13 @@
 }
 .search-snippet {
   margin: 5px 0 0;
-  font-size: 0.86rem;
+  font-size: var(--text-m);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .search-detail {
   margin: 6px 0 0;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--fc-surface_muted, #817983);
 }
 .search-group mark {

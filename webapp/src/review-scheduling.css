@@ -72,7 +72,7 @@
   padding-bottom: 10px;
   border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
   font-weight: 700;
-  font-size: 0.95rem;
+  font-size: var(--text-l);
   line-height: 1.3;
 }
 html.review-dialog-open {
@@ -83,13 +83,13 @@ html.review-dialog-open {
     width: calc(100vw - 24px);
     max-height: calc(100dvh - 24px);
     padding: 16px;
-    font-size: 1rem;
+    font-size: var(--text-xl);
   }
   .review-scheduling-editor[popover]:popover-open p {
-    font-size: 0.9rem;
+    font-size: var(--text-l);
   }
   .review-scheduling-editor[popover]:popover-open button {
-    font-size: 0.95rem;
+    font-size: var(--text-l);
     min-height: 40px;
   }
 }
@@ -99,7 +99,7 @@ html.review-dialog-open {
 }
 .review-scheduling-editor p {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: var(--text-s);
   line-height: 1.4;
 }
 .review-scheduling-editor label {
@@ -115,7 +115,7 @@ html.review-dialog-open {
   padding: 6px;
 }
 .review-scheduling-editor button {
-  font-size: 0.8rem;
+  font-size: var(--text-s);
 }
 .review-row-footer-controls {
   display: flex;
