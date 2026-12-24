@@ -1880,6 +1880,15 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned invalid questions.');
     return value;
   }
+  /** Where the browser itself loads a job's picture or page. The session's cookie signs it in. */
+  jobFileUrl(projectId: string, file: JobFile): string | undefined {
+    if (!this.browserSessionID) return undefined;
+    const query = new URLSearchParams({ session: this.browserSessionID });
+    if (projectId !== this.projectId) query.set('project', projectId);
+    return urlFor(
+      this.projectRoute(`jobs/${encodeURIComponent(file.job_id)}/files/${encodeURIComponent(file.id)}/view?${query}`),
+    );
+  }
   async answerQuestion(input: AnswerInput, key: string, signal?: AbortSignal): Promise<QuestionReceipt> {
     const reply = input.reply ?? '';
     if (
@@ -4238,6 +4247,7 @@ export class Api {
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('jobs/'))) {
       headers.set('X-FC-Job-Questions', '1');
+      headers.set('X-FC-Job-Files', '1');
       headers.set('X-FC-Job-People', '1');
       headers.set('X-FC-Job-Finish', '1');
       headers.set('X-FC-Job-Closing', '1');

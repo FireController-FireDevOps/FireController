@@ -398,6 +398,7 @@ type currentJob struct {
 	CreatedBy           *jobWriter         `json:"created_by,omitempty"`
 	InstructionsBy      *jobWriter         `json:"instructions_by,omitempty"`
 	Questions           *[]jobQuestion     `json:"questions,omitempty"`
+	Files               *[]jobFile         `json:"files,omitempty"`
 	Finish              *jobFinish         `json:"finish,omitempty"`
 	Work                *jobWork           `json:"work,omitempty"`
 	// SummaryRevision is the shareable summary's own revision (0 when there

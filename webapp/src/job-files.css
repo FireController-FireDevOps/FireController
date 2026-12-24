@@ -1,0 +1,112 @@
+.job-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+  gap: 14px;
+  padding: 4px 18px 18px;
+}
+.job-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.job-file-preview {
+  display: block;
+  height: 170px;
+  overflow: hidden;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 6px;
+  background: #fff;
+}
+.job-file:hover .job-file-preview {
+  border-color: var(--fc-link, #9c2028);
+}
+.job-file-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+/* A third of its size, so a preview shows the page's layout. */
+.job-file-preview iframe {
+  width: 300%;
+  height: 300%;
+  border: 0;
+  transform: scale(0.33334);
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.job-file-caption {
+  color: var(--fc-link, #9c2028);
+  font-size: 0.87rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.job-file-viewer {
+  box-sizing: border-box;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--fc-canvas_background, #e8e7e4);
+  color: var(--fc-canvas_text, #252833);
+}
+.job-file-viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.job-file-viewer::backdrop {
+  background: var(--fc-canvas_background, #e8e7e4);
+}
+.job-file-viewer header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.job-file-viewer header p {
+  margin: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.job-file-viewer header span {
+  margin-left: 8px;
+  color: var(--fc-canvas_muted, #5d5f6b);
+  font-size: 0.87rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.job-file-viewer header button {
+  flex: none;
+  min-height: 44px;
+}
+.job-file-viewer > div {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.job-file-viewer img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+.job-file-viewer iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}

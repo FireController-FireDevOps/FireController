@@ -1,5 +1,5 @@
 // The questions agents ask the user, across the made-up projects.
-import type { JobQuestion, MyQuestion, MyQuestions } from '../../src/types';
+import type { JobFile, JobQuestion, MyQuestion, MyQuestions } from '../../src/types';
 import { ago, days, hours, id, workerID, type DemoProject } from './build';
 import { askedOnPull, gallery } from './gallery';
 import { lantern } from './lantern';
@@ -42,6 +42,23 @@ function ask(
     ...extra,
   };
 }
+
+// Agents' pictures and pages. Their contents are in ../files.
+export const files: JobFile[] = [];
+const attach = (at: DemoProject, key: string, name: string, asked: boolean, rest: Pick<JobFile, 'kind' | 'caption'>) =>
+  files.push({
+    id: name,
+    job_id: id('job', `${at.project.handle!}/${key}`),
+    question_id: asked ? id('question', `${at.project.handle!}/${key}`) : '',
+    width: rest.kind === 'page' ? 0 : 390,
+    height: rest.kind === 'page' ? 0 : 700,
+    size: 4096,
+    created_at: ago(40),
+    ...rest,
+  });
+attach(lantern, 'offline', 'saved-list.svg', true, { kind: 'picture', caption: 'Saved articles on a phone' });
+attach(lantern, 'offline', 'choices.html', true, { kind: 'page', caption: 'The three choices side by side' });
+attach(lantern, 'offline', 'storage.svg', false, { kind: 'picture', caption: 'Storage settings, first version' });
 
 const all: MyQuestion[] = [
   ask(lantern, 'offline', 35, 'How long should saved articles stay on the phone?', {
@@ -97,6 +114,7 @@ const all: MyQuestion[] = [
 ];
 
 export const myQuestions: MyQuestions = {
+  files: files.filter((file) => file.question_id),
   user,
   needs_name: false,
   needs_answer: all.filter((item) => item.state === 'open'),
@@ -172,3 +190,5 @@ export const questionsOn = (job: string): JobQuestion[] =>
   all
     .filter((item) => item.job_id === job)
     .map(({ project_id: _p, project_handle: _h, project_name: _n, job_title: _t, job_status: _s, ...item }) => item);
+
+export const filesOn = (job: string): JobFile[] => files.filter((file) => file.job_id === job);

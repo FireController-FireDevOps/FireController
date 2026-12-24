@@ -282,6 +282,9 @@ export async function refreshProjectMetadata(
       add('job-log');
       add('job', id);
       add('my-questions');
+    } else if (type === 'job.file_changed') {
+      add('job', id);
+      add('my-questions');
     } else if (type === 'project.question_user_changed') {
       add('job');
       add('my-questions');

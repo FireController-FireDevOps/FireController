@@ -1,6 +1,7 @@
 // Turns the ordinary website into the demo. This must run before the website's
 // own code: it stops the clock and answers every request in the page itself.
 import { demoNow, repositoryOwner } from './data/build';
+import { Api } from '../src/api';
 import { respond } from './respond';
 import { showNotice } from './notice';
 
@@ -56,6 +57,9 @@ globalThis.fetch = async (input, init) => {
     headers: { 'Content-Type': 'application/json' },
   });
 };
+
+// Pictures and frames load files, not requests, so point them at the demo's own.
+Api.prototype.jobFileUrl = (_project, file) => `/demo-files/${file.id}`;
 
 // Made-up repositories have no page on GitHub, so say so instead of opening an error.
 addEventListener(

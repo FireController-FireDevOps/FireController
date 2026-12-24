@@ -12,14 +12,14 @@ func jobQuestionOption(operation, flag string) bool {
 	if operation == "question" {
 		return slices.Contains([]string{"--key", "--expect-revision", "--follow-up", "--withdraw", "--send-to"}, flag)
 	}
-	return operation == "ask" && slices.Contains([]string{"--key", "--question", "--detail", "--option", "--recommended", "--held-step", "--for"}, flag)
+	return operation == "ask" && slices.Contains([]string{"--key", "--question", "--detail", "--option", "--recommended", "--held-step", "--for", "--attach"}, flag)
 }
 
 // parseJobQuestion reads `jobs ask` and `jobs question`.
 func parseJobQuestion(operation string, args []string) (*mutationInvocation, bool) {
 	call := &mutationInvocation{operation: "jobs " + operation}
 	values, switches := map[string]string{}, map[string]bool{}
-	var positions, options []string
+	var positions, options, files []string
 	for i := 0; i < len(args); i++ {
 		if !strings.HasPrefix(args[i], "-") {
 			positions = append(positions, args[i])
@@ -47,6 +47,10 @@ func parseJobQuestion(operation string, args []string) (*mutationInvocation, boo
 			options = append(options, value)
 			continue
 		}
+		if flag == "--attach" {
+			files = append(files, value)
+			continue
+		}
 		if _, repeated := values[flag]; repeated {
 			return nil, false
 		}
@@ -59,7 +63,7 @@ func parseJobQuestion(operation string, args []string) (*mutationInvocation, boo
 	call.id = positions[0]
 	if operation == "ask" {
 		call.ask = client.AskJobQuestionRequest{Question: values["--question"], Detail: values["--detail"], Options: options,
-			Recommended: values["--recommended"], HeldStep: values["--held-step"], WholeJob: switches["--whole-job"], ForUser: strings.TrimSpace(values["--for"])}
+			Recommended: values["--recommended"], HeldStep: values["--held-step"], WholeJob: switches["--whole-job"], ForUser: strings.TrimSpace(values["--for"]), Files: files}
 		return call, len(positions) == 1 && client.ValidateAskJobQuestion(call.ask) == nil
 	}
 	if len(positions) != 2 || !validResourceID(positions[1]) {

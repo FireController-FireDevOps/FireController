@@ -162,6 +162,7 @@ type Job struct {
 	CreatedBy           *JobWriter          `json:"created_by,omitempty"`
 	InstructionsBy      *JobWriter          `json:"instructions_by,omitempty"`
 	Questions           []JobQuestion       `json:"questions,omitempty"`
+	Files               []JobFile           `json:"files,omitempty"`
 	Finish              *JobFinish          `json:"finish,omitempty"`
 	Work                *JobWork            `json:"work,omitempty"`
 	SummaryRevision     *int64              `json:"summary_revision,omitempty"`

@@ -85,6 +85,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}", updateChecklistItem(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist/history", checklistHistory(store))
 	registerQuestions(mux, store, config)
+	registerFiles(mux, store)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints/latest", latestCheckpoint(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints", checkpointHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/primary-job", getPrimaryJob(store))
@@ -493,6 +494,9 @@ func getJob(store *core.Store) http.HandlerFunc {
 				if err == nil && !wantsJobPeople(r) {
 					withoutWriters(item.Questions)
 				}
+			}
+			if err == nil && wantsJobFiles(r) {
+				item.Files, err = readJobFiles(ctx, tx, scope.ProjectID, item.ID)
 			}
 			if err == nil && wantsJobPeople(r) {
 				item.AskedBy, err = readRequester(ctx, tx, scope.ProjectID, item.ID)

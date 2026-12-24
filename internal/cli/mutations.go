@@ -18,6 +18,7 @@ type mutationInvocation struct {
 	key                      string
 	id                       string
 	itemID                   string
+	file                     client.AddJobFileRequest
 	checklistItem            client.UpdateChecklistItemRequest
 	ask                      client.AskJobQuestionRequest
 	question                 client.UpdateJobQuestionRequest
@@ -60,7 +61,7 @@ func isMutation(command, operation string) bool {
 	if command == "jobs" && (operation == "primary-set" || operation == "primary-clear") {
 		return true
 	}
-	if command == "jobs" && (operation == "update" || operation == "checklist-set" || operation == "checklist-item" || operation == "ask" || operation == "question") {
+	if command == "jobs" && (operation == "update" || operation == "checklist-set" || operation == "checklist-item" || operation == "ask" || operation == "question" || operation == "file-add" || operation == "file-remove") {
 		return true
 	}
 	switch command + " " + operation {
@@ -78,6 +79,9 @@ func isMutation(command, operation string) bool {
 func parseMutation(command, operation string, args []string) (*mutationInvocation, bool) {
 	if command == "jobs" && (operation == "ask" || operation == "question") {
 		return parseJobQuestion(operation, args)
+	}
+	if command == "jobs" && (operation == "file-add" || operation == "file-remove") {
+		return parseJobFile(operation, args)
 	}
 	if command == "jobs" && operation == "checklist-item" {
 		return parseChecklistItem(args)
@@ -263,6 +267,10 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 		return service.UpdateJob(ctx, call.key, call.id, call.patch)
 	case "jobs checklist-item":
 		return service.UpdateJobChecklistItem(ctx, call.key, call.id, call.itemID, call.checklistItem)
+	case "jobs file-add":
+		return service.AddJobFile(ctx, call.key, call.id, call.file)
+	case "jobs file-remove":
+		return service.RemoveJobFile(ctx, call.key, call.id, call.itemID)
 	case "jobs ask":
 		return service.AskJobQuestion(ctx, call.key, call.id, call.ask)
 	case "jobs question":

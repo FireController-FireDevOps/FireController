@@ -33,6 +33,7 @@ An agent asks with `job_question_ask` or `jobs ask`. A question has:
 
 - the question itself, which should make sense on its own, and optional detail
 - two to four options with one recommended, when there are clear choices
+- up to twelve [pictures or pages](job-files.md) already on the job, which show with the question
 - **either** `held_step`, the one step that waits, **or** `whole_job`
 
 With a held step the job keeps its status and the agent carries on with everything else. FireController can't stop an agent taking the step; the agent must not take it until the question is settled. With `whole_job` the job gets a linked [wait](job-state.md) and shows as blocked. Only the question can clear that wait (`409 question_wait`). A question doesn't alert the job's creator, because it already has someone to answer it.
@@ -83,10 +84,10 @@ In their inbox a user can turn on notifications for the device they are using. E
 
 ## API
 
-- `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?, for_user?}`. `for_user` is a name or ID from the people list, or `everyone`. A name that could mean two people is refused with `409 person_unclear`, which lists their IDs.
+- `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?, for_user?, files?}`. `files` holds IDs of [files on the job](job-files.md). `for_user` is a name or ID from the people list, or `everyone`. A name that could mean two people is refused with `409 person_unclear`, which lists their IDs.
 - `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` (project write, worker required) takes `{expected_revision, action, text?, for_user?}`. `action` is `accept`, `follow_up` or `withdraw`, where the last two need `text`, or `send_to`, which needs `for_user`.
 - `GET /api/v1/projects/{project_id}/people` (project read) returns `{project_id, items: [{id, name}]}`: the people on the project.
-- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_name, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`. `question_id` selects one question. The lists hold the first hundred, and `needs_answer_count` is exact. `user` is null for someone without a profile, and `needs_name` is true until they give a name.
+- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_name, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`, and `files` when a question has [pictures or pages](job-files.md). `question_id` selects one question. The lists hold the first hundred, and `needs_answer_count` is exact. `user` is null for someone without a profile, and `needs_name` is true until they give a name.
 - `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered`, with the agent's name in `sent_to`, or `waiting_for_assignee`.
 - `POST /api/v1/projects/{project_id}/my-profile` (browser session, project write) takes `{name}`, the name agents see for the person signed in. A name someone else has is refused with `409 name_taken`.
 - `GET /api/v1/projects/{project_id}/question-devices` (browser session) returns `{key, devices}`: the key a browser subscribes with, and the user's devices.

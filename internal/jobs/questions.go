@@ -363,6 +363,8 @@ type askRequest struct {
 	Recommended string   `json:"recommended,omitempty"`
 	HeldStep    string   `json:"held_step,omitempty"`
 	WholeJob    bool     `json:"whole_job,omitempty"`
+	// Files are pictures and pages already on the job that the question is about.
+	Files []string `json:"files,omitempty"`
 	// ForUser names one person, or everyone. Empty is whoever asked for the job.
 	ForUser string `json:"for_user,omitempty"`
 }
@@ -392,6 +394,9 @@ func (r *askRequest) normalize() error {
 	}
 	if r.Recommended != "" && !slices.Contains(options, r.Recommended) {
 		return core.Fail("validation_failed", "recommended must repeat one of the options.", http.StatusBadRequest)
+	}
+	if !validFileIDs(r.Files) {
+		return core.Fail("validation_failed", "files takes up to twelve different IDs of files on this job.", http.StatusBadRequest)
 	}
 	return nil
 }
@@ -489,6 +494,9 @@ func insertQuestion(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if _, err := tx.ExecContext(ctx, `INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,question,detail,options_json,recommended,held_step,blocker_id,state,revision,created_at,updated_at)
 		VALUES(?,?,?,?,?,nullif(?,''),?,?,?,?,?,?,?,1,?,?)`, scope.ProjectID, q.ID, jobID, scope.WorkerID, scope.PrincipalID, user, req.Question, req.Detail, string(options),
 		req.Recommended, req.HeldStep, q.BlockerID, q.State, at, at); err != nil {
+		return nil, err
+	}
+	if err := attachFiles(ctx, tx, scope.ProjectID, jobID, q.ID, req.Files); err != nil {
 		return nil, err
 	}
 	if err := queueQuestionPushes(ctx, tx, scope.ProjectID, q.ID, user); err != nil {

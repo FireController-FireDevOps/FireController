@@ -70,6 +70,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 type arguments struct {
 	workStyle                  workStyleArguments
 	pagePicture                pagepicturemodel.Request
+	file                       client.AddJobFileRequest
 	actionsDiagnostic          client.ActionsDiagnosticOptions
 	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
 	actionsJobLog              client.ActionsJobLogOptions
@@ -181,6 +182,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, reviewRunDefinitions()...)
 	definitions = append(definitions, jobProgressDefinitions()...)
 	definitions = append(definitions, jobQuestionDefinitions()...)
+	definitions = append(definitions, jobFileDefinitions()...)
 	definitions = append(definitions, jobSummaryDefinitions()...)
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
@@ -237,7 +239,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			panic("mcpadapter: mismatched read-only annotation for " + tool.name)
 		}
 		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
-		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || tool.name == jobQuestionUpdateTool || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || tool.name == jobQuestionUpdateTool || tool.name == jobFileRemoveTool || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		destructive = destructive || tool.name == workStyleSet || tool.name == "review_queue_reorder" || tool.name == queuePrioritySet || tool.name == "review_finding_correct_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			defer func() { updates.Apply(response) }()
@@ -615,6 +617,14 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.UpdateJobChecklistItem(ctx, args.key, args.id, args.itemID, args.checklistItem)
 				case jobQuestionAskTool:
 					value, err = service.AskJobQuestion(ctx, args.key, args.id, args.ask)
+				case jobFileAddTool:
+					value, err = service.AddJobFile(ctx, args.key, args.id, args.file)
+				case jobFileRemoveTool:
+					value, err = service.RemoveJobFile(ctx, args.key, args.id, args.itemID)
+				case jobFileReadTool:
+					var contents jobFileContents
+					contents.file, contents.data, err = service.JobFile(ctx, args.id, args.itemID)
+					value = contents
 				case jobQuestionUpdateTool:
 					value, err = service.UpdateJobQuestion(ctx, args.key, args.id, args.itemID, args.question)
 				case "job_checklist_history":
@@ -671,6 +681,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			if picture, ok := value.(pagepicturemodel.Picture); ok {
 				return pagePictureResult(picture), nil
+			}
+			if contents, ok := value.(jobFileContents); ok {
+				return jobFileResult(contents), nil
 			}
 			return result(value, false), nil
 		}
@@ -736,6 +749,8 @@ func toolCallBudget(name string, args arguments) time.Duration {
 	switch name {
 	case "actions_liveness_read", "actions_run_read", "actions_job_log_read":
 		timeout = client.ActionsDiagnosticBudget
+	case jobFileAddTool, jobFileReadTool:
+		timeout = 15 * time.Second
 	case pagePictureTool:
 		timeout = pagepicturemodel.RequestBudget
 	case "wait_for_messages":

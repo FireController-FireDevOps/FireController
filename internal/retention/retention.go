@@ -22,10 +22,13 @@ const (
 	// DefaultReviewInternals keeps raw review internals of a closed PR for
 	// ninety days after it closed and the review finished.
 	DefaultReviewInternals = 90 * 24 * time.Hour
-	LastPassKey            = "retention:last_pass"
-	BatchRows              = 500
-	selectRows             = 20 * BatchRows
-	batchYield             = 10 * time.Millisecond
+	// JobFiles is how long the pictures and pages on a job stay after it is
+	// completed. See docs/job-files.md.
+	JobFiles    = 30 * 24 * time.Hour
+	LastPassKey = "retention:last_pass"
+	BatchRows   = 500
+	selectRows  = 20 * BatchRows
+	batchYield  = 10 * time.Millisecond
 )
 
 var errPassRecord = errors.New("pass_record_failed")
@@ -140,6 +143,9 @@ func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) 
 	}{
 		{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
 		{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
+		{"job_files", func() error {
+			return p.delete(ctx, "job_files", "(project_id,job_id) IN (SELECT project_id,id FROM jobs WHERE status='completed' AND "+legacyTime("updated_at")+"<?)", stamp(now.Add(-JobFiles)))
+		}},
 		{"receipts", func() error { return pruneReceipts(ctx, p, now.Add(-cfg.Receipts)) }},
 		{"named_ci_watches", func() error { return p.delete(ctx, "named_ci_watches", "expires_at <= ?", core.ReceiptTimestamp(now)) }},
 		{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
