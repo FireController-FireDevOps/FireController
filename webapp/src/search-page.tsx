@@ -158,7 +158,11 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
                 : errorText(read.error)}
           </p>
           {!(read.error instanceof ApiError && read.error.code === 'search_too_broad') && (
-            <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
+            <button
+              type="button"
+              disabled={read.isFetching}
+              onClick={() => void read.refetch({ cancelRefetch: false })}
+            >
               Retry
             </button>
           )}
