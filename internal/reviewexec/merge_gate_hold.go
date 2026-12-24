@@ -3,6 +3,8 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -60,10 +62,24 @@ const (
 	mergeGateHoldNextPass = "review work is settled; the merge gate posts on its next pass (every 3 minutes) once the other required checks pass"
 )
 
-// mergeGateHold says why the gate has not passed a PR, from the same review
-// reasons the gate evaluates. The gate itself posts its hold on GitHub's test
-// merge, not the PR head, so a head read alone sees the check as missing.
-func (e *Engine) mergeGateHold(ctx context.Context, tx *sql.Tx, project string, number int64, head string) (string, error) {
+// gateHoldPull is the comparison a gate hold explains.
+type gateHoldPull struct {
+	head, base string
+	// delivery is the repository's default branch, the only one the gate
+	// covers. Empty means the reader does not know it.
+	delivery string
+}
+
+// mergeGateHoldStacked tells a stacked PR that waiting will not bring the gate:
+// it covers only PRs based on the default branch.
+func mergeGateHoldStacked(base, delivery string) string {
+	return fmt.Sprintf("the merge gate only assesses PRs based on %s, and this one is based on %s: once the PRs below it have merged, change its base to %s", delivery, base, delivery)
+}
+
+// mergeGateHold says why the gate has not passed a PR, from the same base and
+// review reasons the gate evaluates. The gate itself posts its hold on GitHub's
+// test merge, not the PR head, so a head read alone sees the check as missing.
+func (e *Engine) mergeGateHold(ctx context.Context, tx *sql.Tx, project string, number int64, pull gateHoldPull) (string, error) {
 	current, policy, err := readMergeGateProject(ctx, tx, project)
 	if err != nil {
 		return "", err
@@ -71,15 +87,42 @@ func (e *Engine) mergeGateHold(ctx context.Context, tx *sql.Tx, project string, 
 	if !slices.Contains(current.Configuration.Queue, number) {
 		return mergeGateHoldUnqueued, nil
 	}
-	reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number, head)
+	reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number, pull.head)
 	if err != nil {
 		return "", err
 	}
-	if len(reasons) == 0 {
+	text, _ := MergeGateHoldText(reasons)
+	if pull.delivery == "" {
+		if pull.delivery, err = storedDeliveryBranch(ctx, tx, project, number); err != nil {
+			return "", err
+		}
+	}
+	if pull.base != "" && pull.delivery != "" && pull.base != pull.delivery {
+		stacked := mergeGateHoldStacked(pull.base, pull.delivery)
+		if text != "" {
+			stacked += "; also held: " + text
+		}
+		return stacked, nil
+	}
+	if text == "" {
 		return mergeGateHoldNextPass, nil
 	}
-	text, _ := MergeGateHoldText(reasons)
 	return "held: " + text, nil
+}
+
+// storedDeliveryBranch reads the default branch kept with the PR's last source
+// read; empty when none was kept.
+func storedDeliveryBranch(ctx context.Context, tx *sql.Tx, project string, number int64) (string, error) {
+	var branch string
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(v.metadata_json,'$.branches.delivery_ref'),'')
+FROM review_current_pulls p
+JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
+JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+WHERE p.project_id=? AND p.number=? AND json_valid(v.metadata_json)`, project, number).Scan(&branch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return branch, err
 }
 
 // gateUnsettled reports a required merge gate check that has not passed.
@@ -88,19 +131,19 @@ func gateUnsettled(context, state string) bool {
 }
 
 // readMergeGateHolds explains the gate for each PR whose gate check has not
-// passed; heads maps each PR number to the head that was read. It runs after
+// passed; pulls maps each PR number to the comparison that was read. It runs after
 // the wait under its own short deadline and is best effort: a failed read
 // leaves the PRs out rather than failing the wait.
-func (e *Engine) readMergeGateHolds(ctx context.Context, scope core.Scope, heads map[int64]string) map[int64]string {
-	if len(heads) == 0 || len(heads) > 100 {
+func (e *Engine) readMergeGateHolds(ctx context.Context, scope core.Scope, pulls map[int64]gateHoldPull) map[int64]string {
+	if len(pulls) == 0 || len(pulls) > 100 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	out := make(map[int64]string, len(heads))
+	out := make(map[int64]string, len(pulls))
 	if err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		for number, head := range heads {
-			hold, err := e.mergeGateHold(ctx, tx, scope.ProjectID, number, head)
+		for number, pull := range pulls {
+			hold, err := e.mergeGateHold(ctx, tx, scope.ProjectID, number, pull)
 			if err != nil {
 				return err
 			}

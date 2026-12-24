@@ -3,7 +3,10 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // A missing or pending gate check is explained from the same review reasons
@@ -17,7 +20,7 @@ func TestMergeGateHoldExplainsTheGatesReviewReasons(t *testing.T) {
 		var got string
 		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			got, err = f.e.mergeGateHold(ctx, tx, attemptProject, number, "")
+			got, err = f.e.mergeGateHold(ctx, tx, attemptProject, number, gateHoldPull{})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -38,9 +41,53 @@ func TestMergeGateHoldExplainsTheGatesReviewReasons(t *testing.T) {
 	if got := hold(3); got != mergeGateHoldUnqueued {
 		t.Fatalf("unqueued PR: %q", got)
 	}
-	holds := f.e.readMergeGateHolds(t.Context(), f.scope(t, attemptProject, f.admin, true), map[int64]string{number: "", 3: ""})
+	holds := f.e.readMergeGateHolds(t.Context(), f.scope(t, attemptProject, f.admin, true), map[int64]gateHoldPull{number: {}, 3: {}})
 	if holds[number] != "held: required reviews are still due" || holds[3] != mergeGateHoldUnqueued {
 		t.Fatalf("batched holds %v", holds)
+	}
+}
+
+// The gate never assesses a PR based on another PR's branch, so its hold says
+// to change the base, not to wait for a pass that will not come.
+func TestMergeGateHoldTellsAStackedPRToChangeItsBase(t *testing.T) {
+	f, attempt, evidence, plan := coverageFixture(t, 0, false)
+	assessmentPolicy(t, f, 1, []string{"cli"})
+	number := plan.Pull.Number
+	scope := f.scope(t, attemptProject, f.admin, true)
+	hold := func(pull gateHoldPull) string {
+		t.Helper()
+		return f.e.readMergeGateHolds(t.Context(), scope, map[int64]gateHoldPull{number: pull})[number]
+	}
+	const stacked = "the merge gate only assesses PRs based on main, and this one is based on stack/parent: once the PRs below it have merged, change its base to main"
+	child := gateHoldPull{base: "stack/parent", delivery: "main"}
+	if got := hold(child); got != stacked+"; also held: a review is running or queued" {
+		t.Fatalf("stacked PR under review: %q", got)
+	}
+	coverageFinalize(t, f, attempt, evidence, 0)
+	if got := hold(child); got != stacked {
+		t.Fatalf("settled stacked PR: %q", got)
+	}
+	if got := hold(gateHoldPull{base: "main", delivery: "main"}); got != mergeGateHoldNextPass {
+		t.Fatalf("front PR: %q", got)
+	}
+}
+
+// A readiness read does not carry the default branch, so the one kept with the
+// PR's last source read counts.
+func TestMergeGateHoldReadsTheStoredDefaultBranch(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	hold := func() string {
+		return f.e.readMergeGateHolds(t.Context(), f.scope(t, attemptProject, f.admin, true), map[int64]gateHoldPull{2: {base: "stack/parent"}})[2]
+	}
+	stacked := mergeGateHoldStacked("stack/parent", "main")
+	if got := hold(); got == "" || strings.HasPrefix(got, stacked) {
+		t.Fatalf("unknown default branch: %q", got)
+	}
+	p := lifecyclePull(2)
+	publishPRDebtPull(t, f, reviews.PullInput{Number: 2, Title: "Child", HeadSHA: p.HeadSHA, BaseSHA: p.BaseSHA, BaseRef: "stack/parent", State: "open",
+		Branches: &reviews.PullBranches{HeadRepositoryID: 801, HeadRef: "child", DeliveryRef: "main"}}, "pending")
+	if got := hold(); !strings.HasPrefix(got, stacked) {
+		t.Fatalf("stored default branch: %q", got)
 	}
 }
 
