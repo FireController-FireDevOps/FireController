@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,6 +31,8 @@ type fixture struct {
 	// asked receives each capture request; reply answers it.
 	asked chan map[string]string
 	reply chan int
+	// reached is the page the browser ends on, instead of the one asked for.
+	reached string
 	// stop ends the daemon's lifetime.
 	stop context.CancelFunc
 }
@@ -49,6 +52,7 @@ func setup(t *testing.T) *fixture {
 	sum := sha256.Sum256([]byte(agentToken))
 	for _, statement := range []string{
 		`INSERT INTO projects VALUES('project-a','A',1,'synthetic/a'),('project-b','B',2,'synthetic/b')`,
+		`INSERT INTO project_handles VALUES('project-a','alpha'),('project-b','beta')`,
 		`INSERT INTO workers VALUES('project-a','worker','Worker'),('project-a','other','Other'),('project-b','worker','Worker')`,
 		`INSERT INTO credentials VALUES('agent','agent-principal','` + hex.EncodeToString(sum[:]) + `',0,0)`,
 		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent','project-a',1,1,0)`,
@@ -78,7 +82,11 @@ func setup(t *testing.T) *fixture {
 		select {
 		case status := <-f.reply:
 			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "text": "words", "image": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrest"))})
+			address := body["path"]
+			if f.reached != "" {
+				address = f.reached
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "address": address, "text": "words", "image": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrest"))})
 		case <-r.Context().Done():
 		}
 	}))
@@ -174,6 +182,46 @@ func TestOffUnavailableAndFailedAnswers(t *testing.T) {
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 503, pagepicturemodel.CodeUnavailable)
 	if len(f.asked) != 0 {
 		t.Fatal("the browser was asked while pictures were off")
+	}
+}
+
+func TestAPictureOfAnotherPageIsRefused(t *testing.T) {
+	f := setup(t)
+	handle, err := f.store.ProjectHandle(t.Context(), "project-a")
+	if err != nil || handle == "project-a" {
+		t.Fatal(handle, err)
+	}
+	other, err := f.store.ProjectHandle(t.Context(), "project-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		page, reached string
+		same          bool
+	}{
+		{"jobs", "/projects/project-a/jobs", true},
+		{"jobs", "/projects/" + handle + "/jobs", true},
+		{"delivery", "/projects/" + handle, true},
+		{"settings?section=reviews#rounds", "/projects/" + handle + "/settings?section=reviews#rounds", true},
+		{"map/x?view=public", "/projects/" + handle + "/project/x?view=public", true},
+		{"delivery#review-pr-12", "/projects/" + handle + "/reviews#review-pr-12", true},
+		{"jobs", "/projects/project-b/jobs", false},
+		{"jobs", "/projects/" + other + "/jobs", false},
+		{"jobs", "/projects/" + handle, false},
+		{"jobs", "/projects/" + handle + "/jobs/job_1", false},
+		{"jobs", "/projects/" + handle + "/jobs?state=done", false},
+		{"jobs#a", "/projects/" + handle + "/jobs", false},
+		{"mapped", "/projects/" + handle + "/projectped", false},
+		{"delivery", "/projects/" + handle + "/reviews", false},
+		{"delivery", "/projects/" + handle + "x", false},
+	} {
+		f.reached = test.reached
+		f.reply <- 200
+		w := f.get(t.Context(), "project-a", "worker", url.Values{"page": {test.page}, "size": {"desktop"}}.Encode())
+		<-f.asked
+		if test.same && w.Code != 200 || !test.same && (w.Code != 409 || !strings.Contains(w.Body.String(), `"`+pagepicturemodel.CodeMoved+`"`)) {
+			t.Errorf("%s ended on %s: %d %s", test.page, test.reached, w.Code, w.Body)
+		}
 	}
 }
 

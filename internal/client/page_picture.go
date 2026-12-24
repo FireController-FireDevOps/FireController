@@ -49,6 +49,8 @@ func pagePictureFailure(err error) error {
 		failure.Message, failure.Action = "Too many page pictures are waiting.", "Try again in about 30 seconds."
 	case pagepicturemodel.CodeNoPage:
 		failure.Message, failure.Action = "There is no page at that address.", "Use the part of the page's address after /projects/PROJECT/, or delivery for its first page."
+	case pagepicturemodel.CodeMoved:
+		failure.Message, failure.Action = "The website opened a different page than the one asked for, so no picture was returned.", "Open the address in a browser to see where it leads, and ask for that page instead."
 	case pagepicturemodel.CodeFailed:
 		failure.Message, failure.Action = "The page picture could not be taken.", "Try once more. If it fails again, report it with request_id."
 	}

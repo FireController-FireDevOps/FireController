@@ -17,6 +17,7 @@ const (
 	CodeBusy        = "page_pictures_busy"
 	CodeFailed      = "page_picture_failed"
 	CodeNoPage      = "page_picture_no_page"
+	CodeMoved       = "page_picture_moved"
 
 	// WaitBudget is the longest a request waits for its turn, CaptureBudget
 	// the longest one picture may take. RequestBudget covers both and transport.
