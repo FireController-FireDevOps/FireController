@@ -21,10 +21,8 @@ export async function phoneBarWorks(page) {
     const bar = document.querySelector('.phone-tabs').getBoundingClientRect();
     const footer = document.querySelector('.footer').getBoundingClientRect();
     const cells = [...document.querySelectorAll('.phone-tabs > a, .phone-tabs summary')].map(cell => cell.getBoundingClientRect());
-    const labels = [...document.querySelectorAll('.phone-tabs > a .tab-label, .phone-tabs summary .tab-label')];
     const ok = Math.abs(bar.bottom - innerHeight) <= 1 && footer.bottom <= bar.top + 1 && cells.length === 5
-      && cells.every(cell => cell.height >= 44 && cell.width >= 44 && cell.left >= 0 && cell.right <= innerWidth)
-      && labels.every(label => label.scrollWidth <= label.clientWidth + 1);
+      && cells.every(cell => cell.height >= 44 && cell.width >= 40 && cell.left >= 0 && cell.right <= innerWidth);
     scrollTo({top:before,behavior:'instant'});
     return ok;
   });

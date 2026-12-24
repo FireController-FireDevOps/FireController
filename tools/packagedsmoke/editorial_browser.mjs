@@ -43,6 +43,8 @@ try {
   page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(5000);
   // A fresh tab first asks to adopt the browser-wide sign-in; it has none.
   let sessionAdoptions=0,signedOutAdoptions=0;
+  // The page reports each deliberately invalid Project page it was given below.
+  let refusedPages=0;
   const sessionAdoption=value=>{try{const url=new URL(value);return url.origin===config.origin&&/^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(url.pathname);}catch{return false;}};
   page.on('request', request => {
     const url = new URL(request.url());
@@ -59,7 +61,7 @@ try {
     if(!['GET','HEAD'].includes(request.method()) && !(pathname===prefix+'/browser-session'&&['POST','DELETE'].includes(request.method())) && !(pathname===prefix+'/browser-session/renew'&&request.method()==='POST') && !(request.method()==='POST'&&sessionAdoption(request.url()))){await route.abort();return;}
     await route.continue();
   });
-  page.on('pageerror',()=>errors++);page.on('console',message=>{if(message.type()==='error'){if(unpublishedLocation(message.location().url)&&/^Failed to load resource: the server responded with a status of 404 \(Not Found\)$/u.test(message.text()))unpublishedConsole++;else if(!(sessionAdoption(message.location().url)&&/status of 401 \(Unauthorized\)$/u.test(message.text())))errors++;}});page.on('response',response=>{if(response.status()===404&&response.request().method()==='GET'&&unpublishedLocation(response.url()))unpublishedReads++;else if(response.status()===401&&sessionAdoption(response.url()))signedOutAdoptions++;else if(response.status()>=400)errors++;});
+  page.on('pageerror',()=>errors++);page.on('console',message=>{if(message.type()==='error'){if(unpublishedLocation(message.location().url)&&/^Failed to load resource: the server responded with a status of 404 \(Not Found\)$/u.test(message.text()))unpublishedConsole++;else if(message.text()==='Unreadable answer: The service returned an invalid Project page.')refusedPages++;else if(!(sessionAdoption(message.location().url)&&/status of 401 \(Unauthorized\)$/u.test(message.text())))errors++;}});page.on('response',response=>{if(response.status()===404&&response.request().method()==='GET'&&unpublishedLocation(response.url()))unpublishedReads++;else if(response.status()===401&&sessionAdoption(response.url()))signedOutAdoptions++;else if(response.status()>=400)errors++;});
   phase = 'connect'; checkpoint = 'connect-form';
   await page.goto(config.origin);
   await page.getByLabel('Credential',{exact:true}).fill(token);
@@ -225,7 +227,7 @@ try {
       && block.color==='rgb(117, 117, 117)' && block.backgroundColor==='rgb(255, 255, 255)';
   }));
   checkpoint='disconnect';
-  need(domainWrites===0&&errors===0&&sessionPosts===1&&sessionAdoptions===1&&signedOutAdoptions===1);
+  need(domainWrites===0&&errors===0&&refusedPages===2&&sessionPosts===1&&sessionAdoptions===1&&signedOutAdoptions===1);
   const ended=page.waitForResponse(response=>response.request().method()==='DELETE'&&new URL(response.url()).pathname===prefix+'/browser-session');
   const unavailable=page.waitForResponse(response=>response.status()===404&&response.request().method()==='GET'&&unpublishedLocation(response.url()));
   await page.locator('.header-menu > summary').click();await page.getByRole('button',{name:'Sign out',exact:true}).click();await unavailable;await page.getByRole('button',{name:'Connect to project',exact:true}).waitFor();need((await ended).status()===200&&sessionDeletes===1&&unpublishedReads===1&&unpublishedConsole<=1&&errors===0);
