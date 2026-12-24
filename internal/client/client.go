@@ -938,6 +938,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "role_limit":
 			result.Message = "This project already has the maximum of 64 role names. Vacating a role does not free its name."
 			result.Action = "Reuse an existing role name (roles list, then roles set NAME)."
+		case "question_requires_resolution":
+			result.Message = "This message is a question, so it can't just be acknowledged."
+			result.Action = "Reply to it with inbox_send and reply_to_message_id, or acknowledge it with a close_reason if it no longer matters."
 		case "worker_retired":
 			result.Message = "This worker is retired."
 			result.Action = "Select an active worker for new assignments or messages; retained historical records remain readable."
@@ -959,6 +962,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	case status == http.StatusConflict && result.Code == "primary_job_assignment_conflict":
 		result.Message = "That job is not assigned to the selected worker."
 		result.Action = "Pick a job assigned to the worker (jobs assigned), or reassign the job first."
+	case status == http.StatusBadRequest && result.Code == "validation_failed":
+		result.Message = "A value in this request isn't allowed. Nothing was changed."
+		result.Action = "Check each ID, name and field against the tool's description. Access and credentials need no change."
 	case status == http.StatusBadRequest && result.Code == "empty_edit":
 		result.Message = "The edit changed no fields."
 		result.Action = "Supply at least one field to change."
