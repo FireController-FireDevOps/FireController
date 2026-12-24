@@ -10,6 +10,7 @@ import type {
   ReviewFinding,
   ReviewPullSummary,
   Worker,
+  WorkerInboxes,
 } from '../src/types';
 import {
   actor,
@@ -111,6 +112,8 @@ const jobRow = (at: DemoProject, job: DemoJob): JobSummary => ({
   progress_truncated: false,
   blocker_truncated: false,
   ...(workOf(at, job) && { work: workOf(at, job) }),
+  ...(job.closed && { closed_as: job.closed.as }),
+  ...(job.closed?.as === 'dropped' && { drop_reason: job.closed.reason }),
 });
 const publishedOf = (at: DemoProject, job: DemoJob) => ({
   job_id: jobID(at, job.key),
@@ -144,6 +147,17 @@ const finishOf = (at: DemoProject, job: DemoJob): NonNullable<Job['finish']> => 
       },
     }),
     done_when_versions: versions,
+    ...(job.closed && { closed_as: job.closed.as }),
+    ...(job.closed?.as === 'done' && { what_changed: job.closed.pick }),
+    ...(job.closed?.as === 'dropped' && {
+      dropped: {
+        reason: job.closed.reason,
+        note: job.closed.note ?? '',
+        replaced_by: job.closed.replacedBy ? jobID(at, job.closed.replacedBy) : '',
+        worker_id: workerRef(at, job.worker),
+        created_at: ago(job.updated),
+      },
+    }),
   };
 };
 function workOf(at: DemoProject, job: DemoJob): NonNullable<Job['work']> | undefined {
@@ -193,6 +207,10 @@ function logOf(at: DemoProject, job: DemoJob): JobLogEntry[] {
         ]
       : []),
     ...(job.key === 'offline' ? [entry(22 * hours, 'quiet'), entry(18 * hours, 'no_answer')] : []),
+    ...(job.closed?.as === 'dropped'
+      ? [entry(job.updated, 'dropped', { body: job.closed.note ?? '', detail: job.closed.reason })]
+      : []),
+    ...(job.closed?.as === 'done' ? [entry(job.updated, 'status', { body: 'completed' })] : []),
     ...(job.status === 'parked' ? [entry(job.updated, 'status', { body: 'parked' })] : []),
     entry(job.created, 'created', { worker_id: '' }),
   ]
@@ -327,6 +345,38 @@ const inboxRow = (at: DemoProject, message: DemoMessage) => ({
   ...(message.attention ? { attention: message.attention } : {}),
   ...forwardedOf(at, message),
 });
+// Waiting is the server's rule: open questions, unread reports and current notices.
+const waitsFor = (message: DemoMessage) =>
+  message.kind === 'question'
+    ? message.state === 'open'
+    : !message.acknowledged && (message.controller ? !message.attention?.inactive : !message.seen);
+function workerInboxes(at: DemoProject): WorkerInboxes {
+  const rows = at.workers.map((item) => {
+    const waiting = at.messages.filter((message) => message.to === item.key && waitsFor(message));
+    const from = waiting.filter((message) => !message.controller);
+    const questions = from.filter((message) => message.kind === 'question');
+    const oldest = Math.max(0, ...(questions.length ? questions : from).map((message) => message.at));
+    const active = at.jobs.filter((job) => job.worker === item.key && job.status === 'active');
+    return {
+      oldest,
+      value: {
+        worker_id: workerRef(at, item.key),
+        name: item.name,
+        roles: item.role ? [item.role] : [],
+        ...(item.retired ? { retired: true } : {}),
+        questions: questions.length,
+        messages: from.length - questions.length,
+        notices: waiting.length - from.length,
+        ...(oldest ? { waiting_since: ago(oldest) } : {}),
+        active_jobs: active.length,
+        ...(active.length ? { jobs_moved_at: ago(Math.min(...active.map((job) => job.updated))) } : {}),
+      },
+    };
+  });
+  const rank = ({ value }: (typeof rows)[number]) => (value.questions ? 0 : value.messages ? 1 : value.retired ? 3 : 2);
+  rows.sort((a, b) => rank(a) - rank(b) || b.oldest - a.oldest || a.value.name.localeCompare(b.value.name));
+  return { project_id: at.project.id, people_id: 'worker_people', items: rows.map((row) => row.value) };
+}
 function threadPage(at: DemoProject, thread: string, query: URLSearchParams) {
   const messages = at.messages.filter((item) => threadID(at, item.thread) === thread).sort((a, b) => b.at - a.at);
   if (!messages.length) return missing;
@@ -355,6 +405,11 @@ function messageGoesTo(at: DemoProject, page?: string) {
   if (job && job.status !== 'completed') return { kind: 'next_holder' };
   const coordinator = agents.find((worker) => worker.role === 'coordinator');
   return coordinator ? { kind: 'coordinator', worker_name: coordinator.name } : { kind: 'nobody' };
+}
+
+function workerGoesTo(at: DemoProject, page: string) {
+  const worker = at.workers.find((item) => workerRef(at, item.key) === page && !item.retired);
+  return worker ? { kind: 'holder', worker_name: worker.name } : { kind: 'nobody' };
 }
 
 function jobAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSearchParams): DemoAnswer {
@@ -678,7 +733,8 @@ function progressAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     return (
       found && {
         pull_number: found.pull.number,
-        channels: [found.hosted, found.cli],
+        channels: found.unreadable ? [] : [found.hosted, found.cli],
+        ...(found.unreadable ? { unreadable: true } : {}),
         ...(found.incoming === undefined ? {} : { incoming_routes_pending: found.incoming }),
       }
     );
@@ -1315,17 +1371,23 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
             })),
       });
     case 'inbox': {
+      const [from, kind] = [query.get('from'), query.get('kind')];
       const rows = newestFirst(at.messages)
-        .map((message) => inboxRow(at, message))
         .filter(
-          (row) =>
-            row.recipient_worker_id === rest[0] &&
-            (query.get('unread') !== 'true' || !row.seen) &&
-            (query.get('unacknowledged') !== 'true' || !row.acknowledged),
-        );
+          (message) =>
+            workerRef(at, message.to) === rest[0] &&
+            (!from || (from === 'controller') === !!message.controller) &&
+            (!kind || kind === (message.kind ?? 'report')) &&
+            (query.get('unread') !== 'true' || !message.seen) &&
+            (query.get('unacknowledged') !== 'true' || waitsFor(message)) &&
+            (query.get('handled') !== 'true' || !waitsFor(message)),
+        )
+        .map((message) => inboxRow(at, message));
       const inbox = paged(rows, query);
       return ok(rest[1] === 'snapshot' ? { inbox, event_cursor: 'demo' } : inbox);
     }
+    case 'worker-inboxes':
+      return ok(workerInboxes(at));
     case 'conversations':
       return threadPage(at, rest[0], query);
     case 'my-questions':
@@ -1340,7 +1402,7 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
         items: [],
         truncated: false,
         ...(at.reads[`page-questions/${page}/${pageID}`] as object | undefined),
-        to: messageGoesTo(at, page === 'job' ? pageID : undefined),
+        to: page === 'worker' ? workerGoesTo(at, pageID) : messageGoesTo(at, page === 'job' ? pageID : undefined),
       });
     }
     case 'changes':

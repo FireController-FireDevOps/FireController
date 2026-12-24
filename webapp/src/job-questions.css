@@ -1,13 +1,8 @@
 .question-count {
-  display: inline-block;
-  min-width: 1.5em;
   margin-left: 7px;
-  padding: 1px 6px;
-  border-radius: 999px;
+  vertical-align: middle;
   background: var(--fc-blocked_text, #a32234);
   color: var(--fc-blocked_background, #ecd9dc);
-  font-size: 0.75rem;
-  text-align: center;
 }
 .user-inbox,
 .question-section,
@@ -196,7 +191,6 @@
 }
 /* iOS zooms the page into a focused field with smaller text. */
 .question-answer textarea,
-.question-setup input,
 .question-name input {
   width: 100%;
   font: inherit;
@@ -252,14 +246,52 @@
   padding: 15px 18px;
 }
 .question-setup p {
-  margin: 0 0 10px;
+  margin: 10px 0 0;
+}
+.question-setup fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.question-setup legend {
+  margin-bottom: 4px;
+  padding: 0;
+  font-weight: 650;
+}
+.question-setup fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+}
+.question-setup input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--fc-accent_background, #a51e28);
+}
+.user-inbox > .empty {
+  padding-block: 0;
+}
+.question-sent {
+  outline: none;
+}
+.question-sent .question-text {
+  font-weight: 400;
+}
+.question-sent .question-own .question-text {
+  font-weight: 650;
+}
+.question-sent-note {
+  padding: 11px 18px;
+  border-radius: 8px;
+  background: var(--fc-completed_background, #e1e7db);
+  color: var(--fc-completed_text, #597048);
+  font-weight: 650;
 }
 /* A readable line length on wide screens. */
 .user-inbox,
-.job-questions,
-.agent-inboxes {
+.job-questions {
   max-width: 760px;
-}
-.agent-inboxes > .worker-panel {
-  margin-top: 14px;
 }

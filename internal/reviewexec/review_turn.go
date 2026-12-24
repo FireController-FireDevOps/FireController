@@ -154,7 +154,8 @@ func walkEnding(state, reason string) walkEnd {
 	}
 	switch reason {
 	case "source_obligations_pending", "routed_findings_pending", "external_hosted_pending", hostedCaptureAttentionHold,
-		"review_evidence_pending", "pull_scheduling_paused", "project_file_limit", "automatic_intent_retained", "pull_not_open", "predecessor_unfinished":
+		"review_evidence_pending", "pull_scheduling_paused", "project_file_limit", "automatic_intent_retained", "pull_not_open", "predecessor_unfinished",
+		"routed_findings_unavailable", unreadableHold:
 		return walkJudged
 	case "source_rate_limited", "source_unauthorized", "source_not_found", "source_response_invalid", "source_unavailable", "observation_incomplete":
 		return walkFailed
@@ -329,7 +330,10 @@ func (e *Engine) readUnsettledAhead(ctx context.Context, tx *sql.Tx, o Operation
 				continue
 			}
 		}
-		if retained, err := e.turnIntentRetained(ctx, tx, o, plan, revision, walked); err != nil {
+		if retained, err := e.turnIntentRetained(ctx, tx, o, plan, revision, walked); storedRecordRefused(err) {
+			e.noteUnreadable(o.ProjectID, number, "", err)
+			continue
+		} else if err != nil {
 			return nil, err
 		} else if retained {
 			continue

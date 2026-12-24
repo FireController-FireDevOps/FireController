@@ -236,7 +236,11 @@ func externalHostedNativeBinding(ctx context.Context, tx *sql.Tx, target lifecyc
 	// Explicit local abandonment releases execution ownership, not the original
 	// provider's eventual findings. Preserve a later supported publication through
 	// the ordinary external archive while retaining its original round identity.
-	if a.State == "cancelled" && o.State == "cancelled" && hostedLateResultEligible(o.Reason) {
+	// A result for another comparison is an ordinary external publication.
+	if a.State == "failed" && o.State == a.State && o.Reason == HostedComparisonChangedReason {
+		return false, false, "", nil
+	}
+	if a.State == o.State && hostedLateResultEligible(o.State, o.Reason) {
 		evidenceID, err := readHostedRecoveryEvidence(ctx, tx, a, o)
 		if err != nil || evidenceID != "" {
 			return false, true, "", nil

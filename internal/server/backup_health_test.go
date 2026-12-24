@@ -96,7 +96,7 @@ func TestBackupHealthMissingStaleWrongInstanceAndNoReporterAreDistinct(t *testin
 			}
 			if mode == "stale" || mode == "wrong-instance" {
 				now := time.Now().UTC()
-				m := backuphealth.Mirror{Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: now.Add(-time.Hour).Format(time.RFC3339Nano), Label: "Cloud", MaxAgeSeconds: 10800, LastSnapshotAt: now.Add(-2 * time.Hour).Format(time.RFC3339Nano)}
+				m := backuphealth.Mirror{Version: 1, InstanceID: f.store.InstanceID(), ObservedAt: now.Add(-time.Hour).Format(time.RFC3339Nano), Label: "Cloud", MaxAgeSeconds: 10800, LastSnapshotAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano)}
 				if mode == "wrong-instance" {
 					m.InstanceID = "instance_" + strings.Repeat("f", 32)
 					m.ObservedAt = now.Add(-time.Minute).Format(time.RFC3339Nano)
@@ -119,7 +119,7 @@ func TestBackupHealthMissingStaleWrongInstanceAndNoReporterAreDistinct(t *testin
 				if r.Offsite == nil || len(r.Offsite) != 0 {
 					t.Fatal(r)
 				}
-			} else if len(r.Offsite) != 1 || r.Offsite[0].State != "unknown" {
+			} else if len(r.Offsite) != 1 || r.Offsite[0].State != map[bool]string{true: "overdue", false: "unknown"}[mode == "stale"] {
 				t.Fatal(r)
 			}
 			if mode == "wrong-instance" && r.Offsite[0].LastSuccessAt != "" {

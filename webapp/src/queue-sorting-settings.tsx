@@ -5,7 +5,7 @@ import { ActionNotice, useBrowserAction } from './browser-actions';
 import { readOnlyRefusal } from './review-operator-settings';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
-type Input = { worker: string; revision: number; mode: 'auto' | 'manual' };
+type Input = { revision: number; mode: 'auto' | 'manual' };
 export function QueueSortingSettings() {
   const { session, key } = useWorkspace();
   const [reload, setReload] = useState(0);
@@ -39,15 +39,14 @@ export function QueueSortingSettings() {
 function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload(): Promise<void> }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const worker = session.worker?.id ?? '';
   const writer = session.api.browserCapabilities.allow_writes;
-  const slot = JSON.stringify([worker, 'queue-sorting']);
+  const slot = 'queue-sorting';
   const prior = session.actions.get<Input>(slot)?.input;
   const [mode, setMode] = useState<'auto' | 'manual'>(prior?.mode ?? initial.mode);
   const [revision, setRevision] = useState(prior?.revision ?? initial.revision);
   const action = useBrowserAction<Input, QueueSortingReceipt>(
     slot,
-    (input, key, signal) => session.api.setQueueSorting(input.worker, input.revision, input.mode, key, signal),
+    (input, key, signal) => session.api.setQueueSorting(input.revision, input.mode, key, signal),
     async (receipt) => {
       setRevision(receipt.revision);
       await client.invalidateQueries({ queryKey: key });
@@ -58,7 +57,7 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
       className="browser-action-form"
       onSubmit={(event) => {
         event.preventDefault();
-        void action.run({ worker, revision, mode });
+        void action.run({ revision, mode });
       }}
     >
       <label>
@@ -91,7 +90,7 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
         dependency checks.
       </p>
       {writer ? (
-        <button type="submit" disabled={!worker || action.busy || !initial.writable}>
+        <button type="submit" disabled={action.busy || !initial.writable}>
           {action.busy ? 'Saving…' : action.locked ? 'Retry exact sorting save' : 'Save queue sorting'}
         </button>
       ) : (

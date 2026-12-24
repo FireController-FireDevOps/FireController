@@ -398,7 +398,11 @@ func TestOpenJobsGlobalPagingAndIsolation(t *testing.T) {
 			if i == 1 {
 				assigned = otherWorker
 			}
-			response := a.call(http.MethodPost, prefix, token, fmt.Sprintf("create-%s-%d", status, i), map[string]any{"title": status, "status": status, "worker_id": assigned})
+			created := status
+			if status == "completed" {
+				created = "active"
+			}
+			response := a.call(http.MethodPost, prefix, token, fmt.Sprintf("create-%s-%d", status, i), map[string]any{"title": status, "status": created, "worker_id": assigned})
 			if response.Code != http.StatusCreated {
 				t.Fatal("create", response.Code, response.Body.String())
 			}
@@ -406,15 +410,20 @@ func TestOpenJobsGlobalPagingAndIsolation(t *testing.T) {
 			decodeResponse(t, response, &receipt)
 			item := jobValue{ID: receipt.ID, Status: status, WorkerID: assigned}
 			all = append(all, item)
-			if status != "completed" {
+			if status == "completed" {
+				finishTestJob(t, a, prefix, token, receipt.ID)
+			} else {
 				expected = append(expected, item)
 			}
 		}
 	}
-	completed := a.call(http.MethodPost, "/api/v1/projects/"+other+"/jobs", otherToken, "complete-only", map[string]any{"title": "Completed elsewhere", "status": "completed"})
+	completed := a.call(http.MethodPost, "/api/v1/projects/"+other+"/jobs", otherToken, "complete-only", map[string]any{"title": "Completed elsewhere"})
 	if completed.Code != http.StatusCreated {
 		t.Fatal(completed.Code)
 	}
+	var elsewhere receipt
+	decodeResponse(t, completed, &elsewhere)
+	finishTestJob(t, a, "/api/v1/projects/"+other+"/jobs", otherToken, elsewhere.ID)
 	sort.Slice(expected, func(i, j int) bool {
 		if expected[i].Status != expected[j].Status {
 			return expected[i].Status < expected[j].Status

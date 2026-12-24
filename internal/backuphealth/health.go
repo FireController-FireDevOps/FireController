@@ -12,7 +12,9 @@ import (
 
 const MaxFiles = 8
 const MaxMirrorBytes = 8 << 10
-const ReporterMaxAge = 5 * time.Minute
+
+// AttemptGrace lets an attempt's own result arrive after its timeout.
+const AttemptGrace = 5 * time.Minute
 
 // PhaseWaitAllowance covers a due local backup waiting on the shared backup
 // phase lease: the hourly offsite batch (usually 15-25 min) and a deploy's
@@ -42,6 +44,8 @@ type Snapshot struct {
 
 // Mirror is an operator-authored projection of retained transfer facts. ObservedAt
 // means the local ledger was read; it never means remote bytes were reverified.
+// A report is written when an attempt starts and ends, so its own age says
+// nothing: when reports stop, the newest copy's age does.
 type Mirror struct {
 	Version               int    `json:"version"`
 	InstanceID            string `json:"instance_id"`
@@ -110,10 +114,6 @@ func Offsite(m Mirror, instance string, now time.Time) Row {
 		return Unknown()
 	}
 	r := Row{Label: m.Label, State: "unknown", LastSuccessAt: m.LastSnapshotAt, LastAttemptAt: m.LastAttemptAt}
-	if now.Sub(observed) > ReporterMaxAge {
-		r.Reason = "report_stale"
-		return r
-	}
 	if m.AttemptState == "failed" || m.AttemptState == "interrupted" {
 		r.State, r.Reason = "failed", "last_attempt_failed"
 		return r
@@ -124,7 +124,7 @@ func Offsite(m Mirror, instance string, now time.Time) Row {
 	}
 	if m.AttemptState == "running" {
 		attempt, _ := timestamp(m.LastAttemptAt)
-		if now.Sub(attempt) <= time.Duration(m.AttemptTimeoutSeconds)*time.Second+ReporterMaxAge {
+		if now.Sub(attempt) <= time.Duration(m.AttemptTimeoutSeconds)*time.Second+AttemptGrace {
 			r.State = "running"
 		} else {
 			r.Reason = "attempt_stale"
@@ -191,7 +191,7 @@ func Local(record LocalRecord, instance string, now time.Time) Row {
 	}
 	if record.State == "running" {
 		attempt, valid := timestamp(r.LastAttemptAt)
-		if valid && record.Timeout > 0 && now.Sub(attempt) <= record.Timeout+ReporterMaxAge {
+		if valid && record.Timeout > 0 && now.Sub(attempt) <= record.Timeout+AttemptGrace {
 			r.State = "running"
 		} else {
 			r.Reason = "attempt_stale"
@@ -207,7 +207,7 @@ func Local(record LocalRecord, instance string, now time.Time) Row {
 		return r
 	}
 	snapshot, _ := timestamp(r.LastSuccessAt)
-	if now.Sub(snapshot) > record.Interval+record.Timeout+PhaseWaitAllowance+ReporterMaxAge {
+	if now.Sub(snapshot) > record.Interval+record.Timeout+PhaseWaitAllowance+AttemptGrace {
 		r.State = "overdue"
 	} else {
 		r.State = "healthy"

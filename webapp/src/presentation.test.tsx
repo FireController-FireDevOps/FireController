@@ -192,10 +192,13 @@ describe('project appearance and metadata boundary', () => {
     // Phone text fields stay at 16px so iOS Safari does not zoom on focus.
     // The page paints its own colour, so the document can match the header.
     // Buttons, form fields and empty lines come from one shared set (24 Dec 2026).
+    // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
+    // An empty inbox no longer sits in a large gap.
+    // Styles of the old worker list and inbox sidebar are gone.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      'a03b4971b3e58baeb2ef0cd89bf10c43b06dad9723d02f09e7a2415d4d5d40e1',
+      '41f02685cd039730f7ad2632fa012f9643f1b711c155cd81882e6642940d801a',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));

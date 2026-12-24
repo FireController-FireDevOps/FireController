@@ -55,6 +55,14 @@ func actingWorkerDefinition(tool definition) definition {
 	return tool
 }
 
+// workerChoice names the workers to pick from, unless there are too many.
+func workerChoice(workers []string) string {
+	if len(workers) > 20 {
+		return "Pass as_worker with the worker ID this chat acts as (see connector_projects). No request was sent."
+	}
+	return "Pass as_worker with the worker this chat acts as, one of: " + strings.Join(workers, ", ") + ". No request was sent."
+}
+
 // selectConnectorWorker fixes the acting worker of one call. A binding with
 // several workers requires an explicit choice; nothing is defaulted.
 func selectConnectorWorker(request *connectorRequest, worker string) (*connectorRequest, error) {
@@ -64,7 +72,7 @@ func selectConnectorWorker(request *connectorRequest, worker string) (*connector
 	}
 	if worker == "" {
 		if len(workers) > 1 {
-			return nil, diagnostic("invalid_arguments", "This connection may act as several workers in this project; say which one this chat is.", "Pass as_worker with the worker ID this chat acts as (see connector_projects). No request was sent.")
+			return nil, diagnostic("invalid_arguments", "This connection may act as several workers in this project; say which one this chat is.", workerChoice(workers))
 		}
 		return request, nil
 	}

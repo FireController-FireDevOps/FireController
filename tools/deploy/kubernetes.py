@@ -244,12 +244,31 @@ def fixed_flag_args(current, mode, flags):
     if mode not in ("enable", "disable"):
         raise ValueError("invalid Controller option mode")
     names = set(flags) | {flag[1:] for flag in flags}
+    # Keep the daemon's non-boolean options in sync with cmd/fcd/main.go:
+    # Go's flag parser consumes their next token even if it looks like a flag.
+    value_options = {
+        "--data-dir", "--listen", "--proxy-listen", "--page-picture-service",
+        "--page-picture-origin", "--remote-mcp-origin", "--remote-mcp-allowed-origin",
+        "--github-token-file", "--github-webhook-secret-file", "--merge-gate-config",
+        "--review-cli-parallel", "--review-catalog", "--backup-destination",
+        "--backup-interval", "--backup-phase-lease", "--backup-max-bytes", "--backup-keep",
+        "--backup-offsite-health-file", "--restore-proof-health-file", "--health-push-url-file",
+        "--client-bundles", "--retention-interval", "--retention-review-history",
+        "--retention-job-history", "--retention-receipts", "--retention-diagnostics",
+        "--retention-review-internals", "--backup-timeout", "--schema-migration-timeout",
+    }
+    value_names = value_options | {flag[1:] for flag in value_options}
     result, index = [], 0
     while index < len(current):
         flag, equals, _ = current[index].partition("=")
         index += 1
         if flag not in names:
             result.append(current[index - 1])
+            if flag in value_names and not equals:
+                if index == len(current):
+                    raise ValueError("missing value of an existing Controller option")
+                result.append(current[index])
+                index += 1
         elif not equals:
             if index == len(current):
                 raise ValueError("missing value of an existing Controller option")

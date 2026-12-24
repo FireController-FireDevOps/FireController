@@ -296,11 +296,11 @@ func TestCLICapacityCandidatesOrderFullPrecisionBeforeLimit(t *testing.T) {
 		}
 	}
 	exec("CREATE TABLE review_cli_preflight(attempt_id TEXT PRIMARY KEY, body_json TEXT)")
-	exec("CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY, project_id TEXT, provider TEXT, account TEXT)")
+	exec("CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY, project_id TEXT, provider TEXT, account TEXT, operation_id TEXT)")
 	exec("CREATE INDEX review_cli_preflight_observed ON review_cli_preflight(" + core.ReviewCLIPreflightObservedSQL + ")")
 	add := func(id, observed string) {
 		t.Helper()
-		exec("INSERT INTO review_execution_attempts VALUES(?,'project','provider','account')", id)
+		exec("INSERT INTO review_execution_attempts VALUES(?,'project','provider','account','operation')", id)
 		exec("INSERT INTO review_cli_preflight VALUES(?,json_object('observation',json_object('observed_at',?)))", id, observed)
 	}
 	second := "2026-12-20T12:30:30"
@@ -316,8 +316,8 @@ func TestCLICapacityCandidatesOrderFullPrecisionBeforeLimit(t *testing.T) {
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
-		var project, id string
-		if err := rows.Scan(&project, &id); err != nil {
+		var project, id, operation string
+		if err := rows.Scan(&project, &id, &operation); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, id)

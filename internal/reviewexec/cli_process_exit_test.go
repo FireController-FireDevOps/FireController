@@ -46,6 +46,11 @@ func TestCLIExitedUncertainRetainsPRButFreesAccount(t *testing.T) {
 			if before != attemptState(t, f, a) {
 				t.Fatal("exit changed unresolved review")
 			}
+			// The status says so, for whoever has to settle it.
+			status, err := f.e.ReadOperationStatus(t.Context(), f.scope(t, a.ProjectID, f.writer, false), a.OperationID)
+			if err != nil || status.ProcessEndedAt != ended.UTC().Format(time.RFC3339Nano) {
+				t.Fatal("status does not show the process end", status.ProcessEndedAt, err)
+			}
 			if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=? AND execution_ended_at<>''`, a.ID) != 1 {
 				t.Fatal("PR guard lost")
 			}

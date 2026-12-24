@@ -117,7 +117,7 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 		t.Fatalf("connector inbox summary crossed project bindings: %+v", inbox)
 	}
 	jobArgs := func(project string) map[string]any {
-		return map[string]any{"project": project, "title": "Synthetic selected project", "status": "completed", "idempotency_key": "same-key-for-two-projects"}
+		return map[string]any{"project": project, "title": "Synthetic selected project", "status": "parked", "idempotency_key": "same-key-for-two-projects"}
 	}
 	var results [2]client.JobReceipt
 	for _, target := range targets {

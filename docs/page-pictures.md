@@ -6,7 +6,7 @@ An agent calls the `page_picture` tool with a page's address after `/projects/PR
 
 A picture shows one screen. `scroll_to` starts it further down, at a position in pixels or at words from the section to show. The answer says how far down it starts (`scrolled_to`), whether the words were found (`section_found`) and whether more continues below (`cut_off`).
 
-The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed.
+The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
 To take a picture from a computer instead, with its own view-only key, use the [picture command](../tools/pageshot/README.md).
 
@@ -20,7 +20,7 @@ Pictures are returned to the agent and are not stored.
 
 ## Taking turns
 
-One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails by itself and the next one starts. Every picture gets a clean browser session.
+One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails without a picture. Every picture gets a clean browser session. A browser that is still closing keeps its place, so the next request can fail with `page_picture_failed` until it has closed. If it never closes, the service exits and its container restarts it.
 
 The browser starts for the first request, works through the line and closes shortly after it empties. Between pictures only the small service around it stays running.
 
@@ -35,7 +35,7 @@ The browser starts for the first request, works through the line and closes shor
 | --- | --- |
 | `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. Pictures of other origins are refused. Browser routing blocks direct foreign requests, but redirects can bypass that routing; use the network isolation below for the service. |
 | `FC_PAGE_PICTURE_SOCKETS` | The folder shared with FireController, for the `socket` connection. |
-| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. |
+| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. Without it or the sockets, the service itself must be able to look up and reach the origin address; where it has no DNS, add a fixed host entry for that name and keep certificate checks on. |
 | `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. Not used with the sockets. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
 | `FC_PAGE_PICTURE_LIMIT_MS` | Time for one picture, default and maximum useful value 30000. |
@@ -72,7 +72,15 @@ The image holds the rules for which addresses it opens, so rebuild it whenever `
 
 The first version connected over plain HTTP inside the cluster. An ordinary deploy moves that connection to `socket` by itself. Apply the new file right after it, since pictures don't work in between, and delete the Service `firecontroller-page-pictures`, which nothing uses any more.
 
-Going back to a FireController version that doesn't know `socket` needs `--page-picture-mode disable` in the same deploy, because the older version refuses the option and does not start.
+### Rolling back page pictures
+
+Before selecting an older release, turn off `settings.pages.pictures` and disconnect the service with a deploy using `--page-picture-mode disable` while the selected release and its source-pinned helpers still support that option. Verify the serving deployment has no picture connection options, picture calls cannot mint a sign-in, and every earlier process that could mint one has stopped. Do not rely on the renderer being removed or the deployment command succeeding alone.
+
+Keep picture-aware daemons serving until all earlier picture cookies have expired, including those issued by the former HTTP connection. Changing to sockets does not invalidate those cookies. A daemon from before picture-session restrictions can interpret such a cookie for an ordinary credential as a normal browser sign-in, losing the delegated worker and browser-wide restrictions.
+
+From the verified last possible issuance time, wait at least the two-minute signed lifetime plus the verified maximum clock difference between the issuing and rollback daemons. For a difference bounded by five seconds, wait at least two minutes and five seconds. Use reliable elapsed time and verify the rollback daemon's clock. If the stopping time, clock continuity or difference cannot be established, do not downgrade to a daemon that lacks the picture-session restrictions. Do not re-enable pictures during this drain.
+
+Only then select the older release and perform its normal rollback checks and deploy, without `--page-picture-mode`. The selected revision's deployment helper re-runs with the original arguments; a release predating the option rejects it, and releases that understand it may apply different connection settings. Keep pictures disabled throughout the rollback.
 
 ## Running the service safely
 

@@ -1,0 +1,272 @@
+/* A worker's page and the list of workers it shares with the Workers tab. */
+.worker-page {
+  min-width: 0;
+}
+.worker-page-main {
+  min-width: 0;
+  max-width: 760px;
+}
+.worker-page-wide {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  align-items: start;
+  gap: 30px;
+}
+.worker-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.worker-heading h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: 2rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.worker-switch {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  max-width: 100%;
+  min-height: 48px;
+  padding: 5px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.worker-switch-arrow {
+  color: var(--fc-accent_background, #a51e28);
+}
+.worker-standing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 4px 0 14px;
+  color: var(--fc-canvas_muted, #666874);
+  font-size: 0.94rem;
+}
+.worker-standing p {
+  margin: 0;
+}
+.worker-standing p:first-child:not(.worker-jobs-line)::first-letter,
+.worker-chooser-name small::first-letter {
+  text-transform: uppercase;
+}
+.worker-sections {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.worker-sections a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: -1px;
+  padding: 0 14px;
+  border-bottom: 3px solid transparent;
+  color: var(--fc-canvas_muted, #666874);
+  font-weight: 650;
+}
+.worker-sections a[aria-current] {
+  border-color: var(--fc-accent_background, #a51e28);
+  color: var(--fc-canvas_text, #252833);
+}
+.worker-section-count {
+  margin-left: 7px;
+  font-weight: 400;
+}
+.worker-inbox {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+.worker-inbox > .job-questions {
+  margin: 0;
+}
+.worker-inbox .question-section + .question-section {
+  margin-top: 0;
+}
+.worker-messages {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.worker-messages > li {
+  margin: 0;
+}
+.worker-message-text {
+  color: var(--fc-surface_text, #252833);
+  line-height: 1.5;
+}
+.worker-notices > summary {
+  color: var(--fc-canvas_muted, #666874);
+}
+.worker-notices > .worker-messages,
+.worker-notices > .empty {
+  margin-top: 12px;
+}
+
+.worker-chooser {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.worker-chooser-page {
+  max-width: 760px;
+}
+.worker-chooser form,
+.worker-chooser ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* iOS zooms the page into a focused field with smaller text. */
+.worker-chooser input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 8px;
+  background: var(--fc-surface_background, #fff);
+  color: var(--fc-surface_text, #252833);
+  font: inherit;
+  font-size: 16px;
+}
+.worker-chooser ul {
+  overflow: hidden;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 8px;
+  background: var(--fc-surface_background, #fff);
+}
+.worker-chooser ul:empty {
+  display: none;
+}
+.worker-chooser li {
+  margin: 0;
+}
+.worker-chooser li + li {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.worker-chooser li a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  color: var(--fc-surface_text, #252833);
+}
+.worker-chooser li a[aria-current] {
+  background: var(--fc-accent_soft_background, #f0dfd8);
+  box-shadow: inset 4px 0 var(--fc-accent_background, #a51e28);
+}
+.worker-chooser-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.worker-chooser-name small {
+  display: block;
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.82rem;
+}
+.worker-counts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.worker-count-question {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--fc-blocked_text, #a32234);
+  color: var(--fc-blocked_background, #ecd9dc);
+  font-weight: 650;
+}
+.worker-count-message {
+  font-weight: 650;
+}
+.worker-count-notice {
+  color: var(--fc-surface_muted, #666874);
+}
+.worker-chooser-rows > details {
+  margin-top: 12px;
+}
+.worker-chooser-rows > details > ul {
+  margin-top: 8px;
+}
+.worker-chooser-side {
+  /* Below the sticky header, scrolling by itself. */
+  position: sticky;
+  top: 72px;
+  max-height: calc(100vh - 86px);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.worker-chooser-side > .worker-chooser-rows {
+  overflow-y: auto;
+}
+.worker-picker {
+  box-sizing: border-box;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: max(10px, env(safe-area-inset-top)) 16px 0;
+  border: 0;
+  background: var(--fc-canvas_background, #e8e7e4);
+  color: var(--fc-canvas_text, #252833);
+}
+.worker-picker[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+}
+.worker-picker-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.worker-picker-top h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+.worker-picker-top button {
+  min-height: 44px;
+}
+.worker-picker .worker-chooser {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.worker-picker .worker-chooser-rows {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+}
+@media (max-width: 900px) {
+  /* The name stays on screen below the sticky header, so the next worker is always one tap away. */
+  .worker-heading {
+    position: sticky;
+    z-index: 5;
+    top: 50px;
+    margin-inline: -16px;
+    padding: 0 16px;
+    background: var(--fc-canvas_background, #e8e7e4);
+  }
+  .worker-heading h2 {
+    font-size: 1.6rem;
+  }
+  .worker-standing {
+    margin-top: 0;
+  }
+}

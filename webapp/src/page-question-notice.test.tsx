@@ -11,7 +11,7 @@ vi.mock('react', async (original) => {
   return {
     ...react,
     useState: (initial: unknown) => {
-      if (!first) return [initial, vi.fn()];
+      if (!first) return [typeof initial === 'function' ? initial() : initial, vi.fn()];
       first = false;
       queueMicrotask(() => (first = true));
       return [fixture.notice, (value: string) => (fixture.notice = value)];

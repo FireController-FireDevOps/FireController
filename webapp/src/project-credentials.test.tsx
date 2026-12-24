@@ -18,9 +18,7 @@ it('offers one worker or every worker, but only every worker for a login used el
   const render = (item: ProjectCredential, value: string) =>
     renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/projects/project_one', ready: true, selectWorker: vi.fn(), fail: vi.fn() }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: vi.fn() }}>
           <ActsAsChoice item={item} value={value} onChange={vi.fn()} />
         </WorkspaceContext.Provider>
       </QueryClientProvider>,

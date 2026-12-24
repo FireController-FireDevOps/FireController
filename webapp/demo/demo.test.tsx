@@ -82,7 +82,7 @@ function labelLanes(pulls: ReviewPullSummary[], next: NextReviews, progress?: Re
 const visible = new Map<string, string>();
 async function readPage(name: string, session: Session, path: string, route: string, page: ReactNode): Promise<void> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const value = { session, key: ['visible', name], home: '', selectWorker: () => {}, fail: () => {}, ready: true };
+  const value = { session, key: ['visible', name], home: '', fail: () => {} };
   const draw = () =>
     renderToStaticMarkup(
       <MemoryRouter initialEntries={[path]}>
@@ -176,7 +176,7 @@ async function readEverything(at: DemoProject): Promise<void> {
       for (const { revision } of (await api.projectMapHistory(id, pageOf)).items)
         await api.projectMapRevision(id, revision);
     }
-  await api.changes();
+  await keep(api.changes(), 'JobChanges');
   await api.projectCredentials();
   await api.projectRecord();
   await keep(api.backupHealth(), 'BackupHealth');
@@ -242,9 +242,7 @@ async function readEverything(at: DemoProject): Promise<void> {
   const markup = renderToStaticMarkup(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/projects/demo', selectWorker: () => {}, fail: () => {}, ready: true }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/demo', fail: () => {} }}>
           <ReviewQueueView />
         </WorkspaceContext.Provider>
       </QueryClientProvider>

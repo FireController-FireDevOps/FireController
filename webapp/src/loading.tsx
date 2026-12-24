@@ -210,7 +210,7 @@ export function HeaderUtilitiesSkeleton() {
   );
 }
 
-export function WorkspaceSkeleton({ sidebar = false, folded = false }: { sidebar?: boolean; folded?: boolean }) {
+export function WorkspaceSkeleton({ folded = false }: { folded?: boolean }) {
   return (
     <main className="workspace workspace-skeleton" role="status">
       <span className="visually-hidden">Opening project</span>
@@ -219,16 +219,7 @@ export function WorkspaceSkeleton({ sidebar = false, folded = false }: { sidebar
         <div className="skeleton-navigation">
           <span className="skeleton-line" />
         </div>
-        <div className={sidebar ? 'workspace-grid' : 'project-main'}>
-          {sidebar && (
-            <aside className="sidebar">
-              <div className="panel skeleton-sidebar">
-                <span className="skeleton-line skeleton-medium" />
-                <span className="skeleton-line" />
-                <span className="skeleton-line skeleton-short" />
-              </div>
-            </aside>
-          )}
+        <div className="project-main">
           <div className="main-content">
             <div className="skeleton-heading">
               <span className="skeleton-line skeleton-title" />

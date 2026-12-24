@@ -55,9 +55,7 @@ function fixture(page?: AdoptionObligationPage, selectedApi?: Api) {
   const render = (content: ReactNode = <ReviewObligations number={3251} />) =>
     renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: () => {} }}>
           {content}
         </WorkspaceContext.Provider>
       </QueryClientProvider>,

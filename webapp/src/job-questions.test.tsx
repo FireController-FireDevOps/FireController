@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
+import { AnswerSent, withAnswered } from './answered-questions';
 import { ApiError } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { JobQuestions, QuestionCount, UserInbox } from './job-questions';
@@ -38,6 +39,7 @@ const question = (extra: Partial<MyQuestion> = {}): MyQuestion => ({
 const sam = { id: 'user_sam', name: 'Sam' };
 const mine = (extra: Partial<MyQuestions> = {}): MyQuestions => ({
   user: sam,
+  needs_name: false,
   needs_answer: [],
   waiting_for_agent: [],
   closed: [],
@@ -92,8 +94,8 @@ it('leads each question with what it holds up and the job it is about', () => {
       ],
     }),
   );
-  expect(html).toContain('Whole job held up');
-  expect(html).toContain('One step held up: Order the paint');
+  expect(html).toContain('The whole job is waiting for this');
+  expect(html).toContain('Needed before: Order the paint');
   expect(html).toContain('href="/projects/main/jobs/job_one"');
   expect(html).toContain('href="/projects/other/jobs/job_one"');
   expect(html).toContain('Other project');
@@ -115,7 +117,7 @@ it('says plainly when an answer has reached nobody yet', () => {
   const html = render(<UserInbox />, mine({ waiting_for_agent: [question({ state: 'answered', replies: [reply] })] }));
   expect(html).toContain('Saved for whoever takes this job next');
   expect(html).toContain('<strong>You</strong>');
-  expect(html).toContain('Nothing needs your answer.');
+  expect(html).toContain('>Nothing needs your answer<');
   expect(html).not.toContain('<textarea');
 });
 
@@ -211,7 +213,24 @@ it('shows the name agents see, with nothing to set up first', () => {
   expect(html).toContain('Change name');
   expect(html).not.toContain('<input');
   expect(render(<UserInbox />, mine(), { writes: false })).not.toContain('Change name');
-  expect(render(<UserInbox />, mine({ user: null }))).toContain('Sign in again to see your questions.');
+});
+
+it('asks once what to call someone, and never shows the name they started with', () => {
+  for (const value of [
+    mine({ user: null, needs_name: true }),
+    mine({ user: { ...sam, name: 'User 1' }, needs_name: true }),
+  ]) {
+    const html = render(<UserInbox />, { ...value, needs_answer: [question({ user_name: '' })] });
+    expect(html).toContain('What should agents call you?');
+    expect(html).toMatch(/<input[^>]* value=""/);
+    expect(html).not.toContain('User 1');
+    expect(html).not.toContain('Cancel');
+    // Someone new can still answer what is for everyone.
+    expect(html).toContain('<textarea');
+  }
+  const reader = render(<UserInbox />, mine({ user: null, needs_name: true }), { writes: false });
+  expect(reader).not.toContain('<input');
+  expect(reader).toContain('This login can only look');
 });
 
 it('says when a question is for everyone, until someone answers it', () => {
@@ -221,6 +240,40 @@ it('says when a question is for everyone, until someone answers it', () => {
   const html = render(<JobQuestions job={{ id: 'job_one', questions: [taken] }} />, mine());
   expect(html).toContain('For Sam');
   expect(html).not.toContain('For everyone on the project');
+});
+
+it('confirms an answer where the question was, until the agent asks again', () => {
+  const [first, second, third] = ['question_1', 'question_2', 'question_3'].map((id) => question({ id }));
+  const receipt = {
+    id: 'question_2',
+    job_id: 'job_one',
+    revision: 2,
+    state: 'answered',
+    outcome: 'delivered',
+  } as const;
+  const sent = {
+    question: second!,
+    receipt: { ...receipt, sent_to: 'Builder' },
+    answer: 'Red',
+    at: '2026-12-24T01:00:00Z',
+    index: 1,
+  };
+  // The list can be read again before or after the answer is in it.
+  for (const waiting of [
+    [first!, second!, third!],
+    [first!, third!],
+  ])
+    expect(withAnswered(waiting, [sent])).toEqual([first, sent, third]);
+  const again = { ...second!, revision: 3 };
+  expect(withAnswered([first!, again], [sent])).toEqual([first, again]);
+
+  const html = render(<AnswerSent item={sent} later="Earlier questions" />, mine());
+  for (const text of ['Sent to Builder', 'Which colour?', 'You answered', 'Red', 'Earlier questions'])
+    expect(html).toContain(text);
+  const nobody = { ...sent, receipt: { ...receipt, outcome: 'waiting_for_assignee' as const } };
+  expect(render(<AnswerSent item={nobody} later="Earlier questions" />, mine())).toContain(
+    'Saved for whoever takes this job next',
+  );
 });
 
 it('keeps an unconfirmed answer on screen for an exact retry', async () => {
@@ -235,12 +288,12 @@ it('keeps an unconfirmed answer on screen for an exact retry', async () => {
     .catch(() => {});
   const html = render(<UserInbox />, mine({ needs_answer: [question()] }), { actions });
   expect(html).toContain('Green, please');
-  expect(html).toContain('Retry exact send');
+  expect(html).toContain('Try again');
   // The answer may have been saved, so the question can show as settled already.
   const settled = question({ state: 'answered' });
   for (const node of [<UserInbox />, <JobQuestions job={{ id: 'job_one', questions: [settled] }} />]) {
     const after = render(node, mine({ closed: [settled] }), { actions });
-    expect(after).toContain('Retry exact send');
+    expect(after).toContain('Try again');
     expect(after).toContain('<details open="">');
     expect(after).not.toContain('<textarea');
   }
@@ -253,6 +306,7 @@ it('lists agents that could not be reached or did not answer, without counting t
     project_name: 'Other project',
     job_id: 'job_two',
     job_title: 'Mend the gate',
+    worker_id: 'worker_scout',
     worker_name: 'Scout',
     reason: 'unreachable' as const,
     last_moved_at: '2026-12-22T01:00:00Z',

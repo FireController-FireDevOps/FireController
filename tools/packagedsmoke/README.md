@@ -99,6 +99,8 @@ An instrumented WSL run under concurrent host load spent 15.514 seconds in the h
 
 Use `FC_BROWSER_PROOF_DIR=/absolute/private/path` to retain a masked screenshot and allowlisted numerical diagnostics if uncertain-message recovery fails. The default check keeps no browser artifacts. Diagnostics exclude credentials, raw errors and message bodies.
 
+The deliberately stopped page-picture browser retirement case (`TestPagePictureServiceRecoversFromAStuckBrowser`) requires Linux 6.9 or newer, or a kernel with backported `PIDFD_SIGNAL_PROCESS_GROUP` support. It probes the exact owned process group without signalling it before inducing the stuck page or stopping any browser, and fails explicitly if that capability is absent. It never falls back to a numeric process-group kill or silently skips the required retirement proof. This is a prerequisite for that fixture in the complete `make browser-smoke` gate, not a new minimum kernel version for the daemon or page-picture service.
+
 An actual clipping experiment verified the bounds assertion: the original horizontal-only check passed an injected `max-height`/hidden-overflow heading, while the corrected check rejected the same clipped content and passed the unmodified page. Bounds respect actual clipping ancestors, without treating ordinary visible glyph extents as clipping. An intentional failure also verifies that fixture context cancellation follows daemon cleanup, preserving the useful assertion diagnostic instead of adding a forced-shutdown error. These controlled checks do not establish general visual correctness.
 
 At clean combined checkpoint `8958e68cae8f5195fdf1a8e004a13569dedf7f97`, full `make check build` passed, including 222 browser tests, all Go race tests and vet, workflow/document checks, embedded assets and all three binaries. The canonical packaged and Chromium targets then passed on their first runs against those exact unchanged inputs. Coordination/restart, jobs4-to-jobs6 retained-data upgrade and the narrow browser lifecycle/bounds checks passed, with zero external requests or surviving owned processes. All 584 tracked files and supplied binary hashes stayed unchanged. This is local executable proof; native-platform CI and installed-host behavior remain separately attributable.
@@ -116,6 +118,8 @@ The public browser workload also uses an ordinary bounded observation of 100 new
 The [packaged publication fixture](publication_test.go) withdraws a disposable project's publication, then replays the original apply through `fc`. It requires the original receipt and leaves the anonymous endpoint unavailable. The [packaged carried-adoption fixture](carried_adoption_test.go) checks original import and retarget receipt replay after a daemon restart, with resolved source work still closed and the intended receiving hold still open. Neither fixture is included in the default packaged qualification, and green required CI alone does not establish these receipt-recovery properties.
 
 ## Subagent review reports
+
+`make browser-smoke` also runs `TestPackagedEditorialBrowserSmoke`: the Project page, its editorial content and its refusal of invalid pages, in Chromium.
 
 `make browser-smoke` also runs `TestPackagedSubagentReportsSmoke` against the already built binaries. It records, decides and fixes a subagent review through the CLI and MCP, restarts the daemon, then opens the Review queue in Chromium, follows the PR's title to our PR page and checks the finding there.
 

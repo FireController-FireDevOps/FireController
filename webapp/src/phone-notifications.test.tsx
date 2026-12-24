@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
-import { forgetDevice, showIconNumber } from './phone-notifications';
+import { clearSettledNotifications, forgetDevice, showIconNumber } from './phone-notifications';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -34,4 +35,27 @@ it('stops this device when its user signs out', async () => {
   await forgetDevice({ questionDevices, changeQuestionDevice });
   expect(unsubscribe).toHaveBeenCalledOnce();
   expect(changeQuestionDevice).toHaveBeenCalledWith({ remove: 'device_own' }, expect.any(String));
+});
+
+it('clears only the notifications of settled questions, and never fails', async () => {
+  const shown = ['question_waiting', 'question_done', 'question_open', ''].map((tag) => ({ tag, close: vi.fn() }));
+  const register = vi.fn(() => Promise.resolve({ getNotifications: () => Promise.resolve(shown) }));
+  const lists = { waiting_for_agent: [{ id: 'question_waiting' }], closed: [{ id: 'question_done' }] } as never;
+  vi.stubGlobal('navigator', { standalone: true, serviceWorker: { register } });
+  vi.stubGlobal('pushManager', { getSubscription: () => Promise.resolve(null) });
+  await clearSettledNotifications(lists);
+  // Without notifications here, nothing is registered.
+  expect(register).not.toHaveBeenCalled();
+  vi.stubGlobal('pushManager', { getSubscription: () => Promise.resolve({}) });
+  await clearSettledNotifications(lists);
+  expect(shown.map((notification) => notification.close.mock.calls.length)).toEqual([1, 1, 0, 0]);
+  register.mockRejectedValue(new Error('not allowed'));
+  await clearSettledNotifications(lists);
+  vi.stubGlobal('navigator', { standalone: true });
+  await clearSettledNotifications(lists);
+});
+
+it('keeps the background script empty', () => {
+  const script = readFileSync(new URL('../public/notifications.js', import.meta.url), 'utf8');
+  expect(script.split('\n').filter((line) => line && !line.startsWith('//'))).toEqual([]);
 });

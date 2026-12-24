@@ -113,10 +113,15 @@
 .header-menu > summary::-webkit-details-marker {
   display: none;
 }
-.header-utilities .header-icon-button:hover:not(:disabled),
 .header-menu[open] > .header-icon-button {
   background: var(--fc-header_muted, #f3cbc8);
   color: var(--fc-header_background, #a21f29);
+}
+@media (hover: hover) {
+  .header-utilities .header-icon-button:hover:not(:disabled) {
+    background: var(--fc-header_muted, #f3cbc8);
+    color: var(--fc-header_background, #a21f29);
+  }
 }
 .header-utilities .header-icon-button:disabled {
   opacity: 0.6;
@@ -200,10 +205,12 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.header-utilities .header-menu-panel > a:hover,
-.header-utilities .header-menu-panel > button:hover:not(:disabled) {
-  background: var(--fc-canvas_background, #e8e7e4);
-  color: var(--fc-surface_text, #252833);
+@media (hover: hover) {
+  .header-utilities .header-menu-panel > a:hover,
+  .header-utilities .header-menu-panel > button:hover:not(:disabled) {
+    background: var(--fc-canvas_background, #e8e7e4);
+    color: var(--fc-surface_text, #252833);
+  }
 }
 @media (max-width: 650px) {
   .workspace-mast .mast-inner {
@@ -544,8 +551,10 @@
   background: var(--fc-parked_background, #e5e0d4);
   color: var(--fc-parked_text, #685637);
 }
-.review-round-pill.review-pill-waiting:hover {
-  background: color-mix(in srgb, var(--fc-parked_background, #e5e0d4) 82%, var(--fc-parked_text, #685637));
+@media (hover: hover) {
+  .review-round-pill.review-pill-waiting:hover {
+    background: color-mix(in srgb, var(--fc-parked_background, #e5e0d4) 82%, var(--fc-parked_text, #82704c));
+  }
 }
 .review-pill-waiting :is(strong, time, .review-pill-age, .review-pill-status) {
   color: var(--fc-parked_text, #685637);
@@ -785,10 +794,12 @@
     overflow-wrap: normal;
   }
 }
-.review-pull-schedule
-  .review-split
-  :is(.review-priority-toggle:hover:not(:disabled), .review-scheduling-menu > summary:hover) {
-  color: var(--fc-accent_background, #a51e28);
+@media (hover: hover) {
+  .review-pull-schedule
+    .review-split
+    :is(.review-priority-toggle:hover:not(:disabled), .review-scheduling-menu > summary:hover) {
+    color: var(--fc-accent_background, #a51e28);
+  }
 }
 .review-pull-schedule
   .review-split

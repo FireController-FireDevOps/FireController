@@ -84,8 +84,10 @@
   height: 19px;
   margin: 9px auto 0;
 }
-.review-queue-position:has(+ .review-github-link:hover) > .review-github-mark {
-  opacity: 0.75;
+@media (hover: hover) {
+  .review-queue-position:has(+ .review-github-link:hover) > .review-github-mark {
+    opacity: 0.75;
+  }
 }
 /* The mark stays small; the link over it covers the rail's top, number included. */
 .review-queue-row:has(> .review-github-link) > .review-queue-position,
@@ -172,8 +174,10 @@
   text-decoration: underline;
   color: var(--fc-surface_text, #252833);
 }
-.review-details-link:hover {
-  color: var(--fc-surface_text, #252833);
+@media (hover: hover) {
+  .review-details-link:hover {
+    color: var(--fc-surface_text, #252833);
+  }
 }
 @media (max-width: 900px) {
   .review-queue-group {
@@ -213,9 +217,13 @@
 }
 
 .review-row-merged .review-pull-heading h3 a,
-.review-row-merged .review-pull-heading h3 a:hover,
 .review-row-merged .review-pull-facts {
   color: var(--fc-merged_text, #392451);
+}
+@media (hover: hover) {
+  .review-row-merged .review-pull-heading h3 a:hover {
+    color: var(--fc-merged_text, #392451);
+  }
 }
 /* The offset puts the ring outside the rail-colored pills, on the row's
    merged background. Popovers have a separate surface and keep global focus. */
@@ -223,22 +231,34 @@
   outline: 3px solid var(--fc-merged_text, #392451);
   outline-offset: 3px;
 }
-.review-row-merged .review-round-pill,
-.review-row-merged .review-round-pill:hover {
+.review-row-merged .review-round-pill {
   background: var(--fc-merged_background, #f2ebf8);
   border-color: var(--fc-merged_rail, #7042a0);
   color: var(--fc-merged_text, #392451);
+}
+@media (hover: hover) {
+  .review-row-merged .review-round-pill:hover {
+    background: var(--fc-merged_background, #f2ebf8);
+    border-color: var(--fc-merged_rail, #7042a0);
+    color: var(--fc-merged_text, #392451);
+  }
 }
 .review-row-merged .review-round-pill time,
 .review-row-merged .review-pill-age,
 .review-row-merged .review-pill-state {
   color: var(--fc-merged_text, #392451);
 }
-.review-row-merged .review-pill-completed.review-pill-zero,
-.review-row-merged .review-pill-completed.review-pill-zero:hover {
+.review-row-merged .review-pill-completed.review-pill-zero {
   background: var(--fc-merged_rail, #7042a0);
   border-color: var(--fc-merged_rail, #7042a0);
   color: var(--fc-merged_rail_text, #fff);
+}
+@media (hover: hover) {
+  .review-row-merged .review-pill-completed.review-pill-zero:hover {
+    background: var(--fc-merged_rail, #7042a0);
+    border-color: var(--fc-merged_rail, #7042a0);
+    color: var(--fc-merged_rail_text, #fff);
+  }
 }
 .review-row-merged .review-pill-zero time,
 .review-row-merged .review-pill-zero .review-pill-age {
@@ -401,9 +421,13 @@
   grid-template-columns: minmax(0, 1fr);
 }
 .review-queue .review-pull-heading,
-.review-queue .review-pull-heading h3 a,
-.review-queue .review-pull-heading h3 a:hover {
+.review-queue .review-pull-heading h3 a {
   color: var(--fc-surface_text, #252833);
+}
+@media (hover: hover) {
+  .review-queue .review-pull-heading h3 a:hover {
+    color: var(--fc-surface_text, #252833);
+  }
 }
 .review-pull-facts > .review-fact-pill {
   background: var(--fc-surface_background, #f7f6f3);

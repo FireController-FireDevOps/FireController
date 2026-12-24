@@ -59,3 +59,23 @@ it('keeps earlier versions of Done when readable', () => {
   expect(changed).toContain('Changed');
   expect(changed).toContain('Everyone uses it daily');
 });
+
+it('says why a job was dropped instead of showing an empty result', () => {
+  const dropped = {
+    reason: 'not_worth_it' as const,
+    note: 'Nobody asked',
+    replaced_by: '',
+    worker_id: '',
+    created_at: at,
+  };
+  const html = text('completed', { closed_as: 'dropped', dropped });
+  expect(html).toMatch(/Dropped.*Not worth it.*Nobody asked/u);
+  expect(html).not.toContain('No result recorded');
+});
+
+it('says where a finished job shows on What changed', () => {
+  expect(text('completed', { result, closed_as: 'done', what_changed: 'none' })).toMatch(
+    /On What changed.*Nothing to see/u,
+  );
+  expect(text('completed', { result })).not.toContain('On What changed');
+});

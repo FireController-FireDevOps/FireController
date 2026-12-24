@@ -255,9 +255,7 @@ function render(row: Row): string {
     return renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project', selectWorker: () => {}, fail: () => {}, ready: true }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: () => {} }}>
             <ReviewQueueView />
           </WorkspaceContext.Provider>
         </QueryClientProvider>

@@ -12,7 +12,7 @@ Read `reviews operations --pr PR --channel CHANNEL --status pending` and current
 
 ## Settle an ended CLI attempt
 
-For an uncertain CLI `capture_invalid`, `coverage_incomplete` or `execution_interrupted`, read `review_operation_read` and its retained evidence. Verify the original private capture matches the attempt and digest and shows both `started=true` and `exited=true`. If you lack access, ask the operator to verify exit. Keep the hold until confirmed.
+For an uncertain CLI `capture_invalid`, `coverage_incomplete` or `execution_interrupted`, read `review_operation_read` and its retained evidence. Verify the original private capture matches the attempt and digest and shows both `started=true` and `exited=true`. A `process_ended_at` in the operation status proves the exit without that capture. If you have neither, ask the operator to verify exit. Keep the hold until confirmed.
 
 With project write authority, call [`review_attempt_settle`](../../../docs/hosted-settlement.md) with `attempt_id`, `external_action_stopped=true`, a reason, evidence reference and fresh key. Copy `settlement_target.attempt_revision` to `expected_revision` and its repository ID, head SHA and external ID (even if empty) to the corresponding `expected_*` fields. Report `controller_fault` with the operation ID only if settlement is refused.
 

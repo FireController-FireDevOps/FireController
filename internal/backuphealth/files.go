@@ -148,6 +148,9 @@ func WriteMirror(path string, value Mirror) error {
 	if _, err = file.Write(append(body, '\n')); err != nil {
 		return ErrInvalid
 	}
+	if keepOwner(file, info) != nil {
+		return ErrInvalid
+	}
 	if file.Sync() != nil || file.Close() != nil {
 		return ErrInvalid
 	}

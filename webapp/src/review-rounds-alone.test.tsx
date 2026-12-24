@@ -48,9 +48,7 @@ async function page(error: ApiError) {
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={['/pulls/226']}>
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/project', ready: true, fail: () => {}, selectWorker: () => {} }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/project', fail: () => {} }}>
           <Routes>
             <Route path="/pulls/:number" element={<ReviewPullView />} />
           </Routes>

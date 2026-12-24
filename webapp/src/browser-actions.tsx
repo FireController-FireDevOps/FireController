@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router';
 import { ApiError } from './api';
 import { newSessionID } from './browser-session';
 import { signalFor, useWorkspace } from './workspace';
-import type { InboxItem, Message } from './types';
+import type { Message, WorkerInbox } from './types';
 import './browser-actions.css';
 
 export type RetainedAction<T> = {
@@ -212,7 +211,7 @@ export function actionErrorText(error: unknown): string {
     if (error.outcomeUnknown)
       return 'The result is unknown. Retry this exact action using the retained key and content.';
     if (error.status === 403)
-      return 'This action is not permitted for this connection or selected worker. Your readable connection remains open.';
+      return 'This login isn’t allowed to do that, so nothing changed. Sign in with one that is, or ask someone who manages the project.';
     if (error.code === 'no_role_holder')
       return 'This role has no active holder. Choose a worker directly or assign the role before sending.';
     if (error.code === 'job_unassigned') return 'This job has no assigned worker. Choose a worker or role instead.';
@@ -310,16 +309,22 @@ export function ActionNotice({ error, done, children }: { error: unknown; done?:
 }
 
 type SendInput = { worker: string; recipient: string; body: string; replyTo: string };
-export function MessageComposer({ reply }: { reply?: Message }) {
-  const { session, key, home } = useWorkspace();
+/** The older way to step in: writing as the worker itself. */
+export function MessageComposer({
+  reply,
+  worker: sender,
+}: {
+  reply?: Message;
+  worker: Pick<WorkerInbox, 'worker_id' | 'name' | 'retired'>;
+}) {
+  const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [recipient, setRecipient] = useState('');
   const [body, setBody] = useState('');
-  const [sentConversation, setSentConversation] = useState('');
   const [savedRecipient, setSavedRecipient] = useState('');
   const [workerNotice, setWorkerNotice] = useState('');
-  const worker = session.worker?.id ?? '';
+  const worker = sender.worker_id;
   const replyRecipient =
     reply && reply.origin_kind !== 'controller'
       ? reply.sender_worker_id === worker
@@ -335,15 +340,13 @@ export function MessageComposer({ reply }: { reply?: Message }) {
       setOpen(true);
       setBody('');
       setSavedRecipient(recipient);
-      setSentConversation(receipt.conversation_id);
       setWorkerNotice(receipt.worker_notice?.message ?? '');
       await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
       if (reply) await queryClient.invalidateQueries({ queryKey: [...key, 'thread', reply.conversation_id] });
     },
   );
   if (
-    !worker ||
-    session.worker?.retired ||
+    sender.retired ||
     !session.api.browserCapabilities.allow_writes ||
     reply?.origin_kind === 'controller' ||
     (reply && reply.sender_worker_id !== worker && reply.recipient_worker_id !== worker)
@@ -361,13 +364,11 @@ export function MessageComposer({ reply }: { reply?: Message }) {
       aria-label={reply ? 'Reply composer' : 'New message composer'}
     >
       <button type="button" aria-expanded={open || action.locked} onClick={() => setOpen((value) => !value)}>
-        {reply ? 'Reply' : 'New message'}
+        {reply ? `Reply as ${sender.name}` : `Send as ${sender.name}`}
       </button>
       {(open || action.locked) && (
         <form className="browser-action-form" data-browser-draft onSubmit={submit}>
-          <p className="field-note">
-            Send as {worker}.{reply && <> Reply stays in this conversation.</>}
-          </p>
+          <p className="field-note">The worker who gets this sees it as {sender.name}’s own words.</p>
           {!reply && (
             <label>
               Recipient worker ID
@@ -399,9 +400,6 @@ export function MessageComposer({ reply }: { reply?: Message }) {
           <ActionNotice error={action.error} done={action.done}>
             Message sent.{workerNotice && ` ${workerNotice}`}
           </ActionNotice>
-          {!reply && action.done && sentConversation && (
-            <Link to={`${home}/inbox/${encodeURIComponent(sentConversation)}`}>Open sent conversation</Link>
-          )}
           {action.retained?.uncertain && (
             <p className="field-note">
               Recovery key: <code>{action.retained.key}</code>. Keep the displayed recipient and message with this key
@@ -417,52 +415,5 @@ export function MessageComposer({ reply }: { reply?: Message }) {
         </form>
       )}
     </section>
-  );
-}
-
-export function RecipientActions({ item }: { item: InboxItem }) {
-  const { session, key } = useWorkspace();
-  const queryClient = useQueryClient();
-  const worker = session.worker?.id ?? '';
-  const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
-  };
-  const seen = useBrowserAction<{ worker: string; id: string }, unknown>(
-    JSON.stringify([worker, 'seen', item.id]),
-    (input, actionKey, signal) => session.api.markMessageSeen(input.worker, input.id, actionKey, signal),
-    refresh,
-  );
-  const ack = useBrowserAction<{ worker: string; id: string }, unknown>(
-    JSON.stringify([worker, 'ack', item.id]),
-    (input, actionKey, signal) => session.api.acknowledgeMessage(input.worker, input.id, actionKey, signal),
-    refresh,
-  );
-  if (!worker || !session.api.browserCapabilities.allow_writes || item.recipient_worker_id !== worker) return null;
-  return (
-    <div className="recipient-actions">
-      {(!item.seen || seen.locked) && (
-        <button type="button" disabled={seen.busy || seen.done} onClick={() => void seen.run({ worker, id: item.id })}>
-          {seen.busy ? 'Recording…' : seen.locked ? 'Retry exact seen' : 'Mark seen'}
-        </button>
-      )}
-      {item.kind !== 'question' && (!item.acknowledged || ack.locked) && (
-        <button type="button" disabled={ack.busy || ack.done} onClick={() => void ack.run({ worker, id: item.id })}>
-          {ack.busy ? 'Recording…' : ack.locked ? 'Retry exact acknowledgement' : 'Acknowledge'}
-        </button>
-      )}
-      <ActionNotice error={seen.error || ack.error} done={seen.done || ack.done}>
-        Message state recorded.
-      </ActionNotice>
-      {seen.retained?.uncertain && (
-        <p className="field-note">
-          Seen recovery key: <code>{seen.retained.key}</code>
-        </p>
-      )}
-      {ack.retained?.uncertain && (
-        <p className="field-note">
-          Acknowledgement recovery key: <code>{ack.retained.key}</code>
-        </p>
-      )}
-    </div>
   );
 }

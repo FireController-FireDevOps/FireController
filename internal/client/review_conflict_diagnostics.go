@@ -6,7 +6,7 @@ func safeReviewConflictDetails(value map[string]any) map[string]any {
 	reason, _ := value["reason"].(string)
 	field := ""
 	switch reason {
-	case "adjudication_revision_conflict":
+	case "adjudication_revision_conflict", "route_revision_conflict":
 		field = "expected_revision"
 	case "fix_sha_conflict":
 		field = "expected_sha"
@@ -20,7 +20,7 @@ func safeReviewConflictDetails(value map[string]any) map[string]any {
 		return nil
 	}
 	out := map[string]any{"reason": reason, "field": field, "current_revision": int64(revision)}
-	if reason == "adjudication_revision_conflict" {
+	if field == "expected_revision" {
 		return out
 	}
 	finding, ok := value["finding"].(float64)
@@ -40,7 +40,10 @@ func reviewConflictDiagnostic(result *Error) {
 	switch details["reason"] {
 	case "adjudication_revision_conflict":
 		result.Message = "expected_revision does not match the current adjudication revision."
-		result.Action = "Read the current adjudication and preserve concurrent changes. Submit the intended change with its current revision and a new idempotency key."
+		result.Action = "Read the current adjudication and preserve concurrent changes. Submit the intended change with its current revision and a new idempotency key. Each recorded decision or route on this evidence adds one to that revision, so take the next one from the receipt (source_revision or revision) when sending several."
+	case "route_revision_conflict":
+		result.Message = "expected_revision does not match the route's current revision."
+		result.Action = "Read the route with review_route_read (CLI: reviews route) and preserve concurrent changes. Submit the intended change with its current revision and a new idempotency key."
 	case "fix_sha_conflict":
 		result.Message = "expected_sha does not match this finding's currently recorded fix_sha."
 		result.Action = "Use the finding's current fix_sha as expected_sha, or an empty string for its first fix; fix_sha names the new fix commit. The guard does not compare PR heads or reviewed commits. Recheck the adjudication revision and use a new key for the corrected request."

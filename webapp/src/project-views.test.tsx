@@ -63,17 +63,9 @@ function render(path: string, workspace = false) {
     return renderToStaticMarkup(
       <MemoryRouter initialEntries={[path]}>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, ready: true, selectWorker: () => {}, fail: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
             {workspace ? (
-              <Workspace
-                session={session}
-                metadataStatus="live"
-                reconnectProjectUpdates={() => {}}
-                selectWorker={() => {}}
-                fail={() => {}}
-              />
+              <Workspace session={session} metadataStatus="live" reconnectProjectUpdates={() => {}} fail={() => {}} />
             ) : (
               <ProjectPage />
             )}
@@ -97,16 +89,16 @@ describe('one Project view with separate publication authority', () => {
     expect(html).not.toContain('data-shared-reviews');
     expect(html).not.toContain('APPROVED_PUBLIC_CONTENT');
   });
-  it("folds the banner only on the person's own inbox, one tap from open", () => {
-    const own = render(`${home}/inbox`, true);
-    expect(own).toMatch(/<details class="folded-hero"><summary>[^<]+<\/summary><\/details>/u);
-    expect(own).not.toContain('data-private-hero');
-    expect(own).toMatch(/<h1 class="visually-hidden">[^<]+<\/h1>/u);
-    for (const path of [`${home}/inbox?worker_id=worker_one`, `${home}/jobs`]) {
-      const html = render(path, true);
-      expect(html).not.toContain('folded-hero');
-      expect(html).toContain('data-private-hero');
+  it("folds the banner on inboxes and workers' pages, one tap from open", () => {
+    for (const path of [`${home}/inbox`, `${home}/workers/worker_one`]) {
+      const own = render(path, true);
+      expect(own).toMatch(/<details class="folded-hero"><summary>[^<]+<\/summary><\/details>/u);
+      expect(own).not.toContain('data-private-hero');
+      expect(own).toMatch(/<h1 class="visually-hidden">[^<]+<\/h1>/u);
     }
+    const html = render(`${home}/jobs`, true);
+    expect(html).not.toContain('folded-hero');
+    expect(html).toContain('data-private-hero');
   });
   it('selects approved content for preview without rendering current private entries or work', () => {
     const html = render(`${home}/project?view=public`, true);

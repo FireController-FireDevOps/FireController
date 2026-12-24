@@ -16,7 +16,8 @@ export async function prune(directory, readDirectory = readdir) {
     const info = await stat(file).catch((error) => {
       if (error.code !== 'ENOENT') throw error; // another command removed it
     });
-    // A time in the future comes from a corrected clock and protects nothing.
+    // Grace uses absolute wall-clock distance. A clock correction exceeding
+    // FRESH can expose even a newly written file, including another command's.
     if (info && Math.abs(Date.now() - info.mtimeMs) > FRESH) await rm(file, { force: true });
   }
 }

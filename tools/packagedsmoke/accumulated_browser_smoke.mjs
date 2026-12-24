@@ -105,13 +105,15 @@ try {
  await page.getByRole('button',{name:'Refresh visible data',exact:true}).click(); await expect(page.getByText('New current note body',{exact:true})).toHaveCount(0);
  await page.getByRole('link',{name:'Read current note',exact:true}).click();await expect(page.getByText('New current note body',{exact:true})).toBeVisible();
  checks.push('Contextual pending notes 5+2; immutable selected revision remains fixed after edit and refresh');
- phase='offpage worker selection';await page.goto(config.origin+home+'/workers');
- await expect(page.locator('.worker-list > li')).toHaveCount(20);await page.getByRole('button',{name:'Next workers',exact:true}).click();await expect(page.locator('.worker-list > li')).toHaveCount(20);
- const row=page.locator('.worker-row').last(); const pick=row.getByRole('button'); const selectedName=await row.locator('strong').innerText();await pick.click();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
- await page.reload();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
- checks.push('Off-page worker selection and inbox survive cookie-backed reload');
+ phase='worker search';await page.goto(config.origin+home+'/workers');
+ const listed=page.locator('.worker-chooser-rows > ul > li');await expect(listed).toHaveCount(45);
+ await page.getByRole('searchbox',{name:'Find a worker',exact:true}).fill('worker 42');await expect(listed).toHaveCount(1);
+ const selectedName='Audit worker 42';const opened=page.locator('.worker-heading').getByRole('heading',{name:selectedName,exact:true});await page.keyboard.press('Enter');await expect(opened).toBeVisible();
+ await page.reload();await expect(opened).toBeVisible();
+ checks.push('Every worker is listed, typing finds one, and its page survives cookie-backed reload');
  await page.setViewportSize({width:390,height:900});
- if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw new Error('inbox phone horizontal overflow');
+ // The side list closes just after the window narrows.
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),{message:'worker page phone horizontal overflow'}).toBeLessThanOrEqual(0);
  if(config.diagnostic_directory)await page.screenshot({path:config.diagnostic_directory+'/accumulated-browser-inbox-390.png'});
  await page.setViewportSize({width:1440,height:1000});
 
@@ -120,11 +122,11 @@ try {
  await context.route(resumeRoute,async route=>{if(route.request().method()==='GET'&&rejectResume)await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'unavailable',message:'Synthetic outage'}})});else await route.fallback();});
  await page.reload();await expect(page.getByRole('heading',{name:'Project connection unavailable',exact:true})).toBeVisible();
  if(await page.getByLabel('Project credential',{exact:true}).count())throw new Error('transient restore discarded saved access');
- rejectResume=false;await page.getByRole('button',{name:'Retry connection',exact:true}).click();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
+ rejectResume=false;await page.getByRole('button',{name:'Retry connection',exact:true}).click();await expect(opened).toBeVisible();
  await context.unroute(resumeRoute);
  await page.evaluate(()=>{const k='firecontroller.browser-session.v1',v=JSON.parse(sessionStorage.getItem(k));v.expiresAt='2020-01-01T00:00:00Z';sessionStorage.setItem(k,JSON.stringify(v));});
- await page.reload();await expect(page.getByRole('heading',{name:selectedName+' inbox',exact:true})).toBeVisible();
- checks.push('Transient current-session outage preserves retry and selected worker; past expiry hint still restores valid server cookie');
+ await page.reload();await expect(opened).toBeVisible();
+ checks.push('Transient current-session outage preserves retry and the open worker; past expiry hint still restores valid server cookie');
 
  phase='public private transitions';await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Project',exact:true}).click();await page.getByRole('link',{name:'View public version',exact:false}).click();await expect(page.getByRole('heading',{name:'Audit published project',exact:true})).toBeVisible();
  await page.locator('.header-menu > summary').click();await page.getByRole('button',{name:'Sign out',exact:true}).click();

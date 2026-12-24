@@ -278,6 +278,20 @@ class FixedFlagArgumentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.fixed_flag_args([first], "enable", flags)
 
+    def test_preserves_values_consumed_by_unrelated_daemon_options(self):
+        for flags in (deployment.HEALTH_FLAGS, deployment.MERGE_GATE_FLAGS, deployment.PAGE_PICTURE_FLAGS):
+            first = next(iter(flags))
+            for option in ("--github-token-file", "-review-catalog", "--backup-offsite-health-file"):
+                for value in (first, first[1:] + "=/literal-path"):
+                    for mode in ("enable", "disable"):
+                        with self.subTest(flags=flags, option=option, value=value, mode=mode):
+                            original = [option, value, first, "/old"]
+                            expected = [option, value] + deployment.fixed_flag_args([], mode, flags)
+                            self.assertEqual(deployment.fixed_flag_args(original, mode, flags), expected)
+        with self.assertRaises(ValueError):
+            deployment.fixed_flag_args(["--github-token-file"], "enable", deployment.PAGE_PICTURE_FLAGS)
+
+
     def test_an_ordinary_deploy_moves_page_pictures_off_the_plain_address(self):
         old = ["--data-dir", "/data", "--page-picture-service", "http://firecontroller-page-pictures:8090",
                "--page-picture-origin", "http://127.0.0.1"]
@@ -388,7 +402,6 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
                 for operation in ("prepare_client_bundles", "refresh_local_clients", "publish_plugin"):
                     stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
-                stack.enter_context(mock.patch.object(deploy, "require_heartbeat_settings"))
                 lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 receipt = tmp / "postflight-receipt.json"

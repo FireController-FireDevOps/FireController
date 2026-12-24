@@ -439,7 +439,7 @@ func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
 	edit("progress", map[string]any{"progress": map[string]any{"summary": "Noted"}}, "")
 	edit("park", map[string]any{"status": "parked"}, "paused")
 	edit("activate", map[string]any{"status": "active"}, "paused")
-	edit("complete", map[string]any{"status": "completed"}, "")
+	edit("complete", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}, "")
 	// A client that does not ask gets the plain receipt, on a first write and
 	// on a replay of a write whose receipt has a notice.
 	a.askNotice = false

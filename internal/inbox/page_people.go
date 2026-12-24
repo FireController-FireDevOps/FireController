@@ -28,22 +28,31 @@ const (
 type pageRecipient struct {
 	Kind       string `json:"kind"`
 	WorkerName string `json:"worker_name,omitempty"`
-	workerID   string
+	WorkerID   string `json:"worker_id,omitempty"`
 }
 
 // readPageRecipient picks who has the job. A job nobody has keeps the message
 // for whoever takes it next. A PR page, and a finished job whose agent is gone,
-// use the coordinator.
+// use the coordinator. A worker's own page is for that worker only.
 func readPageRecipient(ctx context.Context, tx *sql.Tx, project, page, id string) (pageRecipient, error) {
+	if page == pageWorker {
+		to := pageRecipient{Kind: toHolder}
+		err := tx.QueryRowContext(ctx, `SELECT w.id,w.name FROM workers w WHERE w.project_id=? AND w.id=?
+ AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)`, project, id).Scan(&to.WorkerID, &to.WorkerName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return pageRecipient{Kind: toNobody}, nil
+		}
+		return to, err
+	}
 	if page == pageJob {
 		to := pageRecipient{Kind: toHolder}
 		var status string
 		if err := tx.QueryRowContext(ctx, `SELECT j.status,coalesce(w.id,''),coalesce(w.name,'') FROM jobs j
  LEFT JOIN workers w ON w.project_id=j.project_id AND w.id=j.worker_id AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
- WHERE j.project_id=? AND j.id=?`, project, id).Scan(&status, &to.workerID, &to.WorkerName); err != nil {
+ WHERE j.project_id=? AND j.id=?`, project, id).Scan(&status, &to.WorkerID, &to.WorkerName); err != nil {
 			return to, missing(err)
 		}
-		if to.workerID != "" {
+		if to.WorkerID != "" {
 			return to, nil
 		}
 		if status != "completed" {
@@ -54,7 +63,7 @@ func readPageRecipient(ctx context.Context, tx *sql.Tx, project, page, id string
 	if err != nil || coordinator == "" {
 		return pageRecipient{Kind: toNobody}, err
 	}
-	to := pageRecipient{Kind: toCoordinator, workerID: coordinator}
+	to := pageRecipient{Kind: toCoordinator, WorkerID: coordinator}
 	err = tx.QueryRowContext(ctx, `SELECT name FROM workers WHERE project_id=? AND id=?`, project, coordinator).Scan(&to.WorkerName)
 	return to, err
 }
@@ -127,7 +136,7 @@ func MoveJobMessages(ctx context.Context, tx *sql.Tx, scope core.Scope, job stri
 	if err != nil {
 		return err
 	}
-	recipient, mailbox := to.workerID, pageMailbox(scope.ProjectID)
+	recipient, mailbox := to.WorkerID, pageMailbox(scope.ProjectID)
 	if recipient == "" {
 		recipient = mailbox
 	}

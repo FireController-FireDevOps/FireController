@@ -23,6 +23,7 @@ type ownerManagementInvocation struct {
 	settlement            client.SettleReviewAttemptRequest
 	recovery              client.RecoverHostedReviewRequest
 	unreadRelease         client.ReleaseUnreadHostedRequest
+	ciPass                client.PassReviewCIRequest
 	worker                client.CreateWorkerRequest
 	rename                client.RenameWorkerRequest
 	spawn                 workerspawn.Request
@@ -33,7 +34,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementTool(name string) bool {
 	switch name {
-	case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "worker_rename", "project_repository_set", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
+	case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "review_ci_pass", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "worker_rename", "project_repository_set", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
 		return true
 	}
 	return false
@@ -198,6 +199,8 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		valid = ownerDecode(body, &in.recovery, "expected_revision", "operation_id", "capability_id", "repository_id", "head_sha", "external_id", "capture_sha256") && client.ValidateRecoverHostedReview(in.id, in.recovery) == nil
 	case "review_hosted_release":
 		valid = ownerDecode(body, &in.unreadRelease, "expected_revision", "operation_id", "reason") && client.ValidateReleaseUnreadHosted(in.id, in.unreadRelease) == nil
+	case "review_ci_pass":
+		valid = ownerDecode(body, &in.ciPass, "pull_number", "head_sha", "reason") && client.ValidatePassReviewCI(in.ciPass) == nil
 	case "worker_spawn":
 		if _, supplied := fields["cwd"]; supplied {
 			return args, &Diagnostic{
@@ -311,6 +314,8 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 		return c.RecoverHostedReview(ctx, in.key, in.id, in.recovery)
 	case "review_hosted_release":
 		return c.ReleaseUnreadHosted(ctx, in.key, in.id, in.unreadRelease)
+	case "review_ci_pass":
+		return c.PassReviewCI(ctx, in.key, in.ciPass)
 	case "worker_retirement_read":
 		return c.WorkerRetirement(ctx, in.id)
 	case "worker_retire":
@@ -365,6 +370,7 @@ func ownerManagementDefinitions() []definition {
 	digest["pattern"] = "^[a-f0-9]{64}$"
 	add("review_hosted_recover", "Project writer: recover an original Hosted result from the unchanged capture of an audited incomplete release. Read review_operation_read and use its attempt_id and hosted_recovery_target. This uses retained evidence and starts no provider work. Use the original key after an unknown outcome.", map[string]any{"idempotency_key": key, "attempt_id": text(128), "expected_revision": integer(3, math.MaxInt64-1), "operation_id": operationID, "capability_id": text(128), "repository_id": integer(1, math.MaxInt64), "head_sha": sha, "external_id": text(128), "capture_sha256": digest}, "idempotency_key", "attempt_id", "expected_revision", "operation_id", "capability_id", "repository_id", "head_sha", "external_id", "capture_sha256")
 	add("review_hosted_release", "Project writer: release the Hosted lane hold of a finished Hosted review that could not be imported (failed / hosted_finished_incomplete) without recovering it, or the merge hold of a completed one with findings that could not be read (hosted_findings_missing). Prefer review_hosted_recover whenever review_operation_read shows a hosted_recovery_target that decodes. Use the operation's attempt_id and the attempt revision as expected_revision, with a reason that is kept. The findings stay unread; no provider work. Use the original key after an unknown outcome.", map[string]any{"idempotency_key": key, "attempt_id": text(128), "expected_revision": integer(3, math.MaxInt64-1), "operation_id": operationID, "reason": text(1024)}, "idempotency_key", "attempt_id", "expected_revision", "operation_id", "reason")
+	add("review_ci_pass", "Project coordinator only: let the merge gate pass one PR at one exact commit while FireController cannot read its CI (alert ci_read_failed). First check on GitHub that every required check passed on that commit, and say so in reason. CI that can be read still decides: a failed, running or missing check holds the PR. Reviews still count, and a new commit needs a new pass. The gate posts within about 3 minutes. The user is told each time. Use the original key after an unknown outcome.", map[string]any{"idempotency_key": key, "pull_number": integer(1, 2147483647), "head_sha": sha, "reason": text(1024)}, "idempotency_key", "pull_number", "head_sha", "reason")
 	add("worker_retirement_read", "Read a worker retirement preview: unfinished jobs and pending notes block retirement. Unacknowledged messages will be forwarded. Returns exact counts and up to 20 IDs per group.", map[string]any{"worker_id": text(128)}, "worker_id")
 	add("worker_retire", "Project writer: retire a worker after atomic unfinished-job and pending-note checks. Pending messages move to the acting worker or project coordinator. Use retirement preview first and retain the exact key after an uncertain outcome.", map[string]any{"worker_id": text(128), "idempotency_key": key}, "worker_id", "idempotency_key")
 	add("worker_startup_receipt", "Confirm that your spawned worker started after claiming its wake location on the launch host. Use the launch ID and an explicit idempotency key.", map[string]any{"launch_id": text(128), "idempotency_key": key}, "launch_id", "idempotency_key")

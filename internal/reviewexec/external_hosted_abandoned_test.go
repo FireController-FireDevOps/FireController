@@ -18,13 +18,18 @@ import (
 )
 
 func TestExternalHostedAbandonedLateOriginalHeadPreservedOnce(t *testing.T) {
-	t.Run("with undecided findings", func(t *testing.T) { testLateHostedResult(t, 1, false, false) })
-	t.Run("clean after lane closes", func(t *testing.T) { testLateHostedResult(t, 0, false, false) })
-	t.Run("late original returns before replacement", func(t *testing.T) { testLateHostedResult(t, 0, true, false) })
-	t.Run("replacement returns before late original", func(t *testing.T) { testLateHostedResult(t, 0, true, true) })
+	t.Run("with undecided findings", func(t *testing.T) { testLateHostedResult(t, "abandoned", 1, false, false) })
+	t.Run("clean after lane closes", func(t *testing.T) { testLateHostedResult(t, "abandoned", 0, false, false) })
+	t.Run("late original returns before replacement", func(t *testing.T) { testLateHostedResult(t, "abandoned", 0, true, false) })
+	t.Run("replacement returns before late original", func(t *testing.T) { testLateHostedResult(t, "abandoned", 0, true, true) })
+	// A review CodeRabbit stopped after a push follows the same rules.
+	t.Run("stopped after a push", func(t *testing.T) { testLateHostedResult(t, HostedSupersededReason, 1, false, false) })
+	t.Run("stopped after a push, replacement first", func(t *testing.T) { testLateHostedResult(t, HostedSupersededReason, 0, true, true) })
+	t.Run("stopped after a push, late original first", func(t *testing.T) { testLateHostedResult(t, HostedSupersededReason, 0, true, false) })
+	t.Run("result for another comparison", func(t *testing.T) { testLateHostedResult(t, HostedComparisonChangedReason, 0, false, false) })
 }
 
-func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirst bool) {
+func testLateHostedResult(t *testing.T, ended string, findings int64, replace, replacementFirst bool) {
 	f, a, _ := pendingHostedSettlementFixture(t, 2)
 	if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
@@ -78,16 +83,30 @@ func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirs
 	if count, held := reconciliationObserve(t, f, target, run, 100); count != 0 || held {
 		t.Fatal("live native request was imported externally", count, held)
 	}
-	body := hostedSettlementBody(a)
-	body["external_action_stopped"] = false
-	if response := hostedSettlementCall(t, f, a, "abandon-pending-late", body); response.Code != 200 {
-		t.Fatal(response.Code, response.Body.String())
+	if ended == "abandoned" {
+		body := hostedSettlementBody(a)
+		body["external_action_stopped"] = false
+		if response := hostedSettlementCall(t, f, a, "abandon-pending-late", body); response.Code != 200 {
+			t.Fatal(response.Code, response.Body.String())
+		}
+	} else if _, err := f.e.SettleHostedMoved(t.Context(), a, ended, a.ExternalID, HostedMove{HeadSHA: strings.Repeat("c", 40), BaseRef: "main", State: "closed"}); err != nil {
+		t.Fatal(err)
 	}
 	// Publishing prepared fixes changes current metadata while the provider can
 	// still finish the abandoned original comparison. Neither may replace the other.
 	moved := original
 	moved.HeadSHA = strings.Repeat("c", 40)
 	publishMetadata(moved)
+	if ended == HostedComparisonChangedReason {
+		// Its findings are kept, but it never completes the original request.
+		if count, held := reconciliationObserve(t, f, target, run, 100); count != 1 || held {
+			t.Fatal("result for another comparison was lost", count, held)
+		}
+		if rounds := roundRead(t, f, 2, "hosted"); rounds.Used != 0 {
+			t.Fatalf("result for another comparison earned a round: %+v", rounds)
+		}
+		return
+	}
 	if findings == 0 && !replace {
 		revision := int64(1)
 		if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-with-late-result", 2, "hosted", RoundControlRequest{ExpectedRevision: &revision, Action: "close"}); err != nil {
@@ -107,7 +126,7 @@ func testLateHostedResult(t *testing.T, findings int64, replace, replacementFirs
 		}
 		return result
 	}
-	if activity := readActivity(); len(activity) != 1 || activity[0] != signal {
+	if activity := readActivity(); ended == "abandoned" && (len(activity) != 1 || activity[0] != signal) {
 		t.Fatalf("abandon or movement lost the old-head activity: %+v", activity)
 	}
 	var finishReplacement func() string

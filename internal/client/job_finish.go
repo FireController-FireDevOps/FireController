@@ -1,5 +1,7 @@
 package client
 
+import "math"
+
 // JobFinish says what done means for a job, what was delivered and whether a
 // check confirmed that the two match. See docs/job-finish.md.
 type JobFinish struct {
@@ -11,6 +13,76 @@ type JobFinish struct {
 	CheckOffReason string `json:"check_off_reason"`
 	// Versions are the original "Done when" and the newest ones, newest first.
 	Versions []JobDoneWhenVersion `json:"done_when_versions"`
+	// ClosedAs is done or dropped; empty when open or closed before jobs said how.
+	ClosedAs string   `json:"closed_as,omitempty"`
+	Dropped  *JobDrop `json:"dropped,omitempty"`
+	// WhatChanged is the pick for the What changed page: big, small or none.
+	WhatChanged string `json:"what_changed,omitempty"`
+}
+
+type JobDrop struct {
+	Reason     string `json:"reason"`
+	Note       string `json:"note"`
+	ReplacedBy string `json:"replaced_by"`
+	WorkerID   string `json:"worker_id"`
+	CreatedAt  string `json:"created_at"`
+}
+
+// JobDropInput says why a job won't be done: redundant, replaced (with
+// ReplacedBy), not_worth_it, not_needed, or other (with Note).
+type JobDropInput struct {
+	Reason     string `json:"reason"`
+	Note       string `json:"note,omitempty"`
+	ReplacedBy string `json:"replaced_by,omitempty"`
+}
+
+func (d JobDropInput) valid() bool {
+	switch d.Reason {
+	case "redundant", "not_worth_it", "not_needed", "other":
+		if d.ReplacedBy != "" {
+			return false
+		}
+	case "replaced":
+		if !validID(d.ReplacedBy) {
+			return false
+		}
+	default:
+		return false
+	}
+	return checkpointText(d.Note, 1000, d.Reason == "other")
+}
+
+func (w WhatChanged) valid() bool {
+	if w.ExpectedRevision != nil && (*w.ExpectedRevision < 0 || *w.ExpectedRevision == math.MaxInt64) {
+		return false
+	}
+	switch w.Size {
+	case "":
+		return validSummaryText(w.Title, w.Body)
+	case "none":
+		return w.Title == "" && w.Body == ""
+	case "big", "small":
+		// A small change needs no body, and neither does a change of size.
+		body := w.Body
+		if body == "" {
+			body = w.Title
+		}
+		return w.Title != "" && validSummaryText(w.Title, body)
+	}
+	return false
+}
+
+// A drop closes the job by itself and has no result, check or entry.
+func validClosing(p UpdateJobRequest) bool {
+	if p.WhatChanged != nil && !p.WhatChanged.valid() {
+		return false
+	}
+	return p.Dropped == nil || p.Dropped.valid() && p.Result == nil && p.Check == nil &&
+		(p.Status == nil || *p.Status == "completed") && (p.WhatChanged == nil || p.WhatChanged.Size == "none")
+}
+
+func validClosedAs(closed, reason string) bool {
+	return reason == "" && (closed == "" || closed == "done") || reason != "" && closed == "dropped"
 }
 
 type JobResult struct {
@@ -56,6 +128,16 @@ func (c JobCheckInput) valid() bool { return checkpointText(c.Note, 2000, true) 
 func validJobFinish(f *JobFinish) bool {
 	if f == nil {
 		return true
+	}
+	reason := ""
+	if f.Dropped != nil {
+		reason = f.Dropped.Reason
+		if reason == "" || !validJobProgressTime(f.Dropped.CreatedAt) {
+			return false
+		}
+	}
+	if !validClosedAs(f.ClosedAs, reason) {
+		return false
 	}
 	worker := func(id string) bool { return id == "" || validID(id) }
 	if !validDoneWhen(f.DoneWhen) || !checkpointText(f.CheckOffReason, 2000, false) || f.Versions == nil ||

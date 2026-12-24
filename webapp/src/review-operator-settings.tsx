@@ -4,8 +4,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError, validSettingValue } from './api';
 import type { BrowserCapabilities, SettingDescriptor, SettingDetail, SettingScope } from './api';
+import { AuthorizingWorker } from './authorizing-worker';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { NumberField } from './number-field';
+import { reviewSchedulingKey, useReviewScheduling } from './review-scheduling';
+import type { ReviewScheduling } from './types';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
 const hostedDispatch = 'settings.review.hosted_dispatch';
@@ -307,6 +310,22 @@ export function editRefusal(descriptor: SettingDescriptor, capabilities: Browser
   return undefined;
 }
 
+const automaticHosted = 'settings.review.automatic_hosted';
+const automaticCLI = 'settings.review.automatic_cli';
+const automaticKeys = [automaticHosted, automaticCLI];
+
+/**
+ * Whether this save starts work in a worker's name, so the server needs one.
+ * Automatic Hosted and CLI reviews share one worker, so switching one off still
+ * needs it while the other stays on. Every other setting is saved as the user.
+ */
+export function needsAuthorizingWorker(key: string, value: string, scheduling: ReviewScheduling | undefined): boolean {
+  if (key === 'settings.review.auto_enroll_authors') return value !== '';
+  if (!automaticKeys.includes(key)) return false;
+  if (value === 'on' || !scheduling) return true;
+  return Boolean(key === automaticHosted ? scheduling.automatic_cli : scheduling.automatic_hosted);
+}
+
 type SettingInput = { worker: string; value: string | null; revision: number };
 
 function SettingControls({
@@ -322,16 +341,15 @@ function SettingControls({
 }) {
   const { session, key } = useWorkspace();
   const cache = useQueryClient();
-  // A selected active worker is sent along (some settings record it), but the
-  // server checks the authority each descriptor names, not the worker.
-  const worker = session.worker && !session.worker.retired ? session.worker.id : '';
+  const [chosen, setChosen] = useState('');
+  const scheduling = useReviewScheduling(open && automaticKeys.includes(detail.descriptor.key));
   const refusal = editRefusal(detail.descriptor, session.api.browserCapabilities);
   const canEdit = refusal === undefined;
   const unit = detail.descriptor.unit === 'count' ? undefined : detail.descriptor.unit;
   const [draft, setDraft] = useState<{ value: string; revision: number }>();
   const [history, setHistory] = useState(false);
   const action = useBrowserAction(
-    JSON.stringify([worker, 'operator-setting', detail.descriptor.key]),
+    JSON.stringify(['operator-setting', detail.descriptor.key]),
     (input: SettingInput, idempotency: string, signal: AbortSignal) =>
       session.api.replaceProjectSetting(
         input.worker,
@@ -343,11 +361,19 @@ function SettingControls({
       ),
     async () => {
       setDraft(undefined);
-      await cache.invalidateQueries({ queryKey: [...key, 'operator-settings', detail.descriptor.key] });
+      // Automatic Hosted and CLI reviews share one record, and with it its revision.
+      const changed = automaticKeys.includes(detail.descriptor.key) ? automaticKeys : [detail.descriptor.key];
+      await Promise.all([
+        ...changed.map((name) => cache.invalidateQueries({ queryKey: [...key, 'operator-settings', name] })),
+        ...(changed === automaticKeys ? [cache.invalidateQueries({ queryKey: reviewSchedulingKey(key) })] : []),
+      ]);
     },
   );
   const proposed = draft ?? { value: detail.project.value ?? detail.value, revision: detail.project.revision };
   const instance = detail.descriptor.scopes.includes('instance') ? detail.instance.value : undefined;
+  const needsWorker = (value: string) => needsAuthorizingWorker(detail.descriptor.key, value, scheduling.data);
+  const fallback = instance ?? detail.descriptor.default;
+  const worker = (value: string) => (needsWorker(value) ? chosen : '');
   const historyButton = !detail.descriptor.store && (
     <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>
       {history ? 'Hide history' : 'History'}
@@ -403,21 +429,32 @@ function SettingControls({
                 )}
               </label>
             )}
+            {(needsWorker(proposed.value) || (detail.project.value && needsWorker(fallback))) && (
+              <AuthorizingWorker
+                value={action.retained?.input.worker || chosen}
+                change={setChosen}
+                disabled={action.locked}
+                load={open}
+              />
+            )}
             <button
               type="button"
               disabled={
                 action.locked ||
+                (needsWorker(proposed.value) && !chosen) ||
                 detail.project.value === proposed.value ||
                 !validSettingValue(detail.descriptor, proposed.value)
               }
-              onClick={() => void action.run({ worker, ...proposed })}
+              onClick={() => void action.run({ worker: worker(proposed.value), ...proposed })}
             >
               Save
             </button>
             <button
               type="button"
-              disabled={action.locked || !detail.project.value}
-              onClick={() => void action.run({ worker, revision: detail.project.revision, value: null })}
+              disabled={action.locked || !detail.project.value || (needsWorker(fallback) && !chosen)}
+              onClick={() =>
+                void action.run({ worker: worker(fallback), revision: detail.project.revision, value: null })
+              }
             >
               {instance
                 ? `Use the instance value (${settingText(detail.descriptor, instance)})`

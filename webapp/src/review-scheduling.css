@@ -187,11 +187,16 @@ html.review-dialog-open {
   cursor: pointer;
   white-space: nowrap;
 }
-.review-row-footer-controls .review-priority-toggle:hover:not(:disabled),
-.review-pull-scheduling .review-scheduling-menu > summary:hover,
 .review-pull-scheduling .review-scheduling-menu[open] > summary {
   color: var(--fc-accent_background, #a51e28);
   border-color: currentColor;
+}
+@media (hover: hover) {
+  .review-row-footer-controls .review-priority-toggle:hover:not(:disabled),
+  .review-pull-scheduling .review-scheduling-menu > summary:hover {
+    color: var(--fc-accent_background, #a51e28);
+    border-color: currentColor;
+  }
 }
 .review-row-footer-controls .review-priority-toggle[aria-pressed="true"] {
   color: var(--fc-accent_background, #a51e28);

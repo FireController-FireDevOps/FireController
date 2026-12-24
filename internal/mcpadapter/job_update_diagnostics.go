@@ -6,11 +6,30 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func jobUpdateDiagnostic(field, requirement string) *Diagnostic {
 	return diagnostic("invalid_arguments", field+": "+requirement, "Correct the job_update arguments. No request was sent; no profile, credential or job state was changed.")
+}
+
+// blockerRequirement says exactly which fields one kind of blocker takes.
+func blockerRequirement(kind string) string {
+	const elsewhere = " Put any explanation in progress."
+	switch kind {
+	case jobblocker.Job:
+		return "Kind job takes only job_id, without text." + elsewhere
+	case jobblocker.CI, jobblocker.PRMerged:
+		return "Kind " + kind + " takes only pull_number, without text." + elsewhere
+	case jobblocker.Person:
+		return "Kind person takes worker_id and text."
+	case jobblocker.Text:
+		return "Kind text takes only text."
+	case jobblocker.Command:
+		return "Kind command takes command_id, wait_seconds from 60 to 86400, and text."
+	}
+	return "Use kind job, pr_merged, ci, command, person or text, with only the fields that kind takes."
 }
 
 // Diagnose a refused patch, never echoing authored text or undeclared keys.
@@ -23,7 +42,7 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by", "dropped":
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -66,16 +85,46 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("status", "Use active, parked, blocked or completed.")
 		}
 	}
+	if raw, present := fields["add_blocker"]; present {
+		if fields["clear_blocker"] != nil {
+			return jobUpdateDiagnostic("add_blocker", "Add or clear one blocker per edit, not both.")
+		}
+		var blocker jobblocker.Input
+		if strictjson.Decode(raw, &blocker) != nil || !blocker.Valid() {
+			return jobUpdateDiagnostic("add_blocker", blockerRequirement(blocker.Kind))
+		}
+	}
+	if raw, present := fields["clear_blocker"]; present {
+		var clear jobblocker.Clear
+		if strictjson.Decode(raw, &clear) != nil || !clear.Valid() {
+			return jobUpdateDiagnostic("clear_blocker", "Use the blocker's exact id from the job and an optional reason of at most 4096 bytes.")
+		}
+	}
 	if raw, present := fields["what_changed"]; present {
 		var note client.WhatChanged
 		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
-			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes and body of at most 2000, or both empty to clear.")
+			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes, a body of at most 2000 and size big, or size small with just a title. Use size none alone when there is nothing to see. An empty title and body withdraw the entries.")
 		}
 	}
 	if raw, present := fields["check_off_reason"]; present {
 		body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "needs_check": fields["needs_check"], "check_off_reason": raw})
 		if _, err := client.DecodeJobPatch(body); err != nil {
 			return jobUpdateDiagnostic("check_off_reason", "Use it with needs_check false: why, in at most 2000 UTF-8 bytes.")
+		}
+	}
+	if raw, present := fields["dropped"]; present {
+		body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "dropped": raw})
+		if _, err := client.DecodeJobPatch(body); err != nil {
+			return jobUpdateDiagnostic("dropped", "Use a reason: redundant, replaced (with replaced_by, a job ID), not_worth_it, not_needed or other (with a note). A note is at most 1000 bytes.")
+		}
+		for _, name := range []string{"result", "check", "what_changed", "status"} {
+			if fields[name] == nil {
+				continue
+			}
+			body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "dropped": raw, name: fields[name]})
+			if _, err := client.DecodeJobPatch(body); err != nil {
+				return jobUpdateDiagnostic("dropped", "A dropped job has no result, check, status or what_changed entry. Send dropped without them, or finish the job as done.")
+			}
 		}
 	}
 	if fields["result"] != nil && fields["check"] != nil {
@@ -145,5 +194,5 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("progress", "The supplied progress text and evidence together must fit within 16384 UTF-8 bytes.")
 		}
 	}
-	return jobUpdateDiagnostic("job_update", "Supply at least one valid edit: title, brief, worker_id, status or the progress object. Text limits count UTF-8 bytes.")
+	return jobUpdateDiagnostic("job_update", "Supply at least one valid edit, such as title, brief, status, progress or add_blocker. Text limits count UTF-8 bytes.")
 }

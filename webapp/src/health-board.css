@@ -76,8 +76,10 @@
 .health-tiles .health-tile:is(.place-worse, .place-quiet) {
   color: #fff;
 }
-.health-tiles .health-tile:hover {
-  filter: brightness(0.96);
+@media (hover: hover) {
+  .health-tiles .health-tile:hover {
+    filter: brightness(0.96);
+  }
 }
 .health-tiles .health-tile[aria-pressed="true"] {
   border-color: #252833;

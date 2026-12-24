@@ -4,6 +4,7 @@
 import type {
   Job,
   JobBlocker,
+  JobDrop,
   JobStatus,
   NoteKind,
   NoteStatus,
@@ -58,6 +59,10 @@ export type DemoJob = {
     result?: { at: number; delivered: string; howChecked: string };
     check?: { at: number; by: string; matches: boolean; note: string };
   };
+  // How it closed. Older closed jobs leave it out.
+  closed?:
+    | { as: 'done'; pick: 'big' | 'small' | 'none' }
+    | { as: 'dropped'; reason: JobDrop['reason']; note?: string; replacedBy?: string };
   approved?: string;
   published?: string;
   workstream?: string;
@@ -110,6 +115,8 @@ export type DemoPull = {
   hosted: ReviewRoundProgress;
   cli: ReviewRoundProgress;
   incoming?: number;
+  /** A saved review record of this PR can’t be read. */
+  unreadable?: true;
   runs: DemoRun[];
   attempts: ReviewAttemptItem[];
 };
@@ -184,6 +191,8 @@ type PullInput = {
   hosted?: Partial<ReviewRoundProgress>;
   cli?: Partial<ReviewRoundProgress>;
   incoming?: number;
+  /** A saved review record of this PR can’t be read. */
+  unreadable?: true;
   runs?: DemoRun[];
   attempts?: ReviewAttemptItem[];
 };
@@ -226,6 +235,7 @@ export function pull(at: string, input: PullInput): DemoPull {
     hosted: lane('hosted', input.hosted),
     cli: lane('cli', input.cli),
     ...(input.incoming === undefined ? {} : { incoming: input.incoming }),
+    ...(input.unreadable ? { unreadable: input.unreadable } : {}),
     runs,
     attempts,
   };

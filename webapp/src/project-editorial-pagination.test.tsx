@@ -46,9 +46,7 @@ function pageWithError(error: ApiError) {
     session: {} as WorkspaceValue['session'],
     key: ['fixture'],
     home: '/project-fixture',
-    ready: true,
     fail,
-    selectWorker: () => undefined,
   };
   const html = renderToStaticMarkup(
     <MemoryRouter>

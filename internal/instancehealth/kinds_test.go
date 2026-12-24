@@ -60,3 +60,32 @@ func TestEveryReportedKindCanBeStored(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryKindHasAPlainPhoneTitle(t *testing.T) {
+	stored := storedKinds(t)
+	for kind := range stored {
+		if phoneTitles[kind] == "" {
+			t.Error("no plain phone title in phone_titles.go for", kind)
+		}
+	}
+	for kind := range phoneTitles {
+		if !stored[kind] {
+			t.Error("a title for a kind that does not exist", kind)
+		}
+	}
+	for issue, want := range map[Issue]string{
+		{Kind: "disk_low"}:                                           "Server disk nearly full",
+		{Kind: "disk_low", State: "resolved"}:                        "Cleared: Server disk nearly full",
+		{Kind: "overload", Subject: "cpu"}:                           "Server overloaded",
+		{Kind: "overload", Subject: "webhooks"}:                      "GitHub updates refused",
+		{Kind: "backup_offsite", Subject: "Google Drive"}:            "Offsite backup late or failing: Google Drive",
+		{Kind: "backup_offsite", Subject: keyCopySubject}:            "Backup key copy late or failing",
+		{Kind: computerQuietKind, Subject: "studio"}:                 "Computer not responding: studio",
+		{Kind: chatLimitKind, Subject: "main 2026-12-24T05:01:00Z"}:  "CodeRabbit chat limit reached: main",
+		{Kind: branchCIKind, Subject: "project_1 0123456789ab main"}: "Checks failing on a shared branch",
+	} {
+		if got := phoneTitle(issue); got != want {
+			t.Errorf("%s: %q, want %q", issue.Name(), got, want)
+		}
+	}
+}

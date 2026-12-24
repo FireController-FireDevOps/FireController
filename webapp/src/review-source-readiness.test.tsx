@@ -273,11 +273,9 @@ describe('retained all-provider GitHub thread context', () => {
                 session,
                 key,
                 home: '/projects/project_one',
-                selectWorker() {},
                 fail() {
                   throw new Error('optional context failed the page');
                 },
-                ready: true,
               }}
             >
               <ReviewGitHubThreads pull={pull} snapshot={selected} nextReviews={nextReviews} />
@@ -351,11 +349,9 @@ describe('retained all-provider GitHub thread context', () => {
                 session,
                 key,
                 home: '/projects/project_one',
-                selectWorker() {},
                 fail() {
                   throw new Error('optional absence failed the page');
                 },
-                ready: true,
               }}
             >
               <ReviewGitHubThreads pull={pull} snapshot={snapshot} nextReviews={nextReviews} />

@@ -16,7 +16,7 @@ type projectStatusCall struct {
 
 func projectStatusTool(name string) bool {
 	switch name {
-	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list":
+	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list", "worker_inboxes_list":
 		return true
 	}
 	return false
@@ -79,6 +79,8 @@ func executeProjectStatusTool(ctx context.Context, c *client.Client, in *project
 		return c.BackupHealth(ctx)
 	case "health_computers_list":
 		return c.Computers(ctx)
+	case "worker_inboxes_list":
+		return c.WorkerInboxes(ctx)
 	default:
 		return c.JobChanges(ctx, in.days)
 	}
@@ -94,12 +96,13 @@ func projectStatusDefinitions() []definition {
 	}
 	return []definition{
 		{"review_next_read", "Read which PR each review lane (hosted, cli) takes next, or the reason it takes none, as the website shows it. ready with selection automatic means planning will pick it; held and unknown give a reason; queued_priority is the first PR with work left on that lane. Retained answer only: no source refresh, review request or merge authority.", object(map[string]any{})},
-		{"review_progress_read", "Read where up to 100 PRs stand on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, wait_chat_limit, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_cooldown_chat_limit, hosted_lane_hold), as the website shows it. Provider-free.", object(map[string]any{
+		{"review_progress_read", "Read where up to 100 PRs stand on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, wait_chat_limit, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_cooldown_chat_limit, hosted_lane_hold), as the website shows it. unreadable marks a PR whose saved review record cannot be read. Provider-free.", object(map[string]any{
 			"pull_numbers": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}},
 		}, "pull_numbers")},
 		{"health_stuck_work_list", "List this project's stuck work, as in the website's banner: a queued PR nobody is moving or with no review owner, a quiet job, a worker that never started or a stalled review. Any project reader may read it. Read-only.", object(map[string]any{})},
 		{"backup_health_read", "Read the recorded state of the local backup, each offsite copy and the last restore test, as in the website's footer. Starts no backup. Read-only.", object(map[string]any{})},
 		{"health_computers_list", "List the computers this project's agents run on, as on the website's Health page: state (ok, tight, worse, quiet, off), the latest memory, stall and disk reading, the biggest users, and what FireController recently saw and did or, while steps_on is false, would have done. Read-only.", object(map[string]any{})},
+		{"worker_inboxes_list", "List every worker with its roles, its active jobs and what waits in its inbox (questions, messages, FireController's own notices), as on the website's Workers page: the longest-waiting open question first. Marks nothing seen; read one worker's messages with inbox_list and its worker_id. Read-only.", object(map[string]any{})},
 		{"job_changes_list", "Read the What changed page: the entries agents wrote with job_update what_changed, newest first. at_is_latest_possible_start=true means by the at date, not necessarily on it. Optional days, 1-30 (default 14). Read-only.", object(map[string]any{
 			"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "default": 14},
 		})},

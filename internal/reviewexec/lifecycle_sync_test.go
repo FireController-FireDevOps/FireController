@@ -214,7 +214,12 @@ func TestLifecycleSyncCIUnknownNotRequiredAndComparisonChanges(t *testing.T) {
 				}
 				return o, nil
 			}}
+			admissionSQL(t, f, `INSERT INTO review_merge_ci_passes(project_id,pull_number,head_sha,reason,worker_id,actor_id,passed_at) VALUES(?,2,?,'Checked.','lead','test','2026-12-24T00:00:00Z')`, attemptProject, lifecyclePull(2).HeadSHA)
 			lifecycleTick(t, f, s, r)
+			// Only a failure ends the coordinator's CI pass.
+			if passed, err := f.e.MergeGateCIPassed(t.Context(), attemptProject, 2, lifecyclePull(2).HeadSHA); err != nil || passed != (state != "failed") {
+				t.Fatal("coordinator's CI pass", state, passed, err)
+			}
 			want := map[string]string{"satisfied": "success", "failed": "failure", "pending": "pending", "not_required": "not_required", "unproven": "unknown"}[state]
 			if got := lifecycleRead(t, f); got.CIState != want {
 				t.Fatal("CI projection", state, got.CIState)

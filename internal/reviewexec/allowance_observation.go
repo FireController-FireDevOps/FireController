@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -250,7 +251,7 @@ func validateHostedAllowanceSnapshotRecord(ctx context.Context, q EvidenceQuery,
 		if err != nil {
 			return allowanceDependencyError(err)
 		}
-		if reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" {
+		if slices.Contains(releasedByControl, reason) {
 			archived, unused, err := historicalUnusedPreparationOperation(ctx, q, o, a, true)
 			if err != nil {
 				return allowanceDependencyError(err)

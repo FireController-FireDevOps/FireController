@@ -33,8 +33,10 @@
   font: inherit;
   cursor: pointer;
 }
-.review-history-toggle:hover {
-  background: var(--fc-accent_soft_background, #f0dfd8);
+@media (hover: hover) {
+  .review-history-toggle:hover {
+    background: var(--fc-accent_soft_background, #f0dfd8);
+  }
 }
 .review-history-toggle:focus-visible {
   outline: 2px solid var(--fc-accent_background, #a51e28);
@@ -366,8 +368,10 @@
 .review-timeline .review-history-toggle {
   padding: 10px 12px;
 }
-.review-timeline .review-history-toggle:hover {
-  background: color-mix(in srgb, var(--fc-accent_soft_background, #f0dfd8) 50%, transparent);
+@media (hover: hover) {
+  .review-timeline .review-history-toggle:hover {
+    background: color-mix(in srgb, var(--fc-accent_soft_background, #f0dfd8) 50%, transparent);
+  }
 }
 .review-history-findings {
   background: var(--fc-surface_background, #f7f6f3);
@@ -459,9 +463,13 @@
   padding: 0;
   align-items: center;
 }
-.review-timeline .review-history-row-heading:hover,
 .review-timeline .review-history-row-heading:focus-within {
   background: color-mix(in srgb, var(--fc-accent_soft_background, #f0dfd8) 50%, transparent);
+}
+@media (hover: hover) {
+  .review-timeline .review-history-row-heading:hover {
+    background: color-mix(in srgb, var(--fc-accent_soft_background, #f0dfd8) 50%, transparent);
+  }
 }
 .review-timeline .review-history-toggle {
   min-width: 0;
@@ -470,8 +478,10 @@
   flex-wrap: wrap;
   gap: 6px 10px;
 }
-.review-timeline .review-history-toggle:hover {
-  background: transparent;
+@media (hover: hover) {
+  .review-timeline .review-history-toggle:hover {
+    background: transparent;
+  }
 }
 .review-timeline .review-history-disclosure {
   margin: 0;
@@ -648,8 +658,10 @@
   justify-content: center;
   min-width: 0;
 }
-.review-score-round:hover {
-  background: color-mix(in srgb, var(--score-ink) 6%, transparent);
+@media (hover: hover) {
+  .review-score-round:hover {
+    background: color-mix(in srgb, var(--score-ink) 6%, transparent);
+  }
 }
 .review-score-round.review-score-picked {
   background: color-mix(in srgb, var(--score-ink) 14%, transparent);

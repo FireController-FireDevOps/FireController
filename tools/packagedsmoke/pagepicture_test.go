@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"io"
@@ -19,15 +20,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"golang.org/x/sys/unix"
 )
 
 func freeLoopbackPort(t *testing.T) string {
@@ -67,6 +70,18 @@ func seedConnector(t *testing.T, ctx context.Context, data, instance, project, w
 // startPictureService runs the real browser service for one site.
 func startPictureService(t *testing.T, ctx context.Context, node, origin string, env []string, extra ...string) (string, int) {
 	t.Helper()
+	service := startPictureServiceProcess(t, ctx, node, origin, env, extra...)
+	return service.base, service.pid
+}
+
+type pictureServiceProcess struct {
+	base   string
+	pid    int
+	exited <-chan error
+}
+
+func startPictureServiceProcess(t *testing.T, ctx context.Context, node, origin string, env []string, extra ...string) pictureServiceProcess {
+	t.Helper()
 	port := freeLoopbackPort(t)
 	executable, env := playwrightEnvironment(t, env)
 	if executable != "" {
@@ -80,7 +95,12 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = command.Process.Signal(os.Interrupt); _ = command.Wait() })
+	exited := make(chan error, 1)
+	go func() {
+		exited <- command.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() { _ = command.Process.Signal(os.Interrupt); <-exited })
 	base, client := "http://127.0.0.1:"+port, http.DefaultClient
 	for _, setting := range extra {
 		if sockets, ok := strings.CutPrefix(setting, "FC_PAGE_PICTURE_SOCKETS="); ok {
@@ -92,12 +112,12 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 	for range 100 {
 		if response, err := client.Get(base + "/healthz"); err == nil {
 			response.Body.Close()
-			return base, command.Process.Pid
+			return pictureServiceProcess{base: base, pid: command.Process.Pid, exited: exited}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("the page picture service did not start")
-	return "", 0
+	return pictureServiceProcess{}
 }
 
 // browserRunning reports whether the service has a browser child process.
@@ -298,8 +318,173 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	}
 }
 
-// TestPagePictureServiceRecoversFromAStuckBrowser: a browser that never starts,
-// or stops answering, costs its own picture only and does not hold up the next.
+// The stuck-browser wrapper must use the same default headless shell as the
+// pinned Playwright driver, never a newer or older revision left in the cache.
+func pictureHeadlessShell(root, webapp string) (string, error) {
+	var lock struct {
+		Packages map[string]struct{ Version string } `json:"packages"`
+	}
+	var installed struct{ Version string }
+	var manifest struct {
+		Browsers []struct {
+			Name, Revision    string
+			RevisionOverrides map[string]string
+		}
+	}
+	core := filepath.Join(webapp, "node_modules", "playwright-core")
+	for _, input := range []struct {
+		path  string
+		value any
+	}{
+		{filepath.Join(webapp, "package-lock.json"), &lock},
+		{filepath.Join(core, "package.json"), &installed},
+		{filepath.Join(core, "browsers.json"), &manifest},
+	} {
+		raw, err := os.ReadFile(input.path)
+		if err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal(raw, input.value); err != nil {
+			return "", err
+		}
+	}
+	if installed.Version == "" || lock.Packages["node_modules/playwright-core"].Version != installed.Version {
+		return "", fmt.Errorf("installed Playwright differs from package lock")
+	}
+	var revision string
+	for _, browser := range manifest.Browsers {
+		if browser.Name != "chromium-headless-shell" {
+			continue
+		}
+		// The pinned Linux headless-shell manifest has no platform-specific
+		// revisions. A future change must explicitly account for that mapping.
+		number, err := strconv.Atoi(browser.Revision)
+		if revision != "" || err != nil || number <= 0 || strconv.Itoa(number) != browser.Revision || len(browser.RevisionOverrides) != 0 {
+			return "", fmt.Errorf("unsupported Playwright headless-shell revision")
+		}
+		revision = browser.Revision
+	}
+	if revision == "" {
+		return "", fmt.Errorf("Playwright headless-shell revision not found")
+	}
+	var platform string
+	switch runtime.GOARCH {
+	case "amd64":
+		platform = "linux64"
+	case "arm64":
+		platform = "linux-arm64"
+	default:
+		return "", fmt.Errorf("unsupported Playwright headless-shell architecture")
+	}
+	executable := filepath.Join(root, "chromium_headless_shell-"+revision, "chrome-headless-shell-"+platform, "chrome-headless-shell")
+	if info, err := os.Stat(executable); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return "", fmt.Errorf("pinned Playwright headless-shell executable unavailable: %s", executable)
+	}
+	return executable, nil
+}
+
+func pictureBrowserWrapperScript(marker, executable string) string {
+	return fmt.Sprintf("#!/bin/sh\nif [ ! -e %s ]; then : > %s; exec /bin/sleep 60; fi\nexec %s \"$@\"\n",
+		runSelectionShellQuote(marker), runSelectionShellQuote(marker), runSelectionShellQuote(executable))
+}
+
+func TestPictureBrowserWrapperQuotesPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "O'Neil files")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper, marker, executable := filepath.Join(dir, "browser'wrapper"), filepath.Join(dir, "started'once"), filepath.Join(dir, "fake'browser")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrapper, []byte(pictureBrowserWrapperScript(marker, executable)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// First start must create the intended marker and enter the controlled sleep;
+	// the context kills that process without waiting for a real browser.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, wrapper).CombinedOutput(); ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("first wrapper did not hang: %v %q", err, output)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("first wrapper did not create the exact marker", err)
+	}
+	// A later invocation executes the inert fake binary, preserving arguments.
+	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, wrapper, "two words", "O'Neil").CombinedOutput()
+	if err != nil || string(output) != "two words\nO'Neil\n" {
+		t.Fatalf("recovery wrapper output %q: %v", output, err)
+	}
+}
+
+// disposeStoppedPictureBrowser simulates retiring the isolated browser service's
+// processes when its container is replaced. The pidfd pins the original child;
+// never issue a group signal unless the exact original leader still exists and
+// owns that detached group.
+func waitPictureBrowserGroupAbsent(pid int) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		// Signal zero only probes group existence. An ambiguous or lingering
+		// group, including unreaped tasks, must never authorize replacement.
+		err := unix.Kill(-pid, 0)
+		if errors.Is(err, unix.ESRCH) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("cannot verify original browser group absence: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("original browser group remained after fixture retirement")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// Check the kernel's exact process-group signal capability before stopping any
+// fixture browser. Signal zero does not stop or kill the group. There is no
+// safe numeric-PGID fallback if the original leader can exit and be reused.
+func probePictureBrowserGroupSignal(pidfd int, send func(int, unix.Signal, *unix.Siginfo, int) error) error {
+	if err := send(pidfd, 0, nil, unix.PIDFD_SIGNAL_PROCESS_GROUP); err != nil {
+		if errors.Is(err, unix.EINVAL) {
+			return fmt.Errorf("browser retirement smoke requires Linux 6.9+ PIDFD_SIGNAL_PROCESS_GROUP support (or a backport): %w", err)
+		}
+		return fmt.Errorf("cannot verify original browser process-group signal support: %w", err)
+	}
+	return nil
+}
+
+func disposeStoppedPictureBrowser(pid, pidfd int) error {
+	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
+	if n, err := unix.Poll(fds, 0); err != nil {
+		return err
+	} else if n == 1 && fds[0].Revents&unix.POLLIN != 0 {
+		// The leader has already exited. Do not signal a numeric group ID
+		// that might have been reused. Require that no group remains.
+		return waitPictureBrowserGroupAbsent(pid)
+	}
+	if err := unix.PidfdSendSignal(pidfd, 0, nil, 0); err != nil {
+		return fmt.Errorf("cannot confirm original browser group: %w", err)
+	}
+	if group, err := unix.Getpgid(pid); err != nil || group != pid {
+		return fmt.Errorf("original browser no longer owns its isolated process group")
+	}
+	// Target the original detached group through its pidfd rather than
+	// signalling a potentially reused numeric group ID.
+	if err := unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, unix.PIDFD_SIGNAL_PROCESS_GROUP); err != nil && !errors.Is(err, unix.ESRCH) {
+		return err
+	}
+	fds[0].Revents = 0
+	if n, err := unix.Poll(fds, 5000); err != nil || n != 1 || fds[0].Revents&unix.POLLIN == 0 {
+		return fmt.Errorf("original browser did not exit after fixture retirement: %v", err)
+	}
+	return waitPictureBrowserGroupAbsent(pid)
+}
+
+// TestPagePictureServiceRecoversFromAStuckBrowser: a failed start can recover in
+// place, but an unconfirmed retirement holds the browser slot until the
+// isolated service exits and its original processes are retired.
 func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	in := packagedBrowserInput(t, "page-picture-stuck", 55*time.Second)
 	hang := make(chan struct{})
@@ -318,26 +503,25 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	defer site.Close()
 	defer close(hang)
 	env := []string{"HOME=" + in.private, "TMPDIR=" + in.private, "PATH="}
-	executable, _ := playwrightEnvironment(t, env)
+	executable, browserEnv := playwrightEnvironment(t, env)
 	if executable == "" {
-		cache, _ := os.UserCacheDir()
-		if set := os.Getenv("PLAYWRIGHT_BROWSERS_PATH"); set != "" {
-			cache = filepath.Dir(set)
+		// Use the same absolute cache root selected for the browser service.
+		root := strings.TrimPrefix(browserEnv[len(browserEnv)-1], "PLAYWRIGHT_BROWSERS_PATH=")
+		var err error
+		executable, err = pictureHeadlessShell(root, "../../webapp")
+		if err != nil {
+			t.Fatal(err)
 		}
-		found, _ := filepath.Glob(filepath.Join(cache, "ms-playwright", "chromium_headless_shell-*", "*", "*headless*shell"))
-		if len(found) == 0 {
-			t.Fatal("browser executable not found")
-		}
-		executable = found[len(found)-1]
 	}
 	// The first start hangs, later ones are the real browser.
 	wrapper, marker := filepath.Join(in.private, "browser"), filepath.Join(in.private, "started")
-	script := fmt.Sprintf("#!/bin/sh\nif [ ! -e '%s' ]; then : > '%s'; exec /bin/sleep 60; fi\nexec '%s' \"$@\"\n", marker, marker, executable)
+	script := pictureBrowserWrapperScript(marker, executable)
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	const limit = 8 * time.Second
-	service, pid := startPictureService(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	process := startPictureServiceProcess(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	service := process.base
 	ask := func(path string, status int, within time.Duration) {
 		t.Helper()
 		started := time.Now()
@@ -356,21 +540,186 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	ask("/projects/p", 502, limit/2+2*time.Second)
 	ask("/projects/p", 200, limit)
 
-	failed := make(chan struct{})
-	go func() { defer close(failed); ask("/projects/p/jobs", 502, limit+2*time.Second) }()
-	<-opened
-	children, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", pid, pid))
+	// Probe all exact current fixture children before inducing the stuck page
+	// or stopping any browser. An unsupported kernel cannot strand a stopped group.
+	childrenPath := fmt.Sprintf("/proc/%d/task/%d/children", process.pid, process.pid)
+	children, err := os.ReadFile(childrenPath)
 	if err != nil || len(strings.Fields(string(children))) == 0 {
 		t.Fatal("no browser to stop", err)
 	}
+	type stoppedBrowser struct {
+		pid, pidfd int
+		disposed   bool
+	}
+	var browsers []*stoppedBrowser
 	for _, child := range strings.Fields(string(children)) {
-		id, _ := strconv.Atoi(child)
-		if err := syscall.Kill(id, syscall.SIGSTOP); err != nil {
+		id, err := strconv.Atoi(child)
+		if err != nil || id <= 1 {
+			t.Fatal("invalid fixture browser PID")
+		}
+		pidfd, err := unix.PidfdOpen(id, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = syscall.Kill(id, syscall.SIGKILL) })
+		t.Cleanup(func() { _ = unix.Close(pidfd) })
+		current, err := os.ReadFile(childrenPath)
+		group, groupErr := unix.Getpgid(id)
+		if err != nil || !slices.Contains(strings.Fields(string(current)), child) || groupErr != nil || group != id {
+			t.Fatal("browser is no longer the service's isolated child", err, groupErr)
+		}
+		if err := probePictureBrowserGroupSignal(pidfd, unix.PidfdSendSignal); err != nil {
+			t.Fatal(err)
+		}
+		browsers = append(browsers, &stoppedBrowser{pid: id, pidfd: pidfd})
 	}
-	<-failed
-	// Closing waits at most twice three seconds before the next one starts.
-	ask("/projects/p", 200, limit+6*time.Second)
+
+	failed := make(chan struct{})
+	go func() { defer close(failed); ask("/projects/p/jobs", 502, limit+2*time.Second) }()
+	select {
+	case <-opened:
+	case <-failed:
+		t.Fatal("picture completed before opening the stuck page")
+	case <-in.ctx.Done():
+		t.Fatal(in.ctx.Err())
+	}
+	// A changed child census cannot inherit the previous group's capability proof.
+	current, err := os.ReadFile(childrenPath)
+	if err != nil || len(strings.Fields(string(current))) != len(browsers) {
+		t.Fatal("fixture browser children changed before stopping", err)
+	}
+	for _, browser := range browsers {
+		group, groupErr := unix.Getpgid(browser.pid)
+		if !slices.Contains(strings.Fields(string(current)), strconv.Itoa(browser.pid)) || groupErr != nil || group != browser.pid {
+			t.Fatal("browser is no longer the service's isolated child", groupErr)
+		}
+		if err := unix.PidfdSendSignal(browser.pidfd, unix.SIGSTOP, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if !browser.disposed {
+				if err := disposeStoppedPictureBrowser(browser.pid, browser.pidfd); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	select {
+	case <-failed:
+	case <-in.ctx.Done():
+		t.Fatal("stuck picture did not finish before test deadline")
+	}
+	// A capture queued behind an unresolved close must refuse, not launch a
+	// second browser. The original service then exits through its watchdog.
+	ask("/projects/p", 502, limit+6*time.Second)
+	select {
+	case err := <-process.exited:
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatal("retirement watchdog did not terminate the service", err)
+		}
+	case <-in.ctx.Done():
+		t.Fatal("retirement watchdog did not terminate the service within the test budget")
+	}
+	for _, browser := range browsers {
+		if err := disposeStoppedPictureBrowser(browser.pid, browser.pidfd); err != nil {
+			t.Fatal(err)
+		}
+		browser.disposed = true
+	}
+	// A fresh isolated service can take pictures after original child custody
+	// ends, as when Kubernetes replaces the exited browser-service container.
+	service, _ = startPictureService(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=8000", "FC_BROWSER_EXECUTABLE="+wrapper)
+	ask("/projects/p", 200, limit)
+}
+
+// Inert harness regressions: no installed browser or daemon is needed.
+func TestPictureBrowserGroupSignalPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		result     error
+		diagnostic string
+	}{
+		{"supported", nil, ""},
+		{"older kernel", unix.EINVAL, "Linux 6.9+ PIDFD_SIGNAL_PROCESS_GROUP"},
+		{"unavailable", unix.EPERM, "cannot verify original browser process-group signal support"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			err := probePictureBrowserGroupSignal(42, func(fd int, signal unix.Signal, info *unix.Siginfo, flags int) error {
+				calls++
+				if fd != 42 || signal != 0 || info != nil || flags != unix.PIDFD_SIGNAL_PROCESS_GROUP {
+					t.Fatal("preflight must probe only the exact original group without sending a signal")
+				}
+				return tc.result
+			})
+			if calls != 1 || !errors.Is(err, tc.result) || tc.diagnostic != "" && !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("unexpected preflight result: calls=%d, error=%v", calls, err)
+			}
+		})
+	}
+}
+
+func TestPictureHarnessUsesExactPlaywrightRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "custom-cache")
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root)
+	t.Setenv("FC_BROWSER_EXECUTABLE", "")
+	browserRoot := func() string {
+		_, env := playwrightEnvironment(t, nil)
+		return strings.TrimPrefix(env[len(env)-1], "PLAYWRIGHT_BROWSERS_PATH=")
+	}
+	webapp := filepath.Join(t.TempDir(), "webapp")
+	core := filepath.Join(webapp, "node_modules", "playwright-core")
+	if err := os.MkdirAll(core, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{
+		filepath.Join(webapp, "package-lock.json"): `{"packages":{"node_modules/playwright-core":{"version":"1.66.0"}}}`,
+		filepath.Join(core, "package.json"):        `{"version":"1.66.0"}`,
+		filepath.Join(core, "browsers.json"):       `{"browsers":[{"name":"chromium-headless-shell","revision":"1255"}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	platform := "linux64"
+	if runtime.GOARCH == "arm64" {
+		platform = "linux-arm64"
+	}
+	shell := func(revision string) string {
+		return filepath.Join(root, "chromium_headless_shell-"+revision, "chrome-headless-shell-"+platform, "chrome-headless-shell")
+	}
+	executable := shell("1255")
+	for _, file := range []string{shell("1254"), shell("9999"), executable} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := pictureHeadlessShell(browserRoot(), webapp); err != nil || got != executable {
+		t.Fatalf("custom shell %q %v", got, err)
+	}
+	if err := os.Remove(executable); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pictureHeadlessShell(browserRoot(), webapp); err == nil || got != "" {
+		t.Fatalf("accepted different cached revision %q %v", got, err)
+	}
+	if err := os.WriteFile(executable, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(core, "package.json"), []byte(`{"version":"1.66.1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pictureHeadlessShell(browserRoot(), webapp); err == nil || got != "" {
+		t.Fatalf("accepted unpinned Playwright package %q %v", got, err)
+	}
+	if got := browserRoot(); got != root {
+		t.Fatalf("custom cache root %q", got)
+	}
+	_, env := playwrightEnvironment(t, nil)
+	if env[len(env)-1] != "PLAYWRIGHT_BROWSERS_PATH="+root {
+		t.Fatalf("child cache root %v", env)
+	}
 }

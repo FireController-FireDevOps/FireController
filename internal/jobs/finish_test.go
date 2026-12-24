@@ -93,7 +93,7 @@ func TestJobResultAndDoneWhen(t *testing.T) {
 		t.Fatalf("the original must stay visible: %+v", v.Versions)
 	}
 	// Without the switch, a job finishes in one edit, with or without a check.
-	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "It is live"}})
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "It is live"}, "what_changed": map[string]any{"size": "none"}})
 	if v := f.finish(job); v.Status != "completed" || v.Finish.Result == nil || v.Finish.Result.HowChecked != "" || v.Finish.Result.WorkerID != f.builder {
 		t.Fatalf("finished: %+v", v)
 	}
@@ -118,7 +118,7 @@ func TestJobNeedsACheckBeforeItFinishes(t *testing.T) {
 	f.want(f.agent("POST", "/jobs", f.asker, create), 409, "done_when_required")
 	create["done_when"] = "People can use it"
 	create["status"] = "completed"
-	f.want(f.agent("POST", "/jobs", f.asker, create), 409, "check_required")
+	f.want(f.agent("POST", "/jobs", f.asker, create), 409, "closing_incomplete")
 	delete(create, "status")
 	var made receipt
 	decodeResponse(t, f.want(f.agent("POST", "/jobs", f.asker, create), 201, ""), &made)
@@ -132,7 +132,8 @@ func TestJobNeedsACheckBeforeItFinishes(t *testing.T) {
 	result := map[string]any{"delivered": "Built it", "how_checked": "Ran it"}
 	f.edit(job, f.builder, 409, "check_required", map[string]any{"status": "completed", "result": result})
 	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"result": result, "check": yes})
-	f.edit(job, f.builder, 200, "", map[string]any{"result": result})
+	f.edit(job, f.builder, 409, "closing_incomplete", map[string]any{"result": result})
+	f.edit(job, f.builder, 200, "", map[string]any{"result": result, "what_changed": map[string]any{"size": "none"}})
 
 	// A check that differs keeps the job open and tells the builder.
 	f.edit(job, f.asker, 200, "", map[string]any{"check": map[string]any{"matches": false, "note": "The button is missing"}})
@@ -166,7 +167,7 @@ func TestCheckByTheSameWorkerSaysSo(t *testing.T) {
 		same    bool
 	}{{f.asker, true}, {f.builder, true}, {third, false}} {
 		job := f.job(f.builder, "active")
-		f.edit(job, f.asker, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}})
+		f.edit(job, f.asker, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}, "what_changed": map[string]any{"size": "none"}})
 		// Handing the job over doesn't change who built it.
 		f.edit(job, f.asker, 200, "", map[string]any{"worker_id": third})
 		f.edit(job, test.checker, 200, "", yes())
@@ -190,9 +191,9 @@ func TestSwitchingACheckOffNeedsAReason(t *testing.T) {
 	f.edit(job, f.builder, 200, "", map[string]any{"done_when": "Done", "needs_check": true})
 	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"check_off_reason": "Obsolete"})
 	f.edit(job, f.builder, 400, "validation_failed", map[string]any{"needs_check": false, "check_off_reason": " "})
-	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "needs_check": false, "check_off_reason": "Obsolete"})
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "needs_check": false, "check_off_reason": "Obsolete", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	entries := f.log(job, "").Items
-	if v := f.finish(job); v.Status != "completed" || v.Finish.NeedsCheck || v.Finish.OffReason != "Obsolete" || entries[1].Kind != "check_dropped" || entries[1].Body != "Obsolete" {
+	if v := f.finish(job); v.Status != "completed" || v.Finish.NeedsCheck || v.Finish.OffReason != "Obsolete" || entries[2].Kind != "check_dropped" || entries[2].Body != "Obsolete" {
 		t.Fatalf("dropped check: %+v %+v", v.Finish, entries)
 	}
 }
@@ -215,8 +216,8 @@ func TestAgentSeesWhyAJobCannotFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	done := "completed"
-	_, err = c.UpdateJob(t.Context(), "finish-with-approved-work", job, client.UpdateJobRequest{ExpectedRevision: revision, Status: &done})
+	done, result, pick := "completed", client.JobResultInput{Delivered: "Built"}, client.WhatChanged{Size: "none"}
+	_, err = c.UpdateJob(t.Context(), "finish-with-approved-work", job, client.UpdateJobRequest{ExpectedRevision: revision, Status: &done, Result: &result, WhatChanged: &pick})
 	var refused *client.Error
 	if !errors.As(err, &refused) || refused.Code != "approved_work_left" || refused.Status != 409 || !strings.Contains(refused.Action, "ask the builder") {
 		t.Fatalf("the refusal reads as %+v", err)
@@ -229,7 +230,7 @@ func TestAgentSeesWhyAJobCannotFinish(t *testing.T) {
 func TestOpenQuestionStillHoldsACheckedJob(t *testing.T) {
 	f := newQuestionFixture(t)
 	job := f.job(f.builder, "active")
-	f.edit(job, f.builder, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}})
+	f.edit(job, f.builder, 200, "", map[string]any{"done_when": "Done", "needs_check": true, "result": map[string]any{"delivered": "Built"}, "what_changed": map[string]any{"size": "none"}})
 	f.nameUser()
 	f.ask(job, map[string]any{"question": "Which?", "held_step": "Pick"})
 	f.edit(job, f.asker, 409, "question_unsettled", map[string]any{"check": map[string]any{"matches": true, "note": "Same"}})
@@ -283,9 +284,9 @@ func TestJobSaysWhetherAnyoneIsWorkingOnIt(t *testing.T) {
 	if by := f.finish(job).Work.ApprovedBy; by != f.asker {
 		t.Fatalf("approved work recorded by %q", by)
 	}
-	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed"})
-	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed", "approved_work": "Part 3"})
-	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "approved_work": ""})
+	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
+	f.edit(job, f.builder, 409, "approved_work_left", map[string]any{"status": "completed", "approved_work": "Part 3", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
+	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "approved_work": "", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	if v := f.finish(job); v.Work != nil {
 		t.Fatalf("a finished job is still being worked on: %+v", v.Work)
 	}

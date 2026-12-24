@@ -31,9 +31,12 @@ body {
   min-width: 320px;
 }
 /* The page paints its own colour, so only a stretch past the top shows the
-   document's: see header-edge.ts. */
+   document's: see header-edge.ts. It reaches the edges of an iPhone's screen,
+   so it keeps clear of the notch. */
 #root {
   display: flow-root;
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   background: var(--fc-canvas_background, #e8e7e4);
 }
 @media (pointer: coarse) {
@@ -77,9 +80,11 @@ button {
     background 0.15s,
     border-color 0.15s;
 }
-button:hover:not(:disabled) {
-  background: var(--fc-accent_soft_background, #f0dfd8);
-  border-color: var(--fc-surface_border, #a8272c);
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    background: var(--fc-accent_soft_background, #f0dfd8);
+    border-color: var(--fc-surface_border, #a8272c);
+  }
 }
 button:disabled {
   opacity: 0.48;
@@ -90,15 +95,19 @@ button.primary {
   border-color: var(--fc-accent_background, #a51e28);
   color: var(--fc-accent_text, #fff);
 }
-button.primary:hover:not(:disabled) {
-  background: var(--fc-accent_background, #861820);
+@media (hover: hover) {
+  button.primary:hover:not(:disabled) {
+    background: var(--fc-accent_background, #861820);
+  }
 }
 a {
   color: var(--fc-accent_background, #a51e28);
   text-decoration: none;
 }
-a:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
 }
 button:focus-visible,
 a:focus-visible,
@@ -164,8 +173,10 @@ ol {
   letter-spacing: 0;
   color: var(--fc-header_text, white);
 }
-.brand:hover {
-  text-decoration: none;
+@media (hover: hover) {
+  .brand:hover {
+    text-decoration: none;
+  }
 }
 .flame {
   height: 27px;
@@ -267,20 +278,8 @@ ol {
   border-radius: 50%;
   background: var(--fc-surface_muted, #677659);
 }
-.workspace-grid {
-  display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
-  gap: 27px;
-}
-.sidebar,
 .main-content {
   min-width: 0;
-}
-.worker-panel {
-  border: 1px solid var(--fc-surface_border, #cfccc7);
-  border-radius: 0;
-  background: var(--fc-surface_background, #f7f6f3);
-  overflow: hidden;
 }
 .section-heading {
   padding: 18px 18px 14px;
@@ -302,88 +301,6 @@ ol {
 .small-label {
   font-size: 0.63rem;
   color: var(--fc-surface_muted, #666874);
-}
-.worker-list li + li {
-  border-top: 1px solid var(--fc-surface_border, #cfccc7);
-}
-.worker-list button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-align: left;
-  width: 100%;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 14px 16px;
-  min-width: 0;
-}
-.worker-list button[aria-pressed="true"] {
-  background: var(--fc-accent_soft_background, #f0dfd8);
-  box-shadow: inset 3px 0 var(--fc-accent_background, #a51e28);
-}
-.worker-list button > span:nth-child(2) {
-  min-width: 0;
-}
-.worker-list strong {
-  font-size: 0.85rem;
-  display: block;
-  overflow-wrap: anywhere;
-}
-.worker-list small {
-  font-size: 0.66rem;
-  font-weight: 400;
-  color: var(--fc-surface_muted, #666874);
-  display: block;
-  overflow-wrap: anywhere;
-  margin-top: 3px;
-}
-.worker-avatar {
-  width: 31px;
-  height: 31px;
-  flex-shrink: 0;
-  background: var(--fc-surface_background, #e4ded7);
-  color: var(--fc-accent_background, #a51e28);
-  border: 1px solid var(--fc-surface_border, #cfccc7);
-  border-radius: 6px;
-  display: grid;
-  place-items: center;
-  font-size: 0.68rem;
-  font-weight: 800;
-}
-.worker-arrow {
-  margin-left: auto;
-  color: var(--fc-surface_muted, #a75c4d);
-}
-.feed-card {
-  margin-top: 17px;
-  padding: 15px;
-  border: 1px solid var(--fc-surface_border, #cfccc7);
-  border-radius: 6px;
-  background: var(--fc-surface_background, #f7f6f3);
-  font-size: var(--text-s);
-}
-.feed-card strong {
-  font-size: var(--text-s);
-}
-.feed-card p {
-  margin: 7px 0 0;
-  color: var(--fc-surface_muted, #666874);
-  overflow-wrap: anywhere;
-}
-.feed-card button {
-  margin-top: 12px;
-}
-.status-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  background: var(--fc-surface_muted, #a9a4a0);
-  border-radius: 50%;
-  margin-right: 7px;
-}
-.status-dot.online {
-  background: var(--fc-completed_text, #67805d);
 }
 .page-heading {
   margin-bottom: 22px;
@@ -458,8 +375,10 @@ ol {
   overflow-wrap: anywhere;
   margin-top: 8px;
 }
-.job-title:hover {
-  color: var(--fc-accent_background, #a51e28);
+@media (hover: hover) {
+  .job-title:hover {
+    color: var(--fc-accent_background, #a51e28);
+  }
 }
 .badge {
   display: inline-block;
@@ -538,16 +457,8 @@ ol {
   padding: 6px 10px;
   font-size: var(--text-xs);
 }
-.worker-panel .pager {
-  padding: 12px 11px;
-  font-size: 0.64rem;
-}
-.worker-panel .pager button {
-  padding: 4px 7px;
-  font-size: 0.64rem;
-}
 .empty {
-  padding: 35px 23px;
+  padding: 16px 23px;
   color: var(--fc-surface_muted, #666874);
   font-size: var(--text-l);
 }
@@ -557,6 +468,10 @@ ol {
 }
 .empty p {
   margin-bottom: 0;
+}
+/* Outside a panel, it lines up with the rest of the page. */
+.empty:not(.panel *) {
+  padding-inline: 0;
 }
 .notice {
   padding: 14px 16px;
@@ -615,44 +530,6 @@ ol {
 .metadata dd {
   margin: 0;
   overflow-wrap: anywhere;
-}
-.inbox-list > li {
-  padding: 20px 23px;
-}
-.inbox-list > li + li,
-.conversation-list > li + li {
-  border-top: 1px solid var(--fc-surface_border, #cfccc7);
-}
-.message-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 15px;
-  font-size: var(--text-s);
-  margin-bottom: 11px;
-}
-.message-top strong {
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.message-top time {
-  color: var(--fc-surface_muted, #666874);
-  font-size: var(--text-xs);
-  flex-shrink: 0;
-}
-.message-preview {
-  display: block;
-  color: var(--fc-surface_text, #252833);
-  line-height: 1.65;
-  font-size: var(--text-l);
-  overflow-wrap: anywhere;
-}
-.conversation-list > li {
-  padding: 24px;
-}
-.message-direction {
-  font-weight: 400;
-  color: var(--fc-surface_muted, #666874);
 }
 .connect-layout {
   max-width: 1100px;
@@ -777,10 +654,6 @@ textarea {
   .hero h1 {
     font-size: 2.4rem;
   }
-  .workspace-grid {
-    grid-template-columns: 230px minmax(0, 1fr);
-    gap: 20px;
-  }
   .job-list li {
     padding: 18px;
     align-items: flex-start;
@@ -789,13 +662,6 @@ textarea {
   }
   .page-heading h2 {
     font-size: 2.35rem;
-  }
-  .message-top {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .message-top time {
-    font-size: 0.63rem;
   }
   .connect-layout {
     margin-top: 40px;
@@ -856,48 +722,6 @@ textarea {
     font-size: 0.62rem;
     gap: 4px;
   }
-  .workspace-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 23px;
-  }
-  .sidebar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-  .worker-panel .section-heading {
-    padding: 13px 15px;
-  }
-  .worker-panel .section-heading .eyebrow {
-    margin-bottom: 4px;
-  }
-  .worker-panel .section-heading h2 {
-    font-size: 1.2rem;
-  }
-  .worker-panel .worker-list {
-    max-height: 200px;
-    overflow: auto;
-  }
-  .worker-list button {
-    padding: 11px 15px;
-  }
-  .worker-panel .pager {
-    padding: 10px 12px;
-  }
-  .feed-card {
-    margin: 0;
-    padding: 11px 14px;
-  }
-  .feed-card p {
-    display: inline;
-    margin-left: 8px;
-    font-size: var(--text-xs);
-  }
-  .feed-card .error-copy {
-    display: block;
-    margin-left: 0;
-  }
   .page-heading {
     margin-bottom: 18px;
   }
@@ -932,15 +756,6 @@ textarea {
   .metadata {
     gap: 17px;
   }
-  .message-top {
-    font-size: var(--text-xs);
-    flex-direction: column;
-  }
-  .inbox-list > li,
-  .conversation-list > li {
-    padding: 19px;
-  }
-  .message-preview,
   .full-text {
     font-size: var(--text-m);
   }
@@ -991,7 +806,7 @@ textarea {
     width: 100%;
   }
   .empty {
-    padding: 27px 19px;
+    padding: 14px 19px;
   }
 }
 
@@ -1039,8 +854,10 @@ textarea {
 .review-pull-heading h3 a {
   color: var(--fc-surface_text, #252833);
 }
-.review-pull-heading h3 a:hover {
-  color: var(--fc-accent_background, #a51e28);
+@media (hover: hover) {
+  .review-pull-heading h3 a:hover {
+    color: var(--fc-accent_background, #a51e28);
+  }
 }
 .review-pull-facts {
   display: flex;
@@ -1304,10 +1121,12 @@ textarea {
   color: var(--fc-accent_background, #9b6b3a);
   white-space: normal;
 }
-.review-round-pill:hover {
-  background: var(--fc-accent_soft_background, #f0dfd8);
-  border-color: var(--fc-surface_border, #ac5c50);
-  text-decoration: none;
+@media (hover: hover) {
+  .review-round-pill:hover {
+    background: var(--fc-accent_soft_background, #f0dfd8);
+    border-color: var(--fc-surface_border, #ac5c50);
+    text-decoration: none;
+  }
 }
 .review-pill-completed.review-pill-zero {
   background: var(--fc-accent_background, #a51e28);
@@ -1317,8 +1136,10 @@ textarea {
 .review-pill-zero time {
   color: var(--fc-accent_text, #f1cfcb);
 }
-.review-pill-zero:hover {
-  background: var(--fc-accent_background, #8e1922);
+@media (hover: hover) {
+  .review-pill-zero:hover {
+    background: var(--fc-accent_background, #8e1922);
+  }
 }
 .review-pill-failed,
 .review-pill-uncertain,
@@ -1454,8 +1275,6 @@ textarea {
   max-width: 100%;
 }
 .panel,
-.worker-panel,
-.feed-card,
 .connect-card {
   color: var(--fc-surface_text, inherit);
 }
@@ -1504,11 +1323,6 @@ textarea {
   border-top-color: var(--fc-surface_muted, #666874);
   border-radius: 50%;
   animation: loading-spin 0.8s linear infinite;
-}
-.opening-project-loading {
-  min-height: 35vh;
-  display: grid;
-  place-items: center;
 }
 @keyframes loading-spin {
   to {
@@ -1641,10 +1455,6 @@ textarea {
   height: 25px;
   margin: 0;
 }
-.skeleton-sidebar {
-  padding: 24px;
-  min-height: 190px;
-}
 .skeleton-heading {
   padding: 10px 0 16px;
 }
@@ -1709,14 +1519,15 @@ textarea {
   }
 }
 @media (max-width: 650px) {
+  /* The tabs are in the bar at the bottom of a phone. */
   .skeleton-navigation {
-    margin-bottom: 20px;
+    height: 22px;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
   .skeleton-navigation .skeleton-line {
-    width: 85%;
-  }
-  .skeleton-sidebar {
-    min-height: 150px;
+    display: none;
   }
   .skeleton-row {
     padding: 19px;
@@ -1756,6 +1567,10 @@ textarea {
 }
 
 .mast {
+  /* The colour runs the full width of the screen; the contents keep clear of the notch. */
+  margin-right: calc(-1 * env(safe-area-inset-right, 0px));
+  margin-left: calc(-1 * env(safe-area-inset-left, 0px));
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   position: sticky;
   top: 0;
   z-index: 20;
@@ -1779,9 +1594,11 @@ textarea {
   border-color: var(--fc-header_muted, #f3cbc8);
   color: var(--fc-header_text, #fff);
 }
-.header-utilities button:hover:not(:disabled) {
-  background: var(--fc-header_muted, #f3cbc8);
-  color: var(--fc-header_background, #a21f29);
+@media (hover: hover) {
+  .header-utilities button:hover:not(:disabled) {
+    background: var(--fc-header_muted, #f3cbc8);
+    color: var(--fc-header_background, #a21f29);
+  }
 }
 .hero.project-identity {
   display: block;
@@ -1993,9 +1810,40 @@ textarea {
   font-size: 0.86rem;
   font-weight: 650;
 }
-.header-utilities .mobile-notices-critical:not([open]) > summary {
+.header-utilities .mobile-notices-new:not([open]) > summary {
   background: #fde7e7;
   color: #5a0c0c;
+}
+/* On the button's corner, so the number never widens the header. */
+.mobile-notices-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  border: 1px solid var(--fc-header_background, #a21f29);
+  background: var(--fc-header_text, #fff);
+  color: var(--fc-header_background, #a21f29);
+}
+/* A number in a bubble. The digits are centred by their own height, without
+   the line's spare room, and use the bundled font so every device agrees. */
+.count-bubble {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font:
+    600 11px / 1 "FireController Header",
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: normal;
+}
+.count-bubble > :first-child {
+  display: block;
+  text-box: trim-both cap alphabetic;
 }
 .mobile-notices > .header-menu-panel {
   right: -42px;
@@ -2422,19 +2270,6 @@ textarea {
 .health-browse-status {
   padding: 14px 16px 0;
 }
-.worker-list .retirement-panel {
-  margin: 0 16px 16px;
-  padding: 16px;
-}
-.worker-list .retirement-panel > h3 {
-  margin-top: 0;
-}
-.worker-list .retirement-panel li {
-  border: 0;
-}
-.worker-list .retirement-panel :is(li, code) {
-  overflow-wrap: anywhere;
-}
 .job-detail-panel .brief {
   padding: 0;
 }
@@ -2455,9 +2290,6 @@ textarea {
   margin: 0;
   padding: 6px 0 0;
 }
-.worker-panel > .notice {
-  margin: 14px;
-}
 @media (max-width: 650px) {
   .job-page-heading h2 {
     font-size: 1.5rem;
@@ -2469,28 +2301,4 @@ textarea {
 }
 .job-detail-panel ol + button {
   margin-top: 16px;
-}
-
-/* Workers page: one line per worker. */
-.worker-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-}
-.worker-row > a {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.worker-row > .worker-row-state {
-  font-size: 0.85rem;
-  color: var(--fc-surface_muted, #666874);
-  margin-left: -12px;
-}
-.worker-list .worker-row > button {
-  display: block;
-  width: auto;
-  margin-left: auto;
-  padding: 8px 12px;
-  white-space: nowrap;
 }

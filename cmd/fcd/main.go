@@ -824,13 +824,34 @@ func validateLoopbackListener(listener net.Listener) bool {
 	return false
 }
 
+type connectionKey struct{}
+
 func newHTTPServer(signalContext context.Context, handler http.Handler) *http.Server {
 	srv := &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(signalContext) }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	// Shutdown waits five seconds for a connection that never sent a request,
 	// such as a browser's spare one, which is our whole deadline. Close those a
 	// second into the stop: long enough for a request already on its way.
 	var unused sync.Map
+	// Go keeps serving a connection whose context was canceled, by a passed read
+	// deadline for example, and every later request on it starts canceled. A
+	// proxy reuses its connections, so close such a one after its response.
+	var canceled sync.Map
+	replies := wholeReplies(handler)
+	srv.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+		return context.WithValue(ctx, connectionKey{}, conn)
+	}
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		replies.ServeHTTP(w, r)
+		if r.Context().Err() != nil {
+			canceled.Store(r.Context().Value(connectionKey{}), nil)
+		}
+	})
 	srv.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateIdle || state == http.StateClosed {
+			if _, found := canceled.LoadAndDelete(conn); found && state == http.StateIdle {
+				_ = conn.Close()
+			}
+		}
 		if state == http.StateNew {
 			unused.Store(conn, nil)
 		} else {

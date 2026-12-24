@@ -218,7 +218,8 @@ describe('finite explicit cookie actions', () => {
         expect(init.credentials).toBe('same-origin');
         expect(init.redirect).toBe('error');
         expect(init.cache).toBe('no-store');
-        expect(headers.get('x-fc-worker')).toBe('worker_one');
+        // Settings are saved as the user, who has no worker.
+        expect(headers.get('x-fc-worker')).toBe(url.pathname.endsWith('/messages') ? 'worker_one' : null);
         expect(headers.get('x-fc-instance')).toBe('instance_one');
         expect(headers.get('x-fc-browser-session')).toMatch(/^[a-f0-9]{32}$/u);
         expect(headers.has('authorization')).toBe(false);
@@ -239,21 +240,14 @@ describe('finite explicit cookie actions', () => {
           });
           return json({ id: 'msg_new', conversation_id: 'conv_one', outcome: 'sent' }, 201);
         }
-        expect(body).toEqual({});
-        return json({
-          id: 'msg_one',
-          conversation_id: 'conv_one',
-          outcome: url.pathname.endsWith('/ack') ? 'acknowledged' : 'seen',
-        });
+        throw new Error(url.pathname);
       }),
     );
     expect((await api.sendMessage('worker_one', 'worker_two', 'Exact\nmessage', 'msg_parent', 'key-1')).outcome).toBe(
       'sent',
     );
-    await api.markMessageSeen('worker_one', 'msg_one', 'key-2');
-    await api.acknowledgeMessage('worker_one', 'msg_one', 'key-3');
-    await api.replacePresentation('worker_one', appearance, 3, 'key-4');
-    expect(writes).toBe(4);
+    await api.replacePresentation(appearance, 3, 'key-2');
+    expect(writes).toBe(2);
   });
   it('rejects invalid action arguments before connecting or fetching', async () => {
     const api = new Api('private-test-token', project.id);
@@ -265,9 +259,9 @@ describe('finite explicit cookie actions', () => {
       () => api.sendMessage('worker_one', 'worker_two', ' '.repeat(2), '', 'key'),
       () => api.sendMessage('worker_one', 'worker_two', 'x'.repeat((16 << 10) + 1), '', 'key'),
       () => api.sendMessage('worker_one', 'worker_two', 'body', '', ' key'),
-      () => api.markMessageSeen('worker_one', '../message', 'key'),
-      () => api.replacePresentation('worker_one', { ...config, theme: { surface_text: '#f7f6f3' } }, 1, 'key'),
-      () => api.replacePresentation('worker_one', config, -1, 'key'),
+      () => api.sendMessage('worker_one', 'worker_two', 'body', '../message', 'key'),
+      () => api.replacePresentation({ ...config, theme: { surface_text: '#f7f6f3' } }, 1, 'key'),
+      () => api.replacePresentation(config, -1, 'key'),
     ])
       await expect(invoke()).rejects.toMatchObject({ code: 'invalid_request', outcomeUnknown: false });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -283,12 +277,12 @@ describe('finite explicit cookie actions', () => {
         return refusal(count === 1 ? 403 : 409, count === 1 ? 'forbidden' : 'project_presentation_revision_conflict');
       }),
     );
-    await expect(api.markMessageSeen('worker_one', 'msg_one', 'seen-key')).rejects.toMatchObject({
+    await expect(api.sendMessage('worker_one', 'worker_two', 'Body', '', 'send-key')).rejects.toMatchObject({
       code: 'forbidden',
       status: 403,
       outcomeUnknown: false,
     });
-    await expect(api.replacePresentation('worker_one', config, 1, 'presentation-key')).rejects.toMatchObject({
+    await expect(api.replacePresentation(config, 1, 'presentation-key')).rejects.toMatchObject({
       code: 'project_presentation_revision_conflict',
       status: 409,
       outcomeUnknown: false,
@@ -363,15 +357,15 @@ describe('finite explicit cookie actions', () => {
   it('refuses wrong, duplicate or oversized accepted receipts without claiming an unsent action', async () => {
     const api = await connected();
     for (const body of [
-      JSON.stringify({ id: 'msg_wrong', conversation_id: 'conv_one', outcome: 'seen' }),
-      '{"id":"msg_one","id":"msg_one","conversation_id":"conv_one","outcome":"seen"}',
+      JSON.stringify({ id: 'msg_one', conversation_id: 'conv_one', outcome: 'seen' }),
+      '{"id":"msg_one","id":"msg_one","conversation_id":"conv_one","outcome":"sent"}',
       'x'.repeat(4097),
     ]) {
       vi.stubGlobal(
         'fetch',
         vi.fn(async () => new Response(body, { headers: { 'content-type': 'application/json' } })),
       );
-      await expect(api.markMessageSeen('worker_one', 'msg_one', 'same-key')).rejects.toMatchObject({
+      await expect(api.sendMessage('worker_one', 'worker_two', 'Body', '', 'same-key')).rejects.toMatchObject({
         outcomeUnknown: true,
       });
     }
@@ -379,7 +373,7 @@ describe('finite explicit cookie actions', () => {
       'fetch',
       vi.fn(async () => json({ project_id: 'foreign', revision: 2, outcome: 'updated' })),
     );
-    await expect(api.replacePresentation('worker_one', config, 1, 'same-key')).rejects.toMatchObject({
+    await expect(api.replacePresentation(config, 1, 'same-key')).rejects.toMatchObject({
       code: 'invalid_response',
       outcomeUnknown: true,
     });
@@ -398,14 +392,14 @@ describe('finite explicit cookie actions', () => {
           }),
       ),
     );
-    const pending = api.acknowledgeMessage('worker_one', 'msg_one', 'ack-key').catch((error) => error);
+    const pending = api.sendMessage('worker_one', 'worker_two', 'Body', '', 'send-key').catch((error) => error);
     await vi.advanceTimersByTimeAsync(5000);
     expect(await pending).toMatchObject({ code: 'deadline_exceeded', outcomeUnknown: true });
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => refusal(503, 'overloaded')),
     );
-    await expect(api.acknowledgeMessage('worker_one', 'msg_one', 'ack-key')).rejects.toMatchObject({
+    await expect(api.sendMessage('worker_one', 'worker_two', 'Body', '', 'send-key')).rejects.toMatchObject({
       status: 503,
       outcomeUnknown: true,
     });
@@ -454,13 +448,13 @@ describe('project queue sorting actions', () => {
     });
     vi.stubGlobal('fetch', fetch);
     expect((await api.queueSorting()).mode).toBe('auto');
-    expect((await api.setQueueSorting('worker_one', 7, 'manual', 'sort-key')).revision).toBe(8);
+    expect((await api.setQueueSorting(7, 'manual', 'sort-key')).revision).toBe(8);
   });
   it('refuses sorting changes from a read-only session', async () => {
     const api = await connected(false, false);
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    await expect(api.setQueueSorting('worker_one', 1, 'manual', 'sort-key')).rejects.toMatchObject({
+    await expect(api.setQueueSorting(1, 'manual', 'sort-key')).rejects.toMatchObject({
       code: 'forbidden',
     });
     expect(fetch).not.toHaveBeenCalled();

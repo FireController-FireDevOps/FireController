@@ -33,6 +33,7 @@ type questionView struct {
 
 type questionInbox struct {
 	User            *struct{ ID, Name string }
+	NeedsName       bool           `json:"needs_name"`
 	NeedsAnswer     []questionView `json:"needs_answer"`
 	WaitingForAgent []questionView `json:"waiting_for_agent"`
 	Closed          []questionView
@@ -245,7 +246,7 @@ func TestOptionAnswerSettlesQuestionAndWakesOnce(t *testing.T) {
 		t.Fatalf("whole-job question: %+v %+v", q, current)
 	}
 	f.want(f.agent("PATCH", "/jobs/"+job, f.builder, map[string]any{"expected_revision": current.Revision, "clear_blocker": map[string]any{"id": q.BlockerID, "reason": "done"}}), 409, "question_wait")
-	f.want(f.agent("PATCH", "/jobs/"+job, f.builder, map[string]any{"expected_revision": current.Revision, "status": "completed"}), 409, "question_unsettled")
+	f.want(f.agent("PATCH", "/jobs/"+job, f.builder, map[string]any{"expected_revision": current.Revision, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), 409, "question_unsettled")
 	f.want(f.agent("PATCH", path+"/"+id, f.builder, map[string]any{"expected_revision": 1, "action": "accept"}), 409, "question_unanswered")
 
 	if got := f.inbox(user); len(got.NeedsAnswer) != 1 || got.NeedsAnswer[0].ID != id || got.User == nil || got.User.Name != "Sam" {
@@ -273,7 +274,7 @@ func TestOptionAnswerSettlesQuestionAndWakesOnce(t *testing.T) {
 	if len(*f.alerts) != 0 {
 		t.Fatalf("a question's own wait alerted the creator: %v", *f.alerts)
 	}
-	f.want(f.agent("PATCH", "/jobs/"+job, f.builder, map[string]any{"expected_revision": current.Revision, "status": "completed"}), 200, "")
+	f.want(f.agent("PATCH", "/jobs/"+job, f.builder, map[string]any{"expected_revision": current.Revision, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), 200, "")
 	f.want(f.agent("POST", path, f.builder, whole), 409, "job_completed")
 }
 

@@ -17,6 +17,7 @@ import {
   pull,
   run,
   workerID,
+  type DemoJob,
   type DemoProject,
   type DemoPull,
 } from './build';
@@ -322,6 +323,7 @@ add('Lanes not set up', (n) => {
   };
 });
 add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
+add('A saved review record that can’t be read', () => ({ unreadable: true }));
 add('A review FireController couldn’t read', (n) => ({
   hosted: { unread_reviews: true },
   attempts: [
@@ -612,7 +614,16 @@ const computer = (
   },
   events: events.map(([at, state, saw, did]) => ({ at: ago(at), state, saw, did })),
 });
+const unreadablePull = pulls.find((item) => item.unreadable)?.pull.number;
 const fault = issue('controller_fault', 'warning', 'A review was imported twice.', { subject: 'reviews' });
+const phoneTitles: Record<string, string> = {
+  disk_low: 'Server disk nearly full',
+  backup_offsite: 'Offsite backup late or failing: Cloud storage',
+  coderabbit_chat_limit: 'CodeRabbit chat limit reached: demo',
+  computer_quiet: 'Computer not responding: studio',
+  branch_ci_failed: 'Checks failing on a shared branch',
+  stuck_review_operation: 'Code review stuck',
+};
 const issues = [
   issue('disk_low', 'critical', 'The data disk has 9% free.'),
   issue('backup_offsite', 'critical', 'No copy has finished for 2 days.', {
@@ -632,15 +643,36 @@ const issues = [
     'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
     { subject: 'wsl-on-laptop' },
   ),
+  issue(
+    'contact_missing',
+    'warning',
+    'Paper Boats has no coordinator, so messages to its coordinator are refused and alerts that nobody else owns reach no one there. Ask a manager of that project to set one on a worker’s page or with project_role_set.',
+    { subject: 'project_boats' },
+  ),
+  issue(
+    'ci_read_passed',
+    'critical',
+    'Moss, coordinator of Demo, passed the CI of #111 at 05:08 UTC because FireController could not read it. Reviews still count, and it ends with a new commit. Reason: Test and Lint passed on GitHub.',
+    { subject: 'project_demo/111@aaaaaaaaaaaa' },
+  ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
   issue('overload', 'warning', 'Some reads were refused.'),
   issue('overload', 'warning', '3 GitHub deliveries were refused.', { subject: 'webhooks' }),
+  issue('ci_read_failed', 'warning', 'Required CI could not be read for 2 PRs since 09:10 UTC.'),
   issue('wake_failed', 'warning', 'A worker could not be woken.'),
   issue('wake_stuck', 'warning', 'A worker was woken but has not answered.'),
   issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: `${own.id} main` }),
   issue('stuck_review_operation', 'critical', 'A Hosted review of PR #111 has shown no progress for an hour.'),
   fault,
+  issue(
+    'controller_fault',
+    'warning',
+    `FireController cannot read a saved review record of PR #${unreadablePull}. Only that PR is held; other PRs go on.`,
+    {
+      subject: `review_record_unreadable/${own.id}/${unreadablePull}`,
+    },
+  ),
   issue('unclean_restart', 'warning', 'The service restarted without closing down first.', {
     state: 'resolved',
     resolved_at: ago(5 * hours),
@@ -726,27 +758,57 @@ export const gallery: DemoProject = {
         'Waiting for the new machine to arrive, be set up and be tested before any more heavy work is started on it.',
     },
   ],
-  jobs: (['active', 'blocked', 'parked', 'completed'] as const).map((status, index) => ({
-    key: status,
-    title: {
-      active: 'A job in progress',
-      blocked: 'A blocked job',
-      parked: 'A parked job',
-      completed: 'A finished job',
-    }[status],
-    worker: 'keeper',
-    status,
-    brief: 'Shows how this state looks.',
-    summary: 'One line of progress.',
-    ...(status === 'blocked'
-      ? {
-          blocker: 'Waiting for a decision.',
-          blockers: [{ id: 'job_blocker_1', kind: 'text', text: 'Waiting for a decision.' }],
-        }
-      : {}),
-    created: (index + 2) * days,
-    updated: (index + 1) * hours,
-  })),
+  jobs: [
+    ...(['active', 'blocked', 'parked', 'completed'] as const).map((status, index): DemoJob => ({
+      key: status,
+      title: {
+        active: 'A job in progress',
+        blocked: 'A blocked job',
+        parked: 'A parked job',
+        completed: 'A finished job',
+      }[status],
+      worker: 'keeper',
+      status,
+      brief: 'Shows how this state looks.',
+      summary: 'One line of progress.',
+      ...(status === 'blocked'
+        ? {
+            blocker: 'Waiting for a decision.',
+            blockers: [{ id: 'job_blocker_1', kind: 'text', text: 'Waiting for a decision.' }],
+          }
+        : {}),
+      created: (index + 2) * days,
+      updated: (index + 1) * hours,
+    })),
+    ...(
+      [
+        ['nothing-to-see', 'A job with nothing to see', { as: 'done', pick: 'none' }],
+        ['redundant', 'A redundant job', { as: 'dropped', reason: 'redundant' }],
+        ['not-needed', 'A job no longer needed', { as: 'dropped', reason: 'not_needed' }],
+        [
+          'other',
+          'A job dropped for another reason',
+          { as: 'dropped', reason: 'other', note: 'The feed it used shut down.' },
+        ],
+      ] as const
+    ).map(([key, title, closed]): DemoJob => ({
+      key,
+      title,
+      worker: 'keeper',
+      status: 'completed',
+      brief: 'Shows how this state looks.',
+      summary: 'One line of progress.',
+      closed,
+      ...(closed.as === 'done' && {
+        finish: {
+          doneWhen: [],
+          result: { at: 6 * hours, delivered: 'Tidied the build.', howChecked: 'Ran it twice.' },
+        },
+      }),
+      created: 6 * days,
+      updated: 6 * hours,
+    })),
+  ],
   notes: [],
   messages: [],
   map: [],
@@ -826,7 +888,7 @@ export const gallery: DemoProject = {
         .map((item, index) => ({
           id: 40 - index,
           sent_at: ago(20 + index * 5 * hours),
-          title: `FireController critical: ${item.kind}`,
+          title: phoneTitles[item.kind] ?? 'FireController needs attention',
           priority: 'urgent',
           body: item.detail,
           issue_id: item.id,

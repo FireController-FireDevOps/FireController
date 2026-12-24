@@ -164,6 +164,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
 | `GET /api/v1/projects/{project_id}/work-style` | client | read | |
+| `GET /api/v1/projects/{project_id}/worker-inboxes` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/presence` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | client | read | |
@@ -238,6 +239,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-release` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/ci-passes` | client | write | Only the worker that holds the project's coordinator role. |
 | `POST /api/v1/projects/{project_id}/reviews/ci/named-watch` | client | write | Requires the current unpaused static worker connector; no OAuth or browser credentials. |
 | `POST /api/v1/projects/{project_id}/reviews/ci/watch` | client | read | |
 | `POST /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}/corrections` | client | write | |
@@ -449,6 +451,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_checkpoint_publish` | write | |
 | `review_checkpoint_read` | read | |
 | `review_checkpoint_recover` | write | |
+| `review_ci_pass` | write | Only the worker that holds the project's coordinator role. |
 | `review_deferred_list` | read | |
 | `review_evidence_read` | read | |
 | `review_execution_configure` | write | Establishing or changing a capability binding requires instance administration. For an installed capability marked manager-selectable, project management can authorize a new binding. |
@@ -536,6 +539,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `work_style_read` | read | |
 | `work_style_set` | manager | |
 | `worker_create` | write | |
+| `worker_inboxes_list` | read | |
 | `worker_pause_history` | read | |
 | `worker_pause_read` | read | |
 | `worker_pause_replace` | write | |

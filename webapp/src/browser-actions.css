@@ -188,8 +188,10 @@ h3 + .operator-setting {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.settings-menu a:hover {
-  background: color-mix(in srgb, var(--fc-canvas_text, #252833) 7%, transparent);
+@media (hover: hover) {
+  .settings-menu a:hover {
+    background: color-mix(in srgb, var(--fc-canvas_text, #252833) 7%, transparent);
+  }
 }
 .settings-menu a[aria-current="page"] {
   background: var(--fc-accent_background, #a51e28);

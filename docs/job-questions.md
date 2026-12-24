@@ -8,10 +8,12 @@ This is for decisions only the user can make. Agents ask each other with an [inb
 
 People are **users** and agents are **workers**. Each has their own inbox. They are separate records: a user can't be assigned a job, woken, paused or retired, and a worker can't answer as a user.
 
-- **Signing in to the website makes someone's profile.** There is nothing to set up. Agents see the login's label as their name until they change it in their inbox. No two people can have the same name, and nobody can be called "everyone". A taken name gets a number.
+- **The first thing someone does in their own name makes their profile:** saying what to call them, answering, messaging an agent or turning on notifications. Only looking at the website makes nobody, because agents open it too. Someone new already sees the questions for everyone.
+- **Their inbox asks once what agents should call them.** Until they answer they are "User 1", or the next free number. A login's label is never used as a name. No two people can have the same name, and nobody can be called "everyone".
+- **Anyone whose login can change the project can change their own name and answer their own questions**, whatever worker is selected. Neither needs permission to manage the project.
 - **Two logins are two people.** Someone who uses several devices signs in with the same login on each.
 - Only a signed-in browser session acts as a user. A bearer credential, the CLI and MCP can't answer a question, even with administrator permission.
-- Someone is **on the project** when they have signed in and their login can change it now. `people_list` or `roles people` lists their names.
+- Someone is **on the project** when they have a profile and their login can change it now. `people_list` or `roles people` lists their names.
 
 ## Who a question goes to
 
@@ -55,18 +57,23 @@ Every change to a question carries the revision that was read. An answer to a qu
 
 ## Where it shows
 
-- **Inbox** opens on the user's own questions from every project their login can change: what needs an answer, what waits for an agent, and the newest settled ones. Under "Agents not answering" it lists jobs whose agent [couldn't be reached or didn't answer](job-state.md#quiet-work), for whoever asked for the job, else everyone on the project, until the job moves. New [replies to messages they sent](page-questions.md#reading-replies) are listed too. The number on the tab counts only questions that need an answer. Agents' inboxes are below.
+- **Inbox** opens on the user's own questions from every project their login can change: what needs an answer, what waits for an agent, and the newest settled ones. Under "Agents not answering" it lists jobs whose agent [couldn't be reached or didn't answer](job-state.md#quiet-work), for whoever asked for the job, else everyone on the project, until the job moves. New [replies to messages they sent](page-questions.md#reading-replies) are listed too. Settled questions are under "Earlier questions". The number on the tab counts only questions that need an answer. **Workers' inboxes**, beside the heading, leads to [the workers' own pages](browser-guide.md#a-workers-page).
 - **The jobs list** opens with "Needs you": jobs that wait entirely for the user, with the question. Other jobs are grouped by status, and one with a held step says it has a question for the user. Choosing a status or worker shows only what was chosen.
 - **The job page** shows the job's questions at the top. The user can answer there too.
+
+After an answer, a confirmation stays where the question was until the user leaves the page: the question, the answer and who got it. It also says where to find the question later.
 
 The open project updates live. Questions in other projects are read again once a minute. They can be answered in the inbox however many projects there are, but opening the job in a project beyond the eight in the project switcher asks the person to sign in to it.
 
 ## On a phone
 
-In their inbox a user can turn on notifications for the device they are using. The app's icon then shows how many questions need an answer, and each new question sends one notification that opens the inbox. The user can stop the buzz and keep the number.
+In their inbox a user can turn on notifications for the device they are using. Each new question then sends one notification, with or without a sound, and the app's icon shows how many questions need an answer. Tapping the notification opens the inbox with that question at the top of the screen, also when it has been answered since.
 
 - It works on an iPhone or iPad with iOS 26 or later, when the site is opened from its Home Screen icon. An older icon may need adding again. Other browsers and ordinary browser windows don't get the switch.
+- One icon covers every project the user can change. Each Home Screen icon and each device is set up on its own, so two icons on one phone notify twice.
+- There is no choice for the number alone, because Apple shows every notification.
 - While the app is open the number is always current. While it is closed only a new question changes it, because Apple allows no update without a notification. So it can stay too high after questions are answered elsewhere, until the app is opened.
+- Opening the app, or coming back to it, also clears this device's notifications for questions that are settled, wherever they were answered. This uses an empty background script, `/notifications.js`, which keeps no pages. If it fails, notifications still arrive and the user clears them by hand.
 - A follow-up on an existing question changes the number the next time the app opens or a new question arrives, without a notification of its own.
 - A notification is saved with its question and sent straight away. If Apple can't be reached it is tried again for an hour, then dropped, and the inbox says the last one failed. It isn't sent if the question was answered or withdrawn first.
 - Access is checked again right before each notification leaves.
@@ -79,7 +86,7 @@ In their inbox a user can turn on notifications for the device they are using. T
 - `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?, for_user?}`. `for_user` is a name or ID from the people list, or `everyone`. A name that could mean two people is refused with `409 person_unclear`, which lists their IDs.
 - `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` (project write, worker required) takes `{expected_revision, action, text?, for_user?}`. `action` is `accept`, `follow_up` or `withdraw`, where the last two need `text`, or `send_to`, which needs `for_user`.
 - `GET /api/v1/projects/{project_id}/people` (project read) returns `{project_id, items: [{id, name}]}`: the people on the project.
-- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`. `question_id` selects one question. The lists hold the first hundred, and `needs_answer_count` is exact.
+- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_name, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`. `question_id` selects one question. The lists hold the first hundred, and `needs_answer_count` is exact. `user` is null for someone without a profile, and `needs_name` is true until they give a name.
 - `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered`, with the agent's name in `sent_to`, or `waiting_for_assignee`.
 - `POST /api/v1/projects/{project_id}/my-profile` (browser session, project write) takes `{name}`, the name agents see for the person signed in. A name someone else has is refused with `409 name_taken`.
 - `GET /api/v1/projects/{project_id}/question-devices` (browser session) returns `{key, devices}`: the key a browser subscribes with, and the user's devices.

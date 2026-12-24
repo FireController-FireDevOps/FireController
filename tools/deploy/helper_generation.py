@@ -33,6 +33,8 @@ F_OFD_SETLKW = getattr(fcntl, "F_OFD_SETLKW", 38)
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE_REFERENCE = re.compile(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}\Z")
+# The "health" role only serves the status unit older releases set up, until it
+# is removed from the host. The offsite batch writes those reports itself.
 HEALTH_SCRIPT = re.compile(r"publish-backup-health\.py\Z")
 LEGACY_RELEASE_REFERENCE = re.compile(r"/releases/([0-9a-f]{40})/")
 SYSTEMD_FORBIDDEN = set("'\"\\$%")

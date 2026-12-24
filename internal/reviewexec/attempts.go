@@ -85,7 +85,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		o, err := readOperation(ctx, tx, project, id)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if o.State != "queued" {
 			return conflict()
@@ -95,7 +95,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		}
 		scheduling, err := readPullScheduling(ctx, tx, project, o.PullNumber)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if scheduling.Paused {
 			return nil
@@ -117,19 +117,19 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			if errors.As(err, &failure) && failure.Status == 403 {
 				return nil
 			}
-			return err
+			return refuseRow(err)
 		}
 		if err := requireExternalHostedSettled(ctx, tx, project, o.PullNumber, o.Channel); err != nil {
 			var refusal *core.Error
 			if errors.As(err, &refusal) && refusal.Code == "external_hosted_pending" {
 				return e.holdOperation(ctx, tx, o, refusal.Code, stamp())
 			}
-			return err
+			return refuseRow(err)
 		}
 		now := e.sampleExecutionTime()
 		ready, err := intentWaitElapsed(ctx, tx, o, now)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if !ready {
 			return nil
@@ -142,18 +142,18 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		}
 		at, err := attemptRecordingStamp(ctx, tx, o, nil, e.sampleAttemptTime())
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		c, revision, err := readConfiguration(ctx, tx, project)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if c.Paused {
 			return nil
 		}
 		compatible, err := compatibleQueuedConfiguration(ctx, tx, o, c, revision)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if !compatible {
 			return e.holdOperation(ctx, tx, o, "configuration_changed", at)
@@ -170,20 +170,23 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			return nil
 		}
 		if ready, err := e.sourceCandidateDue(ctx, tx, o, c); err != nil {
-			return err
+			return refuseRow(err)
 		} else if !ready {
 			// Only time a slot was really free counts toward the check limit.
 			return e.setTurnWait(ctx, tx, o, false)
 		}
 		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, o, c); err != nil {
-			return err
+			return refuseRow(err)
 		} else if waiting {
 			return e.setTurnWait(ctx, tx, o, false)
 		}
 		if o.Channel == "cli" {
+			if err := requireOwnCLIAllowances(ctx, tx, o); err != nil {
+				return refuseRow(err)
+			}
 			account, retryAt, err := e.availableCLIAccount(ctx, tx, capability, pooled, now, project)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if account == "" {
 				if !retryAt.IsZero() || o.Reason == ReviewOrderChangedReason {
@@ -202,7 +205,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		}
 		_, reason, err := boundPolicy(ctx, tx, o)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if reason != "" {
 			return e.holdOperation(ctx, tx, o, reason, at)
@@ -212,14 +215,14 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 			if errors.As(err, &refusal) && (refusal.Code == "review_held" || roundControlRefusal(refusal.Code)) {
 				return e.holdOperation(ctx, tx, o, preparationReason(err), at)
 			}
-			return err
+			return refuseRow(err)
 		}
 		if o.Reason == cliDraftWait && o.Revision != draftReadyRevision {
 			return nil
 		}
 		var repositoryID int64
 		if earlier, err := e.earlierQueuedReviewIntent(ctx, tx, o, c, revision); err != nil {
-			return err
+			return refuseRow(err)
 		} else if earlier != nil {
 			return e.setTurnWait(ctx, tx, o, false)
 		}
@@ -228,7 +231,7 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		}
 		if e.publishAttempt != nil {
 			if err := validateAttemptProjection(ctx, tx, o); err != nil {
-				return err
+				return refuseRow(err)
 			}
 		}
 		var busy int
@@ -240,11 +243,11 @@ func (e *Engine) startAttempt(ctx context.Context, project, id string, draftRead
 		}
 		order, err := orderedConfiguredQueue(ctx, tx, project, c)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		turn, err := e.claimReviewTurn(ctx, tx, o, order)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 		if turn == turnWaits {
 			checkNow = o.Reason != ReviewOrderChangedReason
@@ -507,10 +510,19 @@ func (e *Engine) advanceWithSourceRefusal(ctx context.Context, project, id strin
 type attemptAdvanceGuard func(context.Context, *sql.Tx, Attempt, Operation) error
 
 func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expectedRevision int64, state, reason, externalID string, refusal *SourceRefusal, guard attemptAdvanceGuard) (Attempt, error) {
+	return e.advanceThen(ctx, project, id, expectedRevision, state, reason, externalID, refusal, guard, nil)
+}
+
+// advanceThen runs then in the same transaction, once the transition and its
+// released reservation are recorded.
+func (e *Engine) advanceThen(ctx context.Context, project, id string, expectedRevision int64, state, reason, externalID string, refusal *SourceRefusal, guard, then attemptAdvanceGuard) (Attempt, error) {
 	if reason == HostedFinishedIncompleteReason && (state != "failed" || guard == nil) || reason == CLIUsablePartialReason && state != "failed" {
 		return Attempt{}, invalid()
 	}
 	if reason == HostedEndedWithoutResultReason && (state != "cancelled" || guard == nil) {
+		return Attempt{}, invalid()
+	}
+	if reason == HostedComparisonChangedReason && (state != "failed" || guard == nil) {
 		return Attempt{}, invalid()
 	}
 	if reason == cliUnreadableSettlementReason && (state != "failed" || guard == nil || externalID != "") {
@@ -621,6 +633,11 @@ func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expecte
 		}
 		if err = core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.operation_updated", o.ID, o.Revision+1, struct{}{}); err != nil {
 			return err
+		}
+		if then != nil {
+			if err = then(ctx, tx, a, o); err != nil {
+				return err
+			}
 		}
 		result = a
 		return nil

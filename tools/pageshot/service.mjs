@@ -71,6 +71,8 @@ const rules = connectTo
 let browser = null;
 // The startup lease includes custody of a late browser until it actually closes.
 let starting = null;
+// Hold the old browser until the driver confirms close, including idle retirement.
+let retiring = null;
 let closing = null;
 let line = Promise.resolve();
 let waiting = 0;
@@ -82,20 +84,46 @@ function cancelIdleClose() {
 
 async function closeBrowser() {
   cancelIdleClose();
+  if (retiring) return retiring.grace;
+  if (!browser) return;
   const old = browser;
-  browser = null;
-  await soon(old?.close());
+  const lease = {};
+  retiring = lease;
+  // A stuck driver must not overlap a replacement browser. As with a stuck
+  // startup, the isolated service exits so its container can retire the
+  // processes. The queue can refuse promptly while retirement owns the slot.
+  lease.watchdog = setTimeout(() => {
+    if (retiring === lease) process.exit(1);
+  }, limit + 3000);
+  const closed = Promise.resolve().then(() => old.close()).then(() => {
+    clearTimeout(lease.watchdog);
+    if (retiring === lease) {
+      browser = null;
+      retiring = null;
+    }
+  }, () => process.exit(1));
+  lease.grace = soon(closed);
+  return lease.grace;
 }
 
-// Cleaning up after a stuck browser may not hold up the next picture; the
-// driver kills a browser that ignores the request to close.
-const soon = (work) =>
-  Promise.race([Promise.resolve(work).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3000))]);
+// Bound the wait, not the custody: a pending close retains its retirement
+// lease until confirmed, so a later request must refuse rather than launch.
+const soon = async (work) => {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(work).catch(() => undefined),
+      new Promise((resolve) => { timer = setTimeout(resolve, 3000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 async function take(request, response) {
   cancelIdleClose();
   if (response.destroyed) return;
-  if (starting) return answer(response, 502, { error: 'capture_failed' });
+  if (starting || retiring) return answer(response, 502, { error: 'capture_failed' });
   let timer;
   let over = false;
   // This clock starts before browser startup, not after it. Leave a small
@@ -107,7 +135,11 @@ async function take(request, response) {
   });
   abandoned.catch(() => undefined);
   const work = async () => {
-    if (!browser?.isConnected()) {
+    if (browser && !browser.isConnected()) {
+      await closeBrowser();
+      if (over || retiring) throw new Error('retirement pending');
+    }
+    if (!browser) {
       const lease = {};
       starting = lease;
       try {
@@ -164,7 +196,7 @@ async function take(request, response) {
         if (starting === lease) process.exit(1);
       }, limit + 3000);
     }
-    // Start the next picture with a fresh browser: this one may be stuck.
+    // Retire this browser; no replacement may launch until close is confirmed.
     answer(response, 502, { error: 'capture_failed' });
     await closeBrowser();
     await soon(running);

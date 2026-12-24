@@ -3,7 +3,7 @@ package core
 // A change entry is active authored state, not a history archive. An explicit
 // empty summary withdraws the job's entries. A correction keeps the original
 // date (or the oldest date proved by the surviving contiguous history).
-const jobChangeEntriesTableSQL = `CREATE TABLE job_change_entries (
+const jobChangeEntriesColumnsSQL = `CREATE TABLE job_change_entries (
  project_id TEXT NOT NULL,
  job_id TEXT NOT NULL,
  title TEXT NOT NULL CHECK(title<>''),
@@ -11,17 +11,25 @@ const jobChangeEntriesTableSQL = `CREATE TABLE job_change_entries (
  first_revision INTEGER NOT NULL CHECK(first_revision>=1),
  last_revision INTEGER NOT NULL CHECK(last_revision>=first_revision),
  original_at TEXT NOT NULL,
- at_is_latest_possible_start INTEGER NOT NULL CHECK(at_is_latest_possible_start IN (0,1)),
+ at_is_latest_possible_start INTEGER NOT NULL CHECK(at_is_latest_possible_start IN (0,1))`
+
+const jobChangeEntriesConstraintsSQL = `,
  PRIMARY KEY(project_id,job_id,title),
  FOREIGN KEY(project_id,job_id) REFERENCES job_summaries(project_id,job_id) ON DELETE CASCADE
 )`
+
+// size is where the entry shows on the page: in full, or folded under "Smaller
+// changes" for its day.
+const jobChangeSizeColumn = `size TEXT NOT NULL DEFAULT 'big' CHECK(size IN ('big','small'))`
+
+const jobChangeEntriesTableSQL = jobChangeEntriesColumnsSQL + ", " + jobChangeSizeColumn + jobChangeEntriesConstraintsSQL
 
 // JobChangesStep upgrades jobs v20 to v21. Missing intermediate revisions may
 // hide a withdrawal. Only the terminal contiguous suffix can prove activity;
 // its dates are upper bounds until a retained clear or revision one proves the
 // start of the current epoch. Retention and publication pins are untouched.
 var JobChangesStep = []string{
-	jobChangeEntriesTableSQL,
+	jobChangeEntriesColumnsSQL + jobChangeEntriesConstraintsSQL,
 	`WITH ordered AS (
  SELECT h.*,lag(h.revision,1,0) OVER(PARTITION BY h.project_id,h.job_id ORDER BY h.revision) AS previous
  FROM job_summary_history h JOIN job_summaries c

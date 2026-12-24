@@ -8,6 +8,8 @@ type CIWatchTargetOutput struct {
 	CIWatchTargetResult
 	Phase      string                     `json:"phase,omitempty"`
 	Diagnostic *ReviewOperationDiagnostic `json:"diagnostic,omitempty"`
+	// A Hosted review runs on this PR, independent of the CI verdict.
+	HostedReviewAction string `json:"hosted_review_action,omitempty"`
 	// Open incoming routes are review work on this PR, independent of the CI verdict.
 	IncomingRoutesAction string `json:"incoming_routes_action,omitempty"`
 	// The PR's own accepted findings without a fix, independent of the CI verdict.
@@ -31,7 +33,7 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 		phase, diagnostic := ciWatchDiagnostic(item)
 		if diagnostic != nil && item.ObservationKey != "" && (item.WaitingForChange || len(item.WorkflowFailures) > 0) {
 			copy := *diagnostic
-			copy.NextAction += " Start another bounded CI wait if changed evidence is still needed; this response ended the subscription. Reuse observation_key as after_observation_key, retain the head pin and workflow selection, and send returned observed_base_sha as base_sha if the original target omitted base_sha."
+			copy.NextAction += " This response ended the subscription. If changed evidence is still needed, start another bounded CI wait with observation_key as after_observation_key; without it the next wait returns this same evidence at once. In it, retain the head pin and workflow selection, and send returned observed_base_sha as base_sha if the original target omitted base_sha."
 			diagnostic = &copy
 		}
 		if len(item.WorkflowObservations) > 0 || len(item.WorkflowFailures) > 0 {
@@ -51,9 +53,18 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 				diagnostic = &copy
 			}
 		}
-		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems), nil})
+		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, HostedReviewAction(item.PullNumber, item.HostedReviewRunning), IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems), nil})
 	}
 	return out
+}
+
+// HostedReviewAction tells the PR's worker to hold a push that would stop the
+// Hosted review running on it. Empty when none is running.
+func HostedReviewAction(number int64, running bool) string {
+	if number < 1 || !running {
+		return ""
+	}
+	return fmt.Sprintf("Hosted review running on PR #%d. Hold pushes, retargets and restacks until it ends, unless it can't wait. If you do push or retarget, that review is wasted, and FireController asks for it again by itself within the usual limits; don't ask as well. Wait with reviews watch --pr %d (MCP wait_for_reviews).", number, number)
 }
 
 // IncomingRoutesAction tells the PR's worker that findings routed to this PR
@@ -164,8 +175,12 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	return phase, &ReviewOperationDiagnostic{explanation, ciWatchContinuation(item)}
 }
 
+// ciWatchResultFollows keeps a worker from waiting again only to hear the
+// result; docs/ci-wait.md, "The result after a wait ends", has the conditions.
+const ciWatchResultFollows = "If this is the current head of a queued PR and your login can write, CI's result reaches your inbox by itself when it settles, so end your turn or do other work instead of waiting again."
+
 func ciWatchContinuation(item CIWatchTargetResult) string {
-	action := "Start another bounded CI wait for the remaining targets when you need a newer result. Retain the head pin and workflow selection."
+	action := ciWatchResultFollows + " To look again anyway, start another bounded CI wait: retain the head pin and workflow selection."
 	if item.BaseSHA != "" {
 		return action + " Keep the original base_sha."
 	}

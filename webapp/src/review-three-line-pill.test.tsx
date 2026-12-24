@@ -98,9 +98,7 @@ function markup(
               session,
               key: ['fixture'],
               home: '/projects/project',
-              ready: true,
               fail: () => {},
-              selectWorker: () => {},
             }}
           >
             <ReviewRunsView

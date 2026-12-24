@@ -120,9 +120,11 @@ summary {
   font-size: inherit;
   font-weight: 600;
 }
-.text-button:hover:not(:disabled) {
-  background: none;
-  text-decoration: underline;
+@media (hover: hover) {
+  .text-button:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
 }
 
 /* "Nothing here yet", inside a card that already has content around it. A

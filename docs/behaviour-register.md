@@ -35,10 +35,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers. On phones the Notices button carries the number of notices in its panel, fills only while one is new to that device, and is absent when there are none. A bad restart leaves the banner after an hour without another; the Health page keeps it.
 - **Why:** a banner full of normal waits hides the faults that need the user.
-- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
-- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
+- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts); the number and fill, the user 24 Dec 2026 (a filled button with nothing to act on behind it).
+- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues", "puts both notices in the header as exclusive badges, or one Notices button on phones", "leaves out a bad restart once an hour passes without another".
 
 ### B04 A stack is a queue; the merge gate judges only its front PR
 
@@ -335,10 +335,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B41 Queue order decides the next review slot
 
-- **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated; it has started once its request may have been sent to CodeRabbit. One that a restart stopped before that goes back to its place and is sent afterwards. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
+- **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated; it has started once its request may have been sent to CodeRabbit. One that a restart stopped before that goes back to its place and is sent afterwards. A Hosted request whose comment is still missing from the PR more than ten minutes later counts as never sent, so the same PR asks again. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
 - **Why:** a PR moved to the front was overtaken because a later PR had asked earlier.
-- **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception, and on 24 Dec 2026 that a review stopped before it was sent is sent afterwards.
-- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/launch_marker_test.go`: `TestStopAroundLaunchSendsAtMostOnce`, `TestPossiblySentReviewIsNeverQueuedAgain`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
+- **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception, and on 24 Dec 2026 that a review stopped before it was sent is sent afterwards, and that a lost request is retried for the same PR.
+- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/launch_marker_test.go`: `TestStopAroundLaunchSendsAtMostOnce`, `TestPossiblySentReviewIsNeverQueuedAgain`; `internal/reviewruntime/hosted_lost_request_test.go`: `TestLostHostedRequestIsReleasedAfterTwoReadings`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
 
 ### B42 Agents log mistakes in one line and the coordinator reviews them
 
@@ -445,9 +445,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Every person and every agent has their own inbox
 
-- **Rule.** Signing in makes someone's profile, and their [inbox](job-questions.md#people-and-their-inboxes) is there with nothing to claim or set up. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
-- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan.
-- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`.
+- **Rule.** A person's [inbox](job-questions.md#people-and-their-inboxes) is there when they sign in, with nothing to claim or set up. Their profile is made the first time they do something in their own name, so a login that agents use to look at pages never becomes a person. The inbox asks once what to call them, and a login's label is never their name. A person can always change their own name and answer their own questions, whatever worker is selected and without permission to manage the project. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
+- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan. The user, 24 Dec 2026: the name rules, and that agents' logins are not people. Making the profile at the first action instead of at sign-in was our choice.
+- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`, `asks once what to call someone, and never shows the name they started with`; `webapp/src/job-questions-api.test.ts`.
 
 ### A message from a job page goes to the agent that has the job
 
@@ -466,6 +466,24 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** The project banner with the review queue is folded into one bar on a person's own inbox, so the first question shows without scrolling. A tap opens it. Every other page keeps it open.
 - **Origin.** The user, 24 Dec 2026.
 - **Pinned by.** `webapp/src/project-views.test.tsx`: `folds the banner only on the person's own inbox, one tap from open`.
+
+### An answer is confirmed where the question was
+
+- **Rule.** After an answer, a confirmation takes the question's place, with the question, the answer and who got it, until the user leaves the page. The page doesn't jump. A tapped notification puts its question at the top of the screen, just below the page's header, also when it has been answered since. See [where it shows](job-questions.md#where-it-shows).
+- **Origin.** The user, 24 Dec 2026 (the old "Sent to" line was barely noticeable).
+- **Pinned by.** `webapp/src/job-questions.test.tsx`: `confirms an answer where the question was, until the agent asks again`; `internal/jobs/question_push_test.go` for the address a notification opens. Where the page scrolls is checked in the demo with a browser.
+
+### Every worker has a page, and switching is quick
+
+- **Rule.** Every worker has [a page](browser-guide.md#a-workers-page) with its inbox, jobs and details, and every worker's name on the website opens it. The Inbox tab is only the person's own. From one worker's inbox another is one or two taps away, without going back. The page shows what FireController knows, such as the jobs' last movement, and never asks workers to report a status.
+- **Origin.** The user, 24 Dec 2026 ("if I had to go to each worker's inbox via clicking on their worker first, that'll be very annoying"). The order of the list, folding the notices and messaging a worker as yourself were our choices.
+- **Pinned by.** `webapp/src/worker-page.test.tsx`; `internal/inbox/worker_inboxes_test.go`: `TestWorkerPageMessagesAndInboxOrder`.
+
+### People only read a worker's inbox
+
+- **Rule.** On the website, a worker's inbox shows whether each message is unread, seen or acknowledged, with no button to change that. Only the worker clears its messages, through its own tools, so nobody makes it miss one.
+- **Origin.** The user, 24 Dec 2026 (approved removing "Mark seen" and "Acknowledge").
+- **Pinned by.** `webapp/src/worker-page.test.tsx`: `shows questions, then messages, then what was handled, and nothing that clears them`.
 
 ### An agent's login works only as that agent
 
@@ -493,8 +511,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A new question can reach the user's phone
 
-- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
-- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
+- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The choices are a notification with a sound, one without, or off, with the current one marked. Each new question notifies once, and the app's icon shows how many questions need an answer. One icon covers every project. Answers, follow-ups and reminders don't notify.
+- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon); 24 Dec 2026 (asked for a clear choice). The number without a notification is not offered, because Apple shows every notification.
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
 
 ### One question sets a project up, and nothing changes until it is saved
@@ -514,6 +532,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** The PR header is only as tall as its content. Above the review queue, Routed Findings and Review states are one line each until opened, and open major findings show in red. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. A Health issue is one line, and opens to first seen, last seen, how often and what can be done; with nothing open it says "Nothing is wrong with FireController or its server." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation. The project's name in the header opens its public page when the project is published, and is plain text when it isn't.
 - **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think."). The two folded lines: the user, 24 Dec 2026, from versions of the queue page on a phone. The project's name: the user, 24 Dec 2026 ("I agree with all of the public side things").
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `header-utilities.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
+
+### A phone's tabs are a bar at the bottom
+
+- **Rule.** On a phone the project tabs are a bar that stays at the bottom of the screen: Delivery, Review queue, Workers, Inbox and More. Workers is never behind More, because a worker's page leads to its inbox. On a computer every tab is one click, in one row sorted into groups. The Inbox number and a mark for an open Health issue show without opening anything. See [Delivery and Project website](browser-experience.md).
+- **Origin.** The user, 24 Dec 2026, from three working versions ("Version 3: Bar at the bottom"). They were worried about losing one-click access as tabs were added.
+- **Pinned by.** `webapp/src/project-tabs.test.tsx`; `TestPackagedBrowserSmoke` checks the bar at 320px and 390px. The space for the iPhone's home bar and hiding for the keyboard are CSS. Gap: neither is tested on a real iPhone.
 
 ### Rejected, deferred and routed each mean one thing
 
@@ -573,9 +597,16 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A job can need a check before it finishes
 
-- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a check, recorded separately after the result, says it matches. The chat that built it must not check it. FireController can't tell chats of one worker apart, so it says when the worker that built it also checked it. Any agent can switch the check off with a reason, which stays in the history. Without the check, a job finishes in one edit.
+- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a check, recorded separately after the result, says it matches. The chat that built it must not check it. FireController can't tell chats of one worker apart, so it says when the worker that built it also checked it. Any agent can switch the check off with a reason, which stays in the history. Without the check, a job finishes in one edit. A job that is dropped needs no check.
 - **Origin.** The user, 23 Dec 2026 (approved the optional check). How it works when chats share a worker was our choice.
 - **Pinned by.** `internal/jobs/finish_test.go`: `TestJobResultAndDoneWhen`, `TestJobNeedsACheckBeforeItFinishes`, `TestCheckByTheSameWorkerSaysSo`, `TestSwitchingACheckOffNeedsAReason`; `webapp/src/job-finish.test.tsx`.
+
+### A job closes as done or dropped
+
+- **Rule.** Closing a job says which it was. **Done** needs what was delivered and a pick for [What changed](job-summaries.md#big-small-or-nothing): big (shown in full), small (a one-liner folded under Smaller changes for its day) or nothing to see. **Dropped** needs a reason from a list (redundant, replaced by another job, not worth it, no longer needed, other), and only "other" needs words. A dropped job never shows on What changed. The coordinator can move a pick later. Jobs closed before this stay as they were.
+- **Why.** What changed should fill itself as jobs close, without a separate task to curate it.
+- **Origin.** The user, 24 Dec 2026 ("if its a requiremnt onclsure for work properly completed not closed as redundant etc we could require it and have a flag for importance?" and, on dropped, "idk if want some preset options as alernative to text reason required"). Asking for the pick when the result of a job that needs a check is recorded, and telling jobs that waited for a dropped one, were our choices.
+- **Pinned by.** `internal/jobs/closing_test.go`; `webapp/src/changes-page.test.tsx`: `folds the small changes of a day away`; `webapp/src/job-finish.test.tsx`: `says why a job was dropped instead of showing an empty result`.
 
 ### Approved work can't be parked and forgotten
 
@@ -606,3 +637,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When a PR's review work has waited long enough for its owner's first reminder, the project's coordinator gets one copy of it, so an owner waiting on the coordinator isn't stuck unseen. Never the opening notice, never a later reminder, nothing if the wait cleared first, and nothing extra when the owner is the coordinator. See [alerts](alerts.md).
 - **Origin.** The user, 23 Dec 2026 (#230's two notices reached only its review worker, who was waiting on the coordinator; "as long as it's not too spammy").
 - **Pinned by.** `internal/instancehealth/review_idle_coordinator_test.go`: `TestStuckReviewReminderCopiesCoordinatorOnce`.
+
+### A review lost to a push or base change is asked for again
+
+- **Rule.** When a push or a changed base branch makes CodeRabbit stop a running Hosted review, FireController frees the lane within minutes, uses no round, asks for the review again within the usual limits and tells the PR's agent once that a CodeRabbit review was wasted. It waits until pushes stop arriving before asking again, and CI and review waits tell agents to hold pushes while a Hosted review runs, unless one can't wait; nothing blocks it. That includes a review someone asked for; it is filed as a new request, so B11 still holds for the old one. A base change never leaves a review stuck. A review that still finishes on the old commit counts as before. Auto-restack never moves a PR with a running review in either lane, rechecks right before it moves one, and catches up once the review ends. See [review execution](review-execution.md#hosted-reviews-lost-to-a-pr-change).
+- **Origin.** The user, 24 Dec 2026, reported by the FireMUD coordinator (protecting a running Hosted review can't live only in FireMUD). The 3-minute second read, the 5-minute wait after the last push, the wording and who is told were our choices. #142 stayed stuck after a base change on 12 Dec, and #203 kept its lane for hours after a push on 18 Dec.
+- **Pinned by.** `TestRecoverHostedStoppedAfterMoveSettlesEarly`, `TestRecoverHostedResultForAnotherBaseSettles`, `TestLostHostedReviewAsksAgainWithinLimitsAndTellsTheAgentOnce`, `TestLostAutomaticHostedReviewLeavesTheNextRequestToScheduling`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestWaitsReportAHostedReviewRunningOnTheCurrentHead`, `TestRestackWaitsForAReviewInEitherLane` and `TestRestackOnlyAConflictBlocksTheOwner`.

@@ -113,20 +113,24 @@ if "import" in sys.argv:
 '''
 
 COOPERATING_BACKUP = '''
-import fcntl, sys, time
+import fcntl, os, struct, sys, time
 from pathlib import Path
 root = Path(sys.argv[1])
 with (root / "helper.lease").open("r+") as helper, (root / "phase.lock").open("r+") as phase:
     fcntl.flock(helper, fcntl.LOCK_SH)
     fcntl.flock(phase, fcntl.LOCK_EX)
     (root / "backup-started").touch()
+    # Observe the cancellation writer without acquiring a read lock on its byte.
+    # A brief shared lock would race the deploy's nonblocking OFD write lock.
+    layout = "@hhqqi0q"
+    region = struct.pack(layout, fcntl.F_RDLCK, os.SEEK_SET, 0, 1, 0)
     while True:
-        try:
-            fcntl.lockf(phase, fcntl.LOCK_SH | fcntl.LOCK_NB, 1)
-        except BlockingIOError:
+        lock, _, _, _, pid = struct.unpack(layout, fcntl.fcntl(phase, fcntl.F_GETLK, region))
+        if lock == fcntl.F_WRLCK:
+            assert pid == -1  # Linux reports an OFD holder, not a POSIX process lock.
             (root / "backup-settled").touch()
             break
-        fcntl.lockf(phase, fcntl.LOCK_UN, 1)
+        assert lock == fcntl.F_UNLCK
         time.sleep(.01)
 '''
 
