@@ -477,7 +477,8 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Check whether GitHub left a macOS smoke job without a runner
         id: native-lost
-        if: ${{ needs.native-smoke.result == 'failure' || needs.native-smoke.result == 'cancelled' }}
+        # GitHub also reports "abandoned" here (24 Dec 2026).
+        if: ${{ needs.native-smoke.result != 'success' && needs.native-smoke.result != 'skipped' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tools/ci/native-smoke-retry.py --repository "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --macos-lost >> "$GITHUB_OUTPUT"
