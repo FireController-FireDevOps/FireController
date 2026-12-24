@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -103,10 +104,27 @@ func (e *Engine) readRecordHoldsHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	page := struct {
 		Items []RecordHold `json:"items"`
+		// CoordinatorAsked is false when the project has none; then only
+		// operations hears about the holds.
+		CoordinatorAsked bool `json:"coordinator_asked"`
+		// CanFix says whether the reader may take a choice.
+		CanFix bool `json:"can_fix"`
 	}{}
 	if err = e.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		holds, err := e.recordHolds(ctx, tx, scope.ProjectID, pull)
-		page.Items = append([]RecordHold{}, holds...)
+		if page.Items = append([]RecordHold{}, holds...); err != nil || len(holds) == 0 {
+			return err
+		}
+		coordinator, err := inbox.RoleHolder(ctx, tx, scope.ProjectID, inbox.RoleCoordinator)
+		if err != nil {
+			return err
+		}
+		page.CoordinatorAsked = coordinator != ""
+		var refusal *core.Error
+		if err = e.mayFixRecords(ctx, tx, scope); errors.As(err, &refusal) && refusal.Code == "record_fix_forbidden" {
+			return nil
+		}
+		page.CanFix = err == nil
 		return err
 	}); err != nil {
 		core.WriteError(w, err)

@@ -489,7 +489,7 @@ func TestNextReviewsHiddenBlockerAndUnprojectedTargetAreDistinct(t *testing.T) {
 	}
 }
 
-func TestNextReviewsCorruptSourceObligationIsHeldAndWorkerContinues(t *testing.T) {
+func TestNextReviewsCorruptSourceObligationHoldsNoReview(t *testing.T) {
 	f := nextReviewFixture(t)
 	retainObligationSource(t, f, attemptProject, "front-source-importer", "front-source", strings.Repeat("c", 64), 0)
 	// Keep the genuine immutable source and original bytes. This schema-valid
@@ -539,11 +539,15 @@ func TestNextReviewsCorruptSourceObligationIsHeldAndWorkerContinues(t *testing.T
 		}
 	}
 	got := wait(first.ID)
-	if got.State != "held" || got.Reason != "source_obligations_unavailable" || got.OperationID != "" {
-		t.Fatal("corrupt obligation was not safely held", got)
+	if got.State != "selected" || got.OperationID == "" {
+		t.Fatal("an unreadable obligation held the next review", got)
 	}
-	if front := nextReviewChannel(t, nextReviewRead(t, f), "cli"); front.State != "held" || front.Reason != "source_obligations_unavailable" || front.PullNumber != 2 {
-		t.Fatal("front lost the retained blocker", front)
+	var merge error
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, merge = sourceObligationCount(ctx, tx, attemptProject, 2)
+		return nil
+	}); err != nil || merge == nil {
+		t.Fatal("an unreadable obligation did not hold the merge", err)
 	}
 	// A different selected PR can progress through the same running workers;
 	// the damaged predecessor is retained untouched, not repaired or bypassed.

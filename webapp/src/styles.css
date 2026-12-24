@@ -2911,3 +2911,25 @@ select {
   padding: 8px 12px;
   white-space: nowrap;
 }
+
+.review-record-hold > p {
+  margin: 0;
+}
+.review-record-hold > details {
+  margin-top: 8px;
+}
+.review-record-hold .browser-action-form {
+  margin: 10px 0 0;
+}
+.review-record-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.review-record-choices label {
+  display: flex;
+  align-items: center;
+}
+.review-record-choices input {
+  width: auto;
+}

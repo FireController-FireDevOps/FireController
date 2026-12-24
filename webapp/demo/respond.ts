@@ -693,6 +693,13 @@ function progressAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     ...(at.hostedCooldownUntil ? { hosted_cooldown_until: at.hostedCooldownUntil } : {}),
   });
 }
+function recordHoldsAnswer(at: DemoProject): DemoAnswer {
+  return ok({
+    items: at.pulls.flatMap((item) => item.recordHolds ?? []),
+    coordinator_asked: true,
+    can_fix: true,
+  });
+}
 const pausedPull = (at: DemoProject, number: number) => {
   const reason = at.pausedPulls?.[number];
   return {
@@ -1029,6 +1036,8 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
       return ok(nextOf(at));
     case 'rounds':
       return progressAnswer(at, query);
+    case 'record-holds':
+      return recordHoldsAnswer(at);
     case 'scheduling':
       return ok({
         paused_pulls: Object.keys(at.pausedPulls ?? {}).map((number) => pausedPull(at, Number(number))),
