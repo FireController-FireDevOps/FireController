@@ -46,10 +46,16 @@ The [inbox wake digest](worker-wake.md#wake-rule) and [agent inbox summary](agen
 
 Retiring a worker does not move its roles. They show as `vacant_holder_retired`, and in the same transaction the coordinator gets one Controller notice listing them. When the retired worker was the coordinator itself, or no coordinator is set, the instance's operators get the notice instead.
 
+### Missing contacts
+
+The project's home page says so when it has no working coordinator, or when the instance has no [health operators](instance-health.md) (shown only to people who can see instance health). Each notice says what is not delivered and links to where to set it. After an hour a missing coordinator also opens a `contact_missing` health issue for the operators.
+
+A vacant role and a retired holder count as missing. A paused holder, or one that cannot be woken, does not: its messages wait in its inbox, and a failed wake has its own alert. An empty `review-queue-owner` or `integrator` has a stand-in, so it raises nothing.
+
 ### Surfaces
 
 - CLI: `fc roles list`, `fc roles people` ([who is on the project](job-questions.md#people-and-their-inboxes)), `fc roles set NAME WORKER_ID --expect-revision N`, `fc roles set NAME --vacate --expect-revision N` and `fc roles history NAME`.
 - MCP: `project_roles_list`, `project_role_set` and `project_role_history`.
-- Browser: a worker's details page lists the project's roles with their state. It moves a role to that worker, vacates one the worker holds, or assigns a new role by name.
+- Browser: a worker's details page lists the project's roles with their state and what each built-in one receives. `coordinator` and `review-queue-owner` are listed even before they are first set. It moves a role to that worker, vacates one the worker holds, or assigns a new role by name.
 
 Onboarding sets `coordinator` for a new project. Holding a role is routing, never authorization.

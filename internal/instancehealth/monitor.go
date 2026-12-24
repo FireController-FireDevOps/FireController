@@ -104,8 +104,11 @@ type Monitor struct {
 	checked   bool // the current round recorded its results
 	aliveTold bool
 
-	mu                   sync.Mutex
-	unknownSince         map[string]time.Time
+	mu           sync.Mutex
+	unknownSince map[string]time.Time
+	// noCoordinator holds when each project was first seen without one.
+	// Guarded by stuckCheckMu.
+	noCoordinator        map[string]time.Time
 	memoryHigh           int
 	memoryLow            int
 	cpuLast              cpuSample
@@ -259,7 +262,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		all := append([]finding{local, stuck, blocked, quiet, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		contacts, err := m.missingCoordinators(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all := append([]finding{local, stuck, blocked, quiet, contacts, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
 		jobAttention, err := m.findJobAttention(ctx, tx, now)
 		if err != nil {
 			return err
