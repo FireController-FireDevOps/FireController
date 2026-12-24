@@ -167,10 +167,29 @@ export function forgetBrowserSession(
   }
   forgetRecovery(binding, recovery);
 }
+// A new sign-in or project switch: this tab's binding becomes the one a
+// re-created tab recovers.
 export function saveBrowserSession(
   binding: BrowserSessionBinding,
   target = storage(),
   recovery = recoveryStorage(),
+): boolean {
+  return retainBrowserSession(binding, target, recovery, true);
+}
+// A reload, renewal or worker choice in an existing tab. It must not replace
+// the recovery record that a newer sign-in in another tab left for the project.
+export function updateBrowserSession(
+  binding: BrowserSessionBinding,
+  target = storage(),
+  recovery = recoveryStorage(),
+): boolean {
+  return retainBrowserSession(binding, target, recovery, false);
+}
+function retainBrowserSession(
+  binding: BrowserSessionBinding,
+  target: StorageAccess | undefined,
+  recovery: StorageAccess | undefined,
+  newest: boolean,
 ): boolean {
   if (!validBinding(binding) || !target) {
     clearBrowserSession(target, recovery);
@@ -184,10 +203,14 @@ export function saveBrowserSession(
   }
   // Tab metadata wins while it exists. The last verified binding per project
   // can recover a re-created tab without retaining credentials or private data.
-  writeRecovery(
-    [...recoveryBindings(recovery).filter((value) => value.projectID !== binding.projectID), binding].slice(-8),
-    recovery,
-  );
+  const bindings = recoveryBindings(recovery);
+  const recorded = bindings.find((value) => value.projectID === binding.projectID);
+  const otherTab =
+    recorded !== undefined &&
+    (recorded.sessionID !== binding.sessionID || recorded.instanceID !== binding.instanceID) &&
+    Date.parse(recorded.expiresAt) > Date.now();
+  if (newest || !otherTab)
+    writeRecovery([...bindings.filter((value) => value.projectID !== binding.projectID), binding].slice(-8), recovery);
   return true;
 }
 

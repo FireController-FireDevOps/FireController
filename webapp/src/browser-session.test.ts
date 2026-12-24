@@ -9,6 +9,7 @@ import {
   saveBrowserSession,
   sessionExpiry,
   terminalBrowserSession,
+  updateBrowserSession,
   type BrowserSessionBinding,
 } from './browser-session';
 
@@ -73,6 +74,30 @@ describe('per-tab browser session binding', () => {
     two.values.clear();
     expect(loadBrowserSession(binding.projectID, undefined, one, recovery)).toBeNull();
     expect(loadBrowserSession('other', undefined, two, recovery)).toEqual(other);
+  });
+
+  it('does not let an older tab replace the recovery record of a newer sign-in', () => {
+    vi.useFakeTimers({ now });
+    const older = memoryStorage(),
+      newer = memoryStorage(),
+      recovery = memoryStorage();
+    const recorded = () => JSON.parse(recovery.getItem(browserRecoveryKey)!) as BrowserSessionBinding[];
+    const second = { ...binding, sessionID: 'b'.repeat(32), selectedworkerID: 'worker_two' };
+    expect(saveBrowserSession(binding, older, recovery)).toBe(true);
+    expect(saveBrowserSession(second, newer, recovery)).toBe(true);
+    // The older tab renews, or picks another worker.
+    const renewed = { ...binding, expiresAt: '2026-10-17T12:00:00Z', selectedworkerID: 'worker_three' };
+    expect(updateBrowserSession(renewed, older, recovery)).toBe(true);
+    expect(JSON.parse(older.getItem(browserSessionKey)!)).toEqual(renewed);
+    expect(recorded()).toEqual([second]);
+    // The tab that owns the record still updates it.
+    const chosen = { ...second, selectedworkerID: 'worker_four' };
+    expect(updateBrowserSession(chosen, newer, recovery)).toBe(true);
+    expect(recorded()).toEqual([chosen]);
+    // Once that record has expired, a live tab takes its place.
+    vi.setSystemTime(Date.parse('2026-10-16T12:00:01Z'));
+    expect(updateBrowserSession(renewed, older, recovery)).toBe(true);
+    expect(recorded()).toEqual([renewed]);
   });
 
   it('bounds recovery metadata and tolerates unavailable durable storage', () => {
