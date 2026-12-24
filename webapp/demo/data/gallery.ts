@@ -349,6 +349,24 @@ add('Too many files to review', () => ({
   },
 }));
 
+add('Many review rounds', (n) => {
+  const unlimited = { minimum: 0, maximum: 0, maximum_unbounded: true };
+  const rounds = (channel: 'hosted' | 'cli', gap: number, accepted: number[]) =>
+    accepted.map((count, index) =>
+      run(at, n, channel, { minutesAgo: 32 + index * gap, found: count + 1, accepted: count }),
+    );
+  const items = [
+    ...rounds('hosted', 480, [0, 0, 1, 0, 2, 1, 3, 5, 6]),
+    ...rounds('cli', 104, [0, 0, 0, 2, 1, 0, 3, 1, 4, 2, 0, 3, 5, 2, 1, 3, 4, 2, 5, 3, 4, 1, 5, 3, 6, 4, 2, 5, 6, 4]),
+  ].sort((a, b) => Date.parse(b.finished_at) - Date.parse(a.finished_at));
+  return {
+    runs: items,
+    hosted: { used: 9, ...unlimited },
+    cli: { used: 30, ...unlimited },
+    // CLI has gone quiet while Hosted found a major two rounds ago.
+    extra: { levelled_off: { cli: { rounds: 3, average_score: 0 } } },
+  };
+});
 add('Every kind of review result', (n) => {
   const items = [
     run(at, n, 'hosted', { minutesAgo: 30 * hours, found: 7, accepted: 2, routed: 3 }),
@@ -613,7 +631,7 @@ const issues = [
     'computer_quiet',
     'critical',
     'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
-    { subject: 'laptop' },
+    { subject: 'wsl-on-laptop' },
   ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
@@ -621,7 +639,7 @@ const issues = [
   issue('overload', 'warning', '3 GitHub deliveries were refused.', { subject: 'webhooks' }),
   issue('wake_failed', 'warning', 'A worker could not be woken.'),
   issue('wake_stuck', 'warning', 'A worker was woken but has not answered.'),
-  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: 'main' }),
+  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: `${own.id} main` }),
   issue('stuck_review_operation', 'critical', 'A Hosted review of PR #111 has shown no progress for an hour.'),
   fault,
   issue('unclean_restart', 'warning', 'The service restarted without closing down first.', {

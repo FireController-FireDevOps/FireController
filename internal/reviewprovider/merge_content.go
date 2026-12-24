@@ -77,3 +77,23 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 	sameMergeContents.Unlock()
 	return same, nil
 }
+
+// provenPreviousBase lets a CI read judge GitHub's test merge on an earlier
+// base when SameMergeContent proves it is the comparison a merge on the live
+// base would be, as the merge gate does. The candidate then names that merge
+// and its real base parent, without the mismatch record. A failed or negative
+// proof leaves the mismatch for the caller to report.
+func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) CICandidate {
+	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || c.MergeBaseMismatch == nil {
+		return c
+	}
+	if same, err := g.SameMergeContent(ctx, c); err != nil || !same {
+		return c
+	}
+	proven := PreviousBaseMerge(c)
+	if proven.State != "complete" {
+		return c
+	}
+	proven.MergeBaseMismatch = nil
+	return proven
+}

@@ -174,6 +174,23 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "stale_merge_parent" {
 			body = candidateCommitFixture(strings.Repeat("d", 40), candidateHead)
 		}
+		if f.mode == "same_merge_content" {
+			body = candidateCommitFixture(sameContentParent, candidateHead)
+		}
+	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/compare/"):
+		// The content proof for a test merge on an earlier base: only
+		// same_merge_content gives that base the live base's tree.
+		base, head, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/compare/"), "...")
+		tree := base // every base its own tree
+		if f.mode == "same_merge_content" {
+			tree = strings.Repeat("1", 40)
+		}
+		if head != candidateHead {
+			f.t.Error("compare for another head", r.URL.Path)
+		}
+		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": tree}}},
+			"merge_base_commit": map[string]any{"sha": strings.Repeat("e", 40)}}
 	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/commits/"):
 		parts := strings.Split(r.URL.Path, "/")
 		head, kind := parts[5], parts[6]

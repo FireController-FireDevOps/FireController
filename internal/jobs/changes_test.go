@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
@@ -241,7 +240,7 @@ const (
 // This is test fixture setup only; runtime changes never reconstruct history.
 func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
 	t.Helper()
-	if _, err := a.store.DB().Exec(core.JobQuestionsStep[2]+`;
+	if _, err := a.store.DB().Exec(oldProjectUsersTableSQL+`;
 	DROP TABLE job_requesters;
 	`+dropFinishClosing+`;
 	DROP TABLE job_change_entries;

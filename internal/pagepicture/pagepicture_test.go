@@ -360,11 +360,11 @@ func TestConfigNamesOneSite(t *testing.T) {
 		config Config
 		ok     bool
 	}{
-		{Config{}, true}, {Config{"http://pictures:8090", "https://fc.example.net"}, true}, {Config{"http://pictures:8090", "http://127.0.0.1:8081"}, true},
-		{Config{"http://pictures:8090", ""}, false}, {Config{"", "https://fc.example.net"}, false}, {Config{"http://pictures:8090/x", "https://fc.example.net"}, false},
-		{Config{"http://pictures:8090?", "https://fc.example.net"}, false},
-		{Config{"http://pictures:8090#", "https://fc.example.net"}, false},
-		{Config{"http://pictures:8090", "http://fc.example.net"}, false}, {Config{"http://pictures:8090", "https://fc.example.net/"}, false},
+		{Config{}, true}, {Config{Service: "http://pictures:8090", Origin: "https://fc.example.net"}, true}, {Config{Service: "http://pictures:8090", Origin: "http://127.0.0.1:8081"}, true},
+		{Config{Service: "http://pictures:8090", Origin: ""}, false}, {Config{Service: "", Origin: "https://fc.example.net"}, false}, {Config{Service: "http://pictures:8090/x", Origin: "https://fc.example.net"}, false},
+		{Config{Service: "http://pictures:8090?", Origin: "https://fc.example.net"}, false},
+		{Config{Service: "http://pictures:8090#", Origin: "https://fc.example.net"}, false},
+		{Config{Service: "http://pictures:8090", Origin: "http://fc.example.net"}, false}, {Config{Service: "http://pictures:8090", Origin: "https://fc.example.net/"}, false},
 	} {
 		if err := tc.config.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%+v: %v", tc.config, err)

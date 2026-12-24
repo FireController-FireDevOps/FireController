@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ReviewLevelledOffLine, ReviewScoreGraphs, roundScores } from './review-score-graphs';
+import { ReviewLevelledOffLine, ReviewScoreGraphs, roundScores, sinceMajor } from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
 
 const severity = (major: number, minor: number, trivial: number, complete = true): ReviewAcceptedSeverity => ({
@@ -69,7 +69,12 @@ describe('review score graphs', () => {
     };
     expect(roundScores([unchanged], 'cli', 21)).toMatchObject([{ round: 21, score: 9 }]);
     const html = renderToStaticMarkup(
-      <ReviewScoreGraphs runs={[unchanged]} channelTotals={{ hosted: 0, cli: 21, subagent: 0, manual: 0 }} partial />,
+      <ReviewScoreGraphs
+        runs={[unchanged]}
+        channelTotals={{ hosted: 0, cli: 21, subagent: 0, manual: 0 }}
+        partial
+        findings={() => null}
+      />,
     );
     expect(html).toContain('Latest round 21: 9');
   });
@@ -170,6 +175,7 @@ describe('review score graphs', () => {
         runs={[run('a', '2026-12-01T00:00:00Z', severity(2, 0, 0)), run('b', '2026-12-02T00:00:00Z')]}
         channelTotals={{ hosted: 0, cli: 2, subagent: 0, manual: 0 }}
         partial={false}
+        findings={() => null}
       />,
     );
     expect(html).toContain('Latest round 2: unknown');
@@ -184,8 +190,9 @@ describe('review score graphs', () => {
           runs={[value]}
           channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
           partial={false}
+          findings={() => null}
         />,
-      ).match(/<title>(Round 1[^<]*)/u)?.[1];
+      ).match(/title="(Round 1[^"]*)/u)?.[1];
     const unknown = run('a', '2026-12-01T00:00:00Z');
     expect(title({ ...unknown, finalized: false })).toBe('Round 1: not finished yet');
     expect(title(unknown)).toBe('Round 1: severities not fully known');
@@ -197,11 +204,56 @@ describe('review score graphs', () => {
         runs={[run('a', '2026-12-01T00:00:00Z', severity(1, 0, 0))]}
         channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
         partial={false}
+        findings={() => null}
       />,
     );
     expect(html).toContain('Hosted CodeRabbit');
     expect(html).toContain('CLI CodeRabbit');
     expect(html).toContain('Latest round 1: 5');
+  });
+
+  it('stacks a bar by severity, keeps a scale for each channel and shows a zero and an unknown round', () => {
+    const html = renderToStaticMarkup(
+      <ReviewScoreGraphs
+        runs={[
+          run('zero', '2026-12-04T00:00:00Z', severity(0, 0, 0)),
+          run('unknown', '2026-12-03T00:00:00Z'),
+          run('small', '2026-12-02T00:00:00Z', severity(0, 1, 1)),
+          run('big', '2026-12-01T00:00:00Z', severity(4, 0, 0), 'hosted'),
+        ]}
+        channelTotals={{ hosted: 1, cli: 3, subagent: 0, manual: 0 }}
+        partial={false}
+        findings={() => null}
+      />,
+    );
+    const [hosted, cli] = html.split('<figure').slice(1);
+    expect(hosted).toContain('style="height:100%"');
+    expect(cli).toContain('style="height:100%"');
+    expect(cli).toContain('title="Round 1: score 3, 0 major, 1 minor, 1 trivial, average 3.0"');
+    expect(cli).toMatch(/score-minor" style="flex-grow:2".*score-trivial" style="flex-grow:1"/u);
+    expect(cli).not.toContain('class="score-major"');
+    expect([...cli.matchAll(/<b>(.)<\/b>/gu)].map(([, text]) => text)).toEqual(['?', '0']);
+  });
+
+  it('counts the rounds since the last major, stopping at one it can not judge', () => {
+    const say = (counts: (ReviewAcceptedSeverity | undefined)[], partial = false) =>
+      sinceMajor(
+        roundScores(
+          counts.map((split, index) => run(`${index}`, `2026-12-0${index + 1}T00:00:00Z`, split)),
+          'cli',
+          counts.length,
+        ),
+        partial,
+      );
+    const [major, minor] = [severity(2, 0, 0), severity(0, 1, 0)];
+    expect(say([minor, major])).toBe('2 major in the latest round');
+    expect(say([major, minor])).toBe('No major in the last round');
+    expect(say([undefined, minor, minor])).toBe('No major in the last 2 rounds');
+    expect(say([minor, minor])).toBe('No major in all 2 rounds');
+    expect(say([minor, minor], true)).toBe('No major in the last 2 rounds');
+    expect(say([minor])).toBe('No major in the only round');
+    expect(say([minor, undefined])).toBeUndefined();
+    expect(say([])).toBeUndefined();
   });
 
   it('says a PR has levelled off, with the reason beside it', () => {
@@ -212,5 +264,23 @@ describe('review score graphs', () => {
       );
     expect(text(2 / 3)).toBe('Levelled off No major in the last 3 rounds, average score 0.7');
     expect(text(0)).toContain('average score 0');
+  });
+  it('says it on the channel that levelled off, not the other one', () => {
+    const [hosted, cli] = renderToStaticMarkup(
+      <ReviewScoreGraphs
+        runs={[
+          run('h', '2026-12-04T00:00:00Z', severity(0, 0, 1), 'hosted'),
+          run('c', '2026-12-04T00:00:00Z', severity(0, 0, 1)),
+        ]}
+        channelTotals={{ hosted: 1, cli: 1, subagent: 0, manual: 0 }}
+        partial={false}
+        levelledOff={{ cli: { rounds: 3, average_score: 0 } }}
+        findings={() => null}
+      />,
+    )
+      .split('<figure')
+      .slice(1);
+    expect(hosted).not.toContain('Levelled off');
+    expect(cli).toContain('Levelled off');
   });
 });

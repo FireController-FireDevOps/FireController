@@ -82,7 +82,7 @@ const (
 	InboxSenderUnacknowledgedIndexSQL = `CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE ` + InboxSenderUnacknowledgedWhere
 )
 
-const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit','computer_quiet')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit','computer_quiet','ci_read_failed')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
 
@@ -1178,8 +1178,8 @@ var baselineSchema = []string{
 	`CREATE INDEX review_evidence_hosted_run ON review_execution_evidence(project_id,coalesce(json_extract(body_json,'$.capture.hosted.submitted_review.provider_run_id'),json_extract(body_json,'$.capture.hosted.standing_summary.provider_run_id')))`,
 	`CREATE UNIQUE INDEX review_finding_routes_source_active ON review_finding_routes(project_id,source_evidence_id,finding_index) WHERE state='active'`,
 	`CREATE INDEX review_finding_routes_incoming ON review_finding_routes(project_id,target_pull_number,state,created_at DESC,id DESC)`,
-	reviewFindingRouteBasisSourceIndexSQL,
-	reviewFindingRouteBasisTargetIndexSQL,
+	ReviewFindingRouteBasisSourceIndexSQL,
+	ReviewFindingRouteBasisTargetIndexSQL,
 	`CREATE INDEX review_source_refresh_pending ON review_source_refreshes(state,created_at,id)`,
 	`CREATE INDEX review_source_refresh_project_pending ON review_source_refreshes(project_id,state) WHERE state IN ('queued','running')`,
 	`CREATE INDEX review_source_refresh_target ON review_source_refreshes(project_id,pull_number,state,created_at DESC,id DESC)`,
@@ -1369,7 +1369,7 @@ var baselineDomainVersions = map[string]int{
 	"history_collection":                1,
 	"inbox":                             14,
 	"inbox_attention":                   4,
-	"instance_health":                   12,
+	"instance_health":                   13,
 	"job_progress_retention":            1,
 	"jobs":                              24,
 	"managed_backup_publications":       2,
@@ -1465,10 +1465,6 @@ const reviewFindingDeferredIndexSQL = `CREATE INDEX review_finding_versions_defe
 // index. A damaged route must not make the row impossible to write.
 const ReviewFindingDeferredSQL = `(disposition='deferred' OR CASE WHEN disposition='routed' AND json_valid(route_json) THEN json_extract(route_json,'$.state')='active' AND json_extract(route_json,'$.disposition')='deferred' END)`
 
-// DeferredFindingIndexStep upgrades review_execution_indexes v8 to v9 by
-// replacing that index. Remove it after it is live.
-var DeferredFindingIndexStep = []string{`DROP INDEX review_finding_versions_deferred`, reviewFindingDeferredIndexSQL}
-
 // eventsProjectResourceIndexSQL finds one resource's events without reading
 // every event of its project (35 s cold on 360k events, 21 Dec 2026).
 const eventsProjectResourceIndexSQL = `CREATE INDEX events_project_resource ON events(project_id,resource_id,revision)`
@@ -1486,18 +1482,10 @@ const reviewHostedPreflightChatCooldownIndexSQL = `CREATE INDEX review_hosted_pr
 // index.
 const ReviewHostedPreflightReasonSQL = `CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.input.observation.Reason') END`
 
-// PlanningIndexesStep upgrades review_execution_indexes v6 to v7 by adding
-// those three indexes. Remove it after it is live.
-var PlanningIndexesStep = []string{eventsProjectResourceIndexSQL, reviewTransitionsAdmittedIndexSQL, reviewHostedPreflightChatCooldownIndexSQL}
-
 // reviewAutoEnrollTableSQL keeps a project's automatic enrollment rules and
 // the authorizer recorded when they were written. notice_revision is the
 // revision whose lost-authorizer notice was sent, so it is sent once.
 const reviewAutoEnrollTableSQL = `CREATE TABLE review_auto_enroll(project_id TEXT PRIMARY KEY REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),rules_json TEXT NOT NULL CHECK(length(CAST(rules_json AS BLOB))<=2048),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,credential_id TEXT NOT NULL,notice_revision INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)`
-
-// AutoEnrollStep upgrades review_scheduling v2 to v3 by adding automatic
-// enrollment rules. Remove it after it is live.
-var AutoEnrollStep = []string{reviewAutoEnrollTableSQL}
 
 // started_ahead_json lists the PRs ahead in the queue that a review started
 // before because their check took longer than the two-minute limit.
@@ -1507,67 +1495,9 @@ const reviewAttemptStartedAheadColumn = `started_ahead_json TEXT NOT NULL DEFAUL
 // it is live.
 var AttemptStartedAheadStep = []string{`ALTER TABLE review_execution_attempts ADD COLUMN ` + reviewAttemptStartedAheadColumn}
 
-// RouteEntriesStep upgrades review_route_policy v2 to v3 by adding route
-// entries. Remove it after it is live.
-var RouteEntriesStep = []string{routeEntriesTableSQL, routeEntryRevisionsTableSQL, routeEntriesPendingIndexSQL}
-
-// InboxMessageKindStep upgrades inbox v8 to v9. Existing messages take report
-// defaults. The additions leave message IDs, reply links and receipts intact.
-var InboxMessageKindStep = []string{
-	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxMessageKindColumn,
-	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxQuestionStateColumn,
-	`ALTER TABLE inbox_messages ADD COLUMN ` + inboxCloseReasonColumn,
-	`DROP INDEX inbox_sender_unacknowledged_page`,
-	InboxSenderUnacknowledgedIndexSQL,
-}
-
-// WorkerLaunchStartedStep upgrades jobs v16 to v17: a launch keeps the model
-// and effort its runtime reported. Remove it after it is live.
-var WorkerLaunchStartedStep = []string{
-	`ALTER TABLE worker_launches ADD COLUMN ` + workerLaunchStartedModelColumn,
-	`ALTER TABLE worker_launches ADD COLUMN ` + workerLaunchStartedEffortColumn,
-}
-
-// InboxPageQuestionsStep upgrades inbox v9 to v10. Remove it after it is live.
-var InboxPageQuestionsStep = []string{pageQuestionsTableSQL, pageQuestionsPageIndexSQL, pageQuestionsConversationIndexSQL}
-
-// InboxQuietCIStep upgrades inbox v10 to v11. The next step replaces the table
-// this one changed, so it has nothing left to do. Remove it after it is live.
-var InboxQuietCIStep = []string{}
-
-// InboxBranchNoticesStep upgrades inbox v11 to v12: inbox_contact_notices
-// becomes inbox_branch_notices, with the baseline's stored SQL. Remove it
-// after it is live.
-var InboxBranchNoticesStep = []string{
-	InboxBranchNoticeTableSQL,
-	`INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_contact_notices`,
-	`DROP TABLE inbox_contact_notices`,
-	InboxBranchNoticeRedIndexSQL,
-}
-
-// InboxFrictionReviewStep upgrades inbox v12 to v13: branch notices also hold
-// the mistakes log reminder. Remove it after it is live.
-var InboxFrictionReviewStep = []string{
-	`ALTER TABLE inbox_branch_notices RENAME TO inbox_branch_notices_old`,
-	InboxBranchNoticeTableSQL,
-	`INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM inbox_branch_notices_old`,
-	`DROP TABLE inbox_branch_notices_old`,
-	InboxBranchNoticeRedIndexSQL,
-}
-
 // InboxPageRepliesStep upgrades inbox v13 to v14: a page conversation belongs
 // to a person, who gets its replies in their inbox. Remove it after it is live.
 var InboxPageRepliesStep = []string{pageQuestionPeopleTableSQL, pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL}
-
-// CoordinatorRoleStep upgrades project_roles v1 to v2: the contact role becomes
-// the coordinator, with its history, its feed setting and any red-branch notice
-// still waiting to be sent. Remove it after it is live.
-var CoordinatorRoleStep = []string{
-	`UPDATE project_roles SET role='coordinator' WHERE role='contact'`,
-	`UPDATE project_role_history SET role='coordinator' WHERE role='contact'`,
-	`UPDATE operator_variable_history SET key='settings.:coordinator.feed' WHERE key='settings.:contact.feed'`,
-	`UPDATE metadata SET value=replace(value,'"pending_contact":','"pending_notice":') WHERE key LIKE 'instance_health:branch_ci:%'`,
-}
 
 // A worker whose CI wait ended before CI settled gets the result as a message.
 const reviewCIWaitsTableSQL = `CREATE TABLE review_ci_waits (
@@ -1590,67 +1520,6 @@ const reviewCIResultsTableSQL = `CREATE TABLE review_ci_results (
  sent_at TEXT NOT NULL,
  PRIMARY KEY(project_id,pull_number,head_sha,result)
 )`
-
-// ReviewCINoticesStep upgrades review_notifications v1 to v2. PRs that are open
-// at the upgrade count as announced on their current head, so the first pass
-// does not repeat every result. CROSS JOIN starts from the current PRs; SQLite
-// otherwise reads every stored PR version. Remove it after it is live.
-var ReviewCINoticesStep = []string{
-	reviewCIWaitsTableSQL,
-	reviewCIResultsTableSQL,
-	`INSERT INTO review_ci_results(project_id,pull_number,head_sha,result,base_sha,sent_at)
- SELECT c.project_id,c.number,v.head_sha,r.value,v.base_sha,strftime('%Y-%m-%dT%H:%M:%SZ','now')
- FROM review_current_pulls c
- CROSS JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
- CROSS JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
- CROSS JOIN json_each('["success","failure"]') r
- WHERE v.state='open' AND length(v.head_sha)=40`,
-}
-
-// InstanceHealthJobBlockerStep upgrades the live instance_health 5 to 6
-// (3a8fdd6f9): the issue table gains the job_blocked kind and excluded_worker,
-// and job creators get an index. It rebuilds the table under its own name so
-// the stored SQL matches the baseline exactly. Remove it after it is live.
-var InstanceHealthJobBlockerStep = []string{
-	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v5`,
-	instanceHealthIssuesTable,
-	`INSERT INTO instance_health_issues(id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at,project_id,recipient,escalated_at) SELECT id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at,project_id,recipient,escalated_at FROM instance_health_issues_v5`,
-	`DROP TABLE instance_health_issues_v5`,
-	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
-	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
-	jobCreatorEventIndex,
-}
-
-// InstanceHealthJobAttentionStep adds the quiet work and launch condition kinds.
-var InstanceHealthJobAttentionStep = []string{
-	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v6`,
-	instanceHealthIssuesTable,
-	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v6`,
-	`DROP TABLE instance_health_issues_v6`,
-	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
-	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
-}
-
-// InstanceHealthCPUStep adds the overload kind (CPU saturation, refused requests).
-var InstanceHealthCPUStep = []string{
-	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v8`,
-	instanceHealthIssuesTable,
-	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v8`,
-	`DROP TABLE instance_health_issues_v8`,
-	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
-	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
-}
-
-// InstanceHealthChatLimitStep upgrades instance_health v9 to v10 by adding the
-// CodeRabbit chat limit kind. Remove it after it is live.
-var InstanceHealthChatLimitStep = []string{
-	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v9`,
-	instanceHealthIssuesTable,
-	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v9`,
-	`DROP TABLE instance_health_issues_v9`,
-	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
-	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
-}
 
 // computersTable keeps the latest reading, state and recent events of each
 // computer a wake helper reports on. held stops new workers for it.
@@ -1676,36 +1545,23 @@ const phoneAlertsTable = `CREATE TABLE phone_alerts (id INTEGER PRIMARY KEY AUTO
 // list of sent phone alerts. Remove it after it is live.
 var InstanceHealthPhoneAlertsStep = []string{phoneAlertsTable}
 
-// InstanceHealthDeployWaitStep adds the host deployment custody wait kind.
-var InstanceHealthDeployWaitStep = []string{
-	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v7`,
+// InstanceHealthCIReadStep upgrades instance_health v12 to v13 by accepting the
+// ci_read_failed kind. Without it one such alert failed the whole round of
+// checks. Remove it after it is live.
+var InstanceHealthCIReadStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v12`,
 	instanceHealthIssuesTable,
-	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v7`,
-	`DROP TABLE instance_health_issues_v7`,
+	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v12`,
+	`DROP TABLE instance_health_issues_v12`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
 }
 
 const managedBackupPublicationsTable = `CREATE TABLE managed_backup_publications(bundle_id TEXT PRIMARY KEY,destination TEXT NOT NULL,source_instance_id TEXT NOT NULL)`
 
-// ManagedBackupPublicationsStep upgrades managed_backup_publications v1 to v2:
-// the unfinished creation is recorded before it starts, which replaces the
-// permanent hold kept after a failed registration. Remove it after it is live.
-var ManagedBackupPublicationsStep = []string{
-	`DROP TABLE managed_backup_publication_holds`,
-	managedBackupPublicationsTable,
-}
-
 // Both endpoint indexes support the automatic intent digest's separate
 // project-scoped reads in ID order, across all retained route states.
 const (
-	reviewFindingRouteBasisSourceIndexSQL = `CREATE INDEX review_finding_routes_basis_source ON review_finding_routes(project_id,source_pull_number,id)`
-	reviewFindingRouteBasisTargetIndexSQL = `CREATE INDEX review_finding_routes_basis_target ON review_finding_routes(project_id,target_pull_number,id)`
+	ReviewFindingRouteBasisSourceIndexSQL = `CREATE INDEX review_finding_routes_basis_source ON review_finding_routes(project_id,source_pull_number,id)`
+	ReviewFindingRouteBasisTargetIndexSQL = `CREATE INDEX review_finding_routes_basis_target ON review_finding_routes(project_id,target_pull_number,id)`
 )
-
-// FindingRouteBasisIndexesStep upgrades review_execution_indexes v7 to v8.
-// Remove it after every supported store has run it.
-var FindingRouteBasisIndexesStep = []string{
-	reviewFindingRouteBasisSourceIndexSQL,
-	reviewFindingRouteBasisTargetIndexSQL,
-}

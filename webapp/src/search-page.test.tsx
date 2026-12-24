@@ -158,6 +158,43 @@ describe('search page', () => {
     expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
   });
 
+  it('explains terminal empty pages with positive indexed counts', () => {
+    const message = 'No current matches on this page. The indexed count may include records that have changed.';
+    const allPath = '/projects/project_one/search?q=backup';
+    const kindPath = allPath + '&kind=job';
+    fixture.query.data = results({ items: [], has_more: false });
+    expect(page(allPath)).toContain(message);
+    expect(page(allPath)).not.toContain('Nothing matches these words.');
+    fixture.query.data = results({ kind: 'job', items: [], has_more: false });
+    expect(page(kindPath)).toContain(message);
+    expect(page(kindPath)).not.toContain('Nothing matches these words.');
+  });
+
+  it('keeps advancing empty pages pageable and distinct from terminal empty pages', () => {
+    fixture.query.data = results({ kind: 'job', items: [], has_more: true, cursor: 'next' });
+    const html = page('/projects/project_one/search?q=backup&kind=job');
+    expect(html).not.toContain('No current matches on this page.');
+    expect(html).not.toContain('Nothing matches these words.');
+    const next = /<button[^>]*aria-label="Next matches"[^>]*>/.exec(html)?.[0];
+    expect(next).toBeDefined();
+    expect(next).not.toContain('disabled');
+  });
+
+  it('keeps zero-count and mixed current results distinct from terminal stale pages', () => {
+    const allPath = '/projects/project_one/search?q=backup';
+    fixture.query.data = results({ counts: { job: 0, note: 0, finding: 0 }, items: [] });
+    expect(page(allPath)).toContain('Nothing matches these words.');
+    expect(page(allPath)).not.toContain('No current matches on this page.');
+    fixture.query.data = results({ kind: 'note', items: [] });
+    expect(page(allPath + '&kind=note')).toContain('Nothing matches these words.');
+    expect(page(allPath + '&kind=note')).not.toContain('No current matches on this page.');
+    fixture.query.data = results({ items: [finding] });
+    const mixed = page(allPath);
+    expect(mixed).toContain('<mark>Backup</mark><span> lock is never released</span>');
+    expect(mixed).not.toContain('No current matches on this page.');
+    expect(mixed).not.toContain('Nothing matches these words.');
+  });
+
   it('distinguishes too many UTF-8 bytes from an invalid word count', () => {
     fixture.query.data = results({ query: 'é'.repeat(100), items: [], counts: { job: 0, note: 0, finding: 0 } });
     const exact = page('/projects/project_one/search?q=' + encodeURIComponent('é'.repeat(100)));

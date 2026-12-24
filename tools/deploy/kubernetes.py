@@ -195,8 +195,8 @@ HEALTH_FLAGS = {"--health-push-url-file": "/operator/health-push.url",
                 "--restore-proof-health-file": "/operator-health/restore-proof.json"}
 
 MERGE_GATE_FLAGS = {"--merge-gate-config": "/operator/merge-gate.json"}
-# The Service and the origin in examples/page-pictures.kubernetes.yaml.
-PAGE_PICTURE_FLAGS = {"--page-picture-service": "http://firecontroller-page-pictures:8090",
+# The connection and the origin in examples/page-pictures.kubernetes.yaml.
+PAGE_PICTURE_FLAGS = {"--page-picture-service": "socket",
                       "--page-picture-origin": "http://127.0.0.1"}
 
 
@@ -226,6 +226,13 @@ def managed_backup_args(current, option, value):
     if skip:
         raise ValueError("invalid existing controller arguments")
     return args + [option, str(value)]
+
+
+def page_picture_mode(requested, current):
+    """An ordinary deploy moves the first version's plain address, which fcd now refuses, to the sockets."""
+    if requested is None and "http://firecontroller-page-pictures:8090" in (current or []):
+        return "enable"
+    return requested
 
 
 def fixed_flag_args(current, mode, flags):
@@ -491,10 +498,11 @@ def main():
     desired_args = managed_backup_args(desired_args, "--backup-max-bytes", args.backup_max_bytes)
     desired_args = managed_backup_args(desired_args, "--backup-keep", args.backup_keep)
     desired_args = fixed_flag_args(desired_args, args.merge_gate_mode, MERGE_GATE_FLAGS)
-    desired_args = fixed_flag_args(desired_args, args.page_picture_mode, PAGE_PICTURE_FLAGS)
+    picture_mode = page_picture_mode(args.page_picture_mode, desired_args)
+    desired_args = fixed_flag_args(desired_args, picture_mode, PAGE_PICTURE_FLAGS)
     change_args = (args.backup_max_bytes is not None or args.backup_keep is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
                    or args.instance_health_mode is not None or args.merge_gate_mode is not None
-                   or args.page_picture_mode is not None)
+                   or picture_mode is not None)
     if not args.recover_crashloop:
         if api("GET", "/api/v1/instance").get("instance_id") != args.instance_id:
             p.error("unexpected service instance")

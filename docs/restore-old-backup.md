@@ -53,4 +53,12 @@ A copy must be [activated](backups.md) with its own release before any release w
 /private/fcd-CURRENT migrate --data-dir /private/restored --timeout 30m --validate-source
 ```
 
-Each release carries only recent upgrade steps. If `migrate` refuses with `schema_unsupported`, build the last release before the refused domain's step was removed, migrate with that one first, then try the current release again. `git log -S'STEP_NAME' -- internal/` finds where a step was removed. Keep an untouched copy of the restored directory before each step.
+Each release carries only recent upgrade steps. For every backup in the table above, and any later one up to `7e8ff340c`, go through `7e8ff340c`, which has all the steps they need. The current release refuses the copy until then, and changes nothing in it.
+
+```sh
+/private/fcd-7e8ff340c migrate --data-dir /private/restored --timeout 30m --validate-source
+```
+
+Then run the `migrate` above again with the current release. On 24 December 2026 this brought the oldest backup still kept, from 20 December, up to date with every check passing. The upgrade itself took under a second.
+
+For any other gap, if `migrate` refuses with `schema_unsupported`, build the last release before the refused domain's step was removed, migrate with that one first, then try the current release again. `git log -S'STEP_NAME' -- internal/` finds where a step was removed. Keep an untouched copy of the restored directory before each step.
