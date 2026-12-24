@@ -12,6 +12,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // A CI pass is the project coordinator's word that one PR's CI is green on one
@@ -66,7 +67,22 @@ func (e *Engine) passMergeCIHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, json.RawMessage(receipt))
+	// An old key replays its old receipt, but a failure may have ended that
+	// pass since. Only a new pass counts then, so don't report success.
+	var saved mergeCIPassReceipt
+	if err = json.Unmarshal(receipt, &saved); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	passed, err := e.MergeGateCIPassed(r.Context(), scope.ProjectID, saved.PullNumber, saved.HeadSHA)
+	if err == nil && !passed {
+		err = core.Fail("ci_pass_ended", "This pass has ended: FireController has read this commit's CI as failed since. Check the CI again and pass the commit with a new idempotency key.", http.StatusConflict)
+	}
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, receipt)
 }
 
 func passMergeCITx(ctx context.Context, tx *sql.Tx, scope core.Scope, request mergeCIPassRequest, now time.Time) (mergeCIPassReceipt, error) {
@@ -79,10 +95,12 @@ func passMergeCITx(ctx context.Context, tx *sql.Tx, scope core.Scope, request me
 		return none, core.Fail("coordinator_required", "Only this project's coordinator can pass a PR whose CI can't be read. Ask the coordinator to check the CI and pass it.", http.StatusForbidden)
 	}
 	var state, head, ci string
-	err = tx.QueryRowContext(ctx, `SELECT v.state,v.head_sha,v.ci_state FROM review_current_pulls c
+	var gateOnly bool
+	err = tx.QueryRowContext(ctx, `SELECT v.state,v.head_sha,v.ci_state,
+ EXISTS(SELECT 1 FROM review_ci_gate_only_failures g WHERE g.project_id=v.project_id AND g.pull_number=v.number AND g.head_sha=v.head_sha) FROM review_current_pulls c
  JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
  JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
- WHERE c.project_id=? AND c.number=?`, scope.ProjectID, request.PullNumber).Scan(&state, &head, &ci)
+ WHERE c.project_id=? AND c.number=?`, scope.ProjectID, request.PullNumber).Scan(&state, &head, &ci, &gateOnly)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && state != "open" {
 		return none, core.Fail("not_found", "That PR is not an open PR on this project's review queue.", http.StatusNotFound)
 	}
@@ -92,7 +110,7 @@ func passMergeCITx(ctx context.Context, tx *sql.Tx, scope core.Scope, request me
 	if head != request.HeadSHA {
 		return none, &core.Error{Code: "ci_pass_head_changed", Message: "The PR has a different commit now. Check the CI of the current one and pass that.", Status: http.StatusConflict, Details: map[string]any{"current_head_sha": head}}
 	}
-	if ci == "failure" {
+	if ci == "failure" && !gateOnly {
 		return none, core.Fail("ci_pass_failed_checks", "FireController read this commit's CI and a required check failed, so it can't be passed. Fix the check or rerun it.", http.StatusConflict)
 	}
 	receipt := mergeCIPassReceipt{PullNumber: request.PullNumber, HeadSHA: head, Reason: request.Reason, WorkerID: coordinator, PassedAt: now.Format(time.RFC3339Nano)}
@@ -114,6 +132,38 @@ func passMergeCITx(ctx context.Context, tx *sql.Tx, scope core.Scope, request me
 		Reason     string `json:"reason"`
 	}{receipt.PullNumber, receipt.Reason})
 	return receipt, err
+}
+
+// ownCIFailed reports a failed required check other than FireController's own
+// review gate. That one is red for open reviews and says nothing about the CI.
+func ownCIFailed(o reviewprovider.CIObservation) bool {
+	gate := false
+	for _, check := range o.Assessment.Checks {
+		if check.State != "failed" {
+			continue
+		}
+		if !strings.EqualFold(check.Context, reviewprovider.MergeGateContext) {
+			return true
+		}
+		gate = true
+	}
+	return o.State == "failed" && !gate
+}
+
+// settleMergeCIRead applies one CI read to the coordinator's pass: a failure of
+// the commit's own CI ends it. A failure of the review gate alone is kept, so
+// the stored red CI state doesn't refuse a pass (passMergeCITx).
+func settleMergeCIRead(ctx context.Context, tx *sql.Tx, project string, number int64, head string, o reviewprovider.CIObservation) error {
+	failed := ownCIFailed(o)
+	if o.State == "failed" && !failed {
+		_, err := tx.ExecContext(ctx, `INSERT INTO review_ci_gate_only_failures(project_id,pull_number,head_sha) VALUES(?,?,?)
+ ON CONFLICT(project_id,pull_number) DO UPDATE SET head_sha=excluded.head_sha`, project, number, head)
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM review_ci_gate_only_failures WHERE project_id=? AND pull_number=?`, project, number); err != nil || !failed {
+		return err
+	}
+	return withdrawMergeCIPass(ctx, tx, project, number, head)
 }
 
 // withdrawMergeCIPass ends a pass once the CI of its commit was read as failed.

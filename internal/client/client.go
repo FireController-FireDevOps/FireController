@@ -947,6 +947,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "ci_pass_head_changed":
 			result.Message = "The PR has a different commit now, so nothing was passed."
 			result.Action = "Check the required checks of the PR's current commit on GitHub, then pass that head_sha with a new idempotency key."
+		case "ci_pass_ended":
+			result.Message = "This pass has ended: FireController has read this commit's CI as failed since. Nothing was passed."
+			result.Action = "Check the required checks on GitHub again. If they all pass now and the CI still can't be read, pass the commit with a new idempotency key."
 		case "ci_pass_failed_checks":
 			result.Message = "FireController read this commit's CI and a required check failed, so it can't be passed."
 			result.Action = "Fix the failing check or rerun it. review_ci_pass is only for CI that can't be read."
