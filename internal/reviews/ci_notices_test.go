@@ -198,10 +198,13 @@ func TestCIWaitEndingAfterTheResultStillGetsIt(t *testing.T) {
 	if got := recipients(sentCINotices(t, f)); !slices.Equal(got, []string{"participant", "uninvolved"}) {
 		t.Fatal(got)
 	}
+	if _, err := f.store.DB().Exec(`INSERT INTO review_ci_gate_only_failures(project_id,pull_number,head_sha) SELECT project_id,pull_number,head_sha FROM review_ci_results`); err != nil {
+		t.Fatal(err)
+	}
 	p.State = "merged"
 	settleCI(t, f, p, CIResult{})
 	var left int
-	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM review_ci_waits)+(SELECT count(*) FROM review_ci_results)`).Scan(&left); err != nil || left != 0 {
+	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM review_ci_waits)+(SELECT count(*) FROM review_ci_results)+(SELECT count(*) FROM review_ci_gate_only_failures)`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d CI rows left after the merge: %v", left, err)
 	}
 }
