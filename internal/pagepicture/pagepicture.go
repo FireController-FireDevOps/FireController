@@ -323,8 +323,9 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 }
 
 // samePage reports whether the browser is still on the page it was sent to. The
-// website may write the project's handle for its ID, and it forwards two former
-// addresses: the project map, and the review queue on the project's first page.
+// website may write the project's handle for its ID, and it forwards former
+// addresses: the project map, the review queue on the project's first page, a
+// worker's inbox, and a conversation, which opens on the page of a worker in it.
 func samePage(asked, reached, project, handle string) bool {
 	page := strings.TrimPrefix(asked, "/projects/"+project)
 	pages := []string{page}
@@ -334,9 +335,26 @@ func samePage(asked, reached, project, handle string) bool {
 	if !strings.HasPrefix(page, "/") && strings.Contains(page, "#review-") {
 		pages = append(pages, "/reviews"+page)
 	}
+	inbox, _, _ := strings.Cut(page, "#")
+	if search, ok := strings.CutPrefix(inbox, "/inbox?"); ok {
+		if query, err := url.ParseQuery(search); err == nil && len(query["worker_id"]) == 1 {
+			pages = append(pages, "/workers/"+query.Get("worker_id"))
+		}
+	}
+	inbox, _, _ = strings.Cut(inbox, "?")
+	conversation, isConversation := strings.CutPrefix(inbox, "/inbox/")
 	for _, home := range []string{"/projects/" + project, "/projects/" + handle} {
-		if below, ok := strings.CutPrefix(reached, home); ok && slices.Contains(pages, below) {
+		below, ok := strings.CutPrefix(reached, home)
+		if !ok {
+			continue
+		}
+		if slices.Contains(pages, below) {
 			return true
+		}
+		if below, ok = strings.CutPrefix(below, "/workers/"); ok && isConversation {
+			if worker, search, _ := strings.Cut(below, "?"); worker != "" && !strings.ContainsAny(worker, "/#") && search == "conversation="+conversation {
+				return true
+			}
 		}
 	}
 	return false
