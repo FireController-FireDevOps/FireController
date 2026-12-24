@@ -60,6 +60,17 @@ func TestPagePictureToolConfiguredReturnsAnImage(t *testing.T) {
 	for _, args := range []map[string]any{{"page": "reviews", "project_id": other}, {"page": "/projects/" + other}, {"page": "reviews", "url": "https://example.invalid"}, {"page": "job"}} {
 		errorResult(t, call(t, remote, "page_picture", args), "invalid_arguments", bearer)
 	}
+	// Optional schema strings may be omitted, but explicitly null or empty is invalid.
+	for _, session := range []*mcp.ClientSession{remote, local} {
+		for _, args := range []map[string]any{
+			{"page": "reviews", "size": nil}, {"page": "reviews", "id": nil}, {"page": nil},
+			{"page": "reviews", "size": ""}, {"page": "reviews", "id": ""},
+		} {
+			t.Run("invalid optional value", func(t *testing.T) {
+				errorResult(t, call(t, session, "page_picture", args), "invalid_arguments", bearer)
+			})
+		}
+	}
 	if asked != 2 {
 		t.Fatalf("browser asked %d times", asked)
 	}

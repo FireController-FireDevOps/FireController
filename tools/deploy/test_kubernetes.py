@@ -586,7 +586,8 @@ class RolloutSequenceTests(unittest.TestCase):
                  retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
-                 running_identity=True, missing_option=None):
+                 running_identity=True, missing_option=None, page_picture_mode=None,
+                 expected_page_picture_args=None, expected_page_picture_preflight=None):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -672,6 +673,12 @@ class RolloutSequenceTests(unittest.TestCase):
                 self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_digest))
                 self.assertIn("/fcd " + deployment.DAEMON_LOCK_CAPABILITY, pod["spec"]["containers"][0]["command"][-1])
                 checks[pod["metadata"]["name"]] = pod["spec"]["containers"][0]["image"]
+                if (expected_page_picture_preflight is not None
+                        and pod["spec"]["containers"][0]["image"] == image):
+                    self.assertEqual(
+                        pod["spec"]["containers"][0]["command"][-1].split("; ", 2)[1],
+                        expected_page_picture_preflight,
+                    )
                 if missing_option is not None and pod["spec"]["containers"][0]["image"] == image:
                     if missing_option + "=" in pod["spec"]["containers"][0]["command"][-1]:
                         unsupported.add(pod["metadata"]["name"])
@@ -699,6 +706,8 @@ class RolloutSequenceTests(unittest.TestCase):
                     expected_args = deployment.remote_mcp_args(expected_args, remote_mode, "https://controller.example")
                 if retention_mode is not None:
                     expected_args = deployment.retention_args(expected_args, retention_mode)
+                if expected_page_picture_args is not None:
+                    expected_args = expected_page_picture_args
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0].get("args", []), expected_args)
                 current = changed
                 current["metadata"]["resourceVersion"] = "8"
@@ -720,6 +729,8 @@ class RolloutSequenceTests(unittest.TestCase):
                 argv.extend(["--remote-mcp-mode", remote_mode])
             if retention_mode is not None:
                 argv.extend(["--retention-mode", retention_mode])
+            if page_picture_mode is not None:
+                argv.extend(["--page-picture-mode", page_picture_mode])
             output = io.StringIO()
             with (mock.patch("sys.argv", argv),
                   mock.patch.dict(os.environ, lease_environment or {}, clear=True),
@@ -844,6 +855,35 @@ class RolloutSequenceTests(unittest.TestCase):
                 actions, _ = self.exercise(remote_mode=mode, controller_args=now)
                 self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
         self.exercise(remote_mode="enable", controller_args=now, memory="1Gi", retention_mode="enabled")
+
+    def test_page_picture_modes_replace_args_and_preflight_target_image(self):
+        unrelated = ["--data-dir", "/data", "--retention-interval=6h"]
+        current = unrelated + ["--page-picture-service=http://old:8090",
+                               "-page-picture-origin", "http://old", "--page-pictures-enabled=false"]
+        enabled = unrelated + ["--page-picture-service=http://firecontroller-page-pictures:8090",
+                               "--page-picture-origin=http://127.0.0.1", "--page-pictures-enabled=true"]
+        probes = ("/fcd --page-picture-service=http://127.0.0.1:8090 "
+                  "--page-picture-origin=http://127.0.0.1 --page-pictures-enabled=true "
+                  "--help >/dev/null 2>&1")
+        for mode, expected, preflight in (
+                ("enable", enabled, probes), ("disable", unrelated, "/fcd --help >/dev/null 2>&1")):
+            with self.subTest(mode=mode):
+                actions, http = self.exercise(
+                    page_picture_mode=mode, controller_args=current,
+                    expected_page_picture_args=expected, expected_page_picture_preflight=preflight,
+                )
+                self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+                self.assertIn(("POST", "deployment-drain"), http)
+
+        for option in ("--page-picture-service", "--page-picture-origin", "--page-pictures-enabled"):
+            with self.subTest(missing_option=option):
+                actions, http = self.exercise(
+                    page_picture_mode="enable", controller_args=unrelated, missing_option=option,
+                    expected_page_picture_preflight=probes,
+                )
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+                self.assertTrue(any(action[0] == "delete" for action in actions))
 
     def test_remote_mcp_checks_actually_observed_args_and_never_replaces_twice(self):
         for mode, observed in (("enable", []), ("disable", ["--remote-mcp-origin=https://old.example"]),

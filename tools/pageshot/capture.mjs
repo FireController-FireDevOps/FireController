@@ -73,23 +73,23 @@ export function captureLoadingState({ full, maxFullHeight }) {
   return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
-async function settle(page, budget, refused, full, authenticated) {
-  const deadline = Date.now() + budget;
+async function settle(page, deadline, refused, full, authenticated) {
   let previous = '';
   let still = 0;
   let formSince = 0;
   let signedIn = false;
   while (Date.now() < deadline) {
-    const now = await page.evaluate(captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
+    const now = await evaluateBefore(page, deadline, captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT }, undefined, true);
+    if (!now) break;
     signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
-    if (authenticated && formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
-    still = (!authenticated || (now.signedIn && !now.signInForm)) && !now.waiting && now.shape === previous ? still + 1 : 0;
+    if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
+    still = !now.signInForm && (!authenticated || now.signedIn) && !now.waiting && now.shape === previous ? still + 1 : 0;
     previous = now.shape;
     if (still >= 4) return 'ready';
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(Math.max(0, Math.min(250, deadline - Date.now())));
   }
-  return authenticated && (!signedIn || formSince) ? 'signed-out' : 'still-loading';
+  return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
 // Keep only bounded same-origin path labels. Never read a browser failure
@@ -159,15 +159,20 @@ export function observeCaptureOrigin(page, origin) {
   };
 }
 
-// evaluate has no per-call timeout; a never-settled font promise must not
-// retain the capture context indefinitely. The caller's finally closes it.
-async function waitForFonts(page, budget) {
+// Playwright evaluate has no per-call timeout. Race the driver-side call
+// against the same deadline, and let capture's finally close the context.
+async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.', allowExpired = false) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    if (allowExpired) return undefined; // Settling may finish between its loop check and this call.
+    stop(message);
+  }
   let timer;
   try {
-    await Promise.race([
-      page.evaluate(() => document.fonts.ready.then(() => undefined)),
+    return await Promise.race([
+      page.evaluate(fn, arg),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Stop('The page fonts did not become ready. No picture was taken.')), Math.min(budget, 5000));
+        timer = setTimeout(() => reject(new Stop(message)), remaining);
       }),
     ]);
   } finally {
@@ -204,24 +209,26 @@ export async function capture(browser, { origin, target, size, full = false, coo
     const page = await context.newPage();
     const failures = observeFailures(page, origin);
     const requireOrigin = observeCaptureOrigin(page, origin);
+    const captureDeadline = Date.now() + settleBudget + 5000;
     const response = await page
       .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
       .catch(() => null);
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
     requireOrigin(response.url());
-    const state = await settle(page, settleBudget, failures.refused, full, Boolean(cookie || binding));
+    const state = await settle(page, Math.min(captureDeadline, Date.now() + settleBudget), failures.refused, full, Boolean(cookie || binding));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
-    await waitForFonts(page, settleBudget);
-    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
+    const height = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.documentElement.scrollHeight);
     const { viewport } = SIZES[size];
     requireOrigin();
-    const image = await page.screenshot(
-      full
-        ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } }
-        : {},
-    );
-    const text = await page.evaluate(() => document.body.innerText);
+    const remaining = captureDeadline - Date.now();
+    if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
+    const image = await page.screenshot({
+      timeout: remaining,
+      ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
+    });
+    const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
     requireOrigin();
     return {
       image,

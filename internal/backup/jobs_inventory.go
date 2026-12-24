@@ -291,10 +291,16 @@ func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx, versions map[string]
 
 // The exact endpoint checks use the history primary key. Aggregate the
 // latest retained title and clear revisions once rather than rescanning
-// each job's history range for every durable change entry.
-const jobChangeEntryHistoryConsistency = `WITH latest AS MATERIALIZED (
- SELECT h.project_id,h.job_id,h.title,max(h.revision) AS revision
+// each job's history range for every durable change entry. A surviving active
+// first revision also proves no clear after it, even across a retention gap.
+const jobChangeEntryHistoryConsistency = `WITH oldest AS MATERIALIZED (
+ SELECT project_id,job_id,min(first_revision) AS revision
+ FROM job_change_entries GROUP BY project_id,job_id
+), latest AS MATERIALIZED (
+ SELECT h.project_id,h.job_id,h.title,max(h.revision) AS revision,
+ min(CASE WHEN h.revision>=o.revision THEN h.revision END) AS first_proven
  FROM job_summary_history h
+ LEFT JOIN oldest o ON o.project_id=h.project_id AND o.job_id=h.job_id
  LEFT JOIN job_summaries c ON c.project_id=h.project_id AND c.job_id=h.job_id
  WHERE h.title<>'' OR h.revision<=c.revision
  GROUP BY h.project_id,h.job_id,h.title
@@ -308,7 +314,7 @@ SELECT 1 FROM job_change_entries e
  WHERE c.job_id IS NULL OR e.last_revision>c.revision
  OR first.title<>e.title OR first.created_at<>e.original_at
  OR last.title<>e.title OR last.body<>e.body
- OR corrected.revision>e.last_revision
+ OR corrected.revision>e.last_revision OR corrected.first_proven<e.first_revision
  OR cleared.revision>=e.first_revision
  LIMIT 1`
 

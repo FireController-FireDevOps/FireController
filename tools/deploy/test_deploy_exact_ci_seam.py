@@ -93,10 +93,11 @@ class DeployCiSeamTest(unittest.TestCase):
                      if isinstance(node, ast.FunctionDef) and node.name in names]
         code = compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec")
         source = "a" * 40
-        for recover, confirm, managed in (
-                (False, False, False), (True, False, False), (False, True, False),
-                (True, True, False), (False, False, True)):
-            with self.subTest(recover=recover, confirm=confirm, managed=managed):
+        for recover, confirm, managed, page_picture_mode in (
+                (False, False, False, None), (True, False, False, None), (False, True, False, None),
+                (True, True, False, None), (False, False, True, None),
+                (False, False, False, "enable"), (False, False, False, "disable")):
+            with self.subTest(recover=recover, confirm=confirm, managed=managed, page_picture_mode=page_picture_mode):
                 verify = Mock(side_effect=SystemExit("required CI pending or missing"))
                 read_live = Mock(return_value=source)
                 run, phase, ensure_queued = Mock(), Mock(), Mock()
@@ -117,10 +118,10 @@ class DeployCiSeamTest(unittest.TestCase):
                 options = SimpleNamespace(
                     dry_run=False, recover_crashloop=recover, confirm_prior_outcome=confirm,
                     managed_coderabbit_cli=managed, retention_mode=None, backup_max_bytes=None,
-                    remote_mcp_mode=None, page_picture_mode=None, instance_health_mode=None, merge_gate_mode=None,
+                    remote_mcp_mode=None, page_picture_mode=page_picture_mode, instance_health_mode=None, merge_gate_mode=None,
                     tmp_size_limit=None, detach_coderabbit_mount=None,
                 )
-                if recover or confirm or managed:
+                if recover or confirm or managed or page_picture_mode is not None:
                     with self.assertRaisesRegex(SystemExit, "pending or missing"):
                         scope["run_pinned"](options, source, [], ensure_queued)
                     read_live.assert_not_called()
