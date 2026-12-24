@@ -230,7 +230,7 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 	draft := reason == cliDraftWait
 	retryableCLI := scheduling && retryableUnusedPreparationReason(o.Channel, reason)
 	gated := reason == sourceGateReason
-	if !gated && !draft && !retryableCLI && !chatGate && !stopped && !(scheduling && (reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == ReviewOrderChangedReason)) {
+	if !gated && !draft && !retryableCLI && !chatGate && !stopped && !(scheduling && (reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == DispatchHeldReason || reason == ReviewOrderChangedReason)) {
 		return Operation{}, false, nil
 	}
 	expectedState := "held"
