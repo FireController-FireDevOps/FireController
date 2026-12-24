@@ -213,12 +213,12 @@ export function HeaderUtilitiesSkeleton() {
   );
 }
 
-export function WorkspaceSkeleton({ sidebar = false }: { sidebar?: boolean }) {
+export function WorkspaceSkeleton({ sidebar = false, folded = false }: { sidebar?: boolean; folded?: boolean }) {
   return (
     <main className="workspace workspace-skeleton" role="status">
       <span className="visually-hidden">Opening project</span>
       <div aria-hidden="true">
-        <DeliveryHeroSkeleton />
+        {folded ? <div className="folded-hero folded-hero-loading" /> : <DeliveryHeroSkeleton />}
         <div className="skeleton-navigation">
           <span className="skeleton-line" />
         </div>

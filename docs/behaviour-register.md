@@ -461,6 +461,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (wanted the parts more distinct, and picked "Zones" from three looks).
 - **Pinned by.** Nothing can test the look. It is CSS in `webapp/src/job-questions.css`, checked in the demo at 390px and 1280px.
 
+### A person's inbox starts with their questions
+
+- **Rule.** The project banner with the review queue is folded into one bar on a person's own inbox, so the first question shows without scrolling. A tap opens it. Every other page keeps it open.
+- **Origin.** The user, 24 Dec 2026.
+- **Pinned by.** `webapp/src/project-views.test.tsx`: `folds the banner only on the person's own inbox, one tap from open`.
+
 ### An agent's login works only as that agent
 
 - **Rule.** A new login that can read and write names the one worker it acts as. Acting as every worker has to be asked for (`any_worker`). Giving a read-only login write needs the same choice, and so does adding a login that names no worker to another project with write. Logins for people (read-only or manage), shared plugin sign-ins and logins that already exist are unchanged.
