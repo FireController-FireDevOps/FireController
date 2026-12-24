@@ -53,6 +53,8 @@ test('full loading check includes only the actual captured document height', () 
   });
   save('innerHeight', 900);
   save('scrollY', 0);
+  let visibility = 'visible';
+  save('getComputedStyle', () => ({ visibility }));
   try {
     const waiting = (full) => captureLoadingState({full, maxFullHeight: MAX_FULL_HEIGHT}).waiting;
     assert.equal(waiting(false), false);
@@ -66,6 +68,11 @@ test('full loading check includes only the actual captured document height', () 
     top = 50;
     assert.equal(waiting(false), true);
     assert.equal(waiting(true), true);
+    for (const hidden of ['hidden', 'collapse']) {
+      visibility = hidden;
+      assert.equal(waiting(true), false);
+      assert.equal(waiting(false), false);
+    }
   } finally {
     for (const [key, descriptor] of Object.entries(definitions)) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -132,7 +139,7 @@ function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false,
       if (stuckFonts) return new Promise(() => {});
       return;
     }
-    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0};
+    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0,signedIn,signInForm};
     return 'Fixture text';
   };
   page.screenshot = async () => { calls.screenshots++; return Buffer.from('fixture'); };
@@ -196,7 +203,7 @@ test('slow navigation and a continually loading page preserve the final capture 
       return { waiting: true, signedIn: true, signInForm: false, shape: '900:12' };
     }
     if (String(fn).includes('document.fonts.ready')) { fontStarted = now; return; }
-    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0};
+    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0,signedIn:true,signInForm:false};
     return 'Fixture text';
   };
   page.screenshot = async options => { finalTimeout = options.timeout; return Buffer.from('fixture'); };
@@ -212,4 +219,63 @@ test('slow navigation and a continually loading page preserve the final capture 
   assert.ok(fontStarted <= 106000, fontStarted);
   assert.ok(finalTimeout >= 4000 && finalTimeout <= 6000, finalTimeout);
   assert.equal(closed, true);
+});
+
+function changingFrame({ persistent = false, loseAuth = false, scrollDrift = false } = {}) {
+  const page = fakePage();
+  const calls = { screenshots: [], closed: false, scrolls: [] };
+  page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
+  page.waitForTimeout = async () => {};
+  page.evaluate = async (fn, arg) => {
+    if (fn === captureLoadingState) return { waiting: false, signedIn: true, signInForm: false, shape: '900:12' };
+    const source = String(fn);
+    if (source.includes('window.scrollTo')) { calls.scrolls.push(arg); return true; }
+    if (source.includes('document.fonts.ready')) return;
+    if (source.includes('scrollHeight')) {
+      const height = scrollDrift ? 1800 : 7900 + 200 * (persistent ? calls.screenshots.length : Math.min(1,calls.screenshots.length));
+      const frame = { height, scrolled: scrollDrift ? 800 + 100 * Math.min(1,calls.screenshots.length) : 0, signedIn: !loseAuth || calls.screenshots.length === 0, signInForm: loseAuth && calls.screenshots.length > 0 };
+      if (source.includes('querySelector')) return frame;
+      return frame;
+    }
+    return 'Fixture text';
+  };
+  page.screenshot = async options => { calls.screenshots.push(options); return Buffer.from(String(calls.screenshots.length)); };
+  const context = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
+    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed = true; } };
+  return { browser: {newContext: async () => context}, calls };
+}
+
+test('a changed capture height discards the old picture and remeasures once', async () => {
+  const f = changingFrame();
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', full: true, cookie: {name:'fixture',value:'fixture'} });
+  assert.equal(result.image.toString(), '2');
+  assert.equal(result.page_height, 8100);
+  assert.equal(result.cut_off, true);
+  assert.deepEqual(f.calls.screenshots.map(x => x.clip.height), [7900, 8000]);
+  assert.equal(f.calls.closed, true);
+});
+
+test('repeated capture drift or lost authentication refuses without another retry', async () => {
+  for (const [options, failure, count] of [
+    [{ persistent:true }, /layout changed/, 2],
+    [{ loseAuth:true }, /asked for a sign-in/, 1],
+  ]) {
+    const f = changingFrame(options);
+    await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', full: true, cookie: {name:'fixture',value:'fixture'} }), failure);
+    assert.equal(f.calls.screenshots.length, count);
+    assert.equal(f.calls.closed, true);
+  }
+});
+
+test('canonical viewport retry reapplies scroll target and reports matching offset', async () => {
+  const f = changingFrame({scrollDrift:true});
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', scrollTo: '900', cookie: {name:'fixture',value:'fixture'} });
+  assert.equal(result.image.toString(), '2');
+  assert.equal(result.page_height, 1800);
+  assert.equal(result.scrolled_to, 900);
+  assert.equal(result.section_found, true);
+  assert.equal(result.cut_off, false);
+  assert.deepEqual(f.calls.scrolls, ['900', '900', '900']);
+  assert.ok(f.calls.screenshots.every(x => !x.fullPage));
+  assert.equal(f.calls.closed, true);
 });

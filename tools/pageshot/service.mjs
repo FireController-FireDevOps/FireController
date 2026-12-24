@@ -42,8 +42,13 @@ let closing = null;
 let line = Promise.resolve();
 let waiting = 0;
 
-async function closeBrowser() {
+function cancelIdleClose() {
   clearTimeout(closing);
+  closing = null;
+}
+
+async function closeBrowser() {
+  cancelIdleClose();
   const old = browser;
   browser = null;
   await soon(old?.close());
@@ -55,9 +60,9 @@ const soon = (work) =>
   Promise.race([Promise.resolve(work).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3000))]);
 
 async function take(request, response) {
+  cancelIdleClose();
   if (response.destroyed) return;
   if (starting) return answer(response, 502, { error: 'capture_failed' });
-  clearTimeout(closing);
   let timer;
   let over = false;
   // This clock starts before browser startup, not after it. Leave a small
@@ -186,7 +191,12 @@ const server = createServer(async (request, response) => {
     line = line.then(() => take(wanted, response)).catch(() => answer(response, 502, { error: 'capture_failed' }));
     await line;
     waiting -= 1;
-    if (waiting === 0) closing = setTimeout(closeBrowser, idle);
+    if (waiting === 0) {
+      // Refused or already-abandoned requests also reach this point. Never
+      // overwrite a still-owned idle timer with a second callback.
+      cancelIdleClose();
+      closing = setTimeout(closeBrowser, idle);
+    }
   } catch {
     answer(response, 400, { error: 'invalid_request' });
   }

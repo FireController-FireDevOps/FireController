@@ -8,25 +8,46 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-async function fixture(t, stuck, quick = false) {
+async function fixture(t, stuck, quick = false, probeTimers = false) {
   const directory = await mkdtemp(join(tmpdir(), 'pageshot-service-'));
   await copyFile(new URL('./service.mjs', import.meta.url), join(directory, 'service.mjs'));
   await writeFile(join(directory, 'capture.mjs'), `
 export const SIZES = { desktop: {} };
 export class NoPage extends Error {}
+const pendingIdle = new Set();
+if (${probeTimers}) {
+  const schedule = globalThis.setTimeout;
+  const cancel = globalThis.clearTimeout;
+  let scheduled = 0;
+  globalThis.setTimeout = (callback, ms, ...args) => {
+    // The late startup is controlled by IPC. Shorten only the cleanup grace
+    // so the test can drive refusal and release before the actual watchdog.
+    const timer = schedule(callback, ms === 3000 ? 0 : ms, ...args);
+    if (ms === 60000) {
+      pendingIdle.add(timer);
+      console.log('idle scheduled', ++scheduled, 'pending', pendingIdle.size);
+    }
+    return timer;
+  };
+  globalThis.clearTimeout = timer => {
+    pendingIdle.delete(timer);
+    return cancel(timer);
+  };
+}
 let launches = 0;
 let launchStarted;
 export async function launch() {
   const n = ++launches;
   console.log('launch', n);
   launchStarted = Date.now();
-  if (n === 1) await ${stuck ? 'new Promise(() => {})' : quick ? 'new Promise(resolve => setTimeout(resolve, 300))' : 'new Promise(resolve => setTimeout(resolve, 3700))'};
+  if (n === 1) await ${probeTimers ? 'new Promise(resolve => process.once("message", resolve))' : stuck ? 'new Promise(() => {})' : quick ? 'new Promise(resolve => setTimeout(resolve, 300))' : 'new Promise(resolve => setTimeout(resolve, 3700))'};
   return {
     isConnected: () => true,
     async close() { console.log('closed', n); },
   };
 }
 export async function capture(browser, options) {
+  if (${probeTimers}) console.log('capture idle pending', pendingIdle.size);
   if (${quick} && (!(options.captureDeadline > Date.now()) || options.captureDeadline > launchStarted + 1500)) {
     throw new Error('capture budget restarted after browser startup');
   }
@@ -42,7 +63,7 @@ export async function capture(browser, options) {
   const origin = 'http://127.0.0.1';
   const child = spawn(process.execPath, [join(directory, 'service.mjs')], {
     env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: origin, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: quick ? '1500' : '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', ...(probeTimers ? ['ipc'] : [])],
   });
   let log = '';
   child.stdout.on('data', data => { log += data; });
@@ -67,7 +88,7 @@ export async function capture(browser, options) {
       expires_at: new Date(Date.now() + 60000).toISOString(), worker_id: 'worker_one',
     }),
   });
-  return { request, waitFor, exiting, log: () => log };
+  return { request, waitFor, exiting, log: () => log, release: () => child.send('release') };
 }
 
 test('late startup holds exclusive custody until late browser close, then accepts a new capture', async t => {
@@ -98,4 +119,20 @@ test('an unresolved startup exits the isolated service with no second launch', {
 test('browser startup consumes the same absolute request capture budget', async t => {
   const f = await fixture(t, false, true);
   assert.equal((await f.request()).status, 200);
+});
+
+test('refused capture during late startup retains only one owned idle timer', async t => {
+  const f = await fixture(t, false, false, true);
+  assert.equal((await f.request()).status, 502);
+  await f.waitFor('idle scheduled 1 pending 1');
+  assert.equal((await f.request()).status, 502);
+  await f.waitFor('idle scheduled 2');
+  // The second refusal must replace or cancel the prior timer, never orphan it.
+  assert.match(f.log(), /idle scheduled 2 pending 1/u);
+  f.release();
+  await f.waitFor('closed 1');
+  assert.equal((await f.request()).status, 200);
+  await f.waitFor('capture idle pending');
+  assert.match(f.log(), /capture idle pending 0/u);
+  await f.waitFor('idle scheduled 3 pending 1');
 });
