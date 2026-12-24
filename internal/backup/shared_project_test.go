@@ -537,3 +537,41 @@ func TestSharedProjectBackupRejectsPrunedFirstWithRetainedPredecessor(t *testing
 		assertSharedProjectBundleRefused(t, damaged.Path)
 	})
 }
+
+func TestSharedProjectBackupRejectsCollidingPrunedTitleEndpoints(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	for i, change := range []struct{ title, body string }{
+		{"", ""},
+		{"Title A", "Original A"},
+		{"Title B", "Original B"},
+		{"Title A", "Correction A"},
+		{"Title B", "Correction B"},
+		{"Current title", "Latest"},
+	} {
+		f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4 + i, "title": change.title, "body": change.body})
+	}
+	bundle := restoreBundle(t, f)
+	copyBundle := historyInventoryBundleCopies(bundle)
+	const prune = "DELETE FROM job_summary_history WHERE revision BETWEEN 6 AND 9"
+	t.Run("valid interleaved pruned titles", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, prune)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, tc := range []struct{ name, mutation string }{
+		{"first-first", "UPDATE job_change_entries SET first_revision=6,original_at=(SELECT created_at FROM job_summary_history WHERE revision=6) WHERE title='Title B'"},
+		{"first-last", "UPDATE job_change_entries SET first_revision=8,original_at=(SELECT created_at FROM job_summary_history WHERE revision=8) WHERE title='Title B'"},
+		{"last-first", "UPDATE job_change_entries SET last_revision=7 WHERE title='Title A'"},
+		{"last-last", "UPDATE job_change_entries SET last_revision=8 WHERE title='Title B'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			damaged := copyBundle(t)
+			mutateBundleSQL(t, damaged.Path, tc.mutation+"; "+prune)
+			assertSharedProjectBundleRefused(t, damaged.Path)
+		})
+	}
+}

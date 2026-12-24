@@ -198,6 +198,17 @@ LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
+	// A summary revision names exactly one title, even if its source row
+	// has been pruned. Group the two durable endpoints per entry, allowing
+	// one title's first and last endpoints to coincide but never two titles.
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM (
+ SELECT project_id,job_id,title,first_revision AS revision FROM job_change_entries
+ UNION ALL
+ SELECT project_id,job_id,title,last_revision AS revision FROM job_change_entries
+) GROUP BY project_id,job_id,revision HAVING min(title)<>max(title) LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
 	err = db.QueryRowContext(ctx, jobChangeEntryFirstSourceConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
