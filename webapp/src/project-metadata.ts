@@ -163,6 +163,7 @@ export async function refreshProjectMetadata(
       'job-summary',
       'changes',
       'workers',
+      'worker-inboxes',
       'worker-retirement',
       'project-roles',
       'project-role-history',
@@ -255,10 +256,12 @@ export async function refreshProjectMetadata(
     } else if (type === 'workers.renamed') {
       add('delivery');
       add('workers');
+      add('worker-inboxes');
       add('worker', id);
     } else if (type === 'workers.created' || type === 'workers.retired') {
       add('delivery');
       add('workers');
+      add('worker-inboxes');
       add('worker', id);
       add('worker-retirement', id);
       if (type === 'workers.retired') add('project-roles');

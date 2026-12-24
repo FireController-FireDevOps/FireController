@@ -45,9 +45,7 @@ function render(finished: boolean, cacheRouteFor: readonly string[] = key) {
               session,
               key,
               home: '/projects/project_one',
-              ready: true,
               fail: () => {},
-              selectWorker: () => {},
             }}
           >
             <ReviewQueueView history={finished} />

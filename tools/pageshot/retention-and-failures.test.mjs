@@ -49,7 +49,7 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
   }
 });
 
-test('no picture just saved is deleted, whatever its name, and the limit returns afterwards', async () => {
+test('pictures with fresh file times survive concurrent pruning and the limit returns afterwards', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-fresh-'));
   try {
     const pair = (day, i) => ['png', 'txt'].map((kind) => `${day}T000000-page-${i.toString(16).padStart(6, '0')}.${kind}`);
@@ -63,6 +63,39 @@ test('no picture just saved is deleted, whatever its name, and the limit returns
     for (const name of saved) await utimes(path.join(directory, name), old, old);
     await prune(directory);
     assert.deepEqual((await readdir(directory)).sort(), older.sort());
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('retention grace includes both ten-minute boundaries but not larger clock changes', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-clock-grace-'));
+  try {
+    const now = Date.UTC(2026, 0, 1, 0, 0, 0);
+    t.mock.method(Date, 'now', () => now);
+    const names = (stamp, i) => ['png', 'txt'].map((kind) => `${stamp}T000000-page-${i.toString(16).padStart(6, '0')}.${kind}`);
+    const newer = Array.from({ length: 100 }, (_, i) => names('20990101', i)).flat();
+    const boundary = [...names('20260101', 0), ...names('20260101', 1)];
+    const outside = [...names('20260101', 2), ...names('20260101', 3)];
+    for (const [files, offset] of [
+      [newer, -3600e3],
+      [names('20260101', 0), -600e3],
+      [names('20260101', 1), 600e3],
+      [names('20260101', 2), -601e3],
+      [names('20260101', 3), 601e3],
+    ]) {
+      const timestamp = new Date(now + offset);
+      for (const name of files) {
+        const file = path.join(directory, name);
+        await writeFile(file, '');
+        await utimes(file, timestamp, timestamp);
+      }
+    }
+
+    await Promise.all([prune(directory), prune(directory)]);
+    const remaining = await readdir(directory);
+    assert.deepEqual(remaining.sort(), [...boundary, ...newer].sort());
+    assert.ok(outside.every((name) => !remaining.includes(name)));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

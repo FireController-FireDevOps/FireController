@@ -154,6 +154,7 @@ var httpRoutes = map[string]Route{
 	"GET /api/v1/projects/{project_id}/wake/claims/{worker_id}":                             {Class: "client", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
 	"GET /api/v1/projects/{project_id}/wake/launches/next":                                  {Class: "private", Rule: Rule{Level: Manager, Gate: WakeBearer, Note: "Native bearer only."}},
 	"GET /api/v1/projects/{project_id}/watched-branches":                                    {Class: "client", Rule: Rule{Level: Read}},
+	"GET /api/v1/projects/{project_id}/worker-inboxes":                                      {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/workers":                                             {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/workers/presence":                                    {Class: "client", Rule: Rule{Level: Read}},
 	"GET /api/v1/projects/{project_id}/workers/{worker_id}":                                 {Class: "client", Rule: Rule{Level: Read}},
@@ -541,5 +542,6 @@ var mcpTools = map[string]Tool{
 	"worker_wake_location_claim":        {Rule: Rule{Level: Write}, ReadOnly: false},
 	"worker_wake_location_clear":        {Rule: Rule{Level: Write}, ReadOnly: false},
 	"worker_wake_location_read":         {Rule: Rule{Level: Read}, ReadOnly: true},
+	"worker_inboxes_list":               nativeTool("GET /api/v1/projects/{project_id}/worker-inboxes", true),
 	"workers_list":                      {Rule: Rule{Level: Read}, ReadOnly: true},
 }

@@ -64,6 +64,13 @@ func TestUnreadableRecordAsksTheProjectsCoordinator(t *testing.T) {
 		told(builder, note, 1, 1)
 		told(builder, "review_record_fix", 0, 0)
 	}
+	// The record's own text can change while it waits. The first message stands.
+	held = slices.Clone(held)
+	held[0].Problem = "Can't tell how many reviews are left, after 3 already done."
+	now = now.Add(2 * time.Hour)
+	check()
+	told(coordinator, "review_record_fix", 1, 1)
+	told(builder, note, 1, 1)
 	kept := held
 	held = nil
 	check()

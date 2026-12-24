@@ -130,9 +130,22 @@ type whatChanged struct {
 	// ExpectedRevision optionally guards the summary itself. Omitted keeps
 	// the job revision as the only guard, as before.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+	// Size is where the entry shows: big, small, or none for nothing to see.
+	Size string `json:"size,omitempty"`
 }
 
-func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, jobRevision int64, id, title, body, at string) error {
+// storeSummary writes the summary and its What changed entry. An empty size
+// keeps the entry's own, or lists a new one in full.
+func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, jobRevision int64, id, title, body, size, at string) error {
+	if title != "" {
+		var dropped bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_finish WHERE project_id=? AND job_id=? AND closed_as='dropped')`, scope.ProjectID, id).Scan(&dropped); err != nil {
+			return err
+		}
+		if dropped {
+			return core.Fail("job_dropped", "This job was dropped, so it isn't listed on What changed. Reopen it if it was done after all.", http.StatusConflict)
+		}
+	}
 	if !validPrimaryID(scope.PrincipalID) {
 		return core.Fail("validation_failed", "The authenticated principal identity cannot be recorded in job-summary history.", 400)
 	}
@@ -146,7 +159,7 @@ func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, j
 	if _, err := tx.ExecContext(ctx, `INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, args...); err != nil {
 		return err
 	}
-	if err := storeChange(ctx, tx, scope.ProjectID, id, revision, title, body, at); err != nil {
+	if err := storeChange(ctx, tx, scope.ProjectID, id, revision, title, body, size, at); err != nil {
 		return err
 	}
 	return core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision})
@@ -224,7 +237,7 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 				return receipt, nil
 			}
 			revision := current.Revision + 1
-			if err = storeSummary(ctx, tx, scope, revision, current.JobRevision, id, req.Title, req.Body, timestamp()); err != nil {
+			if err = storeSummary(ctx, tx, scope, revision, current.JobRevision, id, req.Title, req.Body, "", timestamp()); err != nil {
 				return nil, err
 			}
 			receipt.Revision = revision

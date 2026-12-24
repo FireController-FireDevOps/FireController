@@ -66,6 +66,7 @@ func TestCoordinatorIsToldHowToClearItsOwnProblem(t *testing.T) {
 			t.Fatal(err)
 		}
 		told("review_hosted_unread_read (attempt_id attempt-partly)", 1, 1)
+		now = now.Add(2 * time.Hour) // The alert's own text ages; the message is still the same one.
 	}
 	exec(`INSERT INTO review_hosted_unread_releases(attempt_id,project_id,operation_id,reason,actor_id,released_at) VALUES('attempt-partly',?,'op-partly','Recorded by hand.','principal_test',?)`, f.other, at)
 	if err := m.Check(t.Context()); err != nil {
@@ -83,11 +84,22 @@ func TestCoordinatorIsToldHowToClearItsOwnProblem(t *testing.T) {
 		exec(`INSERT INTO review_execution_evidence(id,attempt_id,operation_id,project_id,body_json,fingerprint) VALUES('evidence-'||?1,'attempt-'||?1,?1,?2,'{}','')`, id, f.other)
 		exec(`INSERT INTO review_execution_reservations(attempt_id,provider,account,action_class,repository_id,pull_number,execution_ended_at) VALUES('attempt-'||?1,'coderabbit','a','cli',2,?2,?3)`, id, 5+i, ended)
 	}
-	if err := m.Check(t.Context()); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		told("operation_id ended), then settle it", 1, 1)
+		told("so nothing is still running", 1, 1)
+		told("so it may still be running", 1, 1)
+		told("don't settle it on a guess", 1, 1)
+		now = now.Add(2 * time.Hour)
 	}
-	told("operation_id ended), then settle it", 1, 1)
-	told("so nothing is still running", 1, 1)
-	told("so it may still be running", 1, 1)
-	told("don't settle it on a guess", 1, 1)
+
+	// Unreadable CI: the number of PRs it hits changes from check to check.
+	for _, pulls := range []int{1, 3} {
+		if err := instancehealth.ReconcileCIReadFaults(t.Context(), f.store, now, reviewprovider.CIReadFault{Cause: "ci_provider_invalid_response_attempt", Pulls: pulls, Repositories: []string{"example/other"}, Since: now.Add(-time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		told("pass that commit with review_ci_pass", 1, 1)
+	}
 }

@@ -247,7 +247,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["health_settings_read"], expected["health_test_push"], expected["health_issue_report"], expected["health_phone_alerts_list"] = true, true, true, true
 			expected["worker_startup_receipt"] = true
 			expected["review_next_read"], expected["review_progress_read"], expected["health_stuck_work_list"] = true, true, true
-			expected["backup_health_read"], expected["health_computers_list"], expected["job_changes_list"] = true, true, true
+			expected["backup_health_read"], expected["health_computers_list"], expected["job_changes_list"], expected["worker_inboxes_list"] = true, true, true, true
 			expected["job_question_ask"], expected["job_question_update"] = true, true
 			for name := range managementDiscoveryContract {
 				expected[name] = true
@@ -521,9 +521,15 @@ func TestOpenJobFiltersThroughMCP(t *testing.T) {
 		if i == 4 {
 			worker = f.recipient
 		}
+		created := status
+		if status == "completed" {
+			created = "active"
+		}
 		var receipt client.JobReceipt
-		decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": fmt.Sprintf("open-fixture-%d", i), "title": "Job", "worker_id": worker, "status": status}), &receipt)
-		if status != "completed" {
+		decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": fmt.Sprintf("open-fixture-%d", i), "title": "Job", "worker_id": worker, "status": created}), &receipt)
+		if status == "completed" {
+			decodeResult(t, call(t, session, "job_update", map[string]any{"idempotency_key": "open-fixture-done", "job_id": receipt.ID, "expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), &receipt)
+		} else {
 			expected[receipt.ID] = worker
 		}
 	}
@@ -609,6 +615,10 @@ func TestOpenJobFilterDiscoveryAndMutationRefusal(t *testing.T) {
 		}
 		if tool.Name == "jobs_assigned" {
 			wantLength = 6
+		}
+		// A job is closed after it exists, so creating one cannot complete it.
+		if tool.Name == "jobs_create" {
+			wantLength = 3
 		}
 		if found != read || len(values) != wantLength {
 			t.Fatalf("%s status enum=%v", tool.Name, values)

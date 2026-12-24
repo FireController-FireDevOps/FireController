@@ -94,7 +94,8 @@ From the kit, restore `files/` to the same paths with their owners (the controll
 | GitHub merge gate | [Merge gate](github-merge-gate.md): make a new private key for the App on GitHub |
 | GitHub webhook secret | [Webhook hints](github-observation.md#github-webhook-hints): set a new secret on GitHub and the server |
 | Review catalog and CodeRabbit logins | [Review execution](review-execution.md#named-cli-authentication-profiles): sign each account in again |
-| Phone alerts and the outside heartbeat | [Instance health](instance-health.md), [heartbeat](../tools/heartbeat/README.md) |
+| Phone alerts | [Instance health](instance-health.md) |
+| Outside monitor, the only thing that reports a dead server | [Outside monitoring](hosting.md#outside-monitoring): check its grace time |
 
 `deploy.py` replaces an existing Kubernetes deployment; it doesn't create one. It also needs the new instance ID in its `instance_file` and the new admin token in `data/bootstrap-admin.token` under its `data_root`.
 

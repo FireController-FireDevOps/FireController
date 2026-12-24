@@ -35,6 +35,7 @@ import {
   findingsInReadingOrder,
   resolveFindingLink,
   scrollFindingNavigation,
+  severityLabels,
 } from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
@@ -122,6 +123,7 @@ import type {
   ReviewPullSummary,
   ReviewPullStackWait,
   ReviewAcceptedSeverity,
+  ReviewRunDetail,
   ReviewRunSummary,
   ReviewSnapshot,
   ReviewAutoMerge,
@@ -240,37 +242,6 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
         )}
       </p>
     </details>
-  );
-}
-function ReviewProvenance({ value }: { value: ReviewSnapshot }) {
-  return (
-    <div className="review-freshness">
-      <details>
-        <summary>Source details</summary>
-        <dl>
-          <div>
-            <dt>Source</dt>
-            <dd>{value.source}</dd>
-          </div>
-          <div>
-            <dt>Snapshot origin timestamp</dt>
-            <dd>{time(value.observed_at)}</dd>
-          </div>
-          <div>
-            <dt>Recorded</dt>
-            <dd>{time(value.recorded_at)}</dd>
-          </div>
-          <div>
-            <dt>Snapshot</dt>
-            <dd>
-              <code>{value.snapshot_id}</code>
-              <DetailGap />
-              revision {value.revision}
-            </dd>
-          </div>
-        </dl>
-      </details>
-    </div>
   );
 }
 function ReviewQueueTechnicalDetails({ value }: { value: ReviewSnapshot }) {
@@ -480,40 +451,6 @@ function currentFixInventoryText(run: ReviewRunSummary): string {
   return run.current_pending_fixes === undefined || run.current_accepted === undefined
     ? 'Current fix inventory unavailable'
     : `${run.current_accepted} currently accepted; ${run.current_pending_fixes} fixes pending`;
-}
-function RunPill({ run, snapshot, head }: { run: ReviewRunSummary; snapshot: string; head: string }) {
-  const { home } = useWorkspace();
-  const highlight = useSemanticHighlight(runDisplayFingerprint(run, head));
-  const partial = partialCLIResult(run);
-  const { accepted, routed } = visibleReviewCounts(run);
-  return (
-    <Link
-      className={`review-round review-outcome-${run.outcome} ${highlight}`}
-      to={reviewLink(home, 'runs', run.id, snapshot)}
-      aria-label={`Open ${run.channel} run ${run.source_run_id}`}
-    >
-      <span className="review-channel">{run.channel}</span>
-      <strong>
-        {run.found}
-        <small>found</small>
-      </strong>
-      <span>{partial ? 'Partial review' : reviewLabel(run.outcome)}</span>
-      <span className="review-pill-status" title={currentFixInventoryText(run)}>
-        {reviewRunPillStatus(run)}
-      </span>
-      <small title={acceptedChangedText(run)}>
-        Accepted: {accepted}
-        {acceptedChangedText(run) && ` (was ${run.accepted})`}
-        <DetailGap />
-        Routed: {routed}
-        <DetailGap />
-        {run.fixed}&nbsp;fixed
-        {partial && <PartialPending count={run.retained_undecided} />}
-      </small>
-      {!run.complete && !partial && <span className="review-warning">Incomplete record</span>}
-      {!run.attributable && <span className="review-warning">Attribution unconfirmed</span>}
-    </Link>
-  );
 }
 export function missingPullFacts(pull: ReviewPullSummary): string[] {
   const missing: string[] = [];
@@ -3475,6 +3412,45 @@ function shortCount(value: number): string {
   const scaled = value / scale;
   return `${scaled < 10 ? Math.floor(scaled * 10) / 10 : Math.floor(scaled)}${unit}`;
 }
+const roundNames = { hosted: 'CodeRabbit Hosted', cli: 'CodeRabbit CLI', subagent: 'Subagent', manual: 'Manual' };
+/** Which review of its PR this is: "CodeRabbit CLI #6". */
+const reviewRoundName = (run: ReviewRunSummary, ordinal?: number) =>
+  `${roundNames[run.channel]}${ordinal ? ` #${ordinal}` : ''}`;
+/** When a review ran, how long it took and how much it read. */
+function ReviewRunFacts({ run }: { run: ReviewRunSummary }) {
+  const duration = reviewDuration(run);
+  const age = reviewAge(run);
+  return (
+    <>
+      {age ? <RelativeTime value={age.value} label={age.label} /> : <span title="Start time unknown">—</span>}
+      {duration && (
+        <>
+          <DetailGap />
+          <span className="review-history-duration">{duration}</span>
+        </>
+      )}
+      {run.files !== undefined && (
+        <>
+          <DetailGap />
+          <span className="review-history-files" title="File count retained for this exact review round">
+            {run.files} {run.files === 1 ? 'file' : 'files'}
+          </span>
+        </>
+      )}
+      {run.lines && (
+        <>
+          <DetailGap />
+          <span
+            className="review-history-lines"
+            title={`This round reviewed +${run.lines.additions.toLocaleString('en-US')} / −${run.lines.deletions.toLocaleString('en-US')} lines`}
+          >
+            +{shortCount(run.lines.additions)} −{shortCount(run.lines.deletions)}
+          </span>
+        </>
+      )}
+    </>
+  );
+}
 export function ReviewHistoryRow({
   number,
   run,
@@ -3490,17 +3466,7 @@ export function ReviewHistoryRow({
 }) {
   const { home } = useWorkspace();
   const [open, setOpen] = useState(false);
-  const title =
-    run.channel === 'hosted'
-      ? 'CodeRabbit Hosted'
-      : run.channel === 'cli'
-        ? 'CodeRabbit CLI'
-        : run.channel === 'subagent'
-          ? 'Subagent'
-          : 'Manual';
-  const round = `${title}${ordinal ? ` #${ordinal}` : ''}`;
-  const duration = reviewDuration(run);
-  const age = reviewAge(run);
+  const round = reviewRoundName(run, ordinal);
   const partial = partialCLIResult(run);
   const findingsID = useId();
   return (
@@ -3522,32 +3488,7 @@ export function ReviewHistoryRow({
           <span className="review-history-age" id={`${findingsID}-summary`}>
             <span title={currentFixInventoryText(run)}>{reviewRunPillStatus(run)}</span>
             <DetailGap />
-            {age ? <RelativeTime value={age.value} label={age.label} /> : <span title="Start time unknown">—</span>}
-            {duration && (
-              <>
-                <DetailGap />
-                <span className="review-history-duration">{duration}</span>
-              </>
-            )}
-            {run.files !== undefined && (
-              <>
-                <DetailGap />
-                <span className="review-history-files" title="File count retained for this exact review round">
-                  {run.files} {run.files === 1 ? 'file' : 'files'}
-                </span>
-              </>
-            )}
-            {run.lines && (
-              <>
-                <DetailGap />
-                <span
-                  className="review-history-lines"
-                  title={`This round reviewed +${run.lines.additions.toLocaleString('en-US')} / −${run.lines.deletions.toLocaleString('en-US')} lines`}
-                >
-                  +{shortCount(run.lines.additions)} −{shortCount(run.lines.deletions)}
-                </span>
-              </>
-            )}
+            <ReviewRunFacts run={run} />
           </span>
           <span className="review-history-counts" id={`${findingsID}-counts`}>
             <span className="review-count review-count-found">
@@ -3961,6 +3902,154 @@ export function startedAheadText(pulls: number[]): string {
     pulls.length === 1 ? 'That PR' : 'Those PRs'
   } could not be checked within two minutes, so the free review slot went to this one.`;
 }
+/** What to doubt about a review, before its result is read. */
+function ReviewRunWarnings({ run, headUnknown }: { run: ReviewRunSummary; headUnknown: boolean }) {
+  const partial = partialCLIResult(run);
+  const missing = !run.complete || !run.attributable;
+  if (!missing && run.outcome === 'completed' && !run.missing_findings && !headUnknown && !run.coverage_limits.length)
+    return null;
+  return (
+    <div className="review-run-warnings" role="note" aria-label="Review warnings">
+      {partial ? (
+        <strong>
+          Partial review
+          <PartialPending count={run.retained_undecided} />
+        </strong>
+      ) : (
+        <>
+          {run.outcome !== 'completed' && <strong>{reviewLabel(run.outcome)}</strong>}
+          {!run.complete && <strong>Incomplete record</strong>}
+          {!run.attributable && <strong>Attribution unconfirmed</strong>}
+        </>
+      )}
+      {missing && <p>This run has incomplete or unattributed source evidence. Counts are historical observations.</p>}
+      {run.missing_findings && <p>Some CodeRabbit findings could not be read.</p>}
+      {headUnknown && <p>Head association is unknown.</p>}
+      {run.coverage_limits.map((limit, index) => (
+        <p key={index}>{limit}</p>
+      ))}
+    </div>
+  );
+}
+const runTone = (status: string) =>
+  ['Finished', 'Reviewed'].includes(status)
+    ? 'done'
+    : ['Incomplete', 'Status unknown'].includes(status)
+      ? 'bad'
+      : 'due';
+/** Which review this was, how it ended and what it found, above its findings. */
+function ReviewRunHeading({
+  value,
+  title,
+  headUnknown,
+}: {
+  value: ReviewRunDetail;
+  title?: string;
+  headUnknown: boolean;
+}) {
+  const { home } = useWorkspace();
+  const run = partialCLIResult(value.run)
+    ? {
+        ...value.run,
+        retained_undecided: value.findings.filter((finding) => finding.disposition === 'unadjudicated').length,
+      }
+    : value.run;
+  const status = reviewRunPillStatus(run);
+  const { accepted, routed } = visibleReviewCounts(run);
+  const changed = accepted === '?' ? undefined : acceptedChangedText(run);
+  const severities = new Map<string, number>();
+  for (const { finding } of findingsInReadingOrder(value.findings)) {
+    const name = severityLabels[finding.display_severity ?? finding.severity];
+    severities.set(name, (severities.get(name) ?? 0) + 1);
+  }
+  return (
+    <header className="review-run-heading">
+      <ReviewRunWarnings run={run} headUnknown={headUnknown} />
+      <div className="review-run-title">
+        <h2>{reviewRoundName(run, value.round)}</h2>
+        <span className={`review-run-status review-run-${runTone(status)}`} title={currentFixInventoryText(run)}>
+          {status}
+        </span>
+      </div>
+      <p className="review-run-pull">
+        <Link to={reviewLink(home, 'pulls', value.pull_number, value.snapshot_id)}>
+          #{value.pull_number} {title}
+        </Link>
+      </p>
+      <p className="review-run-facts">
+        <ReviewRunFacts run={run} />
+      </p>
+      {run.found > 0 && (
+        <div className="review-run-counts">
+          <span className="review-run-count">
+            Found: <strong>{run.found}</strong>
+          </span>
+          {[...severities].map(([name, count]) => (
+            <span key={name} className={`review-run-count review-run-count-${name.split(' ')[0].toLowerCase()}`}>
+              {name}: <strong>{count}</strong>
+            </span>
+          ))}
+          <p className="review-run-decided">
+            <span title={changed}>
+              Accepted: <strong>{accepted}</strong>
+              {changed && ` (was ${run.accepted})`}
+            </span>
+            <DetailGap />
+            <span>
+              Fixed: <strong>{run.fixed}</strong>
+            </span>
+            <DetailGap />
+            <span>
+              Routed: <strong>{routed}</strong>
+            </span>
+          </p>
+        </div>
+      )}
+    </header>
+  );
+}
+/** Where the record came from: what a person needs only when something looks wrong. */
+function ReviewRunRecord({ value, head }: { value: ReviewRunDetail; head?: string }) {
+  const { run } = value;
+  const start = reviewStart(run);
+  const facts: [string, ReactNode][] = [
+    ['Reviewer', run.reviewer || 'Reviewer unknown'],
+    ['Scope', run.scope],
+    [start?.label ?? 'Started', start ? time(start.value) : 'Unknown'],
+    [reviewEndLabel(run), run.finished_at ? time(run.finished_at) : 'Unknown'],
+    ['Run head', <code>{run.head_sha || 'Unknown'}</code>],
+    ['Observed PR head', <code>{head || 'Unknown'}</code>],
+    ['Original run source', run.source],
+    ['Source', value.source],
+    ['Snapshot origin timestamp', time(value.observed_at)],
+    ['Recorded', time(value.recorded_at)],
+    [
+      'Snapshot',
+      <>
+        <code>{value.snapshot_id}</code>
+        <DetailGap />
+        revision {value.revision}
+      </>,
+    ],
+  ];
+  return (
+    <details className="review-guide review-guide-folded review-run-record">
+      <summary onClick={notifyReadingNavigation}>Run details</summary>
+      {!!value.started_ahead_of?.length && <p>{startedAheadText(value.started_ahead_of)}</p>}
+      <dl>
+        {facts.map(([name, fact]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{fact}</dd>
+          </div>
+        ))}
+      </dl>
+      {run.source === 'native-executor' && /^review_evidence_[a-f0-9]{32}$/u.test(run.source_run_id) && (
+        <CapturedComparisonAssessment key={run.source_run_id} evidenceId={run.source_run_id} />
+      )}
+    </details>
+  );
+}
 export function ReviewRunView() {
   const { runId = '' } = useParams();
   const snapshot = useReviewSnapshot();
@@ -3985,7 +4074,6 @@ export function ReviewRunView() {
       scrollToReadingTarget,
     );
   }, [findingNavigation, targetID, value?.snapshot_id, query.error, query.isPending]);
-  const start = value && reviewStart(value.run);
   const pull = useQuery({
     queryKey: reviewSnapshotKey(key, value?.snapshot_id ?? snapshot, 'pull', value?.pull_number ?? 'unknown'),
     queryFn: ({ signal }) => session.api.reviewPull(value!.pull_number, value!.snapshot_id, signalFor(session, signal)),
@@ -3995,96 +4083,24 @@ export function ReviewRunView() {
   return (
     <>
       <Link
-        className="back-link"
+        className="back-link review-run-back"
         to={value ? reviewLink(home, 'pulls', value.pull_number, value.snapshot_id) : `${home}/reviews`}
       >
         ← {value ? `PR #${value.pull_number} history` : 'Review queue'}
       </Link>
-      <ReviewNotice />
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
-            <div className="page-heading">
-              <p className="eyebrow">
-                PR #{value.pull_number}
-                <DetailGap />
-                {value.run.channel} run
-              </p>
-              <h2>Review findings</h2>
-              <p>
-                {value.run.reviewer || 'Reviewer unknown'}
-                <DetailGap />
-                {value.run.scope}
-              </p>
-            </div>
-            <ReviewProvenance value={value} />
-            {!!value.started_ahead_of?.length && <p>{startedAheadText(value.started_ahead_of)}</p>}
-            <section className="panel review-run-summary">
-              <RunPill
-                run={
-                  partialCLIResult(value.run)
-                    ? {
-                        ...value.run,
-                        retained_undecided: value.findings.filter((finding) => finding.disposition === 'unadjudicated')
-                          .length,
-                      }
-                    : value.run
-                }
-                snapshot={value.snapshot_id}
-                head={pull.data?.pull.head_sha ?? ''}
-              />
-              <dl className="review-ref-grid">
-                <div>
-                  <dt>Original run source</dt>
-                  <dd>{value.run.source}</dd>
-                </div>
-                <div>
-                  <dt>Run head</dt>
-                  <dd>
-                    <code>{value.run.head_sha || 'Unknown'}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Observed PR head</dt>
-                  <dd>
-                    <code>{pull.data?.pull.head_sha || 'Unknown'}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>
-                    {start?.label ?? 'Started'} / {reviewEndLabel(value.run).toLowerCase()}
-                  </dt>
-                  <dd>
-                    {start ? <RelativeTime value={start.value} label={start.label} /> : 'Unknown'}
-                    <br />
-                    {value.run.finished_at ? (
-                      <RelativeTime value={value.run.finished_at} label={reviewEndLabel(value.run)} />
-                    ) : (
-                      'Unknown'
-                    )}
-                  </dd>
-                </div>
-              </dl>
-              {(!value.run.complete || !value.run.attributable) && (
-                <p className="notice">
-                  This run has incomplete or unattributed source evidence. Counts are historical observations.
-                </p>
-              )}
-              <ReadState error={pull.error} loading={pull.isPending} empty={false}>
-                {!value.run.head_sha || !pull.data?.pull.head_sha ? (
-                  <p className="review-warning">Head association is unknown.</p>
-                ) : null}
-              </ReadState>
-            </section>
-            {value.run.source === 'native-executor' &&
-              /^review_evidence_[a-f0-9]{32}$/u.test(value.run.source_run_id) && (
-                <CapturedComparisonAssessment key={value.run.source_run_id} evidenceId={value.run.source_run_id} />
-              )}
-            <ReviewCoverageLimits limits={value.run.coverage_limits} />
             <section className="panel review-findings">
-              <div className="section-heading">
-                <h3>Findings</h3>
-              </div>
+              <ReviewRunHeading
+                value={value}
+                title={pull.data?.pull.title}
+                headUnknown={!pull.isPending && !pull.error && (!value.run.head_sha || !pull.data?.pull.head_sha)}
+              />
+              <h3 className="visually-hidden">Findings</h3>
+              <ReadState error={pull.error} loading={false} empty={false}>
+                {null}
+              </ReadState>
               {findingLink?.missing && (
                 <p className="notice" role="status">
                   This finding is no longer available in this review run.
@@ -4106,6 +4122,7 @@ export function ReviewRunView() {
                 </p>
               )}
             </section>
+            <ReviewRunRecord value={value} head={pull.data?.pull.head_sha} />
           </>
         )}
       </ReadState>

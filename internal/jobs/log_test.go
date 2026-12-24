@@ -40,7 +40,7 @@ func TestJobHistoryIsOneList(t *testing.T) {
 	ask := f.ask(job, map[string]any{"question": "Which?", "whole_job": true})
 	f.want(f.agent("PATCH", "/jobs/"+job+"/questions/"+ask, f.builder, map[string]any{"expected_revision": 1, "action": "withdraw", "text": "Not needed"}), 200, "")
 	f.edit(job, f.builder, 200, "", map[string]any{"worker_id": f.asker})
-	f.edit(job, f.asker, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Built", "how_checked": "Ran it"}})
+	f.edit(job, f.asker, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Built", "how_checked": "Ran it"}, "what_changed": map[string]any{"size": "none"}})
 
 	whole := f.log(job, "")
 	var got []string

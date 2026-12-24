@@ -72,8 +72,13 @@ func NoticeForMessage(ctx context.Context, tx *sql.Tx, scope Scope, worker strin
 }
 
 // NoticeForQuestion returns what to tell a person who sent a message from a
-// page to the job's agent or the project's coordinator, or nil.
-func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, worker string, hasJob bool) (*WorkerNotice, error) {
+// page to an agent, the job's agent or the project's coordinator, or nil.
+func NoticeForQuestion(ctx context.Context, tx *sql.Tx, scope Scope, worker string, direct, hasJob bool) (*WorkerNotice, error) {
+	if direct {
+		return workerNotice(ctx, tx, scope, worker,
+			"This agent is paused and won't be woken for your message until it is resumed, so don't expect a quick answer.",
+			"Nothing can wake this agent for your message. It sees the message only when its chat next checks, so don't expect a quick answer.")
+	}
 	if hasJob {
 		return workerNotice(ctx, tx, scope, worker,
 			"The agent on this job is paused and won't be woken for your message until it is resumed, so don't expect a quick answer.",

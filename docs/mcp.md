@@ -66,6 +66,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `health_phone_alerts_list` | Optional `limit` (1–200, default 50); the [alerts sent to the operators' phone](instance-health.md#phone-alerts), newest first. Read-only. |
 | `health_issue_report` | `kind` (`controller_fault`, `wake_failed` or `wake_stuck`), `state` (`open` or `resolved`), optional `detail`, optional `reference` (one FireController ID, `controller_fault` only), `idempotency_key`; opens or resolves the bound worker's one issue of that kind and reference. `controller_fault` is how an agent in any project tells whoever runs FireController that FireController misbehaved or that the agent needs access it lacks. |
 | `health_test_push` | `idempotency_key`; sends one test phone push, at most once a minute. |
+| `worker_inboxes_list` | No input; every worker with its roles, active jobs and what waits in its inbox, as on the [Workers page](browser-guide.md#a-workers-page). Read-only. |
 | `workers_list` | Optional limit/cursor; one compact worker page. |
 | `worker_pause_read` | Optional worker_id in the bound project; defaults to the acting worker. Reads explicit pause, reason and independent revision without switching identity. |
 | `worker_pause_history` | Optional same-project worker_id/limit/cursor; one explicit newest-first pause-history page. Worker selection does not change the actor. |
@@ -88,7 +89,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
 | `job_log_read` | Required job_id and optional limit/cursor; one page of [what happened on the job](job-history.md), newest first. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
-| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check](job-finish.md) [approved_work](job-state.md#approved-work) or [asked_by](job-state.md#who-asked-for-it) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
+| `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check, dropped](job-finish.md), [approved_work](job-state.md#approved-work) or [asked_by](job-state.md#who-asked-for-it) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
 | `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options, recommended and for_user. [Asks a person](job-questions.md) and returns a compact receipt. |
 | `job_question_update` | Required job_id, question_id, expected_revision, idempotency_key and action (accept, follow_up, withdraw or send_to); text to follow up or withdraw, for_user to send it to someone else. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |

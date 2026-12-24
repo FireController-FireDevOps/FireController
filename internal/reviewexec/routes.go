@@ -315,7 +315,7 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 			return nil, err
 		}
 		if !adjudicationMatches(state, expected) {
-			return nil, conflict()
+			return nil, adjudicationRevisionConflict(state.Revision)
 		}
 		if request.Finding >= int64(len(state.Findings)) {
 			return nil, invalid()
@@ -375,7 +375,10 @@ func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		if err != nil {
 			return nil, err
 		}
-		if route.State != "active" || route.Revision != expected || route.Revision == math.MaxInt64 {
+		if route.State == "active" && route.Revision != expected {
+			return nil, routeRevisionConflict(route.Revision)
+		}
+		if route.State != "active" || route.Revision == math.MaxInt64 {
 			return nil, conflict()
 		}
 		if err = routeRepository(ctx, tx, scope.ProjectID, route.RepositoryID); err != nil {

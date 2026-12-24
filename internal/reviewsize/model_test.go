@@ -139,7 +139,7 @@ func TestRetainedButNotCompletedReviewsKeepHistoricalAdvice(t *testing.T) {
 	if got == nil || !Valid(*got, 7) || got.RetainedReviews != 2 {
 		t.Fatal(got)
 	}
-	const want = "96 files; suggested maximum PR size 80; maximum review size 100; 4 files remaining. 0 completed reviews (historical). Leave space for further fixes."
+	const want = "96 files; suggested maximum PR size 80; maximum review size 100; 4 files remaining. 0 completed reviews (historical)."
 	if got.Message != want {
 		t.Fatalf("message = %q, want %q", got.Message, want)
 	}

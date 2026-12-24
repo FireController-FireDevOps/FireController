@@ -17,7 +17,7 @@ import {
   useParams,
   useSearchParams,
 } from 'react-router';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Api,
   ApiError,
@@ -35,7 +35,6 @@ import {
   ActionRecoveryDetails,
   BrowserActionMemory,
   DetachedActionNotice,
-  MessageComposer,
   detachBrowserActions,
   recoverBrowserActions,
   type DetachedBrowserActionRecovery,
@@ -43,24 +42,25 @@ import {
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
-import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
+import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
 import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
-import './job-list.css';
+import { JobList, jobStateLabel } from './job-list';
+import { WorkerChooser } from './worker-list';
+import { ConversationLink, WorkerPage } from './worker-page';
+import { workerPath } from './record-names';
 import { AskAboutThis } from './page-questions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
 import { Delivery, DeliveryHero } from './delivery';
 import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
-import { refreshEventQueries } from './queries';
-import { CoalescedRefresh } from './live-refresh';
 import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
-import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
+import { HeaderUtilitiesSkeleton, WorkspaceSkeleton } from './loading';
 import {
   clearAllBrowserSessions,
   clearBrowserSession,
@@ -104,8 +104,6 @@ import type {
   JobProgress,
   Job,
   JobChecklistSummary,
-  JobSummary,
-  InboxItem,
   LiveStatus,
   Page,
   Project,
@@ -740,37 +738,6 @@ function PrivateApp() {
       releaseCleanup();
     }
   }
-  function selectWorker(worker: Worker | null) {
-    const old = current.current;
-    if (!old) return;
-    if ((old.worker?.id ?? '') !== (worker?.id ?? '')) {
-      old.controller.abort();
-      void queryClient.cancelQueries({ queryKey: ['fc', old.nonce] });
-      queryClient.removeQueries({ queryKey: ['fc', old.nonce] });
-      const binding = { ...old.binding, selectedworkerID: worker?.id ?? '' };
-      if (!saveBrowserSession(binding)) {
-        clear(
-          'The selected worker could not be retained. Enable session storage and connect again.',
-          'tab',
-          false,
-          true,
-        );
-        return;
-      }
-      saved.current = binding;
-      setResumable(binding);
-      const next = { ...old, worker, binding, nonce: nonce(), controller: new AbortController() };
-      current.current = next;
-      setSession(next);
-    }
-    if (
-      worker &&
-      ((old.worker?.id ?? '') !== worker.id || !projectMatches(old.project, conversationMatch?.params.projectId))
-    ) {
-      const inbox = `${projectHome(old.project)}/inbox?worker_id=${encodeURIComponent(worker.id)}`;
-      navigate(inbox, { replace: location.pathname + location.search === inbox });
-    }
-  }
   // This lifetime is project-bound: selecting an inbox worker replaces only
   // its content/message controller and does not restart the metadata feed.
   const projectLifetime = session?.projectController;
@@ -1051,14 +1018,13 @@ function PrivateApp() {
       )}
       {connected ? (
         switchBusy ? (
-          <WorkspaceSkeleton folded={ownInboxOpen(location.pathname, location.search)} />
+          <WorkspaceSkeleton folded={bannerFolded(location.pathname)} />
         ) : (
           <Workspace
             key={session.nonce}
             session={session}
             metadataStatus={metadataStatus}
             reconnectProjectUpdates={reconnectProjectUpdates}
-            selectWorker={selectWorker}
             fail={(error) => {
               if (terminal(error)) clear(errorText(error), 'tab', false, true);
             }}
@@ -1066,7 +1032,7 @@ function PrivateApp() {
         )
       ) : session || restoring || resumable ? (
         <OpeningProject
-          sidebar={workerInboxOpen(location.pathname, location.search)}
+          folded={bannerFolded(location.pathname)}
           busy={Boolean(session) || restoring || connecting}
           notice={notice}
           retry={() => setReconnect((value) => value + 1)}
@@ -1246,15 +1212,15 @@ export function OpeningProject({
   notice,
   retry,
   cancel,
-  sidebar = false,
+  folded = false,
 }: {
   busy: boolean;
   notice: string;
   retry(): void;
   cancel(): void;
-  sidebar?: boolean;
+  folded?: boolean;
 }) {
-  if (busy) return <WorkspaceSkeleton sidebar={sidebar} />;
+  if (busy) return <WorkspaceSkeleton folded={folded} />;
   return (
     <main className="opening-project">
       <section className="panel opening-project-card" aria-labelledby="opening-project-title">
@@ -1496,18 +1462,31 @@ export function ProjectIdentityHero({
   repository,
   category,
   introduction,
+  publicHref,
 }: {
   name: string;
   repository: string;
   category?: string;
   introduction?: string;
+  /** Where the public page opens, when the project is published. */
+  publicHref?: string;
 }) {
   const href = githubRepositoryURL(repository);
   return (
     <section className="hero project-identity project-introduction">
       <div className="hero-project">
         {category && <p className="project-introduction-category">{category}</p>}
-        <h1>{name}</h1>
+        {/* The heading stays just the name; the link inside says where it goes. */}
+        <h1 aria-label={publicHref ? name : undefined}>
+          {publicHref ? (
+            <Link className="project-identity-link" to={publicHref} aria-label={`${name}, public page`}>
+              {name}
+              <span className="project-identity-arrow">{'\u00a0'}↗</span>
+            </Link>
+          ) : (
+            name
+          )}
+        </h1>
         <p className="repository">
           {href ? (
             <a href={href} target="_blank" rel="noreferrer noopener">
@@ -1549,27 +1528,15 @@ export function ProjectUpdateNotice({ status, reconnect }: { status: LiveStatus;
   );
 }
 
-type InboxRefresh = { inbox: 'none' | 'later-pages' | 'all'; threads: Set<string> | 'all' };
-const inboxRank = { none: 0, 'later-pages': 1, all: 2 } as const;
-function mergeInboxRefresh(pending: InboxRefresh | undefined, next: InboxRefresh): InboxRefresh {
-  if (!pending) return next;
-  const inbox = inboxRank[next.inbox] > inboxRank[pending.inbox] ? next.inbox : pending.inbox;
-  const threads =
-    pending.threads === 'all' || next.threads === 'all' ? 'all' : new Set([...pending.threads, ...next.threads]);
-  return { inbox, threads };
-}
-
 export function Workspace({
   session,
   metadataStatus,
   reconnectProjectUpdates,
-  selectWorker,
   fail,
 }: {
   session: Session;
   metadataStatus: LiveStatus;
   reconnectProjectUpdates(): void;
-  selectWorker(worker: Worker | null): void;
   fail(error: unknown): void;
 }) {
   const presentation = usePresentation();
@@ -1605,11 +1572,6 @@ export function Workspace({
   );
   const reviewsSelected = legacyQueueLink || openedQueue || pathname.startsWith(`${reviewsPath}/`);
   const publicPreview = pathname === `${home}/project` && new URLSearchParams(location.search).get('view') === 'public';
-  const inboxArea = workerInboxOpen(pathname, location.search);
-  const [live, setLive] = useState<LiveStatus>('connecting');
-  const [ready, setReady] = useState(false);
-  const [feedError, setFeedError] = useState<unknown>(null);
-  const [attempt, setAttempt] = useState(0);
   const [unresolved, setUnresolved] = useState(session.actions.unresolved);
   useEffect(() => session.actions.subscribe(() => setUnresolved(session.actions.unresolved)), [session.actions]);
   const failRef = useRef(fail);
@@ -1620,84 +1582,7 @@ export function Workspace({
   useEffect(() => {
     forwardTerminalHealthFailure(health.error, session.controller.signal, onFailure);
   }, [health.error, session.controller, onFailure]);
-  useEffect(() => {
-    if (!session.worker) return;
-    const controller = new AbortController();
-    const signal = signalFor(session, controller.signal);
-    let active = true;
-    setLive('connecting');
-    setFeedError(null);
-    // View refreshes run beside the feed and merge while one is running, so a
-    // failing or slow inbox/thread read never disconnects or replays the feed.
-    const refreshes = new CoalescedRefresh<InboxRefresh>(
-      mergeInboxRefresh,
-      async (value) => {
-        if (!active || signal.aborted) return;
-        const reads: Promise<void>[] = [];
-        if (value.inbox !== 'none')
-          reads.push(refreshEventQueries(queryClient, [...key, 'inbox'], signal, value.inbox === 'later-pages'));
-        if (value.threads === 'all') reads.push(refreshEventQueries(queryClient, [...key, 'thread'], signal));
-        else
-          for (const conversation of value.threads)
-            reads.push(refreshEventQueries(queryClient, [...key, 'thread', conversation], signal));
-        const failed = (await Promise.allSettled(reads)).find(
-          (result): result is PromiseRejectedResult => result.status === 'rejected',
-        );
-        if (failed) throw failed.reason;
-      },
-      (error) => {
-        if (active && !signal.aborted) onFailure(error);
-      },
-      signal,
-    );
-    void session.api
-      .watchMessages(
-        session.worker.id,
-        waitingMessages,
-        {
-          snapshot: (value) => {
-            if (!active || signal.aborted) return;
-            queryClient.setQueryData([...key, 'inbox', ''], value.inbox);
-            setReady(true);
-            refreshes.request({ inbox: 'later-pages', threads: 'all' });
-          },
-          events: (value) => {
-            if (!active || signal.aborted || value.items.length === 0) return;
-            refreshes.request({
-              inbox: 'all',
-              threads: new Set(value.items.map((item) => item.payload.conversation_id)),
-            });
-          },
-          status: (value) => {
-            if (active && !signal.aborted) setLive(value);
-          },
-        },
-        signal,
-      )
-      .catch((error) => {
-        if (!active || signal.aborted) return;
-        setFeedError(error);
-        setLive('closed');
-        onFailure(error);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [session, key, queryClient, onFailure, attempt]);
-  const value = useMemo(
-    () => ({ session, key, home, selectWorker, fail: onFailure, ready }),
-    [session, key, home, selectWorker, onFailure, ready],
-  );
-  const liveLabel = !session.worker
-    ? 'Choose a worker'
-    : live === 'live'
-      ? 'Live inbox connected'
-      : live === 'reconnecting'
-        ? 'Reconnecting inbox…'
-        : live === 'closed'
-          ? 'Inbox disconnected'
-          : 'Connecting inbox…';
+  const value = useMemo(() => ({ session, key, home, fail: onFailure }), [session, key, home, onFailure]);
   const projectName = presentation?.name ?? session.project.name;
   const hero = (
     <DeliveryHero>
@@ -1706,6 +1591,7 @@ export function Workspace({
         repository={session.project.repository}
         category={presentation?.headings.hero_eyebrow}
         introduction={presentation?.headings.hero_description}
+        publicHref={session.project.published ? `${home}/project?view=public` : undefined}
       />
     </DeliveryHero>
   );
@@ -1716,7 +1602,7 @@ export function Workspace({
           {/* Above the queue, which fills a phone's first screens. */}
           {!publicPreview && pathname === home && !legacyQueueLink && <MissingContactsNotice />}
           {!publicPreview &&
-            (ownInboxOpen(pathname, location.search) ? (
+            (bannerFolded(pathname) ? (
               <FoldedHero name={projectName} label={reviewsHeading}>
                 {hero}
               </FoldedHero>
@@ -1739,32 +1625,7 @@ export function Workspace({
               />
             </section>
           )}
-          {matchPath('/projects/:projectId/inbox', pathname) && <InboxHeading worker={inboxArea} />}
-          <div className={inboxArea ? 'workspace-grid' : 'project-main'}>
-            {inboxArea && (
-              <aside className="sidebar">
-                <WorkerList compact />
-                <section className="feed-card" aria-label="Inbox connection">
-                  <span className={`status-dot ${live === 'live' && session.worker ? 'online' : ''}`} />
-                  <strong role="status">{liveLabel}</strong>
-                  {session.worker && <p>{session.worker.name}</p>}
-                  {Boolean(feedError) && (
-                    <>
-                      <p className="error-copy">{errorText(feedError)}</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReady(false);
-                          setAttempt((value) => value + 1);
-                        }}
-                      >
-                        Reconnect inbox
-                      </button>
-                    </>
-                  )}
-                </section>
-              </aside>
-            )}
+          <div className="project-main">
             <div className="main-content">
               <Routes>
                 <Route
@@ -1785,13 +1646,13 @@ export function Workspace({
                 <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
                 <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
                 <Route path="/projects/:projectId/workers" element={<Workers />} />
-                <Route path="/projects/:projectId/workers/:workerId" element={<WorkerCoordinationView />} />
+                <Route path="/projects/:projectId/workers/:workerId" element={<WorkerPage />} />
                 <Route path="/projects/:projectId/notes" element={<NotesView />} />
                 <Route path="/projects/:projectId/notes/:noteId" element={<NoteView />} />
                 <Route path="/projects/:projectId/notes/:noteId/history/:revision" element={<NoteRevisionView />} />
                 <Route path="/projects/:projectId/jobs/:jobId" element={<JobDetail />} />
                 <Route path="/projects/:projectId/inbox" element={<Inbox />} />
-                <Route path="/projects/:projectId/inbox/:conversationId" element={<Conversation />} />
+                <Route path="/projects/:projectId/inbox/:conversationId" element={<ConversationLink />} />
                 <Route path="/projects/:projectId/reviews" element={<ReviewQueueView />} />
                 <Route
                   path="/projects/:projectId/reviews/history"
@@ -1823,117 +1684,14 @@ export function Workspace({
   );
 }
 
-export function WorkerList({
-  compact = false,
-  includeRetired = false,
-}: {
-  compact?: boolean;
-  includeRetired?: boolean;
-}) {
-  const presentation = usePresentation();
-  const label = useProjectHeading('workers');
-  const { session, key, home, selectWorker } = useWorkspace();
-  const paging = usePaging(JSON.stringify([usePresentation()?.worker_order ?? [], includeRetired]));
-  const query = useQuery({
-    queryKey: [...key, 'workers', ...(includeRetired ? ['archive'] : []), paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.workers(
-        {
-          limit: pageSize,
-          ...(includeRetired ? { include_retired: true } : {}),
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
-        },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-  });
-  return (
-    <section className={compact ? 'worker-panel' : 'panel'}>
-      <div className="section-heading">
-        <div>
-          <h2>{compact ? label : (presentation?.headings.workers ?? 'Project workers')}</h2>
-        </div>
-        {compact && <span className="small-label">Select worker</span>}
-      </div>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
-        <ul className="worker-list">
-          {query.data?.items.map((worker) => (
-            <li key={worker.id}>
-              {compact ? (
-                <>
-                  <button
-                    type="button"
-                    aria-label={`Select worker ${worker.name}`}
-                    aria-pressed={session.worker?.id === worker.id}
-                    onClick={() => selectWorker(worker)}
-                  >
-                    <span className="worker-avatar" aria-hidden="true">
-                      {worker.name.slice(0, 2).toUpperCase()}
-                    </span>
-                    <span>
-                      <strong>{worker.name}</strong>
-                    </span>
-                    <span className="worker-arrow" aria-hidden="true">
-                      ↗
-                    </span>
-                  </button>
-                  <Link
-                    className="worker-detail-link"
-                    to={`${home}/workers/${encodeURIComponent(worker.id)}`}
-                    aria-label={`Read ${worker.name} details`}
-                  >
-                    Worker details
-                  </Link>
-                </>
-              ) : (
-                <div className="worker-row">
-                  <span className="worker-avatar" aria-hidden="true">
-                    {worker.name.slice(0, 2).toUpperCase()}
-                  </span>
-                  <Link
-                    to={`${home}/workers/${encodeURIComponent(worker.id)}`}
-                    aria-label={`Read ${worker.name} details`}
-                  >
-                    <strong>{worker.name}</strong>
-                  </Link>
-                  {worker.retired ? (
-                    <span className="worker-row-state">
-                      <DetailGap />
-                      Retired
-                    </span>
-                  ) : (
-                    <button type="button" aria-label={`Open ${worker.name} inbox`} onClick={() => selectWorker(worker)}>
-                      Inbox <span aria-hidden="true">↗</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      </ReadState>
-      <Pager paging={paging} page={query.data} label="workers" busy={query.isFetching} />
-    </section>
-  );
-}
 function Workers() {
   const label = useProjectHeading('workers');
-  const [includeRetired, setIncludeRetired] = useState(false);
   return (
     <>
       <div className="page-heading tab-heading">
         <h2>{label}</h2>
-        <p>Open a worker, or go straight to its inbox.</p>
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={includeRetired}
-            onChange={(event) => setIncludeRetired(event.target.checked)}
-          />
-          Include retired workers and history
-        </label>
       </div>
-      <WorkerList includeRetired={includeRetired} />
+      <WorkerChooser className="worker-chooser-page" />
     </>
   );
 }
@@ -1960,144 +1718,13 @@ export function Jobs() {
             <option value="active">Active</option>
             <option value="parked">Parked</option>
             <option value="blocked">Blocked</option>
-            <option value="completed">Completed</option>
+            <option value="completed">Closed</option>
           </select>
         </label>
         <JobWorkerFilter selected={filters.workerID} select={(workerID) => select({ ...filters, workerID })} />
       </div>
       <JobList key={`${filters.status}/${filters.workerID}`} filters={filters} />
     </>
-  );
-}
-function JobList({ filters }: { filters: JobFilters }) {
-  const { session, key, home } = useWorkspace();
-  const { status, workerID } = filters;
-  const search = jobFilterSearch(filters);
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'jobs', status, workerID, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.jobs(
-        {
-          limit: pageSize,
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
-          ...(status ? { status } : {}),
-          ...(workerID ? { worker_id: workerID } : {}),
-        },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    refetchInterval: workRefresh,
-  });
-  const labels = useQuery(cachedWorkerLabelsQuery(key)).data?.items;
-  const questions = useProjectQuestions();
-  // Questions holding a whole job lead the default list, whichever page their job is on.
-  const leading = status === 'open' && !workerID ? questions.filter((question) => !question.held_step) : [];
-  const waiting = leading.filter(
-    (question, index) => leading.findIndex((other) => other.job_id === question.job_id) === index,
-  );
-  const jobs = query.data?.items.filter((job) => !leading.some((question) => question.job_id === job.id)) ?? [];
-  const href = (id: string) => `${home}/jobs/${encodeURIComponent(id)}${search}`;
-  return (
-    <>
-      <ReadState
-        error={query.error}
-        loading={query.isPending}
-        empty={!jobs.length && !(waiting.length && !paging.cursor)}
-      >
-        {waiting.length > 0 && !paging.cursor && (
-          <JobGroup title="Needs you" hot>
-            {waiting.map((question) => (
-              <li key={question.job_id}>
-                <Link className="job-title" to={href(question.job_id)}>
-                  {question.job_title}
-                </Link>
-                {leading
-                  .filter((other) => other.job_id === question.job_id)
-                  .map((other) => (
-                    <p key={other.id} className="job-row-text">
-                      {other.question}
-                    </p>
-                  ))}
-                <p className="question-meta">{question.worker_name}</p>
-              </li>
-            ))}
-          </JobGroup>
-        )}
-        {[...new Set(jobs.map((job) => job.status))].map((group) => (
-          <JobGroup key={group} title={jobStatusLabels[group]}>
-            {jobs
-              .filter((job) => job.status === group)
-              .map((job) => (
-                <JobRow
-                  key={job.id}
-                  job={job}
-                  href={href(job.id)}
-                  worker={labels?.find((worker) => worker.id === job.worker_id)?.name ?? job.worker_id}
-                  questions={questions.filter((question) => question.job_id === job.id).length}
-                />
-              ))}
-          </JobGroup>
-        ))}
-      </ReadState>
-      <Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} />
-    </>
-  );
-}
-const jobStatusLabels: Record<JobSummary['status'], string> = {
-  active: 'Active',
-  blocked: 'Blocked',
-  parked: 'Parked',
-  completed: 'Completed',
-};
-function JobGroup({ title, hot = false, children }: { title: string; hot?: boolean; children: ReactNode }) {
-  return (
-    <section className={`job-group${hot ? ' job-group-hot' : ''}`} aria-label={title}>
-      <h3>{title}</h3>
-      <ul className="job-rows">{children}</ul>
-    </section>
-  );
-}
-function JobRow({
-  job,
-  href,
-  worker,
-  questions,
-}: {
-  job: JobSummary;
-  href: string;
-  worker: string;
-  questions: number;
-}) {
-  const reason = job.status === 'parked' ? 'Parked reason' : 'Blocker';
-  return (
-    <li>
-      <Link className="job-title" to={href}>
-        {job.title}
-      </Link>
-      {questions > 0 && (
-        <p className="job-flag">
-          {questions === 1 ? '1 question' : `${questions} questions`} for you
-          {job.status === 'active' && ', the rest carries on'}
-        </p>
-      )}
-      {job.blocker && (
-        <p className={`job-reason status-${job.status === 'parked' ? 'parked' : 'blocked'}`}>
-          <strong>{reason}</strong> {job.blocker}
-          {job.blocker_truncated && <span aria-label={`${reason} preview truncated`}>…</span>}
-        </p>
-      )}
-      {job.progress_summary && (
-        <div className="job-row-text">
-          <EditorialMarkdown compact>{job.progress_summary}</EditorialMarkdown>
-          {job.progress_truncated && <span aria-label="Progress preview truncated">…</span>}
-        </div>
-      )}
-      <ApprovedWork job={job} />
-      <p className="question-meta">
-        <JobWorkLine job={job} name={worker} />
-      </p>
-    </li>
   );
 }
 function JobWorkerFilter({ selected, select }: { selected: string; select(workerID: string): void }) {
@@ -2264,7 +1891,9 @@ function JobStanding({ job }: { job: Job }) {
   return waiting ? (
     <span className="job-state job-state-hot">Needs you</span>
   ) : (
-    <span className={`job-state status-${job.status}`}>{jobStatusLabels[job.status]}</span>
+    <span className={`job-state status-${job.finish?.closed_as === 'dropped' ? 'parked' : job.status}`}>
+      {jobStateLabel({ status: job.status, closed_as: job.finish?.closed_as })}
+    </span>
   );
 }
 export function ChecklistItems({ items }: { items: ChecklistItem[] }) {
@@ -2555,365 +2184,35 @@ function JobHistory({ jobId }: { jobId: string }) {
     </>
   );
 }
-function ChooseWorker() {
-  return (
-    <section className="panel empty">
-      <h3>Choose a worker to open an inbox</h3>
-      <p>Select a worker from the list. Their incoming messages will stay connected as you browse.</p>
-    </section>
-  );
-}
 export function inboxWorkerSelector(params: URLSearchParams): string | undefined {
   const values = params.getAll('worker_id');
   if (!values.length) return '';
   return values.length === 1 && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(values[0]) ? values[0] : undefined;
 }
-/** An inbox link without a worker opens the user's own inbox. */
-function workerInboxOpen(pathname: string, search: string): boolean {
-  return Boolean(
-    matchPath('/projects/:projectId/inbox/:conversationId', pathname) ||
-    (matchPath('/projects/:projectId/inbox', pathname) && new URLSearchParams(search).has('worker_id')),
+/** The person's own inbox, the workers and each worker's page start with what waits, so the banner is folded there. */
+const bannerFolded = (pathname: string) =>
+  ['/projects/:projectId/inbox', '/projects/:projectId/workers', '/projects/:projectId/workers/:workerId'].some(
+    (path) => matchPath(path, pathname),
   );
-}
-/** The signed-in person's own inbox, not an agent's. */
-function ownInboxOpen(pathname: string, search: string): boolean {
-  return Boolean(matchPath('/projects/:projectId/inbox', pathname)) && !workerInboxOpen(pathname, search);
-}
 export function Inbox() {
   const [params] = useSearchParams();
+  const label = useProjectHeading('inbox');
+  const { home } = useWorkspace();
   const workerId = inboxWorkerSelector(params);
-  const { session, key, selectWorker } = useWorkspace();
-  const worker = useQuery({
-    queryKey: [...key, 'worker', workerId ?? 'invalid'],
-    queryFn: ({ signal }) => session.api.worker(workerId!, signalFor(session, signal)),
-    enabled: !!workerId && session.worker?.id !== workerId,
-    staleTime: Infinity,
-  });
-  useEffect(() => {
-    if (
-      workerId &&
-      worker.data?.id === workerId &&
-      worker.data.project_id === session.project.id &&
-      session.worker?.id !== workerId &&
-      !session.controller.signal.aborted
-    )
-      selectWorker(worker.data);
-  }, [workerId, worker.data, session, selectWorker]);
-  if (workerId === undefined)
-    return (
-      <p className="notice" role="alert">
-        The inbox worker link is invalid. Choose a worker from the inbox list.
-      </p>
-    );
-  if (workerId && session.worker?.id !== workerId)
-    return (
-      <ReadState error={worker.error} loading={worker.isPending || !!worker.data} empty={false}>
-        {null}
-      </ReadState>
-    );
-  if (workerId) return <SelectedInbox />;
+  // Workers' inboxes were here before they had pages of their own.
+  if (workerId) return <Navigate replace to={workerPath(home, workerId)} />;
   return (
     <>
-      <UserInbox />
-      <details className="agent-inboxes">
-        <summary>Agents’ inboxes</summary>
-        <WorkerList compact />
-      </details>
-    </>
-  );
-}
-function InboxHeading({ worker: forWorker }: { worker: boolean }) {
-  const presentation = usePresentation();
-  const label = useProjectHeading('inbox');
-  const worker = useSelectedInboxWorker();
-  if (!forWorker)
-    return (
       <div className="page-heading tab-heading">
         <h2>{label}</h2>
+        <Link to={`${home}/workers`}>Workers’ inboxes</Link>
       </div>
-    );
-  return (
-    <div className="page-heading tab-heading">
-      <h2>
-        {!worker ? (
-          label
-        ) : presentation?.headings.inbox ? (
-          <>
-            {worker.name}
-            <DetailGap />
-            {label}
-          </>
-        ) : (
-          `${worker.name} inbox`
-        )}
-      </h2>
-      <p>Read incoming messages without changing their seen or acknowledged state.</p>
-    </div>
-  );
-}
-function SelectedInbox() {
-  const { session } = useWorkspace();
-  return session.worker ? (
-    <>
-      <ContextualNotes key={`notes-${session.worker.id}`} workerId={session.worker.id} />
-      <MessageComposer />
-      <InboxPage />
+      {workerId === undefined && (
+        <p className="notice" role="alert">
+          This link doesn’t name a worker. Pick one under Workers’ inboxes.
+        </p>
+      )}
+      <UserInbox />
     </>
-  ) : (
-    <ChooseWorker />
-  );
-}
-export function cachedWorkerLabelsQuery(key: readonly string[]) {
-  // Observe the sidebar's existing first page without fetching workers here.
-  return queryOptions<Page<Worker>>({ queryKey: [...key, 'workers', ''], enabled: false });
-}
-function useSelectedInboxWorker() {
-  const { session, key } = useWorkspace();
-  const worker = session.worker;
-  const query = useQuery({
-    queryKey: [...key, 'worker', worker?.id],
-    queryFn: ({ signal }) => session.api.worker(worker!.id, signalFor(session, signal)),
-    enabled: Boolean(worker),
-    staleTime: Infinity,
-  });
-  return query.data ?? worker;
-}
-function useMessageWorkerLabels() {
-  const { session, key } = useWorkspace();
-  const selected = useSelectedInboxWorker();
-  const { data } = useQuery(cachedWorkerLabelsQuery(key));
-  return useMemo(() => {
-    const labels = new Map<string, string>();
-    for (const worker of data?.items ?? []) {
-      if (worker.project_id === session.project.id) labels.set(worker.id, worker.name);
-    }
-    if (selected?.project_id === session.project.id) labels.set(selected.id, selected.name);
-    return labels;
-  }, [data, session.project.id, selected]);
-}
-function MessageWorkerLabel({ id, labels }: { id: string; labels: ReadonlyMap<string, string> }) {
-  const name = labels.get(id);
-  return (
-    <span title={id}>
-      {name ?? id}
-      {name && name !== id && <span className="visually-hidden"> ({id})</span>}
-    </span>
-  );
-}
-// What still waits for the worker. The live feed fills its first page.
-const waitingMessages = { limit: pageSize, unacknowledged: true, newest: true } as const;
-function InboxPage() {
-  const { session, key, home, ready } = useWorkspace();
-  const labels = useMessageWorkerLabels();
-  const paging = usePaging();
-  const waiting = useQuery({
-    queryKey: [...key, 'inbox', paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.inbox(
-        session.worker!.id,
-        { ...waitingMessages, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    enabled: ready,
-    staleTime: Infinity,
-  });
-  const allPaging = usePaging();
-  const all = useQuery({
-    queryKey: [...key, 'inbox', allPaging.cursor, 'all'],
-    queryFn: ({ signal }) =>
-      session.api.inbox(
-        session.worker!.id,
-        { limit: pageSize, newest: true, ...(allPaging.cursor ? { cursor: allPaging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    enabled: ready,
-    staleTime: Infinity,
-  });
-  const listed = new Set(waiting.data?.items.map((item) => item.id));
-  const others = all.data?.items.filter((item) => !listed.has(item.id)) ?? [];
-  const list = (items: InboxItem[]) => (
-    <ul className="inbox-list">
-      {items.map((item) => (
-        <InboxRow key={item.id} item={item} home={home} labels={labels} />
-      ))}
-    </ul>
-  );
-  return (
-    <>
-      <section className="question-section" aria-label="Waiting messages">
-        <h3>Waiting</h3>
-        <div className="panel">
-          <ReadState error={waiting.error} loading={!ready || waiting.isPending} empty={false}>
-            {waiting.data?.items.length ? list(waiting.data.items) : <p className="empty">Nothing is waiting</p>}
-          </ReadState>
-          {(paging.number > 1 || waiting.data?.has_more) && (
-            <Pager paging={paging} page={waiting.data} label="waiting messages" busy={waiting.isFetching || !ready} />
-          )}
-        </div>
-      </section>
-      <section className="question-section" aria-label="Other messages">
-        <h3>Other messages, newest first</h3>
-        <div className="panel">
-          <ReadState error={all.error} loading={!ready || all.isPending} empty={false}>
-            {others.length ? list(others) : <p className="empty">No other messages on this page</p>}
-          </ReadState>
-          {(allPaging.number > 1 || all.data?.has_more) && (
-            <Pager paging={allPaging} page={all.data} label="other messages" busy={all.isFetching || !ready} />
-          )}
-        </div>
-      </section>
-    </>
-  );
-}
-function ForwardedMessageNotice({
-  message,
-  labels,
-}: {
-  message: Pick<InboxItem, 'forwarded_on_retirement'>;
-  labels: ReadonlyMap<string, string>;
-}) {
-  const forwarding = message.forwarded_on_retirement;
-  if (!forwarding) return null;
-  return (
-    <p className="item-meta">
-      <span>
-        Forwarded when <MessageWorkerLabel id={forwarding.from_worker_id} labels={labels} /> was retired by{' '}
-        {forwarding.actor_worker_id ? (
-          <MessageWorkerLabel id={forwarding.actor_worker_id} labels={labels} />
-        ) : (
-          <code>{forwarding.actor_id}</code>
-        )}
-      </span>
-    </p>
-  );
-}
-// An imported message's sender came from the import, not a signed-in send.
-export function HistoricalImportLabel({ message }: { message: Pick<InboxItem, 'historical_import'> }) {
-  if (!message.historical_import) return null;
-  return (
-    <span className="badge neutral" title="The sender was copied in by an import, not confirmed when it was sent.">
-      Imported history
-    </span>
-  );
-}
-function MessageKindLabel({ message }: { message: Pick<InboxItem, 'kind' | 'question_state'> }) {
-  if (message.kind !== 'question') return <span>Report</span>;
-  const state =
-    message.question_state === 'answered' ? 'Answered' : message.question_state === 'closed' ? 'Closed' : 'Open';
-  return (
-    <span className={`badge ${state === 'Open' ? 'status-active' : 'neutral'}`}>
-      Question
-      <DetailGap />
-      {state}
-    </span>
-  );
-}
-function InboxRow({ item, home, labels }: { item: InboxItem; home: string; labels: ReadonlyMap<string, string> }) {
-  const name = labels.get(item.sender_worker_id);
-  const sender =
-    item.origin_kind === 'controller'
-      ? 'Controller'
-      : name
-        ? `${name} (${item.sender_worker_id})`
-        : item.sender_worker_id;
-  return (
-    <li>
-      <div className="message-top">
-        <strong>
-          {item.origin_kind === 'controller' ? (
-            'Controller'
-          ) : (
-            <MessageWorkerLabel id={item.sender_worker_id} labels={labels} />
-          )}
-        </strong>
-        <RelativeTime value={item.created_at} label="Sent" />
-      </div>
-      <Link
-        className="message-preview"
-        aria-label={`Read conversation from ${sender}`}
-        to={`${home}/inbox/${encodeURIComponent(item.conversation_id)}`}
-      >
-        {item.preview || 'Open conversation'}
-        {item.preview_truncated ? '…' : ''}
-      </Link>
-      <div className="item-meta">
-        <MessageKindLabel message={item} />
-        <HistoricalImportLabel message={item} />
-        <span className={`badge ${item.seen ? 'neutral' : 'status-active'}`}>{item.seen ? 'Seen' : 'Unread'}</span>
-        {item.kind !== 'question' && item.acknowledged && <span>Acknowledged</span>}
-      </div>
-      <ForwardedMessageNotice message={item} labels={labels} />
-    </li>
-  );
-}
-function Conversation() {
-  const { session, home } = useWorkspace();
-  const { conversationId = '' } = useParams();
-  const worker = useSelectedInboxWorker();
-  return (
-    <>
-      <Link
-        className="back-link"
-        to={`${home}/inbox${session.worker ? `?worker_id=${encodeURIComponent(session.worker.id)}` : ''}`}
-      >
-        ← Worker inbox
-      </Link>
-      <div className="page-heading">
-        <p className="eyebrow">{worker?.name ?? 'Worker inbox'}</p>
-        <h2>Conversation</h2>
-        <p>Reading leaves message state unchanged.</p>
-      </div>
-      {session.worker ? <ConversationMessages key={conversationId} id={conversationId} /> : <ChooseWorker />}
-    </>
-  );
-}
-export function ConversationMessages({ id }: { id: string }) {
-  const { session, key } = useWorkspace();
-  const labels = useMessageWorkerLabels();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'thread', id, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.thread(
-        id,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-  });
-  return (
-    <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
-        <ol className="conversation-list">
-          {query.data?.items.map((message) => (
-            <li key={message.id}>
-              <div className="message-top">
-                <strong>
-                  {message.origin_kind === 'controller' ? (
-                    'Controller'
-                  ) : (
-                    <MessageWorkerLabel id={message.sender_worker_id} labels={labels} />
-                  )}
-                  <span className="message-direction">
-                    {' '}
-                    to <MessageWorkerLabel id={message.recipient_worker_id} labels={labels} />
-                  </span>
-                </strong>
-                <RelativeTime value={message.created_at} label="Sent" />
-              </div>
-              <p className="item-meta">
-                <MessageKindLabel message={message} />
-                <HistoricalImportLabel message={message} />
-                {message.close_reason && <span title="Reason closed as obsolete">{message.close_reason}</span>}
-              </p>
-              <ForwardedMessageNotice message={message} labels={labels} />
-              <EditorialMarkdown>{message.body}</EditorialMarkdown>
-              <MessageComposer reply={message} />
-            </li>
-          ))}
-        </ol>
-      </ReadState>
-      <Pager paging={paging} page={query.data} label="messages" busy={query.isFetching} />
-    </section>
   );
 }

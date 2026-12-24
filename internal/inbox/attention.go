@@ -60,10 +60,22 @@ func PublishControllerAttention(ctx context.Context, tx *sql.Tx, scope core.Scop
 // the producer's transaction. A pending notice supersedes the recipient's
 // earlier notices for the same issue, so only the newest stays pending.
 func PublishHealthNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipient, body, issue string, pending bool) (string, error) {
+	return publishHealthNotice(ctx, tx, scope, key, recipient, body, issue, pending, false)
+}
+
+// PublishHealthNoticeOnce is a pending PublishHealthNotice that every health
+// check may repeat: a message already sent under the key is the delivery, even
+// when the condition's own text has changed since. A conflict here would undo
+// everything that check saves (see PublishControllerMessageOnce).
+func PublishHealthNoticeOnce(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipient, body, issue string) (string, error) {
+	return publishHealthNotice(ctx, tx, scope, key, recipient, body, issue, true, true)
+}
+
+func publishHealthNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipient, body, issue string, pending, once bool) (string, error) {
 	if !cleanID(issue) {
 		return "", core.Fail("validation_failed", "Controller attention subject is invalid.", 400)
 	}
-	id, err := PublishControllerMessage(ctx, tx, scope, key, recipient, body)
+	id, err := publishControllerMessage(ctx, tx, scope, key, recipient, body, once)
 	if err != nil || id == "" {
 		return id, err
 	}

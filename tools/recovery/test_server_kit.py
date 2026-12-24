@@ -37,7 +37,7 @@ class ServerKit(unittest.TestCase):
             self.root / "operator-hosted-v1/merge-gate.pem": "key",
             self.root / "operator-offsite-v1/releases/abc/fcd": "program",
             self.root / "operator-hosted-v1/big": "x" * (server_kit.MAX_FILE + 1),
-            self.units / "firecontroller-heartbeat.service": "unit",
+            self.units / "firecontroller-restore-proof.service": "unit",
             self.units / "firecontroller-batch.service.d/60.conf": "drop-in",
             self.units / "other.service": "not ours",
             self.login / "auth.json": "login",
@@ -60,7 +60,7 @@ class ServerKit(unittest.TestCase):
     def test_saves_the_set_up_and_names_what_it_leaves_out(self):
         path = self.collect()
         kit = server_kit.read_kit(path)
-        self.assertEqual({Path(p).name for p in kit["saved"]}, {"merge-gate.pem", "firecontroller-heartbeat.service", "60.conf", "auth.json", "instance"})
+        self.assertEqual({Path(p).name for p in kit["saved"]}, {"merge-gate.pem", "firecontroller-restore-proof.service", "60.conf", "auth.json", "instance"})
         skipped = "\n".join(kit["skipped"])
         for expected in ("releases: folder skipped", "big: 1 MB file skipped", "clusterissuers.cert-manager.io: not on this server"):
             self.assertIn(expected, skipped)

@@ -1,19 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, createMemoryRouter, RouterProvider } from 'react-router';
-import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
-import {
-  cachedWorkerLabelsQuery,
-  ChecklistItems,
-  ConversationMessages,
-  Inbox,
-  JobDetail,
-  JobProgressContent,
-} from './App';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ChecklistItems, JobDetail, JobProgressContent } from './App';
 import { NoteContent, NoteRevisionContent, NoteSummaryRows, PauseContent } from './coordination';
+import { WorkerConversation } from './worker-inbox';
 import { WorkspaceContext, type Session } from './workspace';
 import { BrowserActionMemory } from './browser-actions';
-import type { Job, JobProgress, Note, Worker } from './types';
+import type { Job, JobProgress, Note } from './types';
 
 const home = '/projects/project_one';
 const created_at = '2026-10-19T00:00:00Z';
@@ -41,9 +35,7 @@ const render = (node: React.ReactNode) =>
             session: {} as Session,
             key: ['project_one'],
             home,
-            selectWorker: () => {},
             fail: () => {},
-            ready: true,
           }}
         >
           {node}
@@ -88,8 +80,10 @@ function renderJob(brief: string) {
     has_more: false,
   });
   const session = {
+    project: { id: 'project_one' },
     controller: new AbortController(),
     api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
+    actions: new BrowserActionMemory(() => 'unused'),
   } as Session;
   const router = createMemoryRouter([{ path: '/projects/project_one/jobs/:jobId', element: <JobDetail /> }], {
     initialEntries: [home + '/jobs/' + job.id],
@@ -97,7 +91,7 @@ function renderJob(brief: string) {
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}>
+        <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
           <RouterProvider router={router} />
         </WorkspaceContext.Provider>
       </QueryClientProvider>,
@@ -108,16 +102,9 @@ function renderJob(brief: string) {
   }
 }
 
-const messageKey = ['fc', 'connection_one', 'instance_one', 'project_one', 'worker_one'] as const;
-const selectedWorker: Worker = { id: 'worker_one', project_id: 'project_one', name: 'Recipient' };
-function renderConversation(
-  body: string,
-  configure?: (client: QueryClient) => void,
-  worker = selectedWorker,
-  inbox = false,
-) {
+function renderConversation(body: string) {
   const client = new QueryClient();
-  const key = messageKey;
+  const key = ['fc', 'connection_one', 'instance_one', 'project_one', ''];
   client.setQueryData([...key, 'thread', 'conversation_one', ''], {
     items: [
       {
@@ -132,39 +119,18 @@ function renderConversation(
     ],
     has_more: false,
   });
-  client.setQueryData([...key, 'inbox', ''], {
-    items: [
-      {
-        kind: 'report',
-        id: 'message_one',
-        conversation_id: 'conversation_one',
-        sender_worker_id: 'worker_sender',
-        recipient_worker_id: 'worker_one',
-        preview: body,
-        preview_truncated: false,
-        seen: false,
-        acknowledged: false,
-        created_at,
-      },
-    ],
-    has_more: false,
-  });
-  configure?.(client);
   const session = {
     project: { id: 'project_one' },
     controller: new AbortController(),
     api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
-    worker,
     actions: new BrowserActionMemory(() => 'unused'),
   } as Session;
   try {
     return renderToStaticMarkup(
-      <MemoryRouter initialEntries={[`${home}/inbox?worker_id=${worker.id}`]}>
+      <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: true }}
-          >
-            {inbox ? <Inbox /> : <ConversationMessages id="conversation_one" />}
+          <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
+            <WorkerConversation id="conversation_one" worker={{ worker_id: 'worker_one', name: 'Recipient' }} />
           </WorkspaceContext.Provider>
         </QueryClientProvider>
       </MemoryRouter>,
@@ -255,98 +221,6 @@ fc inbox list
     for (const html of [render(<JobProgressContent progress={progress} />)]) {
       expect(html).toContain('**literal evidence reference**');
       expect(html).not.toContain('<strong>literal evidence reference</strong>');
-    }
-  });
-});
-
-describe('message worker labels from the existing scoped worker page', () => {
-  it('shows escaped friendly names with exact accessible identities in inbox and conversation headers', () => {
-    const configure = (client: QueryClient) =>
-      client.setQueryData([...messageKey, 'workers', ''], {
-        items: [{ id: 'worker_sender', project_id: 'project_one', name: 'Builder <one>' }],
-        has_more: false,
-      });
-    const conversation = renderConversation('Ordinary message.', configure);
-    expect(conversation).toContain(
-      '<span title="worker_sender">Builder &lt;one&gt;<span class="visually-hidden"> (worker_sender)</span></span>',
-    );
-    expect(conversation).toContain(
-      '<span title="worker_one">Recipient<span class="visually-hidden"> (worker_one)</span></span>',
-    );
-    const inbox = renderConversation('Ordinary preview.', configure, selectedWorker, true);
-    expect(inbox).toContain('aria-label="Read conversation from Builder &lt;one&gt; (worker_sender)"');
-    expect(inbox).not.toContain('<one>');
-  });
-  it('keeps unknown and off-page IDs literal and ignores foreign project, connection and selected-worker names', () => {
-    const configure = (client: QueryClient) => {
-      client.setQueryData([...messageKey, 'workers', ''], {
-        items: [{ id: 'worker_sender', project_id: 'foreign_project', name: 'Foreign row' }],
-        has_more: true,
-        cursor: 'next',
-      });
-      client.setQueryData([...messageKey, 'workers', 'next'], {
-        items: [{ id: 'worker_sender', project_id: 'project_one', name: 'Off-page name' }],
-        has_more: false,
-      });
-      client.setQueryData(['fc', 'other_connection', 'instance_one', 'project_one', 'worker_one', 'workers', ''], {
-        items: [{ id: 'worker_sender', project_id: 'project_one', name: 'Other connection' }],
-        has_more: false,
-      });
-      client.setQueryData(['fc', 'connection_one', 'instance_one', 'foreign_project', 'worker_one', 'workers', ''], {
-        items: [{ id: 'worker_sender', project_id: 'foreign_project', name: 'Other project' }],
-        has_more: false,
-      });
-    };
-    const html = renderConversation('Message.', configure, {
-      ...selectedWorker,
-      project_id: 'foreign_project',
-      name: 'Foreign selection',
-    });
-    expect(html).toContain('<span title="worker_sender">worker_sender</span>');
-    expect(html).toContain('<span title="worker_one">worker_one</span>');
-    expect(html).not.toMatch(/Foreign row|Off-page name|Other connection|Other project|Foreign selection/u);
-    expect(renderConversation('Preview.', undefined, selectedWorker, true)).toContain(
-      'aria-label="Read conversation from worker_sender"',
-    );
-  });
-  it('keeps case-sensitive friendly labels distinguishable by exact tooltip and accessible IDs', () => {
-    const html = renderConversation(
-      'Message.',
-      (client) =>
-        client.setQueryData([...messageKey, 'workers', ''], {
-          items: [{ id: 'worker_sender', project_id: 'project_one', name: 'Builder' }],
-          has_more: false,
-        }),
-      { ...selectedWorker, name: 'builder' },
-    );
-    expect(html).toContain(
-      '<span title="worker_sender">Builder<span class="visually-hidden"> (worker_sender)</span></span>',
-    );
-    expect(html).toContain('<span title="worker_one">builder<span class="visually-hidden"> (worker_one)</span></span>');
-  });
-  it('reacts to the sidebar cache arriving later without fetching or draining worker pages', async () => {
-    const fetchWorkers = vi.fn().mockResolvedValue({ items: [], has_more: false });
-    const client = new QueryClient({ defaultOptions: { queries: { queryFn: fetchWorkers } } });
-    const observer = new QueryObserver(client, cachedWorkerLabelsQuery(messageKey));
-    const updates: unknown[] = [];
-    const unsubscribe = observer.subscribe((value) => updates.push(value.data));
-    try {
-      expect(observer.getCurrentResult().data).toBeUndefined();
-      const page = {
-        items: [{ id: 'worker_sender', project_id: 'project_one', name: 'Arrived later' }],
-        has_more: true,
-        cursor: 'next',
-      };
-      client.setQueryData([...messageKey, 'workers', ''], page);
-      expect(updates.at(-1)).toEqual(page);
-      expect(observer.getCurrentResult().data).toEqual(page);
-      await client.invalidateQueries({ queryKey: [...messageKey, 'workers'] });
-      expect(fetchWorkers).not.toHaveBeenCalled();
-      expect(client.getQueryData([...messageKey, 'workers', 'next'])).toBeUndefined();
-    } finally {
-      unsubscribe();
-      observer.destroy();
-      client.clear();
     }
   });
 });

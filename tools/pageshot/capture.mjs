@@ -37,17 +37,17 @@ export async function launch(args = [], timeout = 30000) {
 
 // The site asks for Inter and otherwise falls back to the machine's own font.
 // Linux fallbacks are wider and lack middle weights, which shows false wraps.
-async function installFont(context) {
+async function installFont(context, deadline) {
   const file = new URL('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', modules);
-  const data = (await readFile(file)).toString('base64');
-  await context.addInitScript((encoded) => {
+  const data = (await beforeDeadline(deadline, () => readFile(file))).toString('base64');
+  await beforeDeadline(deadline, () => context.addInitScript((encoded) => {
     const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
     for (const family of ['Inter', 'ui-sans-serif']) {
       const face = new FontFace(family, bytes, { weight: '100 900' });
       document.fonts.add(face);
       void face.load();
     }
-  }, data);
+  }, data));
 }
 
 // Live pages keep an event stream open, so "network idle" never comes. Wait
@@ -201,50 +201,56 @@ export function observeCaptureOrigin(page, origin) {
   };
 }
 
-// Playwright evaluate has no per-call timeout. Race the driver-side call
-// against the same deadline, and let capture's finally close the context.
-async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.') {
+// Playwright setup and evaluate calls have no per-call timeout. Race the
+// driver-side call against the same absolute deadline, leaving the browser
+// owner responsible for retirement when the call does not settle.
+async function beforeDeadline(deadline, work, message = 'Page capture timed out. No picture was taken.') {
   const remaining = deadline - Date.now();
   if (remaining <= 0) stop(message);
   let timer;
   try {
     return await Promise.race([
-      page.evaluate(fn, arg),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Stop(message)), remaining);
       }),
+      work(),
     ]);
   } finally {
     clearTimeout(timer);
   }
 }
 
+function evaluateBefore(page, deadline, fn, arg, message) {
+  return beforeDeadline(deadline, () => page.evaluate(fn, arg), message);
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
 export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000, captureDeadline: requestDeadline }) {
-  const context = await browser.newContext({
-    ...SIZES[size],
-    ...(scale ? { deviceScaleFactor: scale } : {}),
-    reducedMotion: 'reduce',
-    serviceWorkers: 'block',
-    acceptDownloads: false,
-  });
+  const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
+  let context;
   try {
-    await context.route(
+    context = await beforeDeadline(captureDeadline, () => browser.newContext({
+      ...SIZES[size],
+      ...(scale ? { deviceScaleFactor: scale } : {}),
+      reducedMotion: 'reduce',
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+    }));
+    await beforeDeadline(captureDeadline, () => context.route(
       (url) => url.origin !== origin && !['data:', 'blob:'].includes(url.protocol),
       (route) => route.abort(),
-    );
-    await context.routeWebSocket(/.*/u, (socket) => socket.close());
+    ));
+    await beforeDeadline(captureDeadline, () => context.routeWebSocket(/.*/u, (socket) => socket.close()));
     if (cookie)
-      await context.addCookies([
+      await beforeDeadline(captureDeadline, () => context.addCookies([
         { ...cookie, url: origin, secure: origin.startsWith('https:'), httpOnly: true, sameSite: 'Strict' },
-      ]);
-    await installFont(context);
-    const page = await context.newPage();
+      ]));
+    await installFont(context, captureDeadline);
+    const page = await beforeDeadline(captureDeadline, () => context.newPage());
     const failures = observeFailures(page, origin);
     const requireOrigin = observeCaptureOrigin(page, origin);
-    const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
     // Navigation and settling share an absolute budget. Reserve time for the
     // fonts, dimensions, screenshot and text even when navigation was slow.
     const reserve = Math.min(5000, Math.max(1, Math.floor((captureDeadline - Date.now()) / 2)));
@@ -343,10 +349,10 @@ export async function capture(browser, { origin, target, size, full = false, coo
       };
     }
   } finally {
-    if (requestDeadline !== undefined) {
+    if (context && requestDeadline !== undefined) {
       // The service owns an outer deadline and retires the entire browser on failure.
       await context.close();
-    } else {
+    } else if (context) {
       // The standalone command owns the browser. A renderer that ignores context
       // closure must not prevent the command's finally from closing that browser.
       let timer;

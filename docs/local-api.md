@@ -63,7 +63,7 @@ Keep startup under exclusive operator custody of the data directory: stop other 
 | Endpoint | Request or result |
 | --- | --- |
 | `POST /api/v1/projects` | Administrator, or a personal credential that manages a project, sends `{name, repository, handle?, worker_name?}` using `owner/repository`; returns compact project receipt. A non-administrator creator becomes the new project's manager. See [project lifecycle](project-lifecycle.md). |
-| `GET /api/v1/projects` | Bounded project page: all projects for the administrator, otherwise those the credential holds a grant in. Archived projects need `include_archived=true`. |
+| `GET /api/v1/projects` | Bounded project page: all projects for the administrator, otherwise those the credential holds a grant in. Archived projects need `include_archived=true`. With `X-FC-Project-Published: 1`, `published: true` marks a project with a public page, here and in one project's own read. |
 | `GET /api/v1/projects/{project_id}` | Scoped project detail. |
 | `POST /api/v1/projects/{project_id}/workers` | Scoped write sends `{name}`; returns compact worker receipt. |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | A project writer creates a worker, sets its role, assigns one active job and queues a host launch. See [worker spawn](worker-wake.md#spawn-a-worker). |
@@ -110,7 +110,7 @@ Routes below are relative to `/api/v1/projects/{project_id}`.
 
 The list-only `status=open` filter selects `active`, `blocked` and `parked` jobs in that priority order, with IDs ordered within each status across pages. It supports the same optional worker filter; cursors remain bound to the selected filters. Omitted or specific-status filters retain ID ordering. `open` is not a stored job status and mutations refuse it. The CLI and `jobs_list`/`jobs_assigned` MCP reads accept the same filter.
 
-Statuses are `active`, `parked`, `blocked` and `completed`; creation defaults to `active`. Title is bounded to 240 bytes and brief to 32 KiB. Assignments reference workers in the selected project. Creation starts revision 1. A guarded edit atomically changes the job, appends history/event metadata and stores its receipt; a losing revision race writes none of them. An empty worker ID clears an assignment on edit.
+Statuses are `active`, `parked`, `blocked` and `completed`; creation defaults to `active` and can't be `completed`. Title is bounded to 240 bytes and brief to 32 KiB. Assignments reference workers in the selected project. Creation starts revision 1. A guarded edit atomically changes the job, appends history/event metadata and stores its receipt; a losing revision race writes none of them. An empty worker ID clears an assignment on edit.
 
 ## Current job progress
 
@@ -127,7 +127,8 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 | Endpoint | Request or result |
 | --- | --- |
 | `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt; a `role:NAME` or `job:JOB_ID` address also returns the resolved `recipient_worker_id`. It adds `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
-| `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. Preserve filters/order with the cursor. |
+| `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. `from=workers` or `from=controller` and `kind=question` or `kind=report` narrow it, and `handled=true` selects what no longer waits. Preserve filters/order with the cursor. |
+| `GET /worker-inboxes` | Every worker with its name, roles, active jobs and what waits for it: `questions`, `messages` and FireController's own `notices`, in the order the website lists them. A message waits under the same rule as `unacknowledged=true`. `people_id` is the sender of messages people write on the website. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
 | `GET /messages/{message_id}` | One full message in the bound project. |
@@ -188,7 +189,7 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 
-[How a job finishes](job-finish.md) owns `done_when`, `needs_check`, `result` and `check` on job writes, and `finish` on job reads.
+[How a job finishes](job-finish.md) owns `done_when`, `needs_check`, `result`, `check` and `dropped` on job writes, and `finish` on job reads.
 
 ## Project search
 

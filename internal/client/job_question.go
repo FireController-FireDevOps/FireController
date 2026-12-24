@@ -74,7 +74,8 @@ type JobQuestionReceipt struct {
 	State    string `json:"state"`
 	Outcome  string `json:"outcome"`
 	// SentTo is only on a person's answer: the agent that got it.
-	SentTo string `json:"sent_to,omitempty"`
+	SentTo         string `json:"sent_to,omitempty"`
+	SentToWorkerID string `json:"sent_to_worker_id,omitempty"`
 }
 
 // The service owns the exact limits and explains a refusal.

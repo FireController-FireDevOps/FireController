@@ -41,7 +41,7 @@ describe('browser connection and appearance input', () => {
     const key = ['project_one'];
     const session = {
       nonce: 'connection',
-      worker: { id: 'worker_one' },
+      worker: null,
       controller: new AbortController(),
       actions: new BrowserActionMemory(),
       api: { browserCapabilities: { allow_writes: writes, can_edit_presentation: appearance } },
@@ -88,9 +88,7 @@ describe('browser connection and appearance input', () => {
                   session,
                   key,
                   home: '/projects/project_one',
-                  ready: true,
                   fail: () => {},
-                  selectWorker: () => {},
                 }}
               >
                 <ProjectSettings />
@@ -105,6 +103,8 @@ describe('browser connection and appearance input', () => {
       expect(sorting).toContain('Project queue order');
       expect(sorting.includes('your sign-in can only read this project')).toBe(!writes);
       expect(section('appearance').includes('>Save appearance</button>')).toBe(appearance);
+      // Nobody has to choose a worker first.
+      expect(sorting + section('appearance')).not.toMatch(/disabled=""[^>]*>Save /u);
       if (appearance) {
         const access = section('access');
         expect(access).toMatch(/Laptop<\/strong><span[^>]*>This is you<.*?>Manage<.*?>Rename</u);

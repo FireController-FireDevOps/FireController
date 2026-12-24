@@ -51,11 +51,9 @@ INSTANCE_FILE = None  # required setting instance_file
 CREDENTIAL = Path("/var/lib/firecontroller/data/bootstrap-admin.token")
 URL = None  # required setting url
 DROPINS = {
-    "backup-health": Path("/etc/systemd/system/firecontroller-backup-health.service.d/50-develop-release.conf"),
     "offsite-batch": Path("/etc/systemd/system/firecontroller-offsite-batch.service.d/60-backup-phase.conf"),
 }
 HELPER_UNITS = {
-    "backup-health": "firecontroller-backup-health.service",
     "offsite-batch": "firecontroller-offsite-batch.service",
 }
 KEEP_SNAPSHOTS = 2
@@ -722,7 +720,7 @@ def _record_or_none(selector, releases):
 
 
 def _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, launcher):
-    """Create the lease only for a validated legacy first-conversion pair."""
+    """Create the lease only for a validated legacy first conversion."""
     selector = Path(selector)
     releases = Path(releases)
     lease = helper_generation.lease_path(selector)
@@ -734,18 +732,14 @@ def _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, lau
     fence = helper_generation.manager_fence_path(selector)
     if selector.exists() or selector.is_symlink() or fence.exists() or fence.is_symlink():
         raise DeployError("installed helpers are missing their stable lease; refusing to recreate it")
-    templates = []
     try:
-        for name, role in (("backup-health", "health"), ("offsite-batch", "batch")):
-            config = helper_generation.classify_dropin(
-                Path(dropins[name]).read_text(), role, launcher, selector, releases)
-            if config["state"] != "legacy":
-                raise DeployError("converted helper wrappers require their existing lease and selector")
-            templates.append(helper_generation.coherent_template(role, config["argv"], releases))
+        config = helper_generation.classify_dropin(
+            Path(dropins["offsite-batch"]).read_text(), "batch", launcher, selector, releases)
+        if config["state"] != "legacy":
+            raise DeployError("converted helper wrappers require their existing lease and selector")
+        helper_generation.coherent_template("batch", config["argv"], releases)
     except (KeyError, OSError, helper_generation.GenerationError) as error:
         raise DeployError("cannot provision first-conversion helper lease: " + str(error)) from error
-    if templates[0] != templates[1]:
-        raise DeployError("cannot provision first-conversion lease for mismatched helper role templates")
     try:
         return helper_generation.ensure_generation_lease(selector, phase_lock)
     except (OSError, helper_generation.GenerationError) as error:
@@ -754,11 +748,11 @@ def _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, lau
 
 def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, dropins=DROPINS, reload=True,
                             selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK):
-    """Stage static wrappers and reconcile manager without activating a candidate.
+    """Stage the static batch wrapper and reconcile manager without activating a candidate.
 
-    Both legacy launch shapes are parsed and verified before any file is changed.
-    During conversion the selector stays on the coherent old fcd until both role
-    wrappers have been written and systemd has reconciled them. The candidate is
+    The legacy launch shape is parsed and verified before any file is changed.
+    During conversion the selector stays on the old fcd until the wrapper has
+    been written and systemd has reconciled it. The candidate is
     selected only after the controller rollout is independently verified.
     """
     releases = Path(releases)
@@ -770,7 +764,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
             or not Path(fcd).stat().st_mode & 0o111 or sha256(fcd) != fcd_sha):
         raise DeployError("candidate fcd does not match its source hash")
 
-    roles = {"backup-health": "health", "offsite-batch": "batch"}
+    roles = {"offsite-batch": "batch"}
     parsed = {}
     templates = {}
     try:
@@ -784,10 +778,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
     except (KeyError, OSError, helper_generation.GenerationError) as error:
         raise DeployError("helper drop-in preflight failed: " + str(error)) from error
 
-    old_generations = list(templates.values())
-    if any(value != old_generations[0] for value in old_generations[1:]):
-        raise DeployError("backup-health and offsite-batch do not reference one coherent old fcd generation")
-    old_generation = old_generations[0]
+    old_generation = templates["offsite-batch"]
     selector_record = _record_or_none(selector, releases)
     try:
         phase_info = Path(phase_lock).lstat()
@@ -822,8 +813,6 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
     else:
         if states == {"legacy"} and selector_record["current"] != old_generation:
             raise DeployError("legacy helper drop-ins do not match the existing selected generation")
-        if len(states) > 1 and selector_record["current"] != old_generation:
-            raise DeployError("interrupted helper conversion no longer selects its verified old generation")
 
     target = releases / source / "fcd"
     try:
@@ -873,7 +862,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
             _verify_helper_unit(HELPER_UNITS[name], argv, require_inactive=not fenced)
         # On first conversion, legacy processes launched before daemon-reload
         # never held the new generation lease. Do not activate any candidate
-        # until both effective units are confirmed stopped. Their state output
+        # until the effective unit is confirmed stopped. Their state output
         # is restricted to non-secret systemd properties.
         if not fenced:
             try:

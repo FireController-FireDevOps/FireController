@@ -26,14 +26,14 @@ const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  CHECK((kind='branch_red' AND pull_number=0) OR (kind='friction_review' AND pull_number=0 AND checks='' AND quiet=1) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
-// A page question links an inbox question to the PR or job page it was asked
-// on. It goes with its message.
+// A page question links an inbox question to the PR, job or worker page it
+// was asked on. It goes with its message.
 const (
 	pageQuestionsTableSQL = `CREATE TABLE page_questions (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
  conversation_id TEXT NOT NULL,
- page TEXT NOT NULL CHECK(page IN ('pull','job')),
+ page TEXT NOT NULL CHECK(page IN ('pull','job','worker')),
  page_id TEXT NOT NULL CHECK(length(CAST(page_id AS BLOB)) BETWEEN 1 AND 256),
  question TEXT NOT NULL CHECK(length(CAST(question AS BLOB)) BETWEEN 1 AND 8192),
  PRIMARY KEY(project_id,message_id),
@@ -1370,11 +1370,11 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             14,
+	"inbox":                             15,
 	"inbox_attention":                   4,
 	"instance_health":                   14,
 	"job_progress_retention":            1,
-	"jobs":                              23,
+	"jobs":                              24,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1520,6 +1520,23 @@ var AttemptStartedAheadStep = []string{`ALTER TABLE review_execution_attempts AD
 // InboxPageRepliesStep upgrades inbox v13 to v14: a page conversation belongs
 // to a person, who gets its replies in their inbox. Remove it after it is live.
 var InboxPageRepliesStep = []string{pageQuestionPeopleTableSQL, pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL}
+
+// InboxWorkerPageStep upgrades inbox v14 to v15: a worker's page can hold
+// messages too. SQLite can't change a CHECK, so page_questions is rebuilt, and
+// page_replies with it because dropping its parent would empty it. Remove it
+// after it is live.
+var InboxWorkerPageStep = []string{
+	`CREATE TEMP TABLE page_questions_old AS SELECT project_id,message_id,conversation_id,page,page_id,question FROM main.page_questions`,
+	`CREATE TEMP TABLE page_replies_old AS SELECT project_id,message_id,question_id,read,late FROM main.page_replies`,
+	`DROP TABLE main.page_replies`,
+	`DROP TABLE main.page_questions`,
+	pageQuestionsTableSQL, pageQuestionsPageIndexSQL, pageQuestionsConversationIndexSQL,
+	pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL,
+	`INSERT INTO main.page_questions(project_id,message_id,conversation_id,page,page_id,question) SELECT project_id,message_id,conversation_id,page,page_id,question FROM temp.page_questions_old`,
+	`INSERT INTO main.page_replies(project_id,message_id,question_id,read,late) SELECT project_id,message_id,question_id,read,late FROM temp.page_replies_old`,
+	`DROP TABLE temp.page_replies_old`,
+	`DROP TABLE temp.page_questions_old`,
+}
 
 // A worker whose CI wait ended before CI settled gets the result as a message.
 const reviewCIWaitsTableSQL = `CREATE TABLE review_ci_waits (

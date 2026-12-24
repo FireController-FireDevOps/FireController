@@ -23,8 +23,9 @@ const (
 const ciReadSteps = "You don't have to wait for a FireController fix. What to do for a PR that must merge now: open its checks on GitHub (gh pr checks NUMBER); if every required check passed on its newest commit, pass that commit with review_ci_pass (pull_number, head_sha, and a reason saying what you checked), or on the command line: fc reviews ci-pass. It never skips reviews, never passes a failed check and ends with the next push. The user is told each time. Other PRs can wait."
 
 // ciPasses tells the user each time a coordinator let a PR through because
-// its CI could not be read (asked for on 24 Dec 2026), so it is critical,
-// which reaches the phone. It clears when the PR closes or gets a new commit.
+// its CI could not be read (agreed on 24 Dec 2026), so it is critical,
+// which reaches the phone. It clears when the PR closes, gets a new commit or
+// its CI is read as failed.
 func ciPasses(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
 	f := finding{kind: ciPassedKind, ok: true}
 	rows, err := tx.QueryContext(ctx, `SELECT p.name,x.project_id,x.pull_number,x.head_sha,x.reason,x.passed_at,coalesce(w.name,x.worker_id),

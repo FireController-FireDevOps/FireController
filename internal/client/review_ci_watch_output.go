@@ -33,7 +33,7 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 		phase, diagnostic := ciWatchDiagnostic(item)
 		if diagnostic != nil && item.ObservationKey != "" && (item.WaitingForChange || len(item.WorkflowFailures) > 0) {
 			copy := *diagnostic
-			copy.NextAction += " Start another bounded CI wait if changed evidence is still needed; this response ended the subscription. Reuse observation_key as after_observation_key, retain the head pin and workflow selection, and send returned observed_base_sha as base_sha if the original target omitted base_sha."
+			copy.NextAction += " This response ended the subscription. If changed evidence is still needed, start another bounded CI wait with observation_key as after_observation_key; without it the next wait returns this same evidence at once. In it, retain the head pin and workflow selection, and send returned observed_base_sha as base_sha if the original target omitted base_sha."
 			diagnostic = &copy
 		}
 		if len(item.WorkflowObservations) > 0 || len(item.WorkflowFailures) > 0 {
@@ -175,8 +175,12 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	return phase, &ReviewOperationDiagnostic{explanation, ciWatchContinuation(item)}
 }
 
+// ciWatchResultFollows keeps a worker from waiting again only to hear the
+// result; docs/ci-wait.md, "The result after a wait ends", has the conditions.
+const ciWatchResultFollows = "If this is the current head of a queued PR and your login can write, CI's result reaches your inbox by itself when it settles, so end your turn or do other work instead of waiting again."
+
 func ciWatchContinuation(item CIWatchTargetResult) string {
-	action := "Start another bounded CI wait for the remaining targets when you need a newer result. Retain the head pin and workflow selection."
+	action := ciWatchResultFollows + " To look again anyway, start another bounded CI wait: retain the head pin and workflow selection."
 	if item.BaseSHA != "" {
 		return action + " Keep the original base_sha."
 	}

@@ -18,6 +18,8 @@ import (
 // exact head, for the times FireController itself cannot read it. The merge
 // gate uses it only while the CI is unreadable: CI it can read decides as
 // usual, review obligations still hold the PR, and a new head needs a new pass.
+// The first read of a failure ends the pass for good: if the CI can't be read
+// again later, somebody has to look at it again (withdrawMergeCIPass).
 // GitHub's own required checks are untouched, so a red check still blocks the
 // merge there. Before this only a GitHub admin could get a PR past an outage
 // of the reader (23 Dec 2026, about an hour on FireMUD).
@@ -112,6 +114,35 @@ func passMergeCITx(ctx context.Context, tx *sql.Tx, scope core.Scope, request me
 		Reason     string `json:"reason"`
 	}{receipt.PullNumber, receipt.Reason})
 	return receipt, err
+}
+
+// withdrawMergeCIPass ends a pass once the CI of its commit was read as failed.
+// Without this a red commit's old pass approved it again at the next unreadable
+// read. The row goes, so the coordinator can pass the commit again after a
+// rerun; the events keep the history.
+func withdrawMergeCIPass(ctx context.Context, tx *sql.Tx, project string, number int64, head string) error {
+	result, err := tx.ExecContext(ctx, `DELETE FROM review_merge_ci_passes WHERE project_id=? AND pull_number=? AND head_sha=?`, project, number, head)
+	if err != nil {
+		return err
+	}
+	if removed, err := result.RowsAffected(); err != nil || removed == 0 {
+		return err
+	}
+	return core.AppendEvent(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "service-merge-gate"}, "review.merge_ci_pass_withdrawn", head, 1, struct {
+		PullNumber int64 `json:"pull_number"`
+	}{number})
+}
+
+// MergeGateCIFailed tells the engine that the merge gate read this head's CI as
+// failed, which ends a coordinator's pass. It writes only when there is one.
+func (e *Engine) MergeGateCIFailed(ctx context.Context, projectID string, number int64, head string) error {
+	passed, err := e.MergeGateCIPassed(ctx, projectID, number, head)
+	if err != nil || !passed {
+		return err
+	}
+	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return withdrawMergeCIPass(ctx, tx, projectID, number, head)
+	})
 }
 
 // MergeGateCIPassed reports whether the coordinator passed this exact head.

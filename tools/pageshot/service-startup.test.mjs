@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-async function fixture(t, stuck, quick = false, probeTimers = false, wantedOrigin = "http://127.0.0.1", connectTo = "") {
+async function fixture(t, stuck, quick = false, probeTimers = false, wantedOrigin = "http://127.0.0.1", connectTo = "", retirement = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pageshot-service-'));
   await copyFile(new URL('./service.mjs', import.meta.url), join(directory, 'service.mjs'));
   await writeFile(join(directory, 'capture.mjs'), `
@@ -43,11 +43,20 @@ export async function launch(args) {
   launchStarted = Date.now();
   if (n === 1) await ${probeTimers ? 'new Promise(resolve => process.once("message", resolve))' : stuck ? 'new Promise(() => {})' : quick ? 'new Promise(resolve => setTimeout(resolve, 300))' : 'new Promise(resolve => setTimeout(resolve, 3700))'};
   return {
-    isConnected: () => true,
-    async close() { console.log('closed', n); },
+    number: n,
+    isConnected: () => !${Boolean(retirement.disconnected)} || n !== 1,
+    async close() {
+      if (n === 1 && ${JSON.stringify(retirement.close ?? '')}) {
+        console.log('closing', n);
+        if (${retirement.close === 'held'}) await new Promise(resolve => process.once("message", resolve));
+        if (${retirement.close === 'stuck'}) await new Promise(() => {});
+      }
+      console.log('closed', n);
+    },
   };
 }
 export async function capture(browser, options) {
+  if (${Boolean(retirement.failFirst)} && browser.number === 1) throw new Error('fixture capture refused');
   if (${probeTimers}) console.log('capture idle pending', pendingIdle.size);
   if (${quick} && (!(options.captureDeadline > Date.now()) || options.captureDeadline > launchStarted + 1500)) {
     throw new Error('capture budget restarted after browser startup');
@@ -63,8 +72,8 @@ export async function capture(browser, options) {
   await new Promise(resolve => probe.close(resolve));
   const origin = 'http://127.0.0.1';
   const child = spawn(process.execPath, [join(directory, 'service.mjs')], {
-    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: wantedOrigin, FC_PAGE_PICTURE_CONNECT_TO:connectTo, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: quick ? '1500' : '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
-    stdio: ['ignore', 'pipe', 'pipe', ...(probeTimers ? ['ipc'] : [])],
+    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: wantedOrigin, FC_PAGE_PICTURE_CONNECT_TO:connectTo, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: quick ? '1500' : '500', FC_PAGE_PICTURE_IDLE_MS: String(retirement.idle ?? 60000) },
+    stdio: ['ignore', 'pipe', 'pipe', ...(probeTimers || retirement.close === 'held' ? ['ipc'] : [])],
   });
   let log = '';
   child.stdout.on('data', data => { log += data; });
@@ -155,6 +164,47 @@ test('an unresolved startup exits the isolated service with no second launch', {
   const [code] = await f.exiting;
   assert.equal(code, 1);
   await second;
+  assert.ok(!f.log().includes('launch 2'), f.log());
+});
+
+test('idle browser retirement holds custody until the actual close completes', async t => {
+  const f = await fixture(t, false, true, false, 'http://127.0.0.1', '', {close:'held', idle:20});
+  assert.equal((await f.request()).status, 200);
+  await f.waitFor('closing 1');
+  const refused = await f.request();
+  assert.equal(refused.status, 502);
+  assert.deepEqual(await refused.json(), {error:'capture_failed'});
+  assert.ok(!f.log().includes('launch 2'), f.log());
+  f.release();
+  await f.waitFor('closed 1');
+  assert.equal((await f.request()).status, 200);
+  await f.waitFor('launch 2');
+  assert.ok(f.log().indexOf('closed 1') < f.log().indexOf('launch 2'), f.log());
+});
+
+test('a disconnected browser owner must close before its replacement launches', async t => {
+  const f = await fixture(t, false, true, false, 'http://127.0.0.1', '', {close:'held', disconnected:true});
+  assert.equal((await f.request()).status, 200);
+  const next = f.request();
+  await f.waitFor('closing 1');
+  assert.ok(!f.log().includes('launch 2'), f.log());
+  f.release();
+  await f.waitFor('closed 1');
+  assert.equal((await next).status, 200);
+  await f.waitFor('launch 2');
+  assert.ok(f.log().indexOf('closed 1') < f.log().indexOf('launch 2'), f.log());
+});
+
+test('unresolved close after capture failure refuses queued replacement and exits isolated service', {timeout:10000}, async t => {
+  const f = await fixture(t, false, true, false, 'http://127.0.0.1', '', {close:'stuck', failFirst:true});
+  assert.equal((await f.request()).status, 502);
+  await f.waitFor('closing 1');
+  const second = await f.request();
+  assert.equal(second.status, 502);
+  assert.deepEqual(await second.json(), {error:'capture_failed'});
+  assert.ok(!f.log().includes('launch 2'), f.log());
+  const [code] = await f.exiting;
+  assert.equal(code, 1);
   assert.ok(!f.log().includes('launch 2'), f.log());
 });
 

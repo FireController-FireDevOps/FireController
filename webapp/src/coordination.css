@@ -66,13 +66,6 @@
   grid-column: 1/-1;
 }
 
-.worker-list .worker-detail-link {
-  display: inline-block;
-  margin: 0 16px 12px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
 .coordination > .panel {
   padding: 28px;
   margin-bottom: 20px;

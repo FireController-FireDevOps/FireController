@@ -8,9 +8,9 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-// A request whose comment never reached the PR gives its place back after two
-// complete readings, and automatic scheduling may ask again for the same PR.
-func TestLostHostedRequestIsReleasedAfterTwoReadings(t *testing.T) {
+// A request whose comment never reached the PR gives its place back once
+// complete readings ten minutes apart miss it, and automatic scheduling may ask again for the same PR.
+func TestLostHostedRequestIsReleasedAfterTenMinutes(t *testing.T) {
 	f, a, p := schedulerUncertainFixture(t)
 	kept := f.provider.comments
 	f.provider.comments = nil
@@ -52,9 +52,10 @@ func TestLostHostedRequestIsReleasedAfterTwoReadings(t *testing.T) {
 		}
 	}
 	look(2*time.Minute, false)
-	look(2*time.Minute+30*time.Second, false)
+	look(4*time.Minute, false)
+	look(11*time.Minute, false)
 	count(1, reserved)
-	look(4*time.Minute, true)
+	look(12*time.Minute+time.Second, true)
 	count(0, reserved)
 	count(1, `SELECT count(*) FROM review_operations WHERE id=? AND state='failed' AND reason=?`, a.OperationID, reviewexec.HostedRequestLostReason)
 	if f.provider.reviews != 1 {

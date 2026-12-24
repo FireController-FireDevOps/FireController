@@ -53,9 +53,7 @@ function fixture(writes: boolean, manager: boolean) {
   const render = () =>
     renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/projects/project_one', ready: true, fail: vi.fn(), selectWorker: vi.fn() }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: vi.fn() }}>
           <ReviewSchedulingBar />
           <ReviewPullSchedulingControl number={7} />
           <ReviewPullSchedulingControl number={8} />
@@ -159,9 +157,7 @@ describe('per-card Scheduling block', () => {
             } as unknown as Session,
             key: ['scheduling', 'project_one'],
             home: '/projects/project_one',
-            ready: true,
             fail: vi.fn(),
-            selectWorker: vi.fn(),
           }}
         >
           <ReviewPullScheduleBlock

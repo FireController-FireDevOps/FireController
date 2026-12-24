@@ -4,6 +4,7 @@
 import type {
   Job,
   JobBlocker,
+  JobDrop,
   JobStatus,
   NoteKind,
   NoteStatus,
@@ -59,6 +60,10 @@ export type DemoJob = {
     result?: { at: number; delivered: string; howChecked: string };
     check?: { at: number; by: string; matches: boolean; note: string };
   };
+  // How it closed. Older closed jobs leave it out.
+  closed?:
+    | { as: 'done'; pick: 'big' | 'small' | 'none' }
+    | { as: 'dropped'; reason: JobDrop['reason']; note?: string; replacedBy?: string };
   approved?: string;
   published?: string;
   workstream?: string;

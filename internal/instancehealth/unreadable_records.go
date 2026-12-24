@@ -126,6 +126,6 @@ func tellWorker(ctx context.Context, tx *sql.Tx, issue Issue, project, worker, b
 	if err != nil || coordinator == "" || worker == "" || worker == coordinator {
 		return err
 	}
-	_, err = inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, "health:"+issue.ID+":worker:"+worker, worker, short(body, 2000), issue.ID, true)
+	_, err = inbox.PublishHealthNoticeOnce(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, "health:"+issue.ID+":worker:"+worker, worker, short(body, 2000), issue.ID)
 	return err
 }

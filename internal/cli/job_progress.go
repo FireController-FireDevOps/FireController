@@ -17,7 +17,7 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail", "--expect-summary-revision",
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail", "--change-size", "--expect-summary-revision", "--drop", "--drop-note", "--replaced-by",
 		"--done-when", "--needs-check", "--check-off-reason", "--approved-work", "--asked-by", "--result", "--how-checked", "--check-matches", "--check-note":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
@@ -103,15 +103,16 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 		}
 		title, titled := values["--what-changed"]
 		body, detailed := values["--what-changed-detail"]
-		if titled != detailed {
+		size, sized := values["--change-size"]
+		if detailed && !titled || titled && !detailed && !sized || sized && size == "" {
 			return nil, false
 		}
 		summaryRevision, revisionSet := values["--expect-summary-revision"]
-		if revisionSet && !titled {
+		if revisionSet && !titled && !sized {
 			return nil, false
 		}
-		if titled {
-			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body}
+		if titled || sized {
+			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body, Size: size}
 			if revisionSet {
 				v, err := strconv.ParseInt(summaryRevision, 10, 64)
 				if err != nil || v < 0 || v == math.MaxInt64 {
@@ -241,6 +242,15 @@ func parseJobFinish(values map[string]string, patch *client.UpdateJobRequest) bo
 	}
 	if recorded {
 		patch.Result = &client.JobResultInput{Delivered: delivered, HowChecked: checked}
+	}
+	reason, dropped := values["--drop"]
+	dropNote, explained := values["--drop-note"]
+	replacement, replaced := values["--replaced-by"]
+	if (explained || replaced) && !dropped {
+		return false
+	}
+	if dropped {
+		patch.Dropped = &client.JobDropInput{Reason: reason, Note: dropNote, ReplacedBy: replacement}
 	}
 	matches, valid := flag("--check-matches")
 	note, noted := values["--check-note"]

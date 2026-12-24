@@ -137,11 +137,10 @@ try {
           snapshot.latest_done=await page.locator('.delivery-checkpoint p').filter({hasText:'Latest progress is visible.'}).count();
           snapshot.latest_next=await page.locator('.delivery-checkpoint p').filter({hasText:'Continue from the latest progress.'}).count();
           snapshot.earlier_done=await page.locator('.delivery-checkpoint p').filter({hasText:'Earlier progress only.'}).count();
-          snapshot.inbox_sidebar=await page.locator('.sidebar').count();
-          snapshot.inbox_heading=await page.getByRole('heading',{name:'Builder inbox',exact:true}).count();
-          snapshot.readonly_new_message=await page.getByRole('button',{name:'New message',exact:true}).count();
+          snapshot.worker_heading=await builderHeading().count();
+          snapshot.readonly_message=await page.getByRole('button',{name:'Message Builder',exact:true}).count();
           snapshot.contact_labels=await page.locator('.worker-presence > summary').count();
-          if (await page.locator('.feed-card .status-dot').count()) snapshot.indicators=await indicatorColors();
+          snapshot.indicators=await indicatorColors();
         },
       });
     }
@@ -154,24 +153,28 @@ try {
     return retainBrowserFailure({ directory:config.diagnostic_directory, filename:'failure.json', screenshot,
       snapshot:{phase,checkpoint,...counters()},
       collect:async snapshot => {
-        snapshot.sent_links=await page.getByRole('link',{name:'Open sent conversation',exact:true}).count();
         snapshot.retry_buttons=await page.getByRole('button',{name:'Retry exact send',exact:true}).count();
         snapshot.send_buttons=await page.getByRole('button',{name:'Send message',exact:true}).count();
         snapshot.composer_forms=await page.locator('.browser-composer form').count();
         snapshot.message_matches=await page.getByText('Uncertain browser message',{exact:true}).count();
-        snapshot.conversation_items=await page.locator('.conversation-list > li').count();
+        snapshot.conversation_items=await page.locator('.worker-messages > li').count();
         snapshot.alerts=await page.getByRole('alert').count();
-        snapshot.inbox_route=new URL(page.url()).pathname === home+'/inbox';
-        snapshot.conversation_route=new URL(page.url()).pathname.startsWith(home+'/inbox/');
+        snapshot.worker_route=new URL(page.url()).pathname === builderPath();
       },
     });
   };
-  // Inbox opens on the user's own questions; agents' inboxes are listed below.
-  const openBuilderInbox = async () => {
-    await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Inbox',exact:true}).click();
-    await page.getByText('Agents’ inboxes',{exact:true}).click();
-    await page.getByRole('button',{name:'Select worker Builder',exact:true}).click();
+  // Each worker has a page; the Workers tab lists them. The list and the page
+  // are the same at every width, apart from the name being a button on a phone.
+  const builderPath = () => home + '/workers/' + config.worker;
+  const builderHeading = () => page.locator('.worker-heading').getByRole('heading',{name:/^Builder\b/u});
+  const listedWorker = name => page.locator('.worker-chooser').getByRole('link',{name:new RegExp('^' + name + '\\b','u')});
+  const openWorkers = () => page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Workers',exact:true}).click();
+  const openBuilder = async () => {
+    await openWorkers();
+    await listedWorker('Builder').click();
+    await builderHeading().waitFor();
   };
+  const openBuilderSection = name => page.getByRole('navigation',{name:'Builder’s page',exact:true}).getByRole('link',typeof name==='string'?{name,exact:true}:{name}).click();
   let fixtureWrites = 0;
   const write = async (method, path, body, status = 200, sender = config.worker) => {
     const response = await fetch(config.origin + prefix + path, {
@@ -239,11 +242,10 @@ try {
  const sessionAdoption = url => { try { const value = new URL(url); return value.origin === config.origin && /^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(value.pathname); } catch { return false; } };
  const unpublishedLocation = url => { try { const value = new URL(url); return value.origin === config.origin && value.pathname === '/api/v1/public/project-locations/' + handle && value.search === ''; } catch { return false; } };
   counters = () => ({session_posts:sessionPosts, session_deletes:sessionDeletes, session_renewals:sessionRenewals, terminal_responses:terminalResponses, errors, forbidden_writes:forbiddenWrites, action_writes:actionWrites, external});
-  let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, inboxSnapshotReads = 0, injectedResponses = 0, injectedConsoleErrors = 0, noteArchiveReads = 0;
+  let presentationReads = 0, metadataStreams = 0, inboxStreams = 0, injectedResponses = 0, injectedConsoleErrors = 0, noteArchiveReads = 0;
   // Each stream request's resume cursor, to prove reconnects continue exactly
   // where the last snapshot left off instead of skipping or replaying events.
-  const metadataCursors = [], inboxCursors = [];
-  const inboxSnapshotPath = prefix + '/inbox/' + encodeURIComponent(config.worker) + '/snapshot';
+  const metadataCursors = [];
   const snapshotCursor = path => page.waitForResponse(response =>
     response.request().method() === 'GET' && new URL(response.url()).pathname === path && response.status() === 200)
     .then(response => response.json()).then(value => value.event_cursor);
@@ -281,7 +283,7 @@ try {
     };
   }, {path:prefix+'/workers/presence'});
   let injectedRequest;
-  diagnostics = () => ({ presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams, inbox_snapshot_reads:inboxSnapshotReads, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, errors, external, ...presenceDiagnostics(), delivery_reads:deliveryReads, job_brief_reads:jobBriefReads, job_archive_reads:jobArchiveReads, contact_history_reads:contactHistoryReads });
+  diagnostics = () => ({ presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams, injected_metadata_failures:injectedResponses, injected_console_errors:injectedConsoleErrors, errors, external, ...presenceDiagnostics(), delivery_reads:deliveryReads, job_brief_reads:jobBriefReads, job_archive_reads:jobArchiveReads, contact_history_reads:contactHistoryReads });
   page.on('pageerror', () => errors++);
   page.on('console', value => {
     if (value.type() !== 'error' || expectedMissingSessionRoute(value.location().url) || (sessionAdoption(value.location().url) && /status of 401 \(Unauthorized\)$/u.test(value.text())) || (controlledMessageFailure && value.location().url === config.origin + prefix + '/messages') || (unpublishedLocation(value.location().url) && /^Failed to load resource: the server responded with a status of 404 \(Not Found\)$/u.test(value.text()))) return;
@@ -313,7 +315,6 @@ try {
       }
       if (/\/(?:history|runs|attempts)(?:\/|$)/u.test(url.pathname.slice(prefix.length))) contactHistoryReads++;
       if (url.pathname === prefix + '/presentation') presentationReads++;
-      if (url.pathname === inboxSnapshotPath) inboxSnapshotReads++;
       if (url.pathname === prefix + '/notes' && url.searchParams.get('status') === 'all') noteArchiveReads++;
       if (url.pathname === prefix + '/delivery') deliveryReads++;
       if (url.pathname === prefix + '/reviews/pulls/32/runs') reviewRunReads++;
@@ -326,10 +327,7 @@ try {
         metadataStreams++;
         metadataCursors.push(url.searchParams.get('cursor'));
       }
-      if (url.pathname === prefix + '/message-events/stream') {
-        inboxStreams++;
-        inboxCursors.push(url.searchParams.get('cursor'));
-      }
+      if (url.pathname === prefix + '/message-events/stream') inboxStreams++;
       return;
     }
     if (url.pathname === prefix + '/browser-session' && request.method() === 'POST') {
@@ -344,7 +342,7 @@ try {
     }
     else if (url.pathname === prefix + '/browser-session/renew' && request.method() === 'POST') { sessionRenewals++; if (request.postData() !== '{}' || request.headers()['authorization'] || request.headers()['x-fc-instance'] !== config.instance) forbiddenWrites++; }
     else if (url.pathname === prefix + '/browser-session' && request.method() === 'DELETE') {sessionDeletes++;if(phase==='renewal-missing-cookie')retainAuthEvent({kind:'delete-request',deletes:sessionDeletes,terminal_all:terminalResponsesAll,control_enabled:controlledAccessFailure});}
-    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && url.pathname === prefix + '/presentation'))) actionWrites++;
+    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && [prefix + '/presentation', prefix + '/settings/settings.review.automatic_hosted'].includes(url.pathname)))) actionWrites++;
     else forbiddenWrites++;
   });
   page.on('requestfailed', request => {
@@ -385,14 +383,12 @@ try {
     header: getComputedStyle(document.querySelector('.mast')).backgroundColor,
     // The connection status sits in the header menu panel, on its surface.
     connectionSurface: getComputedStyle(document.querySelector('.mast .header-menu-panel')).backgroundColor,
-    status: getComputedStyle(document.querySelector('.feed-card .status-dot')).backgroundColor,
-    online: document.querySelector('.feed-card .status-dot').classList.contains('online'),
-    surface: getComputedStyle(document.querySelector('.feed-card')).backgroundColor,
   }));
   const captureLayouts = async (name, widths, checkLayout) => {
     for (const width of widths) {
       await page.setViewportSize({width, height:900});
-      need(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // A worker's side list closes just after the window narrows.
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth), {timeout:2000}).toBeLessThanOrEqual(0);
       need(await page.locator('.mast .header-utilities .connection-note').count() === 1);
       need(await page.locator('.connection-note').count() === 1);
       need(await page.locator('.connection-card .connection-note').count() === 0);
@@ -439,7 +435,6 @@ try {
   need(readOnlyCapabilities.allow_writes===false && readOnlyCapabilities.can_edit_presentation===false);
 
   need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true,includeHidden:true}).count()===1);
-  need(await page.locator('.sidebar').count() === 0);
   need(await page.locator('.mast .header-utilities .connection-note').count() === 1);
   need(await page.locator('.connection-note').count() === 1);
   need(await page.locator('.connection-card .connection-note').count() === 0);
@@ -626,7 +621,7 @@ try {
   checkpoint = 'notes-nav-absent';
   checkpoint = 'inbox-nav-click';
   const laneInbox = builderLane.getByRole('link',{name:'Worker inbox',exact:true});
-  await expect(laneInbox).toHaveAttribute('href', `${home}/inbox?worker_id=${config.worker}`);
+  await expect(laneInbox).toHaveAttribute('href', builderPath());
   // Observe modified-click handling after React, suppressing only the native
   // new-tab default so this bounded fixture opens no additional session.
   const modifiedLaneClick = await laneInbox.evaluate((anchor,key) => {
@@ -642,46 +637,44 @@ try {
   need(modifiedLaneClick.prevented === false && modifiedLaneClick.sameBinding && modifiedLaneClick.sameHistory);
   workerHistoryBefore = await page.evaluate(() => history.state.idx);
   await laneInbox.click();
-  await page.getByRole('heading',{name:'Builder inbox',exact:true}).waitFor();
+  await builderHeading().waitFor();
   workerHistoryAfter = await page.evaluate(() => history.state.idx);
   checkpoint = 'worker-inbox-history';
   need(Number.isInteger(workerHistoryBefore) && workerHistoryAfter === workerHistoryBefore + 1);
-  need(new URL(page.url()).pathname === home + '/inbox' && new URL(page.url()).search === '?worker_id=' + config.worker);
-  need(JSON.parse(await page.evaluate(key => sessionStorage.getItem(key),bindingKey)).selectedworkerID === config.worker);
+  need(new URL(page.url()).pathname === builderPath() && new URL(page.url()).search === '');
   checkpoint = 'worker-inbox-back';
   await page.goBack();
   await page.waitForURL(config.origin + home);
   await page.getByRole('heading',{name:'Delivery',exact:true}).waitFor();
   need(await page.evaluate(() => history.state.idx) === workerHistoryBefore);
   checkpoint = 'inbox-nav-click';
-  await openBuilderInbox();
-  checkpoint = 'inbox-worker-selected';
-  await page.getByRole('heading',{name:'Builder inbox',exact:true}).waitFor();
+  await openBuilder();
   checkpoint = 'worker-inbox-workers-nav';
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Workers',exact:true}).click();
-  const builderInbox = page.getByRole('button',{name:'Open Builder inbox',exact:true});
-  await builderInbox.waitFor();
+  await openWorkers();
+  await listedWorker('Builder').waitFor();
   await expect(page.locator('.page-heading .eyebrow').filter({hasText:'Connected project'})).toHaveCount(0);
   workerHistoryBefore = await page.evaluate(() => history.state.idx);
   checkpoint = 'worker-inbox-open';
-  await builderInbox.click();
-  await page.getByRole('heading',{name:'Builder inbox',exact:true}).waitFor();
+  await listedWorker('Builder').click();
+  await builderHeading().waitFor();
   workerHistoryAfter = await page.evaluate(() => history.state.idx);
   checkpoint = 'worker-inbox-history';
   need(Number.isInteger(workerHistoryBefore) && workerHistoryAfter === workerHistoryBefore + 1);
   checkpoint = 'worker-inbox-back';
   await page.goBack();
   await page.waitForURL(config.origin + home + '/workers');
-  await page.getByRole('button',{name:'Open Builder inbox',exact:true}).waitFor();
+  await listedWorker('Builder').waitFor();
   need(await page.evaluate(() => history.state.idx) === workerHistoryBefore);
   checkpoint = 'worker-inbox-return';
-  await openBuilderInbox();
-  await page.getByRole('heading',{name:'Builder inbox',exact:true}).waitFor();
+  // A worker's page streams that worker's messages while it is open. Earlier
+  // visits have closed theirs, so this visit adds exactly one.
+  const streamsBeforeVisit = inboxStreams;
+  await listedWorker('Builder').click();
   checkpoint = 'inbox-heading';
-  need(await page.locator('.sidebar').count() === 1);
-  checkpoint = 'inbox-sidebar';
-  need(await page.getByRole('button',{name:'New message',exact:true}).count()===0);
+  await builderHeading().waitFor();
+  await page.getByRole('region',{name:'Waiting',exact:true}).waitFor();
   checkpoint = 'inbox-readonly-composer';
+  need(await page.getByRole('button',{name:'Message Builder',exact:true}).count()===0);
   need(actionWrites===0 && fixtureWrites===0 && forbiddenWrites===0);
   checkpoint = 'inbox-readonly-writes';
   checkpoint = 'default-appearance';
@@ -691,21 +684,20 @@ try {
   checkpoint = 'default-indicator-colors';
   const defaultIndicators = await indicatorColors();
   checkpoint = 'default-indicator-contrast';
-  need(defaultIndicators.connection === 'rgba(0, 0, 0, 0)' && defaultIndicators.connectionBorder === defaultIndicators.connectionText && defaultIndicators.connectionText !== defaultIndicators.connectionSurface && defaultIndicators.status === (defaultIndicators.online ? 'rgb(103, 128, 93)' : 'rgb(169, 164, 160)'));
+  need(defaultIndicators.connection === 'rgba(0, 0, 0, 0)' && defaultIndicators.connectionBorder === defaultIndicators.connectionText && defaultIndicators.connectionText !== defaultIndicators.connectionSurface);
   beginPhase('metadata-failure');
   checkpoint = 'metadata-notice';
   const reconnect = page.getByRole('button', {name:'Reconnect project updates', exact:true});
   await reconnect.waitFor();
   checkpoint = 'metadata-initial-counts';
   need(metadataStreams === 1 && presentationReads === 1 && injectedResponses === 1);
-  await page.getByRole('button', {name:'Select worker Builder', exact:true}).click();
   checkpoint = 'metadata-inbox-ready';
-  await page.getByText('Live inbox connected', {exact:true}).waitFor();
-  need(metadataStreams === 1 && inboxStreams === 1);
+  await expect.poll(() => inboxStreams, {timeout:5000}).toBe(streamsBeforeVisit + 1);
+  need(metadataStreams === 1);
   checkpoint = 'none';
 
   const binding = await page.evaluate(key => sessionStorage.getItem(key), bindingKey);
-  need(binding && !binding.includes(token) && JSON.parse(binding).selectedworkerID === config.worker);
+  need(binding && !binding.includes(token));
   const sessionID = JSON.parse(binding).sessionID;
   const cookieName = 'fc-local-browser-' + sessionID;
   const cookie = (await context.cookies()).find(value => value.name === cookieName);
@@ -714,6 +706,9 @@ try {
   // A DOM-only text fixture measures the normal single-word title without
   // changing project presentation or reducing the long-brand fixture below.
   beginPhase('normal-title-mobile-layout');
+  // A worker's page keeps the project banner folded until someone opens it.
+  await page.locator('.folded-hero > summary').click();
+  await page.locator('.hero-project h1').waitFor();
   for (const width of [320, 390]) {
     await page.setViewportSize({width, height:900});
     need(await page.locator('.hero-project h1').evaluate(element => {
@@ -758,7 +753,6 @@ try {
   await expect(page.locator('.mast .brand')).toHaveText(title);
   const themedIndicators = await indicatorColors();
   need(themedIndicators.connection === 'rgb(0, 0, 0)' && themedIndicators.connection !== themedIndicators.connectionSurface);
-  need(themedIndicators.status === 'rgb(0, 0, 0)' && themedIndicators.status !== themedIndicators.surface);
   need(await page.locator('literal').count() === 0);
   const fits = await heading.evaluate(element => {
     const range = document.createRange(); range.selectNodeContents(element);
@@ -789,23 +783,20 @@ try {
   checkpoint = 'none';
 
   await expect(reconnect).toHaveCount(0);
-  await page.getByText('Live inbox connected', {exact:true}).waitFor();
-  need(metadataStreams === 2 && presentationReads === 2 && inboxStreams === 1 && sessionPosts === 1);
+  await builderHeading().waitFor();
+  need(metadataStreams === 2 && presentationReads === 2 && inboxStreams === streamsBeforeVisit + 1 && sessionPosts === 1);
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === binding);
-  await expect(page.getByRole('button', {name:'Select worker Builder', exact:true})).toHaveAttribute('aria-pressed', 'true');
   beginPhase('metadata-live-update');
   const liveReceipt = await write('PUT', '/presentation', {expected_revision:1, presentation:{name:title, brand_name:'Smoke live <literal>', theme, review_groups:[{title:'Smoke release',pull_numbers:[31,32]}]}});
   need(liveReceipt.revision === 2 && liveReceipt.outcome === 'updated');
   await expect.poll(async () => (await appearance()).brand, {timeout:5000}).toBe('Smoke live <literal>');
-  need(metadataStreams === 2 && presentationReads === 3 && inboxStreams === 1 && sessionPosts === 1);
+  need(metadataStreams === 2 && presentationReads === 3 && inboxStreams === streamsBeforeVisit + 1 && sessionPosts === 1);
 
   // Mutate through a separate fixture client only after the relevant browser
   // view has rendered its preceding state. No Refresh click or browser reload
   // may be used to observe these changes; the project stream owns delivery.
   beginPhase('live-jobs');
-  const selectedWorker = async () => JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey)).selectedworkerID;
   const selectedBinding = await page.evaluate(key => sessionStorage.getItem(key), bindingKey);
-  need(JSON.parse(selectedBinding).selectedworkerID === config.worker);
   await openTab(page, 'Jobs');
   await page.getByLabel('Job status', {exact:true}).waitFor();
   await expect(page.getByLabel('Job status', {exact:true})).toHaveValue('open');
@@ -818,19 +809,16 @@ try {
   const parkedBlockers = page.getByRole('region', {name:'Job blockers'});
   await expect(parkedBlockers.getByText(parkedReason, {exact:true})).toBeVisible();
   await page.getByRole('link', {name:'Back to jobs'}).click();
-  need(await page.locator('.sidebar').count() === 0);
   const completedJob = await write('POST', '/jobs', {title:'Completed job sentinel', brief:'Synthetic completed job', worker_id:config.worker}, 201);
-  await write('PATCH', '/jobs/' + completedJob.id, {expected_revision:1, status:'completed'});
+  await write('PATCH', '/jobs/' + completedJob.id, {expected_revision:1, status:'completed', result:{delivered:'Synthetic result'}, what_changed:{size:'none'}});
   await expect(page.getByRole('link', {name:'Completed job sentinel', exact:true})).toHaveCount(0);
   await page.getByLabel('Job status', {exact:true}).selectOption('completed');
   await page.getByRole('link', {name:'Completed job sentinel', exact:true}).waitFor();
   await page.getByLabel('Job status', {exact:true}).selectOption('open');
   await expect(page.getByRole('link', {name:'Completed job sentinel', exact:true})).toHaveCount(0);
   await page.getByLabel('Job worker', {exact:true}).selectOption(config.other_worker);
-  need(await selectedWorker() === config.worker);
   await page.getByRole('button', {name:'Show jobs for all workers', exact:true}).click();
   await expect(page.getByLabel('Job worker', {exact:true})).toHaveValue('');
-  need(await selectedWorker() === config.worker);
   const job = await write('POST', '/jobs', {title:'Live job before', brief:'Live brief before', worker_id:config.worker}, 201);
   await page.getByRole('link', {name:'Live job before', exact:true}).waitFor();
   await write('PATCH', '/jobs/' + job.id, {expected_revision:1, title:'Live job list updated'});
@@ -841,20 +829,17 @@ try {
   await page.getByText('Live brief <literal> updated', {exact:true}).waitFor();
 
   beginPhase('live-workers');
-  checkpoint = 'selected-builder-before-workers';
-  need(await selectedWorker() === config.worker);
   checkpoint = 'workers-nav';
-  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Workers', exact:true}).click();
+  await openWorkers();
   checkpoint = 'builder-inbox-link';
-  await page.getByRole('button', {name:'Open Builder inbox', exact:true}).waitFor();
+  await listedWorker('Builder').waitFor();
   checkpoint = 'create-worker';
   await write('POST', '/workers', {name:'Live newcomer'});
   checkpoint = 'newcomer-visible';
-  await page.getByRole('button', {name:'Open Live newcomer inbox', exact:true}).waitFor();
-  checkpoint = 'selection-preserved';
-  need(await selectedWorker() === config.worker);
+  await listedWorker('Live newcomer').waitFor();
   checkpoint = 'builder-details';
-  await page.getByRole('link', {name:'Read Builder details', exact:true}).click();
+  await listedWorker('Builder').click();
+  await openBuilderSection('About');
   checkpoint = 'pause-default';
   await page.getByText('No pause reason recorded.', {exact:true}).waitFor();
   checkpoint = 'primary-existing';
@@ -867,8 +852,6 @@ try {
   await write('PUT', '/workers/' + config.worker + '/primary-job', {expected_revision:1, job_id:job.id});
   checkpoint = 'primary-link';
   await page.getByRole('link', {name:'Open primary job ' + job.id, exact:true}).waitFor();
-  checkpoint = 'selected-builder-after-update';
-  need(await selectedWorker() === config.worker);
 
   beginPhase('live-notes');
   checkpoint = 'worker-history-link';
@@ -952,18 +935,13 @@ try {
   await page.getByRole('link', {name:'Read revision 1', exact:true}).click();
   await page.getByRole('heading', {name:'Captured note revision 1', exact:true}).waitFor();
   await page.getByText('reminder, pending', {exact:true}).waitFor();
-  await openBuilderInbox();
-  await page.getByRole('heading', {name:'Builder inbox', exact:true}).waitFor();
-  need(await selectedWorker() === config.worker);
+  await openBuilder();
+  await openBuilderSection('About');
   checkpoint = 'worker-create';
   const workerNote = await write('POST', '/notes', {worker_id:config.worker, job_id:'', phase:'', kind:'source', body:'Context worker pending'}, 201);
   checkpoint = 'worker-appeared';
   await pendingPanel.getByText('Context worker pending', {exact:true}).waitFor();
-  const workerPanelBox = await pendingPanel.boundingBox();
-  const inboxBox = await page.getByRole('region', {name:'Waiting messages', exact:true}).boundingBox();
-  need(workerPanelBox && inboxBox && workerPanelBox.y < inboxBox.y);
-  need(await page.locator('.sidebar').count() === 1);
-  await captureLayouts('inbox-pending-notes', [1440, 390, 320]);
+  await captureLayouts('worker-pending-notes', [1440, 390, 320]);
   checkpoint = 'worker-dismiss';
   await write('PATCH', '/notes/' + workerNote.id, {expected_revision:1, status:'dismissed', status_reason:'Synthetic dismissal proof'});
   await expect(pendingPanel.getByText('Context worker pending', {exact:true})).toHaveCount(0);
@@ -1450,9 +1428,9 @@ try {
   const partialDetails = partialRow.getByRole('link',{name:/run details/});
   await expect(partialDetails).toHaveAttribute('href',partialURL);
   await partialDetails.click();
-  await expect(page.getByRole('heading',{name:'Review findings',exact:true})).toBeVisible();
+  await expect(page.locator('.review-run-heading h2')).toHaveText('CodeRabbit CLI');
   await expect(page.getByText('Partial finding undecided',{exact:true})).toBeVisible();
-  await expect(page.locator('.review-run-summary')).toContainText('Accepted: ?, Routed: ?');
+  await expect(page.locator('.review-run-heading')).toContainText(/Accepted: \?.*Routed: \?/u);
   checkpoint = 'reviews-return';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
   checkpoint = 'reviews-heading';
@@ -1467,7 +1445,7 @@ try {
   await expect(currentLink().locator('.review-pill-status')).toHaveText('Fixes due, 1');
   const pendingURL = await currentLink().getAttribute('href');
   await currentLink().click();
-  await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Fixes pending');
+  await expect(page.locator('.review-run-heading .review-run-status')).toHaveText('Fixes pending');
   await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Review queue',exact:true}).click();
   const rejected = {...corrected,findings:[...corrected.findings.slice(0,2),finding('corrected','rejected')]};
   await publishCurrent(5,[rejected]);
@@ -1477,18 +1455,18 @@ try {
   await expect(currentLink().locator('time')).toHaveAttribute('datetime',activityStart);
   await expect(currentLink()).toHaveAttribute('title',/2 currently accepted; 0 fixes pending/u);
   await currentLink().click();
-  await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Finished');
+  await expect(page.locator('.review-run-heading .review-run-status')).toHaveText('Finished');
   // One of three captured acceptances was later rejected: the run shows the
   // current count and keeps the capture-time count in its details.
-  await expect(page.locator('.review-run-summary')).toContainText('Accepted: 2 (was 3), Routed: 0, 2 fixed');
-  await expect(page.locator('.review-run-summary [title="3 accepted when this run was captured; 2 still accepted after later decisions"]').first()).toBeVisible();
+  await expect(page.locator('.review-run-heading')).toContainText('Accepted: 2 (was 3), Fixed: 2, Routed: 0');
+  await expect(page.locator('.review-run-heading [title="3 accepted when this run was captured; 2 still accepted after later decisions"]').first()).toBeVisible();
   // Pinned old detail must retain its genuine pending obligation.
   // Follow real browser history to the earlier detail without renewing the
   // session via a full document reload or changing the lifecycle counters.
   await page.goBack();
   await page.goBack();
   await expect(page).toHaveURL(config.origin+pendingURL);
-  await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Fixes pending');
+  await expect(page.locator('.review-run-heading .review-run-status')).toHaveText('Fixes pending');
   await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Review queue',exact:true}).click();
   const zero = {...run,source_run_id:'current-zero-correction',found:1,accepted:0,findings:[finding('new-acceptance','rejected')]};
   await publishCurrent(6,[rejected,zero]);
@@ -1499,8 +1477,6 @@ try {
   // Captured with none accepted; its finding is now accepted, so the round shows one.
   await expect(zeroLink().locator('strong')).toHaveText('1/1/0');
   await expect(zeroLink()).not.toHaveClass(/review-pill-zero/u);
-  checkpoint = 'selected-worker';
-  need(await selectedWorker() === config.worker);
   checkpoint = 'sanitized-literal';
   need(await page.locator('literal').count() === 0);
   checkpoint = 'reviews-url';
@@ -1524,12 +1500,10 @@ try {
   const queuePattern = config.origin + prefix + '/reviews/queue?*';
   const holdReloadQueue = async route => { if (route.request().method() === 'GET') { reloadQueueHeld = true; await reloadQueueGate; } await route.fallback(); };
   const deliveryReadsBeforeReload = deliveryReads;
-  // Each trusted write moves the browser's clock, so the quiet inbox stream may
-  // reach its 45-second idle limit and reopen before this phase. Leave those out.
-  const idleInboxReopens = inboxStreams - 1;
+  // Messages stream only on a worker's page, and none is open from here on.
+  const closedInboxStreams = inboxStreams;
   await page.route(queuePattern, holdReloadQueue);
   const reloadMetadataCursor = snapshotCursor(prefix + '/presentation');
-  const reloadInboxCursor = snapshotCursor(inboxSnapshotPath);
   const reloadQueueResponsePromise = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/reviews/queue');
   try {
     try {
@@ -1607,7 +1581,7 @@ try {
   const retained = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
   const bindingFields = ['version', 'projectID', 'projectHandle', 'instanceID', 'sessionID', 'expiresAt', 'selectedworkerID'];
   need(retained.version === 1 && Object.keys(retained).length === bindingFields.length && bindingFields.every(field => Object.hasOwn(retained, field)));
-  need(retained.projectID === config.project && retained.projectHandle === handle && retained.instanceID === config.instance && retained.sessionID === sessionID && retained.selectedworkerID === config.worker);
+  need(retained.projectID === config.project && retained.projectHandle === handle && retained.instanceID === config.instance && retained.sessionID === sessionID);
   checkpoint = 'reload-expiry-window';
   need(Date.parse(retained.expiresAt) > Date.now() && Date.parse(retained.expiresAt) <= Date.now() + 86400000 + 300000);
   checkpoint = 'reload-cookie-rotated';
@@ -1615,27 +1589,24 @@ try {
   need(resumed?.value !== cookie.value && resumed?.httpOnly && resumed?.sameSite === 'Strict' && sessionPosts === 1);
   checkpoint = 'reload-presentation-restored';
   await expect.poll(async () => (await appearance()).accent, {timeout:5000}).toBe('#fffffe');
-  checkpoint = 'reload-sidebar-absent';
-  need(await page.locator('.sidebar').count() === 0);
   checkpoint = 'reload-connection-live';
   await page.locator('.mast .connection-live').waitFor({state:'attached'});
 
   checkpoint = 'reload-metadata-live';
   await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
   checkpoint = 'reload-reader-counts';
-  const expectedInboxStreams = inboxStreams - idleInboxReopens;
-  need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams >= 3 && metadataStreams <= 4 && presentationReads === 4 && expectedInboxStreams >= 2 && expectedInboxStreams <= 3);
+  need((await appearance()).brand === 'Smoke live <literal>' && metadataStreams >= 3 && metadataStreams <= 4 && presentationReads === 4 && inboxStreams === closedInboxStreams);
 
   // Renewal replaces streams that opened before its cookie response. Capture
   // this reader phase before clock advancement and later writer sessions.
-  const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:expectedInboxStreams};
+  const metadataCounts = {presentation_reads:presentationReads, metadata_streams:metadataStreams, inbox_streams:inboxStreams};
   // The fixture writes nothing from this reload until sign-out, so every
   // stream opened since (including renewal replacements and idle reopens)
   // must resume from the reload snapshots' exact cursors.
   checkpoint = 'reload-stream-cursors';
-  const reloadCursors = [await reloadMetadataCursor, await reloadInboxCursor];
-  need(reloadCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
-  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
+  const reloadCursor = await reloadMetadataCursor;
+  need(typeof reloadCursor === 'string' && reloadCursor.length > 0);
+  need(metadataCursors.at(-1) === reloadCursor);
 
   beginPhase('renewal-activity');
   // Advance only Chromium's clock across client throttle admission. The real
@@ -1654,15 +1625,14 @@ try {
   // connected reader baseline after that jump and before admitted renewal.
   await page.locator('.mast .connection-live').waitFor({state:'attached'});
   await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
-  const beforeRenewal = {presentation:presentationReads, metadata:metadataStreams, inbox:inboxStreams, snapshots:inboxSnapshotReads};
-  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
+  const beforeRenewal = {presentation:presentationReads, metadata:metadataStreams};
+  need(metadataCursors.at(-1) === reloadCursor);
   const activityRenewalResponse = page.waitForResponse(response =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === prefix + '/browser-session/renew');
   await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
   await expect.poll(() => sessionRenewals, {timeout:5000}).toBe(2);
   need((await activityRenewalResponse).status() === 200);
   await expect.poll(() => metadataStreams, {timeout:5000}).toBe(beforeRenewal.metadata + 1);
-  await expect.poll(() => inboxStreams, {timeout:5000}).toBe(beforeRenewal.inbox + 1);
   await page.locator('.mast .connection-live').waitFor({state:'attached'});
   await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
   await page.keyboard.press('Shift');
@@ -1670,24 +1640,23 @@ try {
   await new Promise(resolve => setTimeout(resolve, 100));
   need(sessionRenewals === 2 && sessionPosts === 1);
   checkpoint = 'renewal-stream-cursors';
-  need(metadataCursors.at(-1) === reloadCursors[0] && inboxCursors.at(-1) === reloadCursors[1]);
-  need(metadataStreams === beforeRenewal.metadata + 1 && inboxStreams === beforeRenewal.inbox + 1);
-  need(presentationReads === beforeRenewal.presentation && inboxSnapshotReads === beforeRenewal.snapshots);
-  const renewalStreams = {renewed_metadata_streams:metadataStreams-beforeRenewal.metadata, renewed_inbox_streams:inboxStreams-beforeRenewal.inbox,
-    renewed_presentation_reads:presentationReads-beforeRenewal.presentation, renewed_inbox_snapshots:inboxSnapshotReads-beforeRenewal.snapshots};
+  need(metadataCursors.at(-1) === reloadCursor);
+  need(metadataStreams === beforeRenewal.metadata + 1 && inboxStreams === closedInboxStreams);
+  need(presentationReads === beforeRenewal.presentation);
+  const renewalStreams = {renewed_metadata_streams:metadataStreams-beforeRenewal.metadata,
+    renewed_presentation_reads:presentationReads-beforeRenewal.presentation};
 
   // The durable public recovery record still supports a missing tab binding.
   // Keep the cookie and recovery record, not an obsolete fixed expiry. Resume
-  // automatically renews today, so either stream may open before that renewal
-  // and be replaced once. There must still be exactly one fresh snapshot each.
+  // automatically renews today, so the stream may open before that renewal
+  // and be replaced once. There must still be exactly one fresh snapshot.
   beginPhase('renewal-recovery');
   checkpoint = 'remove-tab-binding';
   const previousRecoveryBinding = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
-  const beforeRecovery = {presentation:presentationReads, metadata:metadataStreams, inbox:inboxStreams,
-    snapshots:inboxSnapshotReads, adoptions:sessionAdoptions, posts:sessionPosts};
+  const beforeRecovery = {presentation:presentationReads, metadata:metadataStreams,
+    adoptions:sessionAdoptions, posts:sessionPosts};
   const recoveryURL = page.url();
   const recoveredMetadataCursor = snapshotCursor(prefix + '/presentation');
-  const recoveredInboxCursor = snapshotCursor(inboxSnapshotPath);
   const recoveryRenewalResponse = page.waitForResponse(response =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === prefix + '/browser-session/renew');
   await page.evaluate(key => sessionStorage.removeItem(key), bindingKey);
@@ -1711,24 +1680,21 @@ try {
   await expect.poll(async () => JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey))?.expiresAt, {timeout:5000}).toBe(recoveryView.view.expires_at);
   const recoveredBinding = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
   need(recoveredBinding.sessionID === sessionID && recoveredBinding.instanceID === config.instance &&
-    recoveredBinding.projectID === config.project && recoveredBinding.projectHandle === handle &&
-    recoveredBinding.selectedworkerID === config.worker);
+    recoveredBinding.projectID === config.project && recoveredBinding.projectHandle === handle);
   checkpoint = 'recovered-snapshot-streams';
   await page.locator('.mast .connection-live').waitFor({state:'attached'});
   await expect(page.getByRole('status').filter({hasText:/^Project updates disconnected/})).toHaveCount(0);
-  const recoveryCursors = [await recoveredMetadataCursor, await recoveredInboxCursor];
-  need(recoveryCursors.every(cursor => typeof cursor === 'string' && cursor.length > 0));
-  await expect.poll(() => metadataStreams > beforeRecovery.metadata && inboxStreams > beforeRecovery.inbox, {timeout:5000}).toBe(true);
-  need(metadataCursors.slice(beforeRecovery.metadata).every(cursor => cursor === recoveryCursors[0]) &&
-    inboxCursors.slice(beforeRecovery.inbox).every(cursor => cursor === recoveryCursors[1]));
-  need(presentationReads === beforeRecovery.presentation + 1 && inboxSnapshotReads === beforeRecovery.snapshots + 1);
+  const recoveryCursor = await recoveredMetadataCursor;
+  need(typeof recoveryCursor === 'string' && recoveryCursor.length > 0);
+  await expect.poll(() => metadataStreams > beforeRecovery.metadata, {timeout:5000}).toBe(true);
+  need(metadataCursors.slice(beforeRecovery.metadata).every(cursor => cursor === recoveryCursor));
+  need(presentationReads === beforeRecovery.presentation + 1);
   need(metadataStreams >= beforeRecovery.metadata + 1 && metadataStreams <= beforeRecovery.metadata + 2 &&
-    inboxStreams >= beforeRecovery.inbox + 1 && inboxStreams <= beforeRecovery.inbox + 2);
+    inboxStreams === closedInboxStreams);
   need(sessionPosts === beforeRecovery.posts && sessionAdoptions === beforeRecovery.adoptions && sessionRenewals === 3);
   const renewalRecoveryProof = {...renewalStreams, renewal_cursors_preserved:true, recovery_snapshot_cursors:true,
     recovered_presentation_reads:presentationReads-beforeRecovery.presentation,
-    recovered_inbox_snapshots:inboxSnapshotReads-beforeRecovery.snapshots,
-    recovered_metadata_streams:metadataStreams-beforeRecovery.metadata, recovered_inbox_streams:inboxStreams-beforeRecovery.inbox};
+    recovered_metadata_streams:metadataStreams-beforeRecovery.metadata};
   const privateStorage = await page.evaluate(() => JSON.stringify({session:{...sessionStorage}, local:{...localStorage}}));
   need(!privateStorage.includes(token) && !privateStorage.includes(admin) && !privateStorage.includes('allow_writes') && !privateStorage.includes('can_edit_presentation'));
 
@@ -1774,21 +1740,24 @@ try {
   need(adminCapabilities.allow_writes===true && adminCapabilities.can_edit_presentation===true);
   need(actionWrites===0 && forbiddenWrites===0);
 
+  const readConversation = async id => {
+    const response = await fetch(config.origin + prefix + '/conversations/' + id, {
+      headers: {'Authorization':'Bearer '+admin, 'X-FC-Instance':config.instance, 'X-FC-Worker':config.worker},
+      signal:AbortSignal.timeout(5000),
+    });
+    need(response.status===200);
+    return response.json();
+  };
   checkpoint = 'inbox-route';
-  await openBuilderInbox();
+  await openBuilder();
   checkpoint = 'inbox-button';
+  await page.getByRole('button',{name:'Message Builder',exact:true}).waitFor();
   checkpoint = 'incoming-write';
   const incoming = await write('POST','/messages',{recipient_worker_id:config.worker,body:'Action incoming <literal>',reply_to_message_id:''},201,config.other_worker);
-  const row = page.locator('.inbox-list > li').filter({hasText:'Action incoming <literal>'});
+  const row = page.locator('.worker-messages > li').filter({hasText:'Action incoming <literal>'}).first();
   checkpoint = 'incoming-row';
   await row.waitFor();
-  checkpoint = 'inbox-sidebar';
-  await page.getByRole('button',{name:'Select worker Inspector',exact:true}).waitFor();
-  const inboxSender = row.locator('.message-top strong > span');
-  await expect(inboxSender).toHaveAttribute('title',config.other_worker);
-  await expect(inboxSender).toHaveText(`Inspector (${config.other_worker})`);
-  await expect(inboxSender.locator('.visually-hidden')).toHaveText(` (${config.other_worker})`);
-  await expect(row.getByRole('link',{name:`Read conversation from Inspector (${config.other_worker})`,exact:true})).toBeVisible();
+  await expect(row.getByRole('link',{name:'Inspector',exact:true})).toHaveAttribute('href',home+'/workers/'+config.other_worker);
   checkpoint = 'incoming-unread';
   need(await row.getByText('Unread',{exact:true}).count() === 1);
   checkpoint = 'incoming-seen-submit';
@@ -1802,7 +1771,8 @@ try {
   await row.getByText('Acknowledged',{exact:true}).waitFor();
 
   beginPhase('explicit-actions-send'); checkpoint = 'composer-open';
-  await page.getByRole('button',{name:'New message',exact:true}).click();
+  await openBuilderSection('About');
+  await page.getByRole('button',{name:'Send as Builder',exact:true}).click();
   checkpoint = 'recipient';
   await page.getByLabel('Recipient worker ID',{exact:true}).fill(config.other_worker);
   checkpoint = 'send-body';
@@ -1814,20 +1784,16 @@ try {
   sendStatus = (await sent).status(); checkpoint = 'send-status';
   need(sendStatus===201);
   checkpoint = 'conversation-open';
-  await row.getByRole('link').click();
+  await openBuilderSection(/^Inbox/u);
+  await row.getByRole('link',{name:'Action incoming <literal>',exact:true}).click();
   checkpoint = 'conversation-body';
   await page.getByText('Action incoming <literal>',{exact:true}).waitFor();
-  const incomingMessage = page.locator('.conversation-list > li').filter({hasText:'Action incoming <literal>'});
-  const conversationSender = incomingMessage.locator('.message-top strong > span[title]');
-  await expect(conversationSender).toHaveAttribute('title',config.other_worker);
-  await expect(conversationSender).toHaveText(`Inspector (${config.other_worker})`);
-  await expect(conversationSender.locator('.visually-hidden')).toHaveText(` (${config.other_worker})`);
-  const conversationRecipient = incomingMessage.locator('.message-direction > span');
-  await expect(conversationRecipient).toHaveAttribute('title',config.worker);
-  await expect(conversationRecipient).toHaveText(`Builder (${config.worker})`);
-  await expect(conversationRecipient.locator('.visually-hidden')).toHaveText(` (${config.worker})`);
+  const conversationView = page.getByRole('region',{name:'Conversation',exact:true});
+  const incomingMessage = conversationView.locator('.worker-messages > li').filter({hasText:'Action incoming <literal>'});
+  await expect(incomingMessage.getByRole('link',{name:'Inspector',exact:true})).toHaveAttribute('href',home+'/workers/'+config.other_worker);
+  await expect(incomingMessage.getByRole('link',{name:'Builder',exact:true})).toHaveAttribute('href',builderPath());
   checkpoint = 'reply-open';
-  await page.getByRole('button',{name:'Reply',exact:true}).click();
+  await page.getByRole('button',{name:'Reply as Builder',exact:true}).click();
   checkpoint = 'reply-body';
   await page.getByLabel('Reply message',{exact:true}).fill('Browser reply <literal>');
   const replied = page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===prefix+'/messages');
@@ -1840,19 +1806,14 @@ try {
   checkpoint = 'reply-binding';
   const replyRequest = replyResponse.request().postDataJSON();
   need(replyRequest.reply_to_message_id===incoming.id && replyRequest.recipient_worker_id===config.other_worker && replyRequest.body==='Browser reply <literal>');
-  const originalConversation = config.origin + home + '/inbox/' + incoming.conversation_id;
+  const originalConversation = config.origin + builderPath() + '?conversation=' + incoming.conversation_id;
   need(page.url()===originalConversation);
   checkpoint = 'reply-visible';
-  await page.locator('.conversation-list').getByText('Browser reply <literal>',{exact:true}).waitFor();
+  await conversationView.locator('.worker-messages').getByText('Browser reply <literal>',{exact:true}).waitFor();
   need(page.url()===originalConversation);
   // Verify the durable binding through the original conversation. Chromium
   // can retire the POST response body after the page has consumed it.
-  const conversationResponse = await fetch(config.origin + prefix + '/conversations/' + incoming.conversation_id, {
-    headers: {'Authorization':'Bearer '+admin, 'X-FC-Instance':config.instance, 'X-FC-Worker':config.worker},
-    signal:AbortSignal.timeout(5000),
-  });
-  need(conversationResponse.status===200);
-  const conversation = await conversationResponse.json();
+  const conversation = await readConversation(incoming.conversation_id);
   const matchingReplies = conversation.items.filter(item => item.reply_to_message_id===incoming.id &&
     item.sender_worker_id===config.worker && item.recipient_worker_id===config.other_worker && item.body==='Browser reply <literal>');
   need(conversation.conversation_id===incoming.conversation_id && matchingReplies.length===1 &&
@@ -1887,6 +1848,23 @@ try {
   await page.getByLabel('Section',{exact:true}).selectOption({label:'Queue sorting'});
   await expect(page.getByText('Queue sorting is unavailable until review execution is configured.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Save queue sorting',exact:true})).toHaveCount(0);
+  // Automatic reviews start in a worker's name, so switching them on asks for one.
+  checkpoint='automatic-reviews-worker';
+  await page.getByLabel('Section',{exact:true}).selectOption({label:'Reviews'});
+  const automatic = page.getByRole('region',{name:'Automatic Hosted reviews',exact:true});
+  await automatic.getByRole('button',{name:'Change Automatic Hosted reviews',exact:true}).click();
+  for (const value of ['on','off']) {
+    await automatic.getByLabel('Automatic Hosted reviews project value',{exact:true}).selectOption(value);
+    const save = automatic.getByRole('button',{name:'Save',exact:true});
+    if (value === 'on') {
+      await expect(save).toBeDisabled();
+      await automatic.getByLabel('Authorizing worker',{exact:true}).selectOption({label:'Builder'});
+    }
+    const automaticSaved = page.waitForResponse(r=>r.request().method()==='PUT' && new URL(r.url()).pathname===prefix+'/settings/settings.review.automatic_hosted');
+    await save.click();
+    need((await automaticSaved).status()===200);
+    await expect(automatic.locator('.setting-row-value > span')).toHaveText(value === 'on' ? 'On' : 'Off');
+  }
   await page.getByLabel('Section',{exact:true}).selectOption({label:'Appearance'});
   checkpoint='worker-order-retained';
   await expect(page.locator('.worker-order-list strong')).toHaveText(['Builder','Inspector']);
@@ -1902,8 +1880,9 @@ try {
   need(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 
   beginPhase('explicit-actions-uncertain'); checkpoint = 'compose';
-  await openBuilderInbox();
-  await page.getByRole('button',{name:'New message',exact:true}).click();
+  await openBuilder();
+  await openBuilderSection('About');
+  await page.getByRole('button',{name:'Send as Builder',exact:true}).click();
   await page.getByLabel('Recipient worker ID',{exact:true}).fill(config.other_worker);
   await page.getByLabel('Message',{exact:true}).fill('Uncertain browser message');
   let committed, releaseSend;
@@ -1924,8 +1903,8 @@ try {
   controlledMessageFailure=true; checkpoint = 'dispatch';
   await page.getByRole('button',{name:'Send message',exact:true}).click();
   await committedSend; checkpoint = 'switch-view';
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Workers',exact:true}).click();
-  await openBuilderInbox();
+  await openBuilder();
+  await openBuilderSection('About');
   releaseSend(); checkpoint = 'retry-ready';
   const retry = page.getByRole('button',{name:'Retry exact send',exact:true});
   // The retained action must expose retry after remount without a manual
@@ -1940,7 +1919,7 @@ try {
   await page.evaluate(delta=>history.go(-delta),rootDelta);
   await (await exitDialog).dismiss();
   await expect(retry).toBeEnabled();
-  need(new URL(page.url()).pathname===home+'/inbox');
+  need(new URL(page.url()).pathname===builderPath());
   checkpoint = 'retry-response';
   const retryResponse=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===prefix+'/messages');
   await retry.click();
@@ -1948,18 +1927,17 @@ try {
   need(recovered.status()===201 && (await recovered.json()).id===heldReceipt.id);
   checkpoint = 'retry-identity';
   need(JSON.stringify(originalWire)===JSON.stringify(retryWire));
-  checkpoint = 'conversation-link';
-  await page.getByRole('link',{name:'Open sent conversation',exact:true}).click();
   checkpoint = 'conversation-body';
-  await page.getByText('Uncertain browser message',{exact:true}).waitFor();
-  need(await page.getByText('Uncertain browser message',{exact:true}).count()===1);
+  await page.getByRole('region',{name:'New message composer',exact:true}).getByText('Message sent.').waitFor();
+  const recoveredConversation = await readConversation(heldReceipt.conversation_id);
+  need(recoveredConversation.items.filter(item=>item.body==='Uncertain browser message').length===1);
   controlledMessageFailure=false; checkpoint = 'disconnect';
   await page.locator('.header-menu > summary').click();await page.getByRole('button',{name:'Sign out',exact:true}).click();
   await page.getByRole('button',{name:'Connect to project',exact:true}).waitFor();
   checkpoint = 'action-counters';
   // Sign-out clears the tab first; its session DELETE follows under the cookie lock.
   await expect.poll(() => sessionDeletes, {timeout:5000}).toBe(2);
-  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===5 && forbiddenWrites===0 && errors===0 && external===0);
+  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
 
   beginPhase('renewal-missing-cookie'); checkpoint = 'root-form';
   // Signout stays on the same friendly project, already selected for login.
@@ -2017,7 +1995,7 @@ try {
   checkpoint = 'storage';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   checkpoint = 'counters';
-  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 5 && forbiddenWrites === 0 && errors === 0 && external === 0);
+  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0);
   await authSnapshot('cleanup-complete');
 
   beginPhase('progress-access-ended'); checkpoint = 'isolated-progress-refusal';
@@ -2038,7 +2016,7 @@ try {
   await expect.poll(() => sessionDeletes).toBe(4);
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
-  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 5 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
+  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
 
   beginPhase('cleanup'); operation = 'cleanup'; checkpoint = 'context-close'; publishProgress();
   await context.close();

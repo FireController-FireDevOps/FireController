@@ -242,17 +242,30 @@ func (e *Engine) RetryBaseline(ctx context.Context, project, operationID string)
 	if !identifier.MatchString(project) || !hostedObservationID(operationID, "review_operation_") {
 		return nil, invalid()
 	}
-	// Callers treat a remaining overload as a preparation that needs startup
-	// recovery, which restarts the daemon. Retry the read-only snapshot under a
-	// bounded aggregate first (6 Dec 2026: one 2 s pool wait restarted fcd).
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	var result *Anchor
-	err := retryRunSelectionLocal(ctx, func() error {
+	err := retryBaselineWithinBudget(ctx, func(ctx context.Context) error {
 		result = nil
 		return e.retryBaselineRead(ctx, project, operationID, &result)
 	})
 	return result, err
+}
+
+// Callers treat a remaining overload as a preparation that needs startup
+// recovery, which restarts the daemon. Retry the read-only snapshot under a
+// bounded aggregate first (6 Dec 2026: one 2 s pool wait restarted fcd).
+func retryBaselineWithinBudget(parent context.Context, read func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	err := retryRunSelectionLocal(ctx, func() error { return read(ctx) })
+	// Exhausting our local retry budget is still a recoverable local overload.
+	// Do not mistake shutdown or the caller's own deadline for that overload.
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		return core.Fail("overloaded", "Local review verification could not finish within its bounded request; retry the local check.", 503)
+	}
+	return err
 }
 
 func (e *Engine) retryBaselineRead(ctx context.Context, project, operationID string, result **Anchor) error {

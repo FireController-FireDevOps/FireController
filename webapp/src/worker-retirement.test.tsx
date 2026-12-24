@@ -4,7 +4,6 @@ import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { WorkspaceContext, type Session } from './workspace';
 import { BrowserActionMemory } from './browser-actions';
-import { WorkerList } from './App';
 import { RetirementBlockers, WorkerRetirementPanel, refreshRetirementViews } from './worker-retirement';
 import type { WorkerRetirement } from './types';
 
@@ -35,9 +34,7 @@ function fixture(writes = true) {
     renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider value={{ session, key, home, ready: true, selectWorker: vi.fn(), fail: vi.fn() }}>
-            {node}
-          </WorkspaceContext.Provider>
+          <WorkspaceContext.Provider value={{ session, key, home, fail: vi.fn() }}>{node}</WorkspaceContext.Provider>
         </QueryClientProvider>
       </MemoryRouter>,
     );
@@ -64,7 +61,7 @@ describe('worker retirement views', () => {
       expect(html).toContain(`href="${home}/jobs?worker_id=worker_one&amp;status=open"`);
       expect(html).toContain(`href="${home}/notes?worker_id=worker_one&amp;include_assigned_jobs=true"`);
       expect(html).not.toMatch(/job_one|note_two|message_one/u);
-      expect(html).toContain(`href="${home}/inbox?worker_id=worker_one"`);
+      expect(html).toContain(`href="${home}/workers/worker_one"`);
       expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Retire Builder &lt;literal&gt;<\/button>/u);
       expect(html).toContain('Pending messages will move to your inbox');
       expect(f.api.retireWorker).not.toHaveBeenCalled();
@@ -95,26 +92,6 @@ describe('worker retirement views', () => {
       const html = f.render(<WorkerRetirementPanel worker={{ ...worker, retired: true }} />);
       expect(html).toContain('Retired. Existing history is retained.');
       expect(html).not.toContain('>Retire Builder');
-    } finally {
-      f.client.clear();
-    }
-  });
-  it('keeps retired workers readable in the archive without offering active worker selection', () => {
-    const f = fixture();
-    f.client.setQueryData([...key, 'workers', ''], { items: [worker], has_more: false });
-    f.client.setQueryData([...key, 'workers', 'archive', ''], {
-      items: [worker, { ...worker, id: 'worker_retired', name: 'Old worker', retired: true }],
-      has_more: false,
-    });
-    try {
-      const active = f.render(<WorkerList compact />),
-        archive = f.render(<WorkerList includeRetired />);
-      expect(active).not.toContain('Old worker');
-      expect(active).toContain('Select worker Builder');
-      expect(archive).toMatch(/Old worker<\/strong><\/a><span[^>]*><span class="review-detail-gap">, <\/span>Retired/u);
-      expect(archive).toContain(`href="${home}/workers/worker_retired"`);
-      expect(archive).not.toContain('Open Old worker inbox');
-      expect(archive).not.toContain('Review retirement for Old worker');
     } finally {
       f.client.clear();
     }
