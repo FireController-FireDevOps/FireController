@@ -6,9 +6,9 @@ An agent calls the `page_picture` tool with a page's address after `/projects/PR
 
 A picture shows one screen. `scroll_to` starts it further down, at a position in pixels or at words from the section to show. The answer says how far down it starts (`scrolled_to`), whether the words were found (`section_found`) and whether more continues below (`cut_off`).
 
-The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed.
+The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
-To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/3080f42bea535a38537b64a7219121cdfb0cc8e9/tools/pageshot/README.md).
+To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/tools/pageshot/README.md).
 
 ## What an agent can see
 
@@ -58,13 +58,13 @@ With `socket`, the service must run as the same user as `fcd`, have only that fo
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/3080f42bea535a38537b64a7219121cdfb0cc8e9/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
+[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
 
 Connect FireController with a deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. That sets `socket`, and `fcd` makes the folder. Then apply the file in FireController's namespace. Until the folder exists the container waits, so the other order works too. `--page-picture-mode disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
 
 The browser container must be on FireController's own node, because the sockets exist nowhere else. The file asks for that. If FireController moves to another node, pictures are refused or fail until the browser container is started there; nothing is sent.
 
-The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/3080f42bea535a38537b64a7219121cdfb0cc8e9/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
+The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/47cb6b1bca6a1974bd9a12002290567e10f56b3f/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
 
 The browser opens pages on `http://127.0.0.1`, which the service leads through FireController's socket, so no public address and no DNS is involved.
 
@@ -72,7 +72,15 @@ The image holds the rules for which addresses it opens, so rebuild it whenever `
 
 The first version connected over plain HTTP inside the cluster. An ordinary deploy moves that connection to `socket` by itself. Apply the new file right after it, since pictures don't work in between, and delete the Service `firecontroller-page-pictures`, which nothing uses any more.
 
-Going back to a FireController version that doesn't know `socket` needs `--page-picture-mode disable` in the same deploy, because the older version refuses the option and does not start.
+### Rolling back page pictures
+
+Before selecting an older release, turn off `settings.pages.pictures` and disconnect the service with a deploy using `--page-picture-mode disable` while the selected release and its source-pinned helpers still support that option. Verify the serving deployment has no picture connection options, picture calls cannot mint a sign-in, and every earlier process that could mint one has stopped. Do not rely on the renderer being removed or the deployment command succeeding alone.
+
+Keep picture-aware daemons serving until all earlier picture cookies have expired, including those issued by the former HTTP connection. Changing to sockets does not invalidate those cookies. A daemon from before picture-session restrictions can interpret such a cookie for an ordinary credential as a normal browser sign-in, losing the delegated worker and browser-wide restrictions.
+
+From the verified last possible issuance time, wait at least the two-minute signed lifetime plus the verified maximum clock difference between the issuing and rollback daemons. For a difference bounded by five seconds, wait at least two minutes and five seconds. Use reliable elapsed time and verify the rollback daemon's clock. If the stopping time, clock continuity or difference cannot be established, do not downgrade to a daemon that lacks the picture-session restrictions. Do not re-enable pictures during this drain.
+
+Only then select the older release and perform its normal rollback checks and deploy, without `--page-picture-mode`. The selected revision's deployment helper re-runs with the original arguments; a release predating the option rejects it, and releases that understand it may apply different connection settings. Keep pictures disabled throughout the rollback.
 
 ## Running the service safely
 

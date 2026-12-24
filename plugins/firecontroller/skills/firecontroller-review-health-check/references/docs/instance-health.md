@@ -37,7 +37,7 @@ Each check waits at most two seconds for the host's report files. A file that ta
 
 An open backup issue stays open while the next attempt runs and clears only once a copy is healthy again. A failed restore proof works the same way. A cooperative `cancelled_by_deploy` attempt does not open a backup failure issue. Snapshot freshness and independent failures still determine health.
 
-A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes reporter age. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
+A local backup counts as overdue only after interval + attempt timeout + 40 minutes + 5 minutes grace. A due backup may wait that long on the shared backup phase lease behind the offsite batch or a deploy. The deploy runner refreshes a private `deploy-wait.json` alongside the configured restore-proof health file every minute after the threshold. Instance health accepts observations from the current instance for three minutes. The runner removes the record on acquisition or cancellation, and the next health check resolves the issue. A deploy that installs this detector first reports its own wait through SSH progress logs.
 
 ## Watched branch CI
 
@@ -95,7 +95,7 @@ Deploys keep instance health on without a flag: `tools/deploy/deploy_host.py` en
 
 ### Phone alerts
 
-Every alert the phone topic accepted, test alerts included, is recorded with its time, title, text and issue, so agents see what the user sees. The newest 200 are kept, for 90 days. The **Health** tab, `fc health phone-alerts` and `health_phone_alerts_list` show them to those who can see health issues. One alert can't be in the list: the [outside monitor's](#heartbeats) "site down".
+Every alert the phone topic accepted, test alerts included, is recorded with its time, title, text and issue, so agents see what the user sees. The title says in plain words what is wrong; the text ends with the kind. The newest 200 are kept, for 90 days. The **Health** tab, `fc health phone-alerts` and `health_phone_alerts_list` show them to those who can see health issues. One alert can't be in the list: the [outside monitor's](#heartbeats) "site down".
 
 ## Operator duties
 
