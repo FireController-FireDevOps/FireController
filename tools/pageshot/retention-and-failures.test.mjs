@@ -61,10 +61,11 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   failed('https://controller.example/images/logo.png?token=OTHER_TOKEN');
   response('https://controller.example/api/v1/jobs?token=PRIVATE_TOKEN', 503);
   response('https://controller.example/api/v1/public/project-locations/example', 404);
+  response('https://controller.example/api/v1/public/project-locations/example', 503);
   response('https://controller.example/images/good.png', 200);
-  assert.deepEqual(failures.requests(), ['transport_failure /images/logo.png', '503 /api/v1/jobs']);
+  assert.deepEqual(failures.requests(), ['transport_failure /images/logo.png', '503 /api/v1/jobs', '503 /api/v1/public/project-locations/example']);
   failed('https://controller.example/' + 'x'.repeat(2000));
-  assert.equal(failures.requests()[2].length, 'transport_failure '.length + 512);
+  assert.equal(failures.requests()[3].length, 'transport_failure '.length + 512);
   for (let i = 0; i < 20; i++) failed(`https://controller.example/image-${i}`);
   assert.equal(failures.requests().length, 10);
   response('https://controller.example/api/v1/browser-session/adopt?token=PRIVATE_TOKEN', 401);

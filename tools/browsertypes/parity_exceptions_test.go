@@ -217,7 +217,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET workers/{worker_id}/wake-location":           "gap: whether and how an agent can be woken",
 	"GET reviews/lanes/*":                             "gap: why a review lane skipped a PR",
 	"GET reviews/activity":                            "gap: review counts per hour",
-	"GET roles/{role}/history":                        "by design: audit detail behind pages that show the current state",
 	"GET reviews/pulls/{pull_number}/following":       "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history":               "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history/{revision}":    "by design: audit detail behind pages that show the current state",
@@ -293,6 +292,7 @@ var dynamicAgentPaths = map[string][]string{
 // unshownFields are website response fields no page uses.
 var unshownFields = map[string]string{
 	"Job.created_by":                                "gap: who wrote a job's instructions, and its earlier versions",
+	"Job.summary_revision":                          "by design: sent only when an agent asks, to guard its what_changed edit; the website doesn't write summaries",
 	"Job.instructions_by":                           "gap: who wrote a job's instructions, and its earlier versions",
 	"DeliveryProgress.summary_truncated":            "gap: sent to the website but unused; show it or drop it",
 	"DeliveryProgress.next_truncated":               "gap: sent to the website but unused; show it or drop it",
