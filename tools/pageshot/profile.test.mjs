@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,4 +129,60 @@ test('project paths reject unsafe decoded segments before URL normalization', ()
     assert.throws(() => pagePath('delivery', project), { name: 'Error' });
   }
   assert.throws(() => pagePath('reviews/../other', 'demo'), { name: 'Error' });
+});
+
+test('portable entry check handles Node without import.meta.main and preserves imports', async () => {
+  const scriptURL = new URL('./pageshot.mjs', import.meta.url);
+  const script = fileURLToPath(scriptURL);
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-entry-'));
+  try {
+    const { isEntryPoint } = await import('./pageshot.mjs');
+    const previousNode = { url: scriptURL.href };
+    assert.equal(await isEntryPoint(previousNode, script, []), true);
+    assert.equal(await isEntryPoint(previousNode, fileURLToPath(import.meta.url), []), false);
+    assert.equal(await isEntryPoint(previousNode, undefined, []), false);
+    assert.equal(await isEntryPoint(previousNode, '-', []), false);
+    assert.equal(await isEntryPoint(previousNode, path.join(directory, 'missing.mjs'), []), false);
+    assert.equal(await isEntryPoint(previousNode, script, ['-e', 'import(...)']), false);
+    assert.equal(await isEntryPoint({ ...previousNode, main: false }, script, []), false);
+    assert.equal(await isEntryPoint({ ...previousNode, main: true }, undefined, []), true);
+
+    const invoke = (...args) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 5000 });
+    const help = invoke(script, '--help');
+    assert.equal(help.error, undefined);
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /^Usage: node tools\/pageshot\/pageshot.mjs PAGE/mu);
+    assert.equal(help.stderr, '');
+
+    // Simulate an older Node in the real executable body, not just the helper.
+    // The temporary copies never reach browser launch or load a profile.
+    const olderScript = path.join(directory, 'pageshot.mjs');
+    await writeFile(olderScript, 'import.meta.main = undefined;\n' + await readFile(script, 'utf8'));
+    for (const name of ['capture.mjs', 'retention.mjs'])
+      await copyFile(path.join(path.dirname(script), name), path.join(directory, name));
+    const olderHelp = invoke(olderScript, '--help');
+    assert.equal(olderHelp.error, undefined);
+    assert.equal(olderHelp.status, 0);
+    assert.equal(olderHelp.stdout, help.stdout);
+    assert.equal(olderHelp.stderr, '');
+    const imported = invoke('--input-type=module', '--eval',
+      `await import(${JSON.stringify(scriptURL.href)}); console.log('imported');`, script);
+    assert.equal(imported.error, undefined);
+    assert.equal(imported.status, 0);
+    assert.equal(imported.stdout.trim(), 'imported');
+    assert.equal(imported.stderr, '');
+
+    if (process.platform !== 'win32') {
+      const alias = path.join(directory, 'link.mjs');
+      await symlink(script, alias);
+      assert.equal(await isEntryPoint(previousNode, alias, []), true);
+      const linked = invoke(alias, '--help');
+      assert.equal(linked.error, undefined);
+      assert.equal(linked.status, 0);
+      assert.equal(linked.stdout, help.stdout);
+      assert.equal(linked.stderr, '');
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
