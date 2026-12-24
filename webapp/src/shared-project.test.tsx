@@ -252,12 +252,7 @@ describe('signed-in Project publication routes', () => {
         {
           path: '*',
           element: (
-            <Workspace
-              session={session}
-              metadataStatus="live"
-              reconnectProjectUpdates={() => {}}
-              fail={() => {}}
-            />
+            <Workspace session={session} metadataStatus="live" reconnectProjectUpdates={() => {}} fail={() => {}} />
           ),
         },
       ],
