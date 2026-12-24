@@ -126,7 +126,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. A same-repository code PR into `main` races light, reporting `review-validate`, until the FireController review gate says all its reviews are closed; the gate then reruns its CI in full ([review-closed race](https://github.com/FireController-FireDevOps/FireController/blob/7c7e1f5db61e7941d41da03a0d8d371ab2f7d27d/tools/ci/README.md#review-closed-race)). [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/7c7e1f5db61e7941d41da03a0d8d371ab2f7d27d/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. A same-repository code PR into `main` races light, reporting `review-validate`, until the FireController review gate says all its reviews are closed; the gate then reruns its CI in full ([review-closed race](https://github.com/FireController-FireDevOps/FireController/blob/c21764fc7d2fba16c57270274bba8c3fef2f1693/tools/ci/README.md#review-closed-race)). [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/c21764fc7d2fba16c57270274bba8c3fef2f1693/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only. The user agreed the review-closed full race on 17 Dec 2026 and asked for it to be built on 23 Dec 2026, through the project coordinator: light checks on review-fix pushes, the full race once reviews close, and a PR never mergeable without it.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `test_macos_without_a_runner_holds_nothing_up`; `tools/ci/test_native_smoke_retry.py` `OnlyMacosLostTest`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_other_full_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -272,9 +272,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Pending review results lead the lane status box
 
-- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
-- **Origin.** The user, 13 Dec 2026.
-- **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
+- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details. A review that has not started yet reads "1 queued" instead of "1 awaiting review result".
+- **Origin.** The user, 13 Dec 2026; "queued" until it starts, the user, 24 Dec 2026.
+- **Pinned by.** `webapp/src/review-progress.test.tsx` checks the queued wording. `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
 
 ### B33 Derived-data backfills run online after startup
 
@@ -478,6 +478,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
 - **Origin.** The user, 23 Dec 2026.
 - **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
+
+### The phone only gets alerts FireController knows about
+
+- **Rule.** FireController sends every health alert to the operators' phone itself, records it, and [shows it](instance-health.md#phone-alerts) on the Health page and to agents. The one exception is the outside monitor's "site down", because FireController can't report that. The [signal that it is alive](instance-health.md#heartbeats) comes from the controller, after a full round of its own checks, and no other script alerts the phone.
+- **Origin.** The user, 24 Dec 2026 (about ten alerts a day, most of them false, from a separate backup check that no agent could see). Asked for fewer separate pieces.
+- **Pinned by.** `internal/instancehealth/phone_alerts_test.go`; `internal/instancehealth/instancehealth_test.go`: `TestBackupKeyCopyFailureOrSilenceOpensAnIssue`; `tools/recovery/test_backup_key.py`.
 
 ### The backup key is stored beside the backups
 

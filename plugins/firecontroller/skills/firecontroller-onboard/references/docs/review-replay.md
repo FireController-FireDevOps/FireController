@@ -17,13 +17,15 @@ The outcome of each capture is compared with what the last deployed build read f
 
 Reading more than before is reported and never stops a deploy. Findings pair by CodeRabbit's own key, then its fingerprint, then by file and line, so a reworded title, or raw text that a later build reads properly, isn't a loss.
 
+It also runs this build's readers of GitHub Actions jobs and runs, checks, check suites and statuses over the replies the live service last got from GitHub (its [conditional cache](https://github.com/FireController-FireDevOps/FireController/blob/c21764fc7d2fba16c57270274bba8c3fef2f1693/internal/reviewprovider/conditional_persist.go)), without asking GitHub anything. These readers are strict, so one field of an unexpected type loses a PR's whole CI result: on 23 Dec 2026 a null `runner_id` on skipped jobs did, and every made-up test reply had a number there. The replies change between deploys, so each kind of reply is compared as a whole: the deploy stops when the new build refuses any reply of a kind the last deployed build could read in full. A refused list of several pages doesn't count, because its pages can come from different moments. The log's `saved_replies` is how many were read.
+
 When the change is intended, rerun with `--accept-review-replay`; that build's reading becomes the new comparison. The same flag passes a replay that couldn't finish. `--recover-crashloop` never waits on this check. The results live in `/var/lib/firecontroller/predeploy-replay/` and hold only IDs, states and hashes; `deployed.json` moves forward only after a rollout is verified. The first deploy with no `deployed.json` records it and compares nothing.
 
 The replay shares the host with the live controller, so it runs in its own `systemd-run` scope with the lowest CPU and disk weight, at most half a core and 1 GB, one capture at a time, and stops after three minutes. It reads how each review and allowance question ended first, then the polls in between, newest first, so running out of time costs only in-between polls. The deploy log gives `skipped` and how many of those were `skipped_polls`; when the two differ, some final readings weren't checked. A skipped capture keeps its last known reading for a later deploy. `nice` is not enough here: the controller runs in another cgroup, which `nice` doesn't protect.
 
 ## Recordings in CI
 
-[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/7c7e1f5db61e7941d41da03a0d8d371ab2f7d27d/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
+[`internal/reviewruntime/testdata/replay/`](https://github.com/FireController-FireDevOps/FireController/blob/c21764fc7d2fba16c57270274bba8c3fef2f1693/internal/reviewruntime/testdata/replay) holds past exchanges that once broke something. `TestRecordedReviewsReplay` runs each through the ordinary Hosted driver on a fake clock: allowance question, baseline, review request, then one recovery pass at each recorded poll. The whole course, the findings and the coverage limits must end as recorded. Recordings keep covering an old layout after the live captures holding it are released.
 
 A recording holds no review text. The recorder keeps CodeRabbit's own template lines, its markup, line numbers, and the phrases and marker names the reader looks for, and replaces every other word, commit, ID and name with a made-up one. The same word always gets the same replacement within a recording. `words.txt` lists every real word the recordings keep; `TestRecordedReviewsHoldNoReviewedText` fails on any other.
 
@@ -54,5 +56,5 @@ Copy the newest capture of each recent review off the live host, then read them 
 ## Limits
 
 - The deploy check sees only layouts CodeRabbit has already used. The first review in a new layout still arrives unread; add it as a recording with its fix.
-- It reads stored captures, so it doesn't cover fetching from GitHub, posting, or webhooks.
+- It reads stored captures and saved CI replies, so it doesn't cover posting, webhooks, or GitHub replies of other kinds.
 - The recordings cover Hosted reviews. CLI results are covered by the deploy check only.

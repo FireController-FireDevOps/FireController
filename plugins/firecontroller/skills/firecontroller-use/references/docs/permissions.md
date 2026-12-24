@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/7c7e1f5db61e7941d41da03a0d8d371ab2f7d27d/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/c21764fc7d2fba16c57270274bba8c3fef2f1693/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -46,6 +46,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/health/computers` | client | read | |
 | `GET /api/v1/projects/{project_id}/health/issues` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `GET /api/v1/projects/{project_id}/health/phone-alerts` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}` | private | write | |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages` | private | write | |
@@ -339,6 +340,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_issue_report` | write | |
 | `health_issue_resolve` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_issues_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_phone_alerts_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_stuck_work_list` | read | |
 | `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
