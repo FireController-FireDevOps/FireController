@@ -108,7 +108,7 @@ Routes below are relative to `/api/v1/projects/{project_id}`.
 | `GET /jobs/{job_id}/log` | [Everything that happened on a job](job-history.md), newest first. |
 | `GET /jobs/{job_id}/progress/history` | Explicit bounded history of progress changes. |
 
-The list-only `status=open` filter selects `active`, `blocked` and `parked` jobs in that priority order, with IDs ordered within each status across pages. It supports the same optional worker filter; cursors remain bound to the selected filters. Omitted or specific-status filters retain ID ordering. `open` is not a stored job status and mutations refuse it. The CLI and `jobs_list`/`jobs_assigned` MCP reads accept the same filter.
+The list-only `status=open` filter selects `active`, `blocked` and `parked` jobs in that priority order, with IDs ordered within each status across pages. It supports the same optional worker filter; cursors remain bound to the selected filters. `status=completed` lists the latest closed first; editing a closed job doesn't move it. An omitted filter, or another single status, keeps ID ordering. `open` is not a stored job status and mutations refuse it. The CLI and `jobs_list`/`jobs_assigned` MCP reads accept the same filter.
 
 Statuses are `active`, `parked`, `blocked` and `completed`; creation defaults to `active` and can't be `completed`. Title is bounded to 240 bytes and brief to 32 KiB. Assignments reference workers in the selected project. Creation starts revision 1. A guarded edit atomically changes the job, appends history/event metadata and stores its receipt; a losing revision race writes none of them. An empty worker ID clears an assignment on edit.
 

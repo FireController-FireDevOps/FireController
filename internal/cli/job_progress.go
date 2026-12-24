@@ -147,7 +147,8 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 			call.patch.Progress = progress
 		}
 		if client.ValidateJobPatch(call.patch) != nil {
-			return nil, false
+			call.argumentDiagnostic = dropArgumentDiagnostic(call.patch.Dropped)
+			return call, false
 		}
 		if ok, failure := loadTextFiles(values, files); !ok {
 			call.argumentDiagnostic = failure
@@ -261,4 +262,22 @@ func parseJobFinish(values map[string]string, patch *client.UpdateJobRequest) bo
 		patch.Check = &client.JobCheckInput{Matches: *matches, Note: note}
 	}
 	return true
+}
+
+// dropArgumentDiagnostic names what a drop is missing. It is nil when the
+// mistake is somewhere else.
+func dropArgumentDiagnostic(drop *client.JobDropInput) *diagnostic {
+	if drop == nil {
+		return nil
+	}
+	missing := ""
+	switch {
+	case drop.Reason == "other" && strings.TrimSpace(drop.Note) == "":
+		missing = "Dropping a job with the reason other needs a note. Say why with --drop-note TEXT."
+	case drop.Reason == "replaced" && drop.ReplacedBy == "":
+		missing = "Dropping a job as replaced needs the job that takes over. Name it with --replaced-by JOB_ID."
+	default:
+		return nil
+	}
+	return &diagnostic{Code: "invalid_arguments", Message: missing, Action: "Nothing was sent. Add it and run the same command again."}
 }

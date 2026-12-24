@@ -95,12 +95,22 @@ func TestJobDependenciesCLIInvalidBeforeCredentials(t *testing.T) {
 		{"--how-checked", "Ran it"},
 		{"--check-off-reason", "Obsolete"},
 		{"--check-matches", "true"},
+		{"--drop", "bored"},
 	}
 	for _, flags := range cases {
 		args := append(append([]string{}, base...), flags...)
 		code, out, diagnostic := run(append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, args...), nil)
 		if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_arguments") {
 			t.Fatalf("invalid dependency input reached credentials: %q: %d %s", flags, code, diagnostic)
+		}
+	}
+	for missing, flags := range map[string][]string{
+		"--drop-note":   {"--drop", "other"},
+		"--replaced-by": {"--drop", "replaced"},
+	} {
+		args := append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, append(append([]string{}, base...), flags...)...)
+		if code, _, diagnostic := run(args, nil); code != cli.ExitUsage || !strings.Contains(diagnostic, missing) {
+			t.Fatalf("a drop didn't say what it is missing: %q: %d %s", flags, code, diagnostic)
 		}
 	}
 	for _, args := range [][]string{

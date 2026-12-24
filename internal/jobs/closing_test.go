@@ -2,6 +2,8 @@ package jobs_test
 
 import (
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +158,68 @@ func TestDroppedNeedsAReason(t *testing.T) {
 	f.edit(next, f.asker, 200, "", map[string]any{"dropped": why, "what_changed": map[string]any{"size": "none"}})
 	if len(f.changes()) != 0 {
 		t.Fatal("a dropped job is on What changed")
+	}
+}
+
+func TestClosedJobsListTheLatestClosedFirst(t *testing.T) {
+	f := newQuestionFixture(t)
+	closed := func(query string) (ids []string, cursor string) {
+		t.Helper()
+		var page struct {
+			Items  []closingView
+			Cursor string
+		}
+		f.closingRead("/jobs?status=completed"+query, &page)
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+		return ids, page.Cursor
+	}
+	drop := func(job string) {
+		t.Helper()
+		f.edit(job, f.asker, 200, "", map[string]any{"dropped": map[string]any{"reason": "not_needed"}})
+	}
+	jobIDs := make([]string, 5)
+	for i := range jobIDs {
+		jobIDs[i] = f.job(f.builder, "active")
+	}
+	other := f.job(f.asker, "active")
+	for _, i := range []int{3, 0, 4, 1, 2} {
+		drop(jobIDs[i])
+	}
+	drop(other)
+	// Closing again counts, and an edit to a closed job doesn't.
+	f.edit(jobIDs[0], f.asker, 200, "", map[string]any{"status": "active"})
+	drop(jobIDs[0])
+	f.edit(jobIDs[3], f.asker, 200, "", map[string]any{"title": "Renamed"})
+	want := []string{jobIDs[0], other, jobIDs[2], jobIDs[1], jobIDs[4], jobIDs[3]}
+	if got, _ := closed(""); !slices.Equal(got, want) {
+		t.Fatalf("closed jobs: %v, want %v", got, want)
+	}
+	var paged []string
+	for query := "&limit=2"; ; {
+		ids, cursor := closed(query)
+		paged = append(paged, ids...)
+		if cursor == "" {
+			break
+		}
+		query = "&limit=2&cursor=" + url.QueryEscape(cursor)
+	}
+	if !slices.Equal(paged, want) {
+		t.Fatalf("paged: %v, want %v", paged, want)
+	}
+	if got, _ := closed("&worker_id=" + f.asker); !slices.Equal(got, []string{other}) {
+		t.Fatalf("one worker's closed jobs: %v", got)
+	}
+	// An imported job has no events, so its last edit places it.
+	if _, err := f.store.DB().Exec(`DELETE FROM events WHERE resource_id=?`, jobIDs[4]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec(`UPDATE jobs SET updated_at='2026-01-02T03:04:05Z' WHERE id=?`, jobIDs[4]); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := closed(""); got[5] != jobIDs[4] {
+		t.Fatalf("an old imported job isn't last: %v", got)
 	}
 }
 
