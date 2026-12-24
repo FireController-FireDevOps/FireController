@@ -34,7 +34,15 @@ export function WorkerCreatePanel() {
         }}
       >
         <label>
-          Name <input value={name} maxLength={200} onChange={(event) => setName(event.target.value)} />
+          Name{' '}
+          <input
+            value={name}
+            maxLength={200}
+            onChange={(event) => {
+              action.clearNotice();
+              setName(event.target.value);
+            }}
+          />
         </label>
         <button type="submit" disabled={action.busy || !trimmed}>
           {action.busy ? 'Adding…' : 'Add worker'}
