@@ -40,7 +40,7 @@ export async function compareInPage({ shots, scale, size }) {
         rows[done + row] = hash;
       }
     }
-    return { top, rows };
+    return { canvas, left, top, width, rows };
   };
   // A window of one repeated row, such as empty space, matches anywhere, so it
   // never ends a difference.
@@ -56,6 +56,33 @@ export async function compareInPage({ shots, scale, size }) {
       found.push(plain ? undefined : hash);
     }
     return found;
+  };
+  // Something that moved by part of a pixel is drawn a hair differently. That is
+  // no change: every dot is still within the colours just above and below it.
+  const NEAR = 2;
+  const barelyMoved = (one, other) => {
+    const tallOne = one.to - one.from;
+    const tallOther = other.to - other.from;
+    if (Math.abs(tallOne - tallOther) > NEAR || one.width !== other.width) return false;
+    const read = ({ canvas, left, width, from }, height) =>
+      canvas.getContext('2d').getImageData(left, from - 2 * NEAR, width, height).data;
+    const height = Math.max(tallOne, tallOther) + 4 * NEAR;
+    const step = one.width * 4;
+    const [a, b] = [read(one, height), read(other, height)];
+    const within = (x, y) => {
+      for (let at = 2 * NEAR * step; at < (height - 2 * NEAR) * step; at += 1) {
+        let low = 255;
+        let high = 0;
+        for (let near = -NEAR; near <= NEAR; near += 1) {
+          const value = y[at + near * step];
+          if (value < low) low = value;
+          if (value > high) high = value;
+        }
+        if (x[at] < low - 12 || x[at] > high + 12) return false;
+      }
+      return true;
+    };
+    return within(a, b) && within(b, a);
   };
   const differences = (before, after) => {
     const a = before.rows;
@@ -76,27 +103,40 @@ export async function compareInPage({ shots, scale, size }) {
     const places = new Map();
     for (const [at, hash] of windows(b).entries())
       if (hash !== undefined) places.set(hash, [...(places.get(hash) ?? []), at]);
+    const found = [];
     while (i < endA || j < endB) {
       let next;
       for (let at = i; at < endA && !next; at += 1) {
-        const place = places.get(windowsA[at])?.find((row) => row >= j);
+        const place = places.get(windowsA[at])?.find((row) => row >= j && row < endB && at + row > i + j);
         if (place !== undefined) next = [at, place];
       }
-      const [toA, toB] = next ? [Math.min(next[0], endA), Math.min(next[1], endB)] : [endA, endB];
-      let hash = 0;
-      for (const [rows, from, to] of [
-        [a, i, toA],
-        [b, j, toB],
-      ]) {
-        hash = mix(hash, to - from);
-        for (let row = from; row < to; row += 1) hash = mix(hash, rows[row]);
-      }
-      out.push({ hash, from: [before.top + i, before.top + toA], to: [after.top + j, after.top + toB] });
+      const [toA, toB] = next ?? [endA, endB];
+      found.push([i, toA, j, toB]);
       [i, j] = [toA, toB];
       while (i < endA && j < endB && a[i] === b[j]) {
         i += 1;
         j += 1;
       }
+    }
+    // Differences close together, such as the lines of one paragraph, are one change.
+    const joined = [];
+    for (const [fromA, toA, fromB, toB] of found) {
+      const side = (part, from, to) => ({ ...part, from: part.top + from, to: part.top + to });
+      if (barelyMoved(side(before, fromA, toA), side(after, fromB, toB))) continue;
+      const last = joined.at(-1);
+      if (last && fromA - last[1] < 24 * scale) [last[1], last[3]] = [toA, toB];
+      else joined.push([fromA, toA, fromB, toB]);
+    }
+    for (const [fromA, toA, fromB, toB] of joined) {
+      let hash = 0;
+      for (const [rows, from, to] of [
+        [a, fromA, toA],
+        [b, fromB, toB],
+      ]) {
+        hash = mix(hash, to - from);
+        for (let row = from; row < to; row += 1) hash = mix(hash, rows[row]);
+      }
+      out.push({ hash, from: [before.top + fromA, before.top + toA], to: [after.top + fromB, after.top + toB] });
     }
     return out;
   };
@@ -177,5 +217,6 @@ export async function compareInPage({ shots, scale, size }) {
       marks: marks(index),
       full: await save(canvas, 0.75),
     });
+  for (const canvas of canvases) canvas.width = canvas.height = 0;
   return { found: found.map(({ key, view: at }) => ({ key, view: at })), views, shots: out };
 }

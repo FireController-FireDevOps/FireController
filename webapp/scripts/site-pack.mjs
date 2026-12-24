@@ -17,6 +17,7 @@ const SIZES = {
   computer: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
 };
 const TALLEST = 6000; // CSS pixels: a longer page is cut here and says so.
+const PAGES_AT_ONCE = 20;
 const PART_BYTES = 4_000_000;
 const KEEP_PACKS = 5;
 const KEEP_BUILDS = 4;
@@ -149,7 +150,9 @@ function partWriter(kind) {
 }
 
 const servers = [];
-const browser = await chromium.launch({ executablePath: process.env.FC_BROWSER_EXECUTABLE || undefined });
+const launch = () => chromium.launch({ executablePath: process.env.FC_BROWSER_EXECUTABLE || undefined });
+let browser = await launch();
+const views = path.join(out, 'views');
 const problems = [];
 const entries = [];
 const shared = [];
@@ -203,67 +206,74 @@ try {
 
   const pictures = partWriter('full');
   const previews = partWriter('preview');
-  let desk;
-  let compared = 0;
+  await mkdir(views);
   for (const [size, shape] of Object.entries(SIZES)) {
     for (const signedOut of [false, true]) {
-      const context = await browser.newContext({ ...shape, reducedMotion: 'reduce' });
-      await context.addInitScript(useInter, inter);
-      if (signedOut) await context.addInitScript(refuseSignIn);
-      let at = '';
-      let page;
-      const open = async () => {
-        await page?.close();
-        page = await context.newPage();
-        page.on('pageerror', (error) => problems.push(`${at}: script error: ${error.message}`));
-      };
-      await open();
-      // A busy computer can stall one picture. One more try saves the whole run.
-      const take = (address) =>
-        capture(page, address, at).catch(async (error) => {
-          console.log(`${at}: trying again after ${error.message.split('\n')[0]}`);
-          await open();
-          return capture(page, address, at);
-        });
-      for (const wantedPage of pages.filter((item) => Boolean(item.signedOut) === signedOut)) {
-        const shots = [];
-        for (const index of wantedPage.in) {
-          at = `${versions[index].name}, ${size}, ${wantedPage.address}`;
-          shots.push({ version: index, ...(await take(versions[index].origin + wantedPage.address)) });
+      const left = pages.filter((item) => Boolean(item.signedOut) === signedOut);
+      while (left.length) {
+        // Long pictures leave a lot of memory behind, so every few pages get a new browser.
+        await browser.close();
+        browser = await launch();
+        const desk = await browser.newPage();
+        const context = await browser.newContext({ ...shape, reducedMotion: 'reduce' });
+        await context.addInitScript(useInter, inter);
+        if (signedOut) await context.addInitScript(refuseSignIn);
+        let at = '';
+        let page;
+        const open = async () => {
+          await page?.close();
+          page = await context.newPage();
+          page.on('pageerror', (error) => problems.push(`${at}: script error: ${error.message}`));
+        };
+        await open();
+        // A busy computer can stall one picture. One more try saves the whole run.
+        const take = (address) =>
+          capture(page, address, at).catch(async (error) => {
+            console.log(`${at}: trying again after ${error.message.split('\n')[0]}`);
+            await open();
+            return capture(page, address, at);
+          });
+        for (const wantedPage of left.splice(0, PAGES_AT_ONCE)) {
+          const shots = [];
+          for (const index of wantedPage.in) {
+            at = `${versions[index].name}, ${size}, ${wantedPage.address}`;
+            shots.push({ version: index, ...(await take(versions[index].origin + wantedPage.address)) });
+          }
+          const { views: small, ...result } = await compareVersions(desk, shots, {
+            scale: shape.deviceScaleFactor,
+            size,
+          });
+          const [first] = result.shots;
+          for (const shot of result.shots)
+            shot.full = shot !== first && !result.found.length ? first.full : await pictures.add(shot.full);
+          const { in: present, ...about } = wantedPage;
+          const id = createHash('sha256').update(`${size} ${signedOut} ${about.address}`).digest('hex').slice(0, 8);
+          await writeFile(path.join(views, id), JSON.stringify(small));
+          entries.push({
+            id,
+            ...about,
+            size,
+            missing: present.length < versions.length || undefined,
+            ...result,
+          });
         }
-        // Long pictures leave a lot behind in the page that compares them.
-        if (compared++ % 20 === 0) {
-          await desk?.close();
-          desk = await browser.newPage();
-        }
-        const result = await compareVersions(desk, shots, { scale: shape.deviceScaleFactor, size });
-        const [first] = result.shots;
-        for (const shot of result.shots)
-          shot.full = shot !== first && !result.found.length ? first.full : await pictures.add(shot.full);
-        const { in: present, ...about } = wantedPage;
-        entries.push({
-          id: createHash('sha256').update(`${size} ${signedOut} ${about.address}`).digest('hex').slice(0, 8),
-          ...about,
-          size,
-          missing: present.length < versions.length || undefined,
-          ...result,
-        });
       }
-      await context.close();
       console.log(`${size}, ${signedOut ? 'signed out' : 'signed in'}: done`);
     }
   }
   shared.push(...settleChanges(entries));
+  const addView = async (id, view) => {
+    const addresses = [];
+    for (const picture of JSON.parse(await readFile(path.join(views, id), 'utf8'))[view])
+      addresses.push(await previews.add(picture));
+    return addresses;
+  };
   for (const entry of entries) {
-    for (const [index, shot] of entry.shots.entries())
-      shot.preview = await previews.add(entry.views[entry.view][index]);
-    delete entry.views;
+    const addresses = await addView(entry.id, entry.view);
+    for (const [index, shot] of entry.shots.entries()) shot.preview = addresses[index];
   }
-  for (const group of shared) {
-    const pictures = [];
-    for (const picture of group.pictures) pictures.push(await previews.add(picture));
-    group.pictures = pictures;
-  }
+  for (const group of shared) group.pictures = await addView(group.id, group.view);
+  await rm(views, { recursive: true });
   await previews.flush();
   await pictures.flush();
 } catch (error) {
@@ -285,16 +295,16 @@ function settleChanges(all) {
     for (const entry of mine)
       for (const key of new Set(entry.found.map((item) => item.key)))
         pagesWith.set(key, [...(pagesWith.get(key) ?? []), entry]);
-    const shown = new Map();
-    for (const [key, on] of pagesWith) {
-      if (on.length < 3) continue;
+    // One picture often has several of them, so it stands for all it has.
+    const covered = new Set();
+    for (const [key, on] of [...pagesWith].sort(([, one], [, other]) => other.length - one.length)) {
+      if (on.length < 3) break;
+      if (covered.has(key)) continue;
       const [example] = on;
       const { view } = example.found.find((item) => item.key === key);
-      const place = `${example.id} ${view}`;
-      if ((shown.get(place)?.on.length ?? 0) < on.length) shown.set(place, { example, view, on });
+      for (const item of example.found) if (item.view === view) covered.add(item.key);
+      groups.push({ size, id: example.id, view, on: on.map((entry) => entry.id) });
     }
-    for (const { example, view, on } of shown.values())
-      groups.push({ size, id: example.id, on: on.map((entry) => entry.id), pictures: example.views[view] });
     for (const entry of mine) {
       const own = entry.found.find((item) => pagesWith.get(item.key).length < 3);
       if (entry.missing) entry.change = 'only';
