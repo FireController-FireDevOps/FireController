@@ -12,6 +12,54 @@ import (
 
 // A saturated reader pool during preparation's retry-baseline read must be
 // retried: callers turn a remaining overload into a daemon restart (6 Dec 2026).
+func TestRetryBaselineRetriesReaderSaturation(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	receipt := f.enqueue(t, attemptProject, "baseline-overload", "cli", 2, 1)
+	f.store.DB().SetMaxOpenConns(1)
+	conn, err := f.store.DB().Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		_ = conn.Close()
+		<-done
+	})
+	before := f.store.DB().Stats().WaitCount
+	var anchor *Anchor
+	go func() {
+		defer close(done)
+		anchor, err = f.e.RetryBaseline(ctx, attemptProject, receipt.ID)
+	}()
+	// Keep the sole reader checked out until the integration call actually
+	// starts its second acquisition wait. A delayed first call cannot pass.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for f.store.DB().Stats().WaitCount < before+2 {
+		select {
+		case <-done:
+			t.Fatal("retry baseline returned before a second reader wait", anchor, err)
+		case <-ctx.Done():
+			t.Fatal("retry baseline did not start a second reader wait", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if closeErr := conn.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("retry baseline did not finish after releasing the reader", ctx.Err())
+	}
+	if err != nil || anchor != nil {
+		t.Fatal("retry baseline did not survive reader saturation", anchor, err)
+	}
+}
+
 func TestRetryBaselineLocalBudgetPreservesOverload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()

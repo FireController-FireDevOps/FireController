@@ -20,7 +20,7 @@ Pictures are returned to the agent and are not stored.
 
 ## Taking turns
 
-One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails without a picture. Every picture gets a clean browser session. A browser that is still closing keeps its place, so the next request can fail with `capture_failed` until it has closed. If it never closes, the service exits and its container restarts it.
+One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails without a picture. Every picture gets a clean browser session. A browser that is still closing keeps its place, so the next request can fail with `page_picture_failed` until it has closed. If it never closes, the service exits and its container restarts it.
 
 The browser starts for the first request, works through the line and closes shortly after it empties. Between pictures only the small service around it stays running.
 
