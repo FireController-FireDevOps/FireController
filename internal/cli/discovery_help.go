@@ -88,6 +88,10 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
+	if operation == "inbox send" {
+		out.Semantics = append(out.Semantics, "--reply-to retains the parent and conversation, not an implied recipient. A fresh role:NAME or job:JOB_ID address chooses the current holder or assignee at commit, including on replies. To reply to the same counterpart, use its exact, unambiguous retained worker ID. An exact-key replay preserves the original resolved delivery.")
+		out.Documentation = "docs/local-api.md"
+	}
 	if operation == "roles set" {
 		out.Semantics = append(out.Semantics, "Use --holder=WORKER_ID or --holder WORKER_ID for an option-looking retained holder (for example --holder=--vacate). The separate --vacate option clears the role; holder forms and vacancy are mutually exclusive.")
 		out.Documentation = "docs/project-roles.md"

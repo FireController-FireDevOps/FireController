@@ -46,4 +46,9 @@ the exact active worker within the authorized mutation and its receipt names
 that worker. A vacant or retired role, an unassigned or absent job, or an
 ambiguous retained worker identity refuses the send. Replaying an original key
 does not resolve the address again. Direct worker receipts are unchanged.
+A reply reference retains the parent and conversation; it does not retain the
+parent's counterpart as its recipient. A fresh reply addressed to a role or job
+deliberately selects the current holder or assignee, even if that changed since
+the parent message. For a reply to the same counterpart, use its exact,
+unambiguous retained worker ID.
 Attaching a note to a job does not send a message or wake a worker.
