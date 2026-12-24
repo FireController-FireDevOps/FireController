@@ -110,6 +110,7 @@ async function take(request, response) {
     return capture(browser, {
       origin: site.origin,
       target: request.path,
+      requireRequestedRoute: true,
       size: request.size,
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },

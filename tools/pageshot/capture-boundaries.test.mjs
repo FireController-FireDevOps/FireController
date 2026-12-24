@@ -133,15 +133,23 @@ test('capture rejects a redirected navigation before screenshot or text collecti
   assert.equal(closed, true);
 });
 
-function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false, stuckClose = false } = {}) {
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false, stuckClose = false, initialURL, settledURL } = {}) {
   const page = fakePage();
   const calls = { closed: 0, screenshots: 0, fonts: 0 };
-  page.goto = async () => ({ ok: () => true, url: () => page.url() });
+  page.goto = async () => {
+    if (initialURL) page.navigate(initialURL);
+    return { ok: () => true, url: () => page.url() };
+  };
   let loadingReads = 0;
+  let navigatedDuringSettle = false;
   page.waitForTimeout = async () => { if (nearDeadline) await new Promise(resolve => setTimeout(resolve, 35)); };
   page.evaluate = async (fn, arg) => {
     if (fn === captureLoadingState ? stuck === (arg?.frame ? 'height' : 'loading') : String(fn).includes('body.innerText') && (stuck === 'text' || (stuck === 'after-text' && calls.screenshots > 0))) return new Promise(() => {});
     if (fn === captureLoadingState && !arg?.frame) {
+      if (settledURL && !navigatedDuringSettle) {
+        page.navigate(settledURL);
+        navigatedDuringSettle = true;
+      }
       if (nearDeadline && ++loadingReads === 2) await new Promise(resolve => setTimeout(resolve, 35));
       return { waiting: false, signedIn, signInForm, shape: '900:12' };
     }
@@ -158,6 +166,46 @@ function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false,
     addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; if (stuckClose) await new Promise(() => {}); } };
   return { browser: { newContext: async () => context }, calls };
 }
+
+test('hosted capture refuses a different same-origin settled target before reading text or taking a picture', async () => {
+  for (const redirected of [
+    '/projects/p/jobs/another',
+    '/projects/other/jobs/wanted',
+    '/projects/p/jobs/wanted?different=true',
+    '/projects/p/jobs/wanted#unrequested',
+    '/projects/p/jobs%2Fwanted',
+  ]) {
+    for (const navigation of [
+      { initialURL: origin + redirected },
+      { initialURL: origin + '/projects/p/jobs/wanted', settledURL: origin + redirected },
+    ]) {
+      const f = fakeCapture({ signedIn: true, ...navigation });
+      await assert.rejects(capture(f.browser, {
+        origin, target: '/projects/p/jobs/wanted', size: 'desktop',
+        requireRequestedRoute: true, cookie: {name:'fixture',value:'fixture'},
+      }), /different route/);
+      assert.deepEqual(f.calls, { closed: 1, screenshots: 0, fonts: 0 });
+    }
+  }
+});
+
+test('hosted capture allows the exact target after authentication and normalized legacy ID encoding', async () => {
+  const f = fakeCapture({ signedIn: true, initialURL: origin + '/signin',
+    settledURL: origin + '/projects/p%2Btag/jobs/wanted' });
+  const result = await capture(f.browser, {
+    origin, target: '/projects/p+tag/jobs/wanted', size: 'desktop',
+    requireRequestedRoute: true, cookie: {name:'fixture',value:'fixture'},
+  });
+  assert.equal(result.page, '/projects/p%2Btag/jobs/wanted');
+  assert.deepEqual(f.calls, { closed: 1, screenshots: 1, fonts: 1 });
+});
+
+test('local capture still reports its actual same-origin redirect target', async () => {
+  const f = fakeCapture({ initialURL: origin + '/projects/p/redirected' });
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop' });
+  assert.equal(result.page, '/projects/p/redirected');
+  assert.deepEqual(f.calls, { closed: 1, screenshots: 1, fonts: 1 });
+});
 
 test('static capture settles without authenticated navigation, but authenticated captures refuse absent navigation', async () => {
   const unsigned = fakeCapture();
