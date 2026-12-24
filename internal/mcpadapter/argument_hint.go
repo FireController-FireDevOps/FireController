@@ -103,7 +103,11 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 		}
 		return &Diagnostic{Code: "invalid_arguments", Message: strings.Join(fields, ", ") + " is required.", Action: "Add the required field and call again. No request was sent.", Details: map[string]any{"field": fields[0], "missing": fields}}
 	case strings.Contains(text, schemaUnexpected):
-		return &Diagnostic{Code: "invalid_arguments", Message: "An undeclared field was sent.", Action: "Use only the fields in this tool's input schema. No request was sent.", Details: map[string]any{"reason": "undeclared_field"}}
+		action := "Use only the fields in this tool's input schema. No request was sent."
+		if fields, _ := schema["properties"].(map[string]any); len(fields) > 0 {
+			action = "This tool takes only: " + strings.Join(slices.Sorted(maps.Keys(fields)), ", ") + ", plus project and as_worker where its schema lists them. No request was sent."
+		}
+		return &Diagnostic{Code: "invalid_arguments", Message: "An undeclared field was sent.", Action: action, Details: map[string]any{"reason": "undeclared_field"}}
 	}
 	return err
 }

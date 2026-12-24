@@ -130,6 +130,11 @@ func actionsDiagnosticFailure(err error) error {
 		return err
 	}
 	copy := *failure
+	if failure.Code == "actions_diagnostic_busy" {
+		copy.Message = "FireController is busy with another GitHub read for this project, so nothing was read."
+		copy.Action = "Ask once more in a few minutes if you still need it. To hear when a PR's CI finishes, use wait_for_ci (CLI: reviews ci-wait) instead of rereading the run. This says nothing about the run itself; don't cancel or restart it because of this."
+		return &copy
+	}
 	copy.Message = "The explicit bounded Actions diagnostic did not establish a result."
 	copy.Action = "Continue other work; if still useful later, explicitly request one new diagnostic. Do not repeatedly poll, infer run death/capacity, cancel or restart runs from this refusal. No automatic retry was attempted."
 	return &copy
