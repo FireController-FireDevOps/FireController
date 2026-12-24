@@ -34,6 +34,30 @@ The build is the ordinary website with one extra script (`webapp/demo/main.ts`) 
 
 With `make demo` running, `make demo-walk` opens every page at desktop and phone size and reports script errors, requests that leave the page and sideways scrolling.
 
+## Compare the whole site
+
+`make site-pack` takes a picture of every demo page, on phone and computer, signed in and signed out, and puts them on one web page. It prints the address of that page when it is done. Use it to look over the whole site at once, or to see everything a change touched.
+
+```sh
+make site-pack                                              # one version: an overview
+make site-pack VERSIONS="Live=origin/develop New=HEAD"      # before and after
+make site-pack VERSIONS="Now=HEAD A=look-a B=look-b"        # two new looks beside today's
+make site-pack VERSIONS="Live=origin/develop New=HEAD" ONLY=inbox
+```
+
+Give one to three versions, each `NAME=` and a commit, a branch or the folder of a built demo. Changes you have not committed are not in a branch, so run `make demo-build` and give `New=dist/demo` for those. `ONLY` keeps the pages with that word in their part of the site, title or address, and `TITLE` names the page.
+
+With more than one version, each picture is compared with the first version's:
+
+- **Changed** comes first, side by side. Each picture starts at the first difference, and opens to the whole page.
+- **Not in every version** has pages that only some versions have.
+- **Only the header, menu or edges changed** has pages whose own content is the same.
+- **The same** is a closed list at the end.
+
+Every version runs on its own made-up data, so a page can also differ because its example did. The pictures only ever show the demo, never a real project.
+
+It uses one browser and one page at a time. Packs and built versions stay outside the repository, in `~/.local/state/firecontroller/site-packs`, and each run deletes all but the newest five packs and four builds. It is a tool for looking, not a check: no gate or release runs it.
+
 ## A public copy
 
 `make demo-build` writes the demo to `dist/demo` as plain files, so any static host can serve it as a view-only site. It has no connection to a FireController instance: there is no key or address in it, and its `_headers` file asks the browser to refuse every connection and search engines not to list it.
