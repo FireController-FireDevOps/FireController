@@ -36,6 +36,7 @@ import type {
   JobSummary,
   JobPublicSummary,
   JobLogEntry,
+  JobFile,
   JobUpdate,
   JobChecklist,
   ChecklistHistoryEntry,
@@ -1885,9 +1886,10 @@ export class Api {
     if (!this.browserSessionID) return undefined;
     const query = new URLSearchParams({ session: this.browserSessionID });
     if (projectId !== this.projectId) query.set('project', projectId);
-    return urlFor(
-      this.projectRoute(`jobs/${encodeURIComponent(file.job_id)}/files/${encodeURIComponent(file.id)}/view?${query}`),
+    const path = this.projectRoute(
+      `jobs/${encodeURIComponent(file.job_id)}/files/${encodeURIComponent(file.id)}/view`,
     );
+    return urlFor(`${path}?${query}`);
   }
   async answerQuestion(input: AnswerInput, key: string, signal?: AbortSignal): Promise<QuestionReceipt> {
     const reply = input.reply ?? '';

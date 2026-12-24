@@ -552,7 +552,12 @@ export function UserInbox() {
               <AgentProblems items={value.agent_problems} />
             </section>
           )}
-          <QuestionSection title="Waiting for the agent" items={waiting} files={value.files} answered={needs.answered} />
+          <QuestionSection
+            title="Waiting for the agent"
+            items={waiting}
+            files={value.files}
+            answered={needs.answered}
+          />
           <PhoneNotifications user={value.user} />
           {closed.length > 0 && (
             <details

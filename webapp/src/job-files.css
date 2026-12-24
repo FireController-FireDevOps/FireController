@@ -24,8 +24,10 @@
   border-radius: 6px;
   background: #fff;
 }
-.job-file:hover .job-file-preview {
-  border-color: var(--fc-link, #9c2028);
+@media (hover: hover) {
+  .job-file:hover .job-file-preview {
+    border-color: var(--fc-link, #9c2028);
+  }
 }
 .job-file-preview img {
   display: block;

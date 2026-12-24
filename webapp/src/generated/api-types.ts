@@ -203,12 +203,25 @@ export interface AgentProblem {
   last_moved_at: string;
 }
 
+export interface JobFile {
+  id: string;
+  job_id: string;
+  question_id: string;
+  kind: 'picture'|'page';
+  caption: string;
+  width: number;
+  height: number;
+  size: number;
+  created_at: string;
+}
+
 export interface MyQuestions {
   user: QuestionUser | null;
   needs_name: boolean;
   needs_answer: MyQuestion[];
   waiting_for_agent: MyQuestion[];
   closed: MyQuestion[];
+  files?: JobFile[];
   agent_problems: AgentProblem[];
   replies: PersonReply[];
   replies_more: boolean;
@@ -316,6 +329,7 @@ export interface Job {
   created_by?: JobWriter;
   instructions_by?: JobWriter;
   questions?: JobQuestion[];
+  files?: JobFile[];
   finish?: JobFinish;
   work?: JobWork;
   summary_revision?: number;
@@ -1676,7 +1690,7 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', files: '?[]@JobFile', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b', size: '?s' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
@@ -1685,6 +1699,7 @@ export const apiShapes = {
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
   JobDoneWhenVersion: { text: 's', worker_id: 's', created_at: 's' },
   JobDrop: { reason: 's', note: 's', replaced_by: 's', worker_id: 's', created_at: 's' },
+  JobFile: { id: 's', job_id: 's', question_id: 's', kind: 's', caption: 's', width: 'i', height: 'i', size: 'i', created_at: 's' },
   JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', check_off_reason: 's', done_when_versions: '[]@JobDoneWhenVersion', closed_as: '?s', dropped: '?@JobDrop', what_changed: '?s' },
   JobLogEntry: { id: 's', kind: 's', created_at: 's', worker_id: 's', user_name: 's', body: 's', detail: 's', evidence: '[]s', truncated: 'b' },
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
@@ -1703,7 +1718,7 @@ export const apiShapes = {
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
   MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
-  MyQuestions: { user: '~@QuestionUser', needs_name: 'b', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
+  MyQuestions: { user: '~@QuestionUser', needs_name: 'b', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', files: '?[]@JobFile', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
   NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
   NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
   NextReviews: { project_id: 's', configured: 'b', repository_id: 'i', configuration_revision: 'i', policy_revision: 'i', snapshot_id: '?s', queue: '[]i', channels: '[]@NextReviewChannel' },
@@ -1856,6 +1871,7 @@ export interface ApiShapeTypes {
   JobChecklistSummary: JobChecklistSummary;
   JobDoneWhenVersion: JobDoneWhenVersion;
   JobDrop: JobDrop;
+  JobFile: JobFile;
   JobFinish: JobFinish;
   JobLogEntry: JobLogEntry;
   JobProgress: JobProgress;

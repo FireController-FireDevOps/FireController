@@ -213,6 +213,7 @@ var websiteOnlyRoutes = map[string]string{
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
+	"GET jobs/{job_id}/files/{file_id}":               "by design: the website opens the same file through its view address (docs/job-files.md)",
 	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
 	"GET outbox/{worker_id}":                          "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}/delivery":              "gap: sent messages and whether they were answered",

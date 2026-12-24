@@ -394,6 +394,7 @@ var internalCatalogueParsers = map[string]string{
 	"parsePrimaryJob":               "isMutation owns primary selection registration",
 	"parseWorkerPause":              "isMutation owns pause/resume registration",
 	"parseJobQuestion":              "isMutation owns ask/question registration",
+	"parseJobFile":                  "isMutation owns file-add/file-remove registration",
 	"parseJobProgress":              "isMutation owns update/checklist registration",
 	"parseReviewBatch":              "isMutation owns batch registration",
 	"parseReviewPublication":        "isMutation owns publication registration",

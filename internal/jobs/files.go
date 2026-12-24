@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,7 +130,8 @@ func readQuestionFiles(ctx context.Context, tx *sql.Tx, lists ...[]myQuestion) (
 
 type addFileRequest struct {
 	Caption string `json:"caption"`
-	Data    []byte `json:"data"`
+	// Data is base64.
+	Data string `json:"data"`
 }
 
 func invalidFile(message string) error {
@@ -181,12 +183,15 @@ func addFile(store *core.Store) http.HandlerFunc {
 		}
 		var file jobFile
 		var media string
+		var body []byte
 		if err == nil {
 			req.Caption = strings.TrimSpace(req.Caption)
 			if !validCheckpointText(req.Caption, maxFileCaptionBytes, true) || strings.ContainsAny(req.Caption, "\r\n") {
 				err = core.Fail("validation_failed", "Say what the file shows in caption: one line of at most 300 bytes.", http.StatusBadRequest)
+			} else if body, err = base64.StdEncoding.Strict().DecodeString(req.Data); err != nil {
+				err = invalidFile("Send the file as base64 in data.")
 			} else {
-				file, media, err = inspectFile(req.Data)
+				file, media, err = inspectFile(body)
 			}
 		}
 		if err != nil {
@@ -217,7 +222,7 @@ func addFile(store *core.Store) http.HandlerFunc {
 			}
 			id := core.NewID("file")
 			if _, err := tx.ExecContext(ctx, `INSERT INTO job_files(project_id,job_id,id,worker_id,actor_id,kind,media_type,caption,width,height,size,created_at,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				scope.ProjectID, jobID, id, scope.WorkerID, scope.PrincipalID, file.Kind, media, req.Caption, file.Width, file.Height, file.Size, timestamp(), req.Data); err != nil {
+				scope.ProjectID, jobID, id, scope.WorkerID, scope.PrincipalID, file.Kind, media, req.Caption, file.Width, file.Height, file.Size, timestamp(), body); err != nil {
 				return nil, err
 			}
 			return fileReceipt{ID: id, JobID: jobID, Outcome: "added"}, core.AppendEvent(ctx, tx, scope, fileEvent, jobID, j.Revision, struct{}{})
