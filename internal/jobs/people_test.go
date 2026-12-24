@@ -417,6 +417,7 @@ func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
 		exec(`INSERT INTO job_question_replies(project_id,question_id,writer,user_id,worker_id,actor_id,body,message_id,created_at) VALUES(?,?,'user',?,'',?,'Red','sent','2026-12-22T01:00:00Z')`, f.project, id, sam, principal)
 	}
 	exec(`INSERT INTO question_pushes(project_id,question_id,device_id,due_at,created_at) VALUES(?,'question_open','device_kim',1,1)`, f.project)
+	exec(`DROP INDEX job_change_entries_recent`)
 	exec(dropFinishClosing)
 	exec(dropChangeSize)
 	exec(`UPDATE metadata SET value='22' WHERE key='schema:jobs'`)

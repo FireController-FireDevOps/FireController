@@ -360,8 +360,8 @@ func progressVersion(title string) sourceVersion {
 	return sourceVersion{revision: 1, titleHash: hex.EncodeToString(sum[:])}
 }
 
-// Import events identify only their own project's new job mappings. The
-// project-prefixed primary key scopes the lookup, without reading item_json.
+// Import events identify only their own project's new job mappings. An
+// index covers the lookup, so it reads neither item_json nor other imports.
 const importedJobRefsSQL = `SELECT project_id,job_id,0 FROM coordination_import_records WHERE project_id=? AND import_revision=?`
 
 // A snapshot can start, replace or end a run's current membership.

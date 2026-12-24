@@ -116,12 +116,12 @@ func TestFollowIndexesExactCoordinationImportBatch(t *testing.T) {
 		var id, parent, aux int
 		var detail string
 		f.must(plan.Scan(&id, &parent, &aux, &detail))
-		projectSeek = projectSeek || strings.Contains(detail, "SEARCH coordination_import_records") && strings.Contains(detail, "(project_id=?)")
+		projectSeek = projectSeek || strings.Contains(detail, "USING COVERING INDEX coordination_import_records_revision (project_id=? AND import_revision=?)")
 	}
 	f.must(plan.Err())
 	f.must(plan.Close())
 	if !projectSeek {
-		t.Fatal("import mapping lookup did not seek on its project prefix")
+		t.Fatal("import mapping lookup read more than its own import")
 	}
 	id := importJob("one", 700, 1, "new", "Newjob", "historicalcheckpoint")
 	f.store.DB().SetMaxOpenConns(1)
