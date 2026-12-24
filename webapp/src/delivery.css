@@ -119,10 +119,7 @@
   font-size: 0.72rem;
 }
 .delivery-empty {
-  font-size: 0.8rem;
-  color: var(--fc-surface_muted, #666874);
   padding: 17px 18px;
-  margin: 0;
 }
 .delivery-job-list > li {
   padding: 18px;

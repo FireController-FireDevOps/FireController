@@ -38,7 +38,7 @@
 .review-routed-item {
   min-width: 0;
   border: 1px solid var(--fc-surface_border, #d5d0cb);
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 11px 12px;
   background: var(--fc-panel_background, var(--fc-surface_background, #fff));
   overflow-wrap: anywhere;
@@ -121,14 +121,7 @@
   flex: 1 1 230px;
 }
 .review-routed-error button {
-  font-size: 0.75rem;
   white-space: nowrap;
-}
-.review-routed-empty,
-.review-routed-checking {
-  font-size: 0.8rem;
-  margin: 0;
-  color: var(--fc-text_muted, #635c58);
 }
 @media (max-width: 650px) {
   .review-routed-findings {

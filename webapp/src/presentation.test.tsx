@@ -191,10 +191,11 @@ describe('project appearance and metadata boundary', () => {
     // Review lane boxes are square outer surfaces too; their tiles stay rounded.
     // Phone text fields stay at 16px so iOS Safari does not zoom on focus.
     // The page paints its own colour, so the document can match the header.
+    // Buttons, form fields and empty lines come from one shared set (24 Dec 2026).
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      '16178be2cce98890190ac4415ecece3c004e666b6aaf31aeba195b2246be97c6',
+      'eda4643b78b53e84fb8022e32c67d76dffb1da75dfe7bb8c5d1520689399ff0f',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));

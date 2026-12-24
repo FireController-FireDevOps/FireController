@@ -241,7 +241,7 @@ export function DeliveryLanes({
               ))}
             </ul>
           ) : (
-            <p className="delivery-empty">{partialJobs ? 'No jobs in loaded slice.' : 'No open jobs.'}</p>
+            <p className="empty-line delivery-empty">{partialJobs ? 'No jobs in loaded slice.' : 'No open jobs.'}</p>
           )}
         </WorkerLaneDisplay>
       ))}

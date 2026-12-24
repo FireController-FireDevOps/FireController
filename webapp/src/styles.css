@@ -533,9 +533,10 @@ ol {
   display: flex;
   gap: 6px;
 }
-.pager button {
-  padding: 5px 9px;
-  font-size: 0.7rem;
+.pager button,
+.small-buttons button {
+  padding: 6px 10px;
+  font-size: 0.75rem;
 }
 .worker-panel .pager {
   padding: 12px 11px;
@@ -714,11 +715,12 @@ ol {
   color: var(--fc-surface_muted, #5e535d);
   margin: 18px 0 7px;
 }
-input:not([type="checkbox"]),
-select {
-  border: 1px solid var(--fc-surface_border, #c9c2b9);
-  border-radius: 5px;
-  padding: 10px 12px;
+input:not([type="checkbox"], [type="radio"]),
+select,
+textarea {
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 6px;
+  padding: 9px 11px;
   background: var(--fc-surface_background, #fff);
   color: var(--fc-surface_text, #312c34);
   max-width: 100%;
@@ -1120,11 +1122,6 @@ select {
   color: var(--fc-accent_background, #9d592d);
   white-space: normal;
 }
-.review-empty {
-  font-size: 0.8rem;
-  color: var(--fc-surface_muted, #8f7e86);
-  margin: 16px 0;
-}
 .review-attempt-latest {
   display: flex;
   flex-wrap: wrap;
@@ -1185,7 +1182,7 @@ select {
   letter-spacing: 0.05em;
   margin-bottom: 5px;
 }
-.review-attempts .review-empty {
+.review-attempts .empty-line {
   padding: 0 19px 15px;
 }
 .review-attempts li code {
@@ -1871,10 +1868,6 @@ select {
   gap: 5px;
   font-size: 0.72rem;
 }
-.worker-option-pages button {
-  padding: 6px 8px;
-  font-size: 0.7rem;
-}
 .worker-option-pages > span {
   width: 100%;
 }
@@ -2294,10 +2287,6 @@ select {
 .worker-order-list span {
   display: flex;
   gap: 5px;
-}
-.worker-order-list button {
-  padding: 4px 8px;
-  font-size: 0.8rem;
 }
 
 .browser-update {

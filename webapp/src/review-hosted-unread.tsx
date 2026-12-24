@@ -56,17 +56,17 @@ function UnreadComments({ attemptID }: { attemptID: string }) {
       </p>
     );
   const value = query.data;
-  if (!value) return <p className="review-empty">Loading raw comments…</p>;
+  if (!value) return <p className="empty-line">Loading raw comments…</p>;
   return (
     <>
-      <p className="review-empty">
+      <p className="empty-line">
         Round {value.round} on PR #{value.pull_number}.{' '}
         {value.released
           ? `Hold released: ${value.release_reason ?? 'no reason recorded'}.`
           : 'The review agent records these findings by hand.'}
       </p>
       {value.comments.length === 0 ? (
-        <p className="review-empty">No CodeRabbit comments were captured for this review.</p>
+        <p className="empty-line">No CodeRabbit comments were captured for this review.</p>
       ) : (
         <ol className="review-unread-comments">
           {value.comments.map((comment) => (

@@ -240,15 +240,6 @@
 .oauth-page .oauth-app-edit {
   margin: 8px 0 12px;
 }
-.oauth-page .link-button {
-  background: none;
-  border: 0;
-  padding: 0;
-  color: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-  font: inherit;
-}
 .oauth-page .oauth-app-edit .oauth-workers {
   margin-bottom: 12px;
 }

@@ -1761,7 +1761,7 @@ export function ReviewAttempts({
         {archive.loading ? (
           <PageSkeleton rows={2} label="Loading retained attempts" />
         ) : archive.items.length === 0 ? (
-          <p className="review-empty">{expected === 0 ? 'No attempts recorded.' : 'No attempts loaded.'}</p>
+          <p className="empty-line">{expected === 0 ? 'No attempts recorded.' : 'No attempts loaded.'}</p>
         ) : (
           <ul>
             {archive.items.map((attempt) => {
@@ -3307,7 +3307,7 @@ export function InlineReviewFindings({
                 ))}
               </ul>
             ) : (
-              <p className="review-empty">
+              <p className="empty-line">
                 {value.run.found === 0
                   ? 'No findings reported for this run.'
                   : 'No findings recorded in this source snapshot.'}

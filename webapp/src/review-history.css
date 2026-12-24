@@ -95,9 +95,6 @@
   padding: 12px;
   margin-bottom: 16px;
 }
-.review-history-findings .review-empty {
-  margin: 0;
-}
 @media (max-width: 650px) {
   .review-history-row-heading {
     gap: 0;

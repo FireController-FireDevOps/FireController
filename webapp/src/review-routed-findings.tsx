@@ -148,7 +148,7 @@ function ReadFailure({
 }) {
   const terminal = isTerminalReadFailure(error);
   return (
-    <div className="review-routed-error" role="alert">
+    <div className="review-routed-error small-buttons" role="alert">
       <p>
         {detail ? 'Routed finding details could not be loaded.' : 'Routed findings could not be checked.'}{' '}
         {errorText(error)}
@@ -316,7 +316,7 @@ export function ReviewRoutedFindingDetails({ item }: { item: ReviewRoutedFinding
             detail
           />
         ) : !data ? (
-          <p className="review-routed-checking" role="status">
+          <p className="empty-line" role="status">
             Loading finding details…
           </p>
         ) : staleDetail ? (
@@ -606,7 +606,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
           )}
         </>
       ) : !page ? (
-        <p className="review-routed-checking" role="status">
+        <p className="empty-line" role="status">
           Checking routed findings…
         </p>
       ) : (
@@ -618,9 +618,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
               ))}
             </ul>
           ) : (
-            <p className="review-routed-empty">
-              {paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}
-            </p>
+            <p className="empty-line">{paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}</p>
           )}
           {(paging.number > 1 || page.has_more) && (
             <Pager paging={pagerPaging} page={page} label="routed findings" busy={query.isFetching} />

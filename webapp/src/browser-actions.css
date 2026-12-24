@@ -14,12 +14,6 @@
   box-sizing: border-box;
   min-width: 0;
   width: 100%;
-  font: inherit;
-  border: 1px solid var(--fc-surface_border, #cfccc7);
-  border-radius: 6px;
-  background: var(--fc-surface_background, #fff);
-  color: var(--fc-surface_text, #252833);
-  padding: 10px;
 }
 .browser-action-form textarea {
   resize: vertical;
@@ -125,12 +119,6 @@ h3 + .operator-setting {
 }
 .operator-setting-line > button {
   width: 60px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--fc-link, #9c2028);
-  font: inherit;
-  font-weight: 600;
   text-align: right;
 }
 .operator-setting-body:not([hidden]) {
@@ -308,12 +296,7 @@ h3 + .operator-setting {
 .setting-row-value > button {
   flex: none;
   min-width: 58px;
-  padding: 6px 0;
-  border: 0;
-  background: none;
-  color: var(--fc-link, #9c2028);
-  font-size: 0.92rem;
-  font-weight: 600;
+  padding-block: 6px;
   text-align: right;
 }
 .setting-row .operator-setting-body {
@@ -373,10 +356,6 @@ h3 + .operator-setting {
 .credential-actions {
   justify-content: flex-end;
 }
-.credential-actions button {
-  padding: 6px 10px;
-  font-size: 0.82rem;
-}
 .credential-actions .credential-revoke {
   color: var(--fc-link, #9c2028);
 }
@@ -423,12 +402,6 @@ h3 + .operator-setting {
   :is(input:not([type="checkbox"]), select) {
   box-sizing: border-box;
   min-height: 40px;
-  padding: 8px 10px;
-  border: 1px solid var(--fc-surface_border, #cfccc7);
-  border-radius: 6px;
-  background: var(--fc-surface_background, #fff);
-  color: inherit;
-  font: inherit;
 }
 .worker-create {
   display: flex;
@@ -474,12 +447,6 @@ h3 + .operator-setting {
   }
   .settings-picker select {
     width: 100%;
-    padding: 9px;
-    border: 1px solid var(--fc-surface_border, #cfccc7);
-    border-radius: 6px;
-    background: var(--fc-surface_background, #fff);
-    color: inherit;
-    font: inherit;
   }
 }
 @media (max-width: 760px) {

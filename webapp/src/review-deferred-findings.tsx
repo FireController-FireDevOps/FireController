@@ -130,7 +130,7 @@ function DeferredList({ number }: { number?: number }) {
   if (terminal) return notice;
   return (
     <>
-      <p className="review-routed-empty">
+      <p className="empty-line">
         Real findings left for later. They never block a PR. To revisit a native decision, change it to accepted in its
         review workflow. To revisit an imported decision, update its source observation instead.
       </p>
@@ -152,10 +152,12 @@ function DeferredList({ number }: { number?: number }) {
             ))}
           </ul>
         ) : (
-          <p className="review-routed-empty">No deferred findings.</p>
+          <p className="empty-line">No deferred findings.</p>
         )
       ) : (
-        <p role="status">Loading deferred findings…</p>
+        <p className="empty-line" role="status">
+          Loading deferred findings…
+        </p>
       )}
       {(paging.number > 1 || page?.has_more) && (
         <Pager
