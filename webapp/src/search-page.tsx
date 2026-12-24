@@ -37,6 +37,13 @@ export function refreshSameSearch(client: QueryClient, key: readonly string[], q
   return client.invalidateQueries({ queryKey: searchQueryScope(key, query, kind), refetchType: 'active' }, { cancelRefetch: false });
 }
 
+// Invalidate the cached first page without retrying the expired cursor,
+// then reset the paging trail so the next read starts a fresh ranking.
+export function restartSearch(client: QueryClient, key: readonly string[], query: string, kind: SearchKind | undefined, reset: () => void) {
+  void client.invalidateQueries({queryKey: [...searchQueryScope(key, query, kind), ''], exact: true, refetchType: 'none'});
+  reset();
+}
+
 function itemPath(home: string, item: SearchItem): string {
   const id = encodeURIComponent(item.id);
   if (item.kind === 'job') return `${home}/jobs/${id}`;
@@ -119,6 +126,7 @@ function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string
 
 function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }) {
   const { session, key } = useWorkspace();
+  const client = useQueryClient();
   const paging = usePaging();
   const read = useQuery({
     queryKey: [...searchQueryScope(key, query, kind), paging.cursor],
@@ -131,6 +139,15 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
     retry: retryOverloaded, retryDelay,
   });
   const results = read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind ? read.data : undefined;
+  if (read.error instanceof ApiError && read.error.code === 'search_cursor_changed')
+    return (
+      <div className="notice" role="alert">
+        <p>Search results changed. Restart the search from the first page.</p>
+        <button type="button" disabled={read.isFetching} onClick={() => restartSearch(client, key, query, kind, paging.reset)}>
+          Restart search
+        </button>
+      </div>
+    );
   if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
     return (
       <>
