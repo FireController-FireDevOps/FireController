@@ -45,8 +45,8 @@ type Results struct {
 	Items     []Item `json:"items"`
 	Cursor    string `json:"cursor,omitempty"`
 	HasMore   bool   `json:"has_more"`
-	// Indexing is set while the first pass over the records is still running,
-	// so matches may be missing.
+	// Indexing is set until the opened generation completes its first comparison,
+	// including after reopening a previously built index, so matches may be missing.
 	Indexing bool `json:"indexing,omitempty"`
 }
 
@@ -102,7 +102,7 @@ func validation(message string) error {
 // Search reads matches from the index, then the records themselves under the
 // caller's current access. The index never supplies text.
 func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string, limit int, cursor string) (Results, error) {
-	out := Results{ProjectID: scope.ProjectID, Query: query, Kind: kind, Items: []Item{}, Indexing: !x.built.Load()}
+	out := Results{ProjectID: scope.ProjectID, Query: query, Kind: kind, Items: []Item{}}
 	terms, ok := parseQuery(query)
 	if !ok {
 		return out, validation("Search for 1 to 12 words, up to 200 bytes.")
@@ -128,7 +128,7 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 	}
 	matcher := currentMatcher{expression: match(terms)}
 	defer matcher.close()
-	hits, err := x.findRanked(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), int64(limit)+staleLookahead, &out.Counts)
+	hits, err := x.findRanked(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), int64(limit)+staleLookahead, &out.Counts, &out.Indexing)
 	if err != nil {
 		return out, err
 	}
@@ -174,10 +174,10 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 }
 
 func (x *Index) find(ctx context.Context, project, expression, kind string, offset, limit int64, counts *Counts) ([]hit, error) {
-	return x.findRanked(ctx, project, expression, kind, offset, limit, limit, counts)
+	return x.findRanked(ctx, project, expression, kind, offset, limit, limit, counts, nil)
 }
 
-func (x *Index) findRanked(ctx context.Context, project, expression, kind string, offset, requested, limit int64, counts *Counts) ([]hit, error) {
+func (x *Index) findRanked(ctx context.Context, project, expression, kind string, offset, requested, limit int64, counts *Counts, indexing *bool) ([]hit, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	// Two at a time, so searching cannot take the server over.
@@ -191,6 +191,10 @@ func (x *Index) findRanked(ctx context.Context, project, expression, kind string
 	defer x.mu.RUnlock()
 	if x.reader == nil || x.readerDamaged.Load() {
 		return nil, core.Fail("search_unavailable", "Search is starting up. Try again in a minute.", http.StatusServiceUnavailable)
+	}
+	// Capture readiness for the same generation before opening its read snapshot.
+	if indexing != nil {
+		*indexing = !x.built.Load() || x.startupPending.Load()
 	}
 	// Only the owner loop can dispose of this generation. Signal while its
 	// read lock still prevents a concurrent close/replacement.
@@ -237,7 +241,7 @@ func (x *Index) findRanked(ctx context.Context, project, expression, kind string
 		// The SQL aggregate counts every selected document before returning
 		// alternates. Refusal cannot require scanning thousands of rows in Go.
 		if h.kind == "" {
-			return nil, core.Fail("search_unavailable", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusServiceUnavailable)
+			return nil, core.Fail("search_too_broad", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusBadRequest)
 		}
 		switch h.kind {
 		case "job":
@@ -250,7 +254,7 @@ func (x *Index) findRanked(ctx context.Context, project, expression, kind string
 		if (kind == "" || h.kind == kind) && h.place > offset && h.place <= offset+limit {
 			candidates++
 			if candidates > maxCandidates {
-				return nil, core.Fail("search_unavailable", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusServiceUnavailable)
+				return nil, core.Fail("search_too_broad", "Too many matching documents in this search page. Narrow the query or reduce the page size.", http.StatusBadRequest)
 			}
 			byKind[h.kind] = append(byKind[h.kind], h)
 		}
