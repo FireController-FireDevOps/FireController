@@ -2950,7 +2950,6 @@ export class Api {
       (value): value is { id: string; revision: number; outcome: string } =>
         record(value) && value.id === workerId && typeof value.revision === 'number',
       signal,
-      true,
     );
   }
   async projectRoles(signal?: AbortSignal): Promise<ProjectRole[]> {
@@ -3048,7 +3047,6 @@ export class Api {
       200,
       (value): value is ProjectRole => record(value) && value.role === role && typeof value.revision === 'number',
       signal,
-      true,
     );
   }
   async workerPause(workerId: string, signal?: AbortSignal): Promise<WorkerPause> {
