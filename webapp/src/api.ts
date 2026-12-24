@@ -43,7 +43,7 @@ const serverErrorCodes = new Set([
   'idempotency_conflict', 'idempotency_key_required', 'instance_mismatch', 'internal_error', 'invalid_brief',
   'invalid_cursor', 'invalid_filter', 'invalid_query', 'invalid_revision', 'invalid_status', 'invalid_title',
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
-  'schema_unsupported', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
+  'schema_unsupported', 'search_too_broad', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured',
   'project_presentation_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
@@ -180,7 +180,7 @@ function displayName(value: unknown): value is string {
 }
 function id(value: unknown): value is string { return typeof value === 'string' && idPattern.test(value); }
 // Retained note worker scope follows jobs.validPrimaryID, not a live worker selector.
-function retainedPrimaryID(value: unknown): value is string {
+export function retainedPrimaryID(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128 && value !== '.' && value !== '..' &&
     !/[\/\\%?#\p{White_Space}\p{Control}\p{Surrogate}]/u.test(value) && new TextEncoder().encode(value).length <= 128;
 }
@@ -1237,7 +1237,7 @@ export class Api {
   }
   async notes(options: NoteOptions = {}, signal?: AbortSignal): Promise<Page<NoteSummary>> {
     const query = coordinationQuery(options);
-    for (const field of ['worker_id', 'job_id'] as const) if (options[field] !== undefined) { if (!(field === 'job_id' ? retainedJobID(options[field]) : id(options[field]))) throw new ApiError('invalid_request', 'The note scope filter is invalid.'); query.set(field, options[field]); }
+    for (const field of ['worker_id', 'job_id'] as const) if (options[field] !== undefined) { if (!(field === 'job_id' ? retainedJobID(options[field]) : retainedPrimaryID(options[field]))) throw new ApiError('invalid_request', 'The note scope filter is invalid.'); query.set(field, options[field]); }
     if (options.phase !== undefined) { if (!coordinationText(options.phase, 200, true)) throw new ApiError('invalid_request', 'The note phase filter is invalid.'); query.set('phase', options.phase); }
     if (options.kind !== undefined) { if (options.kind !== 'reminder' && options.kind !== 'source') throw new ApiError('invalid_request', 'The note kind filter is invalid.'); query.set('kind', options.kind); }
     if (options.status !== undefined) { if (!['pending', 'consumed', 'dismissed', 'all'].includes(options.status)) throw new ApiError('invalid_request', 'The note status filter is invalid.'); query.set('status', options.status); }

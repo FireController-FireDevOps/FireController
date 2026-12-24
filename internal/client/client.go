@@ -772,6 +772,13 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	result := fail(value.Error.Code, "The service refused this scoped request.", "Check the selected instance, project, worker and current access.", status)
 	result.RequestID = value.RequestID
 	result.Details = c.safeDetails(value.Error.Details, result.Code)
+	if status == http.StatusBadRequest && result.Code == "search_too_broad" {
+		result.Message = "Too many matching documents in this search page."
+		result.Action = "Narrow the query or reduce the page size before retrying."
+	} else if status == http.StatusServiceUnavailable && result.Code == "search_unavailable" {
+		result.Message = "Search is starting up."
+		result.Action = "Try the search again in a minute."
+	}
 	if status == http.StatusConflict {
 		switch result.Code {
 		case "revision_conflict", "checklist_revision_conflict", "job_workstream_revision_conflict",
