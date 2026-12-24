@@ -116,6 +116,7 @@ function checkedProjectPath(page) {
 
 // Accepts only a page of the selected server.
 export function pagePath(page, project) {
+  if (page.startsWith('//')) stop(`Unknown page "${page}".\n\n${USAGE}`);
   if (page.startsWith('/')) return checkedProjectPath(page);
   if (!project) stop('Name the project with --project, or give the full /projects/... path.');
   if (!validProjectSegment(project)) stop('The project must be one safe path segment.');
