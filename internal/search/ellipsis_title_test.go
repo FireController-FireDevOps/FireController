@@ -32,6 +32,11 @@ func TestPlainTextPreservesCodeAndDropsHiddenComments(t *testing.T) {
 		{"Unmatched ` before paragraph\n\n<!-- hidden --> after `", "", "Unmatched ` before paragraph\n\n after `"},
 		{"`  multiple\nlines  `", "", "multiple lines"},
 		{"[label <!-- hidden](dest) private --> after", "", "[label  after"},
+		{"[prefix `literal](target) <tag>` tail", "", "[prefix literal](target) <tag> tail"},
+		{"[prefix ``literal](target) ` <tag>`` tail", "", "[prefix literal](target) ` <tag> tail"},
+		{"[escaped \\`literal](dest) next `", "", "escaped \\`literal next `"},
+		{"[before `<!-- visible -->`](dest) after", "", "before <!-- visible --> after"},
+		{"[before <!-- hidden `x --> text](dest) next `", "", "before  text next `"},
 	} {
 		if got := plainText(fixture.body, fixture.title); got != fixture.want {
 			t.Errorf("plainText(%q, %q) = %q; want %q", fixture.body, fixture.title, got, fixture.want)

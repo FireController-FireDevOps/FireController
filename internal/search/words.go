@@ -432,11 +432,18 @@ func stripSnippetMarkup(text string, links bool) string {
 	if !strings.ContainsAny(text, "<*[`") {
 		return text
 	}
-	ends := codeSpanEnds(text)
-	lastCommentEnd := strings.LastIndex(text, "-->")
+	out, _ := stripSnippetRange(text, 0, len(text), codeSpanEnds(text), strings.LastIndex(text, "-->"), links)
+	return out
+}
+
+// A prospective link label must be parsed against the original text, not a
+// sliced copy: a literal span or comment may cross the apparent closing ']'
+// and make the proposed link invalid. Reject only that candidate and let the
+// outer scan consume the original construct. Labels cannot nest links here.
+func stripSnippetRange(text string, start, limit int, ends map[int]int, lastCommentEnd int, links bool) (string, bool) {
 	var out strings.Builder
-	out.Grow(len(text))
-	for i := 0; i < len(text); {
+	out.Grow(limit - start)
+	for i := start; i < limit; {
 		switch text[i] {
 		case '`':
 			end := i + 1
@@ -444,6 +451,9 @@ func stripSnippetMarkup(text string, links bool) string {
 				end++
 			}
 			if closeAt, ok := ends[i]; ok && !escapedDelimiter(text, i) {
+				if closeAt+end-i > limit {
+					return "", false
+				}
 				content := text[end:closeAt]
 				content = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", " "), "\r", " "), "\n", " ")
 				if strings.HasPrefix(content, " ") && strings.HasSuffix(content, " ") && strings.Trim(content, " ") != "" {
@@ -458,10 +468,17 @@ func stripSnippetMarkup(text string, links bool) string {
 			continue
 		case '<':
 			if strings.HasPrefix(text[i:], "<!--") && lastCommentEnd >= i+4 && !escapedDelimiter(text, i) {
-				i += 4 + strings.Index(text[i+4:], "-->") + 3
+				end := i + 4 + strings.Index(text[i+4:], "-->") + 3
+				if end > limit {
+					return "", false
+				}
+				i = end
 				continue
 			}
 			if tag := markupTags.FindStringIndex(text[i:]); tag != nil && !escapedDelimiter(text, i) {
+				if i+tag[1] > limit {
+					return "", false
+				}
 				i += tag[1]
 				continue
 			}
@@ -473,11 +490,9 @@ func stripSnippetMarkup(text string, links bool) string {
 		case '[':
 			if links && !escapedDelimiter(text, i) {
 				if link := markupLinks.FindStringSubmatchIndex(text[i:]); link != nil {
-					label := text[i+link[2] : i+link[3]]
-					// A comment crossing the proposed label boundary must be
-					// consumed by the outer scan, never split into visible text.
-					if strings.LastIndex(label, "<!--") <= strings.LastIndex(label, "-->") {
-						out.WriteString(stripSnippetMarkup(label, false))
+					label, complete := stripSnippetRange(text, i+link[2], i+link[3], ends, lastCommentEnd, false)
+					if complete {
+						out.WriteString(label)
 						i += link[1]
 						continue
 					}
@@ -487,7 +502,7 @@ func stripSnippetMarkup(text string, links bool) string {
 		out.WriteByte(text[i])
 		i++
 	}
-	return out.String()
+	return out.String(), true
 }
 
 // plainText drops the Markdown and HTML that would crowd a short snippet, and
