@@ -291,13 +291,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I tools/ci/unless-source-failed.py -- make browser-smoke
-      - name: Check standalone Windows and macOS builds
+      # Windows smoke builds these natively on every run that reaches this job,
+      # except a website-only develop push, which skips native smoke.
+      - name: Check standalone Windows builds without native smoke
+        if: needs.changes.outputs.website_only == 'true'
         run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fc-windows.exe ./cmd/fc
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fc-macos ./cmd/fc
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fcd-windows.exe ./cmd/fcd
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcd-macos ./cmd/fcd
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /tmp/fcmcp-windows.exe ./cmd/fcmcp
+      # macOS smoke does not run on develop pushes or light runs, so keep its
+      # cross-build here.
+      - name: Check standalone macOS builds
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fc-macos ./cmd/fc
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcd-macos ./cmd/fcd
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/fcmcp-macos ./cmd/fcmcp
 
       - name: Package tested Linux clients
