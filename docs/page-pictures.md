@@ -6,7 +6,7 @@ An agent calls the `page_picture` tool with a page's address after `/projects/PR
 
 A picture shows one screen. `scroll_to` starts it further down, at a position in pixels or at words from the section to show. The answer says how far down it starts (`scrolled_to`), whether the words were found (`section_found`) and whether more continues below (`cut_off`).
 
-The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed.
+The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. The failed-request list is limited to ten distinct entries and is not exhaustive; returned page text is capped at 64 KiB (UTF-8 bytes), so later words may be omitted. Neither limit has a separate truncation indicator.
 
 To take a picture from a computer instead, with its own view-only key, use the [picture command](../tools/pageshot/README.md).
 
