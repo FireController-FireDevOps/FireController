@@ -3592,7 +3592,8 @@ export class Api {
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
-          idPattern.test(item.id) &&
+          (item.kind === 'job' ? retainedJobID(item.id) : idPattern.test(item.id)) &&
+          (item.kind !== 'note' || item.job_id === undefined || retainedJobID(item.job_id)) &&
           (item.kind === 'finding'
             ? /^review_run_[a-f0-9]{32}$/u.test(item.id) &&
               nonnegative(item.finding) &&

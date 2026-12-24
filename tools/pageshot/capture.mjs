@@ -60,6 +60,8 @@ export function captureLoadingState({ full, maxFullHeight }) {
   const root = document.documentElement;
   const visible = (node) => {
     const box = node.getBoundingClientRect();
+    const visibility = getComputedStyle(node).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return false;
     const offset = full ? scrollY : 0;
     const boundary = full ? Math.min(root.scrollHeight, maxFullHeight) : innerHeight;
     return box.width > 0 && box.height > 0 && box.top + offset < boundary && box.bottom + offset > 0;
@@ -210,6 +212,18 @@ async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture t
   }
 }
 
+// Read the metadata that determines the screenshot and confirm the page is
+// still authorized. This is checked on both sides of a capture; a detected
+// layout change discards the picture rather than reporting stale dimensions.
+function captureFrameState() {
+  return {
+    height: document.documentElement.scrollHeight,
+    scrolled: Math.round(window.scrollY),
+    signedIn: Boolean(document.querySelector('nav.navigation')),
+    signInForm: Boolean(document.querySelector('#project-credential')),
+  };
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
@@ -268,31 +282,43 @@ export async function capture(browser, { origin, target, size, full = false, coo
         await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
       }
     }
-    const { height, scrolled } = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => ({
-      height: document.documentElement.scrollHeight,
-      scrolled: Math.round(window.scrollY),
-    }));
     const { viewport } = SIZES[size];
-    requireOrigin();
-    const remaining = captureDeadline - Date.now();
-    if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
-    const image = await page.screenshot({
-      timeout: remaining,
-      ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
-    });
-    const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
-    requireOrigin();
-    return {
-      image,
-      text,
-      page: new URL(page.url()).pathname,
-      state,
-      page_height: height,
-      scrolled_to: full ? 0 : scrolled,
-      section_found: sectionFound,
-      cut_off: height > (full ? MAX_FULL_HEIGHT : scrolled + viewport.height),
-      failed_requests: failures.requests(),
+    const readFrame = async () => {
+      const frame = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), captureFrameState);
+      requireOrigin();
+      if (frame.signInForm || (Boolean(cookie) && !frame.signedIn))
+        stop('The page asked for a sign-in. The view-only key may not cover this project.');
+      return frame;
     };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await readFrame();
+      const { height, scrolled } = before;
+      const remaining = captureDeadline - Date.now();
+      if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
+      const image = await page.screenshot({
+        timeout: remaining,
+        ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
+      });
+      const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+      const after = await readFrame();
+      if (height !== after.height || (!full && scrolled !== after.scrolled)) {
+        if (attempt === 1) stop('The page layout changed during capture. No picture was taken.');
+        state = 'still-loading';
+        if (scrollTo) sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
+        continue;
+      }
+      return {
+        image,
+        text,
+        page: new URL(page.url()).pathname,
+        state,
+        page_height: height,
+        scrolled_to: full ? 0 : scrolled,
+        section_found: sectionFound,
+        cut_off: height > (full ? MAX_FULL_HEIGHT : scrolled + viewport.height),
+        failed_requests: failures.requests(),
+      };
+    }
   } finally {
     await context.close();
   }
