@@ -101,6 +101,11 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 		record.cause = failure.Message
 	}
 	key := fmt.Sprintf("%s/%d", project, pull)
+	if operation != "" && !record.result {
+		// Its own turn: a mark for the PR alone must not delay putting the
+		// request right.
+		key += "/" + operation
+	}
 	now := time.Now()
 	e.unreadableMu.Lock()
 	defer e.unreadableMu.Unlock()
@@ -128,8 +133,12 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 // noteUnreadableOperation names the PR of a row known only by its request.
 func (e *Engine) noteUnreadableOperation(ctx context.Context, q EvidenceQuery, project, operation string, err error) {
 	var pull int64
-	if q.QueryRowContext(ctx, `SELECT pull_number FROM review_operations WHERE project_id=? AND id=?`, project, operation).Scan(&pull) != nil {
+	var withdrawn bool
+	if q.QueryRowContext(ctx, `SELECT pull_number,state='cancelled' AND reason='`+unreadableWithdrawnReason+`' FROM review_operations WHERE project_id=? AND id=?`, project, operation).Scan(&pull, &withdrawn) != nil {
 		pull = 0
+	}
+	if withdrawn {
+		return // Already replaced; its damaged records hold nothing back.
 	}
 	e.noteUnreadable(project, pull, operation, err)
 }
@@ -143,6 +152,7 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 	e.unreadableMu.Unlock()
 	for key, record := range pending {
 		slog.WarnContext(ctx, "Saved review record cannot be read", "project_id", record.project, "pull_number", record.pull, "cause", record.cause)
+		refiled := e.refileReported(ctx, record)
 		if e.reportRecordFault == nil {
 			continue
 		}
@@ -156,10 +166,13 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 				detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. PRs behind it on the same project may wait too. ", record.pull)
 			}
 		}
+		if refiled != "" {
+			detail = refiled
+		}
 		if record.operation != "" {
 			detail += "Request " + record.operation + ". "
 		}
-		if err := e.reportRecordFault(ctx, unreadableSubject+key, detail+record.cause); err != nil {
+		if err := e.reportRecordFault(ctx, fmt.Sprintf("%s%s/%d", unreadableSubject, record.project, record.pull), detail+record.cause); err != nil {
 			slog.WarnContext(ctx, "Unreadable review record not reported", "project_id", record.project, "error", err)
 			e.unreadableMu.Lock()
 			delete(e.unreadableNext, key)

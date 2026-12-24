@@ -386,6 +386,9 @@ func (e *Engine) enqueueRequestTx(ctx context.Context, tx *sql.Tx, scope core.Sc
 
 func readOperation(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	o, err := readOperationBase(ctx, tx, project, id)
+	if err != nil || unreadableWithdrawn(o) {
+		return o, err
+	}
 	if err == nil {
 		o.Allowance, err = readHeldAllowance(ctx, tx, o)
 	}
@@ -439,7 +442,7 @@ func isRetainedOperationDecodeError(err error) bool {
 
 func readOperationBase(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	o, err := readOperationIdentity(ctx, tx, project, id)
-	if err == nil {
+	if err == nil && !unreadableWithdrawn(o) {
 		o.Wait, err = readOperationWait(ctx, tx, o)
 		if err == nil && o.State == "queued" && o.Reason == sourceRetryReason && (o.Wait == nil || o.Wait.SourceRetry == nil) {
 			err = waitUnavailable()

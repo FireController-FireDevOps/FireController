@@ -55,13 +55,12 @@ func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor 
 	if !marked || marker.String != v.PredecessorID {
 		return nil, waitUnavailable()
 	}
-	if json.Unmarshal([]byte(body), &v.Source) != nil || body != encoded(v.Source) || !validSourceObservation(v.Source) || v.Depth < 1 || v.Depth > 1000 || v.CLIExhaustions < 0 || v.CLIExhaustions > 3 || v.SourceRetries < 0 || v.SourceRetries > sourceRetryLimit {
+	if json.Unmarshal([]byte(body), &v.Source) != nil || body != encoded(v.Source) || v.Depth < 1 || v.Depth > 1000 || v.CLIExhaustions < 0 || v.CLIExhaustions > 3 || v.SourceRetries < 0 || v.SourceRetries > sourceRetryLimit {
 		return nil, waitUnavailable()
 	}
 	created, ok := attemptRecordedTime(v.IntentCreatedAt)
 	at, atOK := attemptRecordedTime(v.ReboundAt)
-	observed, observedOK := attemptRecordedTime(v.Source.ObservedAt)
-	if !ok || !atOK || at.Before(created) || !observedOK || observed.After(at) || at.Sub(observed) > time.Minute {
+	if !ok || !atOK || at.Before(created) {
 		return nil, waitUnavailable()
 	}
 	if v.NotBefore != "" {
@@ -75,8 +74,21 @@ func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor 
 	if err != nil {
 		return nil, err
 	}
-	if oldProject != project || newProject != project || rootProject != project || rootCreated != v.IntentCreatedAt || oldState != "cancelled" || oldReason != "source_superseded" || oldActor != newActor || oldWorker != newWorker || oldChannel != newChannel || oldPull != newPull || v.Source.PullNumber != newPull || v.Source.HeadSHA != newHead || !sha.MatchString(oldHead) {
+	if oldProject != project || newProject != project || rootProject != project || rootCreated != v.IntentCreatedAt || oldState != "cancelled" || oldActor != newActor || oldWorker != newWorker || oldChannel != newChannel || oldPull != newPull || !sha.MatchString(oldHead) {
 		return nil, waitUnavailable()
+	}
+	// A request replaced for an unreadable record keeps its commit and names no
+	// source read. Its lost wait cannot be compared with the new one.
+	refiled := oldReason == unreadableWithdrawnReason
+	if refiled {
+		if v.Source != (SourceObservation{}) || newHead != oldHead {
+			return nil, waitUnavailable()
+		}
+	} else {
+		observed, observedOK := attemptRecordedTime(v.Source.ObservedAt)
+		if oldReason != "source_superseded" || !validSourceObservation(v.Source) || !observedOK || observed.After(at) || at.Sub(observed) > time.Minute || v.Source.PullNumber != newPull || v.Source.HeadSHA != newHead {
+			return nil, waitUnavailable()
+		}
 	}
 	var parentRoot string
 	var parentDepth, parentCLI, parentRetries int
@@ -93,15 +105,15 @@ func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor 
 	}
 	// Derive inherited negative budgets from retained predecessor facts. A copied
 	// lineage value cannot lower a retry floor or reset provider probe backoff.
-	var exhausted, retries int
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND t.reason='allowance_exhausted' LIMIT 3)`, v.PredecessorID).Scan(&exhausted); err != nil {
-		return nil, err
-	}
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM review_source_retries WHERE operation_id=?`, v.PredecessorID).Scan(&retries); err != nil {
+	exhausted, retries, err := usedIntentBudgets(ctx, q, v.PredecessorID)
+	if err != nil {
 		return nil, err
 	}
 	if v.CLIExhaustions != min(3, parentCLI+exhausted) || v.SourceRetries != parentRetries+retries {
 		return nil, waitUnavailable()
+	}
+	if refiled {
+		return &v, nil
 	}
 	var retainedFloor, sourceFloor string
 	if err = q.QueryRowContext(ctx, `SELECT COALESCE((SELECT retry_not_before FROM review_operation_waits WHERE operation_id=?),'')`, v.PredecessorID).Scan(&retainedFloor); err != nil {
@@ -123,13 +135,28 @@ func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor 
 	return &v, nil
 }
 
+// usedIntentBudgets counts what a replaced request used of the limits that its
+// replacement inherits.
+func usedIntentBudgets(ctx context.Context, q EvidenceQuery, operation string) (exhaustions, retries int, err error) {
+	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND t.reason='allowance_exhausted' LIMIT 3)`, operation).Scan(&exhaustions); err != nil {
+		return 0, 0, err
+	}
+	err = q.QueryRowContext(ctx, `SELECT count(*) FROM review_source_retries WHERE operation_id=?`, operation).Scan(&retries)
+	return exhaustions, retries, err
+}
+
+func insertIntentLineage(ctx context.Context, tx *sql.Tx, project string, v IntentLineage) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO review_intent_rebindings(successor_operation_id,predecessor_operation_id,root_operation_id,project_id,intent_created_at,not_before,cli_exhaustions,source_retries,depth,rebound_at,source_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, v.SuccessorID, v.PredecessorID, v.RootOperationID, project, v.IntentCreatedAt, v.NotBefore, v.CLIExhaustions, v.SourceRetries, v.Depth, v.ReboundAt, encoded(v.Source))
+	return err
+}
+
 // ValidateIntentRebindingSnapshot checks durable lineage rather than trusting a copied deadline.
 func ValidateIntentRebindingSnapshot(ctx context.Context, q EvidenceQuery) error {
 	rows, err := q.QueryContext(ctx, `SELECT project_id,successor_operation_id FROM review_intent_rebindings
 		UNION SELECT project_id,id FROM review_operations WHERE intent_predecessor_id IS NOT NULL
 		UNION SELECT o.project_id,(SELECT l.successor_operation_id FROM review_intent_rebindings l
 			WHERE l.project_id=o.project_id AND l.predecessor_operation_id=o.id)
-		FROM review_operations o WHERE o.reason='source_superseded'`)
+		FROM review_operations o WHERE o.reason IN ('source_superseded','`+unreadableWithdrawnReason+`')`)
 	if err != nil {
 		return err
 	}
@@ -262,11 +289,8 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 				}
 			}
 		}
-		var exhaustions, retries int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND t.reason='allowance_exhausted' LIMIT 3)`, o.ID).Scan(&exhaustions); err != nil {
-			return err
-		}
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_source_retries WHERE operation_id=?`, o.ID).Scan(&retries); err != nil {
+		exhaustions, retries, err := usedIntentBudgets(ctx, tx, o.ID)
+		if err != nil {
 			return err
 		}
 		v.CLIExhaustions = min(3, v.CLIExhaustions+exhaustions)
@@ -313,12 +337,7 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET intent_predecessor_id=? WHERE id=?`, o.ID, receipt.ID); err != nil {
 			return err
 		}
-		body, err := json.Marshal(source)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO review_intent_rebindings(successor_operation_id,predecessor_operation_id,root_operation_id,project_id,intent_created_at,not_before,cli_exhaustions,source_retries,depth,rebound_at,source_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, v.SuccessorID, v.PredecessorID, v.RootOperationID, o.ProjectID, v.IntentCreatedAt, v.NotBefore, v.CLIExhaustions, v.SourceRetries, v.Depth, v.ReboundAt, string(body))
-		if err != nil {
+		if err = insertIntentLineage(ctx, tx, o.ProjectID, v); err != nil {
 			return err
 		}
 		if err = core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.intent_rebound", o.ID, o.Revision+1, map[string]string{"successor_operation_id": v.SuccessorID, "root_operation_id": v.RootOperationID, "reason": "current_comparison"}); err != nil {
@@ -401,6 +420,18 @@ func (e *Engine) replacePreparingIntentOnce(ctx context.Context, operation Opera
 	return result, err
 }
 
+// checkReplacementLineage proves the link from a replaced request to its
+// replacement. A replacement withdrawn for an unreadable record may have lost
+// that link, which must not make the request before it unreadable too.
+func checkReplacementLineage(ctx context.Context, q EvidenceQuery, project, successor string) error {
+	o, err := readOperationIdentity(ctx, q, project, successor)
+	if err != nil || unreadableWithdrawn(o) {
+		return err
+	}
+	_, err = readIntentLineage(ctx, q, project, successor)
+	return err
+}
+
 func historicalIntentReplacement(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (bool, error) {
 	var reason string
 	if err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason); err != nil {
@@ -416,7 +447,7 @@ func historicalIntentReplacement(ctx context.Context, q EvidenceQuery, o Operati
 	if err := q.QueryRowContext(ctx, `SELECT successor_operation_id FROM review_intent_rebindings WHERE predecessor_operation_id=? AND project_id=?`, o.ID, o.ProjectID).Scan(&successor); err != nil {
 		return false, waitDependencyError(err)
 	}
-	if _, err := readIntentLineage(ctx, q, o.ProjectID, successor); err != nil {
+	if err := checkReplacementLineage(ctx, q, o.ProjectID, successor); err != nil {
 		return false, err
 	}
 	var occupied bool
@@ -456,12 +487,11 @@ func readIntentProgress(ctx context.Context, q EvidenceQuery, o Operation) (*Int
 	if err = q.QueryRowContext(ctx, `SELECT successor_operation_id FROM review_intent_rebindings WHERE project_id=? AND predecessor_operation_id=?`, o.ProjectID, o.ID).Scan(&next); err != nil {
 		return nil, waitDependencyError(err)
 	}
-	n, err := readIntentLineage(ctx, q, o.ProjectID, next)
-	if err != nil {
+	if err = checkReplacementLineage(ctx, q, o.ProjectID, next); err != nil {
 		return nil, err
 	}
 	if progress == nil {
-		progress = &IntentProgress{RootOperationID: n.RootOperationID, CreatedAt: n.IntentCreatedAt, Generation: 1}
+		progress = &IntentProgress{RootOperationID: o.ID, CreatedAt: o.CreatedAt, Generation: 1}
 	}
 	progress.SuccessorID = next
 	return progress, nil

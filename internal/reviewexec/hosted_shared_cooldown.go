@@ -23,7 +23,7 @@ func hostedSharedCooldownSQL(project, provider, account, now string) string {
 	CROSS JOIN review_operations wo ON wo.id=w.operation_id
 	CROSS JOIN review_execution_attempts wa ON wa.id=w.baseline_attempt_id
 	WHERE w.retry_not_before<>'' AND rtrim(w.retry_not_before,'Z')>rtrim(` + now + `,'Z')
-	AND wo.project_id=` + project + ` AND wo.channel='hosted' AND wa.provider=` + provider + ` AND wa.account=` + account + `
+	AND wo.project_id=` + project + ` AND wo.channel='hosted' AND wo.reason<>'` + unreadableWithdrawnReason + `' AND wa.provider=` + provider + ` AND wa.account=` + account + `
 	ORDER BY rtrim(w.retry_not_before,'Z') DESC LIMIT 1`
 }
 
@@ -34,11 +34,17 @@ func hostedSharedCooldownSQL(project, provider, account, now string) string {
 func hostedSharedCooldownUntil(ctx context.Context, q EvidenceQuery, project, provider, account string, now time.Time) (time.Time, error) {
 	var stated string
 	err := q.QueryRowContext(ctx, hostedSharedCooldownSQL("?1", "?2", "?3", "?4"), project, provider, account, now.UTC().Format(time.RFC3339Nano)).Scan(&stated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, err
+	}
+	var refiled string
+	err = q.QueryRowContext(ctx, refiledHostedWaitSQL("?1", "?2"), project, now.UTC().Format(time.RFC3339Nano)).Scan(&refiled)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, err
+	}
+	stated = max(stated, refiled)
+	if stated == "" {
+		return time.Time{}, nil
 	}
 	until, err := time.Parse(time.RFC3339Nano, stated)
 	if err != nil {

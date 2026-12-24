@@ -88,22 +88,26 @@ func PassReportedPull(ctx context.Context, err error, project string, pull int64
 
 // PassReportedOperation is PassReportedPull for a record known by its request.
 func PassReportedOperation(ctx context.Context, q EvidenceQuery, err error, operation string) error {
-	return passReported(ctx, q, err, `SELECT project_id,pull_number FROM review_operations WHERE id=?`, operation)
+	return passReported(ctx, q, err, `SELECT project_id,pull_number,state='cancelled' AND reason='`+unreadableWithdrawnReason+`' FROM review_operations WHERE id=?`, operation)
 }
 
 // PassReportedAttempt is PassReportedPull for a record known by its attempt.
 func PassReportedAttempt(ctx context.Context, q EvidenceQuery, err error, attempt string) error {
-	return passReported(ctx, q, err, `SELECT o.project_id,o.pull_number FROM review_execution_attempts a JOIN review_operations o ON o.id=a.operation_id WHERE a.id=?`, attempt)
+	return passReported(ctx, q, err, `SELECT o.project_id,o.pull_number,o.state='cancelled' AND o.reason='`+unreadableWithdrawnReason+`' FROM review_execution_attempts a JOIN review_operations o ON o.id=a.operation_id WHERE a.id=?`, attempt)
 }
 
 func passReported(ctx context.Context, q EvidenceQuery, err error, query, id string) error {
-	if err == nil || ctx.Err() != nil || ctx.Value(reportedUnreadableKey{}) == nil {
+	if err == nil || ctx.Err() != nil {
 		return err
 	}
 	var project string
 	var pull int64
-	if q.QueryRowContext(ctx, query, id).Scan(&project, &pull) != nil {
+	var withdrawn bool
+	if q.QueryRowContext(ctx, query, id).Scan(&project, &pull, &withdrawn) != nil {
 		return err
+	}
+	if withdrawn {
+		return nil // Its damaged records are kept, but nothing uses them.
 	}
 	return PassReportedPull(ctx, err, project, pull)
 }

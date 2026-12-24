@@ -399,7 +399,7 @@ func (e *Engine) readChannelWait(ctx context.Context, tx *sql.Tx, project string
 	return wait, nil
 }
 
-const channelCancelledWaitSQL = `SELECT o.id FROM review_operations o INDEXED BY review_round_operations_scope JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state='cancelled' AND o.attempt_id='' AND w.baseline_attempt_id IS NOT NULL ORDER BY o.created_at DESC,o.id DESC LIMIT 1`
+const channelCancelledWaitSQL = `SELECT o.id FROM review_operations o INDEXED BY review_round_operations_scope JOIN review_operation_waits w ON w.operation_id=o.id WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state='cancelled' AND o.reason<>'` + unreadableWithdrawnReason + `' AND o.attempt_id='' AND w.baseline_attempt_id IS NOT NULL ORDER BY o.created_at DESC,o.id DESC LIMIT 1`
 
 func readChannelCancelledWait(ctx context.Context, tx *sql.Tx, project string, number int64, channel string) (*CancelledWait, error) {
 	var id string
