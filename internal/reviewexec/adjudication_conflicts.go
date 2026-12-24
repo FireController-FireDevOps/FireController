@@ -6,6 +6,10 @@ func adjudicationRevisionConflict(revision int64) error {
 	return &core.Error{Code: "review_conflict", Status: 409, Message: "The adjudication revision differs from expected_revision.", Details: map[string]any{"reason": "adjudication_revision_conflict", "field": "expected_revision", "current_revision": revision}}
 }
 
+func routeRevisionConflict(revision int64) error {
+	return &core.Error{Code: "review_conflict", Status: 409, Message: "The route revision differs from expected_revision.", Details: map[string]any{"reason": "route_revision_conflict", "field": "expected_revision", "current_revision": revision}}
+}
+
 func findingFixGuardConflict(revision int64, f FindingDecision, reason string) error {
 	field, message := "expected_sha", "The finding's currently recorded fix SHA differs from expected_sha."
 	if reason == "finding_not_accepted" {
