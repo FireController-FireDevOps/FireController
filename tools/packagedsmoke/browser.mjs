@@ -810,7 +810,7 @@ try {
   await expect(parkedBlockers.getByText(parkedReason, {exact:true})).toBeVisible();
   await page.getByRole('link', {name:'Back to jobs'}).click();
   const completedJob = await write('POST', '/jobs', {title:'Completed job sentinel', brief:'Synthetic completed job', worker_id:config.worker}, 201);
-  await write('PATCH', '/jobs/' + completedJob.id, {expected_revision:1, status:'completed'});
+  await write('PATCH', '/jobs/' + completedJob.id, {expected_revision:1, status:'completed', result:{delivered:'Synthetic result'}, what_changed:{size:'none'}});
   await expect(page.getByRole('link', {name:'Completed job sentinel', exact:true})).toHaveCount(0);
   await page.getByLabel('Job status', {exact:true}).selectOption('completed');
   await page.getByRole('link', {name:'Completed job sentinel', exact:true}).waitFor();
