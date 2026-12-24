@@ -81,9 +81,16 @@ func startPictureService(t *testing.T, ctx context.Context, node, origin string,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = command.Process.Signal(os.Interrupt); _ = command.Wait() })
-	base := "http://127.0.0.1:" + port
+	base, client := "http://127.0.0.1:"+port, http.DefaultClient
+	for _, setting := range extra {
+		if sockets, ok := strings.CutPrefix(setting, "FC_PAGE_PICTURE_SOCKETS="); ok {
+			client = &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return new(net.Dialer).DialContext(ctx, "unix", filepath.Join(sockets, "service.sock"))
+			}}}
+		}
+	}
 	for range 100 {
-		if response, err := http.Get(base + "/healthz"); err == nil {
+		if response, err := client.Get(base + "/healthz"); err == nil {
 			response.Body.Close()
 			return base, command.Process.Pid
 		}
@@ -122,12 +129,12 @@ func TestPackagedPagePictures(t *testing.T) {
 	key := seedConnector(t, ctx, data, bootstrap.instance, project, worker, adminToken)
 
 	address := "127.0.0.1:" + freeLoopbackPort(t)
-	// As in examples/page-pictures.kubernetes.yaml: a loopback name that leads
-	// to the daemon's real address.
+	// As in examples/page-pictures.kubernetes.yaml: both directions use the
+	// sockets, and nothing listens on the port that the page address names.
 	const origin = "http://127.0.0.1"
-	pictures, pid := startPictureService(t, ctx, in.node, origin, env, "FC_PAGE_PICTURE_IDLE_MS=1000", "FC_PAGE_PICTURE_CONNECT_TO="+address)
-	daemon := startDaemonWithPhase(t, ctx, in.binary, data, env, "page-pictures-restart", "--listen", address, "--page-picture-service", pictures, "--page-picture-origin", origin)
+	daemon := startDaemonWithPhase(t, ctx, in.binary, data, env, "page-pictures-restart", "--listen", address, "--page-picture-service", "socket", "--page-picture-origin", origin)
 	health(t, ctx, daemon.address)
+	_, pid := startPictureService(t, ctx, in.node, origin, env, "FC_PAGE_PICTURE_IDLE_MS=1000", "FC_PAGE_PICTURE_SOCKETS="+filepath.Join(data, "page-pictures"))
 	call := func(method, path, token, body string) (int, []byte) {
 		t.Helper()
 		request, _ := http.NewRequestWithContext(ctx, method, "http://"+address+"/api/v1/projects/"+path, strings.NewReader(body))

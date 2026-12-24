@@ -278,6 +278,16 @@ class FixedFlagArgumentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.fixed_flag_args([first], "enable", flags)
 
+    def test_an_ordinary_deploy_moves_page_pictures_off_the_plain_address(self):
+        old = ["--data-dir", "/data", "--page-picture-service", "http://firecontroller-page-pictures:8090",
+               "--page-picture-origin", "http://127.0.0.1"]
+        mode = deployment.page_picture_mode(None, old)
+        self.assertEqual(deployment.fixed_flag_args(old, mode, deployment.PAGE_PICTURE_FLAGS),
+                         ["--data-dir", "/data", "--page-picture-service", "socket", "--page-picture-origin", "http://127.0.0.1"])
+        self.assertEqual(deployment.page_picture_mode("disable", old), "disable")
+        for other in (None, ["--data-dir", "/data"], ["--page-picture-service", "socket"]):
+            self.assertIsNone(deployment.page_picture_mode(None, other))
+
 
 class RemoteMCPArgumentTests(unittest.TestCase):
     ORIGIN = "https://controller.example"
