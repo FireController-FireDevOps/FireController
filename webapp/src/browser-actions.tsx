@@ -58,6 +58,8 @@ export function actionErrorText(error: unknown): string {
     if (error.code === 'job_unassigned') return 'This job has no assigned worker. Choose a worker or role instead.';
     if (error.code === 'ambiguous_recipient') return 'This address is ambiguous. Choose an unambiguous worker, role or job.';
     if (error.code === 'worker_already_configured') return 'An active worker already uses this name. Choose a different name.';
+    if (error.code === 'role_limit') return 'A project can have at most 64 role names. Reuse an existing role name; vacating a role does not free its name.';
+    if (error.code === 'worker_retired') return 'This worker is retired. Select an active worker for new coordination work.';
     if (error.status === 409) return 'The record changed. Reload the current settings and reconcile your edit before saving again.';
     if (error.code === 'invalid_request') return 'Check the selected worker and entered values before trying again.';
     if (error.code === 'action_capacity') return 'Retry an unresolved action before starting another.';

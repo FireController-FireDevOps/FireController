@@ -50,6 +50,27 @@ func TestProjectRoleAddressesPreserveNativeReceiptAndScope(t *testing.T) {
 	if got := send("role:contact", "new-key", 201); got["recipient_worker_id"] != f.sender {
 		t.Fatal(got)
 	}
+	// The original worker must be able to read and acknowledge the native
+	// delivery after the indirect address has been assigned elsewhere.
+	id, ok := first["id"].(string)
+	if !ok || id == "" {
+		t.Fatal(first)
+	}
+	checkDelivery := func(seen, acknowledged bool, revision float64) {
+		t.Helper()
+		got := call(http.MethodGet, f.a, "messages/"+id+"/delivery?include_workflow=true", f.clientA, f.recipient, "", nil, 200)
+		if got["id"] != id || got["sender_worker_id"] != f.sender || got["recipient_worker_id"] != f.recipient ||
+			got["seen"] != seen || got["acknowledged"] != acknowledged || got["receipt_revision"] != revision {
+			t.Fatalf("indirect delivery lost its resolved recipient or native evidence: %v", got)
+		}
+	}
+	checkDelivery(false, false, 1)
+	call(http.MethodPost, f.a, "messages/"+id+"/ack", f.clientA, f.sender, "wrong-recipient-ack", struct{}{}, 403)
+	ack := f.transition(f.a, f.clientA, f.recipient, id, "ack", "original-recipient-ack")
+	if ack.ID != id || ack.Outcome != "acknowledged" {
+		t.Fatal(ack)
+	}
+	checkDelivery(true, true, 2)
 	if got := send(f.recipient, "direct", 201); got["recipient_worker_id"] != nil {
 		t.Fatal("direct receipt changed")
 	}

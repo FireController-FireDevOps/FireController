@@ -81,3 +81,16 @@ it('keeps name conflicts distinct from stale renames',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>json({request_id:'request_one',error:{code:'worker_name_changed',message:'PRIVATE_DETAILS'}},409)));
  await expect(api.renameWorker('worker_two','worker_one','Old','New','rename-original')).rejects.toMatchObject({code:'worker_name_changed',outcomeUnknown:false});
 });
+
+it.each([
+ ['role_limit','role_limit','Reuse an existing role name'],
+ ['worker_retired','worker_retired','Select an active worker'],
+ ['unknown_conflict','service_error','The record changed.'],
+])('keeps known %s role refusals distinct without exposing service text',async(code,expected,message)=>{
+ const api=await connected();
+ vi.stubGlobal('fetch',vi.fn(async()=>json({request_id:'request_one',error:{code,message:'PRIVATE_DETAILS'}},409)));
+ const error=await api.setProjectRole('worker_one','contact','worker_two',1,'role-original').catch(e=>e);
+ expect(error).toMatchObject({code:expected,status:409,outcomeUnknown:false});
+ expect(actionErrorText(error)).toContain(message);
+ expect(actionErrorText(error)).not.toContain('PRIVATE_DETAILS');
+});

@@ -278,6 +278,34 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it('refreshes role briefs on scoped events and full replay without opening inactive or unrelated views', async () => {
+    const f = fixture();
+    const first = f.add(['worker-role-brief', 'worker_one']);
+    const second = f.add(['worker-role-brief', 'worker_two']);
+    const inactive = f.add(['worker-role-brief', 'worker_three'], false);
+    const otherProject = f.add(['worker-role-brief', 'worker_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const otherWorker = f.add(['worker-role-brief', 'worker_one'], true, ['fc', 'session', 'instance', 'project', 'other']);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'worker.role_brief_changed', resource_id: 'worker_one' }]), signal);
+      expect(first.reads()).toBe(1);
+      expect(second.reads()).toBe(0);
+      expect(inactive.state()?.isInvalidated).toBe(false);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'workers.retired', resource_id: 'worker_two' }]), signal);
+      expect(second.reads()).toBe(0);
+      await refreshProjectMetadata(f.client, key, undefined, signal);
+      expect(first.reads()).toBe(2);
+      expect(second.reads()).toBe(1);
+      expect(second.state()?.data).toBe('committed');
+      expect(inactive.reads()).toBe(0);
+      expect(inactive.state()?.isInvalidated).toBe(true);
+      for (const unrelated of [otherProject, otherWorker]) {
+        expect(unrelated.reads()).toBe(0);
+        expect(unrelated.state()?.isInvalidated).toBe(false);
+      }
+    } finally { f.close(); }
+  });
+
   it.each(['retirement event', 'full replay'] as const)('refreshes current role holders only in this project on %s', async trigger => {
     const f = fixture();
     const roles = f.add(['project-roles']);

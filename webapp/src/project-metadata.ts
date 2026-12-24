@@ -183,7 +183,7 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const prefix = [...key, ...parts]; prefixes.set(JSON.stringify(prefix), prefix);
   };
   if (all) {
-    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'changes', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
+    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'changes', 'workers', 'worker', 'worker-role-brief', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
     add('settings', 'review-enrollment-defaults');

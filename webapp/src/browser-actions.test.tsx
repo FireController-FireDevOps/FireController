@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { BrowserActionMemory, MessageComposer, RecipientActions, actionEndsAccess } from './browser-actions';
 import type { InboxItem, Worker } from './types';
-import { WorkerNameEditor } from './worker-name-editor';
+import { WorkerNameEditor, reloadWorkerNameDraft } from './worker-name-editor';
 import { ProjectRolesPanel } from './project-roles';
 import { WorkerRoleBriefPanel } from './worker-role-brief';
 
@@ -243,4 +243,78 @@ it('keeps role brief and retained rename recovery visible but cannot write while
   expect(brief).toContain('Unsent role brief');
   expect(brief).toContain('data-browser-dirty="true"');
   expect(brief).toContain('disabled="">Save role brief');
+});
+
+it('preserves the unknown role brief outcome and exact recovery details when a retry conflicts', async () => {
+  const actions = new BrowserActionMemory(() => 'brief-original');
+  const slot = JSON.stringify(['worker-role-brief', 'worker_two']);
+  const input = {actor:'worker_one',expectedRevision:1,body:'Original role brief'};
+  const signal = new AbortController().signal;
+  await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','Private',0,true);},signal)).rejects.toMatchObject({outcomeUnknown:true});
+  await expect(actions.run(slot,input,async()=>{throw new ApiError('role_brief_revision_conflict','Private',409);},signal)).rejects.toMatchObject({code:'role_brief_revision_conflict'});
+  workspace(true,'worker_one',actions);
+  const html = render(<WorkerRoleBriefPanel workerId="worker_two" editable/>);
+  expect(html).toContain('Retry save');
+  expect(html).toContain('earlier role brief save result is unknown');
+  expect(html).toContain('brief-original');
+  expect(html).toContain('Original role brief');
+  expect(html).toContain('latest retry was refused because the role brief changed.');
+  expect(html).not.toContain('Cancel and edit');
+  expect(html).not.toContain('>Cancel</button>');
+  expect(actions.get(slot)).toMatchObject({input,key:'brief-original',uncertain:true});
+});
+
+it('keeps ordinary role brief conflict guidance unlocked', () => {
+  workspace();
+  context.composerDraft.push(
+    [undefined, {expectedRevision:1,body:'Unsent role brief'}],
+    [undefined, new ApiError('role_brief_revision_conflict','Private',409)],
+  );
+  try {
+    const html = render(<WorkerRoleBriefPanel workerId="worker_two" editable/>);
+    expect(html).toContain('Cancel and edit the current text.');
+    expect(html).toContain('>Cancel</button>');
+    expect(html).not.toContain('earlier role brief save result is unknown');
+  } finally {
+    context.composerDraft = [];
+  }
+});
+
+it('applies a pending name reload only to the identical current draft', async () => {
+  const old = {expectedName:'Old',name:'Unsent name'};
+  let current: typeof old | undefined = old;
+  const apply = vi.fn((draft: typeof old) => {current = draft;});
+  let resolve!: (name: string) => void;
+  const reload = () => reloadWorkerNameDraft(old, () => new Promise<string>(done => {resolve = done;}), () => current, apply);
+
+  const cancelled = reload();
+  current = undefined;
+  resolve('Now');
+  await cancelled;
+  expect(current).toBeUndefined();
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const edited = reload();
+  const newer = {...old,name:'New edit'};
+  current = newer;
+  resolve('Now');
+  await edited;
+  expect(current).toBe(newer);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const reopened = reload();
+  current = {...old};
+  resolve('Now');
+  await reopened;
+  expect(current).not.toBe(old);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const unchanged = reload();
+  resolve('Now');
+  await unchanged;
+  expect(current).toEqual({expectedName:'Now',name:'Unsent name'});
+  expect(apply).toHaveBeenCalledTimes(1);
 });
