@@ -19,9 +19,10 @@ fc search all backup
 fc search jobs 'release validation' --limit 20
 fc search notes '"deployment gate"'
 fc search findings backup --limit 20
+fc search notes --limit 20 -- --force
 ```
 
-Use the returned cursor with the same query and kind. Help is local: `fc search help` and `fc search findings --help`. The MCP tool `project_search` accepts query, optional kind (job, note, finding), limit and cursor.
+For words that look like options, put all options before the end-of-options marker `--`. Everything after the marker is query text, including `--profile` or `--limit`; shell grouping quotes alone do not escape option names. Use the returned cursor with the same query and kind. Help is local: `fc search help` and `fc search findings --help`. The MCP tool `project_search` accepts query, optional kind (job, note, finding), limit and cursor.
 
 The authenticated read-only route is `GET /api/v1/projects/{project_id}/search` with query parameters q, kind, limit and cursor. Its response binds the project and query and returns counts, items, continuation state and optional indexing state. An unready index returns a temporary service response rather than fabricating an empty answer.
 
