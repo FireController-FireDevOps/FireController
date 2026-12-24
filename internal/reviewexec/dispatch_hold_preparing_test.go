@@ -2,6 +2,8 @@ package reviewexec
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +108,55 @@ func recordHostedAvailable(t *testing.T, f *turnFixture, a Attempt) {
 	if err := f.e.RecordHostedAllowance(t.Context(), attemptProject, a.ID, 1, HostedAllowanceInput{QueryID: q.ID, Anchor: q.Anchor, ObservedAt: stamp(), ChangedFiles: 2, CaptureID: "review_capture_" + checksum[:32], CaptureSHA256: checksum, CaptureBytes: 1234,
 		Observation: reviewprovider.HostedAllowanceObservation{State: "available_observed", Reason: "provider_available_observed", QueryCommentID: q.Comment.ID, ResponseCommentID: 92, QueryCreatedAt: q.Comment.CreatedAt, ResponseCreatedAt: q.Comment.CreatedAt.Add(time.Nanosecond)}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A hold that arrives after admission, before the request is sent, puts the
+// same request back in the queue. Once the launch is recorded it stays a stop.
+func TestDispatchHoldBeforeLaunchKeepsTheRequest(t *testing.T) {
+	previous := interruptedPreparationBackoff
+	interruptedPreparationBackoff = time.Millisecond
+	t.Cleanup(func() { interruptedPreparationBackoff = previous })
+	for channel, setting := range map[string]string{"cli": settingsmodel.CLIDispatch, "hosted": settingsmodel.HostedDispatch} {
+		for _, launched := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s launched=%t", channel, launched), func(t *testing.T) {
+				f := newTurnFixture(t, channel, 2, 4)
+				r := f.ask(t, 2)
+				driver := &controlledDriver{
+					prepare: func(context.Context, Operation, Configuration, Attempt) (Preparation, error) {
+						anchor := attemptAnchor(attemptProject, 2)
+						anchor.ObservedAt = stamp()
+						return Preparation{Anchor: anchor, Intent: map[string]string{"hosted": "marker"}[channel]}, nil
+					},
+					dispatch: func(_ context.Context, _ Operation, a Attempt, _ func(context.Context, string) error) (Result, error) {
+						if launched {
+							markLaunched(t, f.e, a)
+						}
+						holdDispatch(t, f.attemptFixture, setting)
+						return Result{State: "failed", Reason: DispatchHeldReason}, nil
+					},
+				}
+				drivers := map[string]Driver{"test-capability": driver}
+				if err := f.e.processNext(t.Context(), drivers); err != nil {
+					t.Fatal(err)
+				}
+				o := cliWaitRead(t, f.attemptFixture, r.ID)
+				if launched {
+					if o.State != "failed" || o.Reason != DispatchHeldReason {
+						t.Fatal("a request that may have been sent went back to the queue", o)
+					}
+					return
+				}
+				if o.State != "queued" || o.AttemptID != "" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+					t.Fatal("the request did not go back to the queue", o)
+				}
+				if err := f.e.processNext(t.Context(), drivers); err != nil || driver.calls.Load() != 1 {
+					t.Fatal("the held request started again", driver.calls.Load(), err)
+				}
+				if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error { return ValidateOperationWaitsSnapshot(ctx, tx) }); err != nil {
+					t.Fatal("the backup check refuses the released request", err)
+				}
+			})
+		}
 	}
 }

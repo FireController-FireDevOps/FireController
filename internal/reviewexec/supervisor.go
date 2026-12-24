@@ -818,12 +818,14 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		progressMu.Lock()
 		defer progressMu.Unlock()
 		unrecorded := result.Reason == LaunchUnrecordedReason
-		if (ctx.Err() != nil || unrecorded) && err == nil && result.State == "failed" && result.ExternalID == "" && e.stoppedBeforeLaunch(o.ProjectID, a) {
+		held := result.Reason == DispatchHeldReason
+		if (ctx.Err() != nil || unrecorded || held) && err == nil && result.State == "failed" && result.ExternalID == "" && e.stoppedBeforeLaunch(o.ProjectID, a) {
 			// A stop decides nothing about a request that was never sent.
 			// Startup returns it to the queue, exactly as after a kill.
 			if ctx.Err() != nil {
 				return nil
 			}
+			// So does a hold that arrived after admission. The queue then waits for it.
 			busy := core.Fail("overloaded", "The launch could not be recorded.", 503)
 			if e.releaseOverloadedPreparation(ctx, a, busy, busy) == nil {
 				return nil
