@@ -26,43 +26,6 @@ function FindingMarkdown({ children, literal, className }: { children: string; l
   );
 }
 
-export const severityLabels = {
-    critical: 'Critical',
-    high: 'Major',
-    medium: 'Minor',
-    low: 'Minor',
-    info: 'Trivial',
-    unknown: 'Severity unknown',
-  } as const;
-export const findingSourceAnchor = (sourceID: string) =>
-  `finding-source-${Array.from(new TextEncoder().encode(sourceID), byte => byte.toString(16).padStart(2, '0')).join('')}`;
-export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { id?: string; missing: boolean } {
-  if (hash.startsWith('#finding-source-')) {
-    const target = findings.find(finding => `#${findingSourceAnchor(finding.source_finding_id)}` === hash);
-    return target ? { id: findingSourceAnchor(target.source_finding_id), missing: false } : { missing: true };
-  }
-  return { missing: false };
-}
-
-// A late or reappearing finding can be scrolled to once for the current
-// navigation, but a new review observation is not a new reader intent.
-export function scrollFindingNavigation(
-  state: { navigation: string; scrolled: boolean },
-  navigation: string,
-  id: string | undefined,
-  lookup: (id: string) => Pick<HTMLElement, 'scrollIntoView'> | null,
-): void {
-  if (state.navigation !== navigation) {
-    state.navigation = navigation;
-    state.scrolled = false;
-  }
-  if (state.scrolled || !id) return;
-  const target = lookup(id);
-  if (!target?.scrollIntoView) return;
-  state.scrolled = true;
-  target.scrollIntoView();
-}
-
 export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session } = useWorkspace();
@@ -72,7 +35,14 @@ export function CompactReviewFinding({ finding, originalSource }: { finding: Rev
   const decisionText = reviewProviderText(finding.decision_reason, '');
   const decision = reviewTextExcerpt(decisionText.rationale, 320);
   const severity = finding.severity;
-  const severityLabel = severityLabels[severity];
+  const severityLabel = {
+    critical: 'Critical',
+    high: 'Major',
+    medium: 'Minor',
+    low: 'Minor',
+    info: 'Trivial',
+    unknown: 'Severity unknown',
+  }[severity];
   const route = finding.route;
   const operational = finding.operational_proof;
   const commit = route?.fix_sha ?? finding.fix_sha;

@@ -47,7 +47,6 @@ type options struct {
 }
 
 type invocation struct {
-	search                 *client.SearchOptions
 	changesDays            int
 	reviewDeferred         client.ReviewDeferredOptions
 	reviewActivity         client.ReviewActivityOptions
@@ -350,8 +349,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			Verified bool `json:"verified"`
 			buildinfo.Connection
 		}{identity, true, buildinfo.ConnectionInfo(Version)}
-	case call.search != nil:
-		value, err = service.Search(requestCtx, *call.search)
 	case call.command == "jobs" && call.subcommand == "changes":
 		value, err = service.JobChanges(requestCtx, call.changesDays)
 	case call.command == "reviews":
@@ -602,7 +599,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" && call.command != "import" && call.command != "search" || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" && call.command != "import" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -613,15 +610,6 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
 		var ok bool
 		call.mapImport, ok = parseMapImport(call.subcommand, operationArgs)
-		return call, ok
-	}
-	if call.command == "search" {
-		if searchOperation(call.subcommand) && len(operationArgs) == 1 && operationArgs[0] == "--help" {
-			call.operationHelp = "search " + call.subcommand
-			return call, true
-		}
-		var ok bool
-		call.search, ok = parseSearch(call.subcommand, operationArgs)
 		return call, ok
 	}
 	switch call.command + " " + call.subcommand {

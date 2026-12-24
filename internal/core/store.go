@@ -71,7 +71,6 @@ type Store struct {
 	connectorPrincipalWaiters map[string]int
 	workerContact             workerContactState
 	readerPool                readerPoolReport
-	changes                   changeWatch
 	assignmentProofs          assignmentExpiryProofCache
 	inboxSuffixProofs         inboxSuffixExpiryProofCache
 
@@ -90,7 +89,7 @@ func (s *Store) InstanceID() string { return s.instanceID }
 func (s *Store) DB() *sql.DB        { return s.db }
 func (s *Store) Close() error {
 	s.closeWorkerContact()
-	return errors.Join(s.changes.close(), s.db.Close(), s.writer.Close())
+	return errors.Join(s.db.Close(), s.writer.Close())
 }
 
 // CheckPrivateDataDirectory verifies an existing directory without creating or
@@ -183,12 +182,6 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 	s.db.SetMaxOpenConns(ReaderPoolSize)
 	// Keep warm connections: the default of two idle would reopen the rest.
 	s.db.SetMaxIdleConns(ReaderPoolSize)
-	s.changes.db, err = sql.Open("sqlite", u.String())
-	if err != nil {
-		_ = s.Close()
-		return nil, storageError(err)
-	}
-	s.changes.db.SetMaxOpenConns(1)
 	if err = s.db.PingContext(ctx); err != nil {
 		_ = s.Close()
 		return nil, storageError(err)

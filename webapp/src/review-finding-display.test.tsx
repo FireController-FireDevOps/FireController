@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FindingView } from './App';
-import { CompactReviewFinding, findingSourceAnchor, resolveFindingLink, scrollFindingNavigation } from './review-finding-display';
+import { CompactReviewFinding } from './review-finding-display';
 import { reviewProviderText } from './review-provider-text';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -302,47 +302,4 @@ describe('retained run finding receiver', () => {
       expect(html).not.toContain('Unassigned finding');
     }
   });
-});
-
-it('keeps a finding link attached to its exact source after a reorder and never uses an old position', () => {
-  const a = {source_finding_id: 'a: /#%🔒'} as ReviewFinding;
-  const b = {source_finding_id: 'b'} as ReviewFinding;
-  const id = findingSourceAnchor(a.source_finding_id);
-  expect(resolveFindingLink('#' + id, [b, a])).toEqual({id, missing: false});
-  expect(resolveFindingLink('#' + id, [b])).toEqual({missing: true});
-  expect(resolveFindingLink('#finding-0', [b, a])).toEqual({missing: false});
-});
-
-
-it('scrolls once when a finding becomes available, not on later observations, and resets on navigation', () => {
-  const state = { navigation: '', scrolled: false };
-  const first = findingSourceAnchor('a'), second = findingSourceAnchor('b');
-  const scrollIntoView = vi.fn();
-  let available = false;
-  const lookup = vi.fn((_id: string) => available ? { scrollIntoView } : null);
-  const navigation = (scope: string, location: string, run: string, hash: string) =>
-    JSON.stringify([[scope], location, run, hash]);
-  const a = navigation('scope-a', 'location-a', 'run-a', '#' + first);
-  scrollFindingNavigation(state, a, undefined, lookup);
-  scrollFindingNavigation(state, a, first, lookup);
-  expect(scrollIntoView).not.toHaveBeenCalled();
-  available = true;
-  scrollFindingNavigation(state, a, first, lookup);
-  expect(scrollIntoView).toHaveBeenCalledTimes(1);
-  // An observation can refresh the same finding, remove it, then bring it back.
-  scrollFindingNavigation(state, a, first, lookup);
-  scrollFindingNavigation(state, a, undefined, lookup);
-  scrollFindingNavigation(state, a, first, lookup);
-  expect(scrollIntoView).toHaveBeenCalledTimes(1);
-  const b = navigation('scope-a', 'location-b', 'run-a', '#' + second);
-  scrollFindingNavigation(state, b, second, lookup);
-  expect(lookup).toHaveBeenLastCalledWith(second);
-  expect(scrollIntoView).toHaveBeenCalledTimes(2);
-  // Back navigation and a new workspace or run must consume their own target.
-  for (const next of [a, navigation('scope-b', 'location-a', 'run-a', '#' + first),
-    navigation('scope-b', 'location-a', 'run-b', '#' + first),
-    navigation('scope-b', 'location-c', 'run-b', '#' + first)]) {
-    scrollFindingNavigation(state, next, first, lookup);
-  }
-  expect(scrollIntoView).toHaveBeenCalledTimes(6);
 });
