@@ -264,7 +264,7 @@ function WorkerOrderEditor({
       <legend>Worker order</legend>
       <p className="field-note">Pinned workers appear first. Other workers follow alphabetically.</p>
       {value.length > 0 && (
-        <ol className="worker-order-list">
+        <ol className="worker-order-list small-buttons">
           {value.map((id, index) => (
             <li key={id}>
               <div>

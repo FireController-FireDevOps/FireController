@@ -1,0 +1,136 @@
+/* Pieces that look the same wherever they are used. A page's own stylesheet
+   places them; it doesn't restyle them. See docs/design-rules/gui.md. */
+
+/* Text sizes. The review queue's dense tiles, page titles and the public pages
+   keep their own. */
+:root {
+  --text-title: 1.1rem;
+  --text-xl: 1rem;
+  --text-l: 0.92rem;
+  --text-m: 0.86rem;
+  --text-s: 0.8rem;
+  --text-xs: 0.72rem;
+}
+
+/* What a colour says. Everything that shows one of these uses these values. */
+.tone-plain {
+  --tone-fill: #edf0f4;
+  --tone-line: #c7cdd5;
+  --tone-ink: #43505d;
+}
+.tone-good {
+  --tone-fill: #e4f4e8;
+  --tone-line: #88c89a;
+  --tone-ink: #236239;
+}
+.tone-due {
+  --tone-fill: #fff1d6;
+  --tone-line: #d7aa61;
+  --tone-ink: #755018;
+}
+.tone-later {
+  --tone-fill: var(--fc-parked_background, #e5e0d4);
+  --tone-line: #c9bb98;
+  --tone-ink: var(--fc-parked_text, #685637);
+}
+.tone-bad {
+  --tone-fill: #b3202f;
+  --tone-line: #b3202f;
+  --tone-ink: #fff;
+}
+
+/* A short state or count: "Open: 2", "Fixes pending". */
+.chip {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--tone-line);
+  border-radius: 5px;
+  background: var(--tone-fill);
+  color: var(--tone-ink);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.chip-large {
+  padding: 4px 9px;
+  font-size: var(--text-m);
+}
+
+/* One closed bar that opens in place: a `details`, or a section whose button
+   swaps it for the open version. */
+.fold {
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  background: var(--fc-surface_background, #f7f6f3);
+}
+.fold > :is(summary, button) {
+  display: flex;
+  position: relative;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 36px 8px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fc-surface_text, #252833);
+  font-size: var(--text-l);
+  font-weight: 700;
+  list-style: none;
+  text-align: left;
+  white-space: nowrap;
+}
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+.fold > :is(summary, button)::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 17px;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.fold[open] > summary::after {
+  top: calc(50% - 2px);
+  rotate: 225deg;
+}
+
+/* A line inside a card that opens in place. */
+summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+/* An action inside a line of text or a settings row. */
+.text-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fc-accent_background, #a51e28);
+  font-size: inherit;
+  font-weight: 600;
+}
+@media (hover: hover) {
+  .text-button:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
+}
+
+/* "Nothing here yet", inside a card that already has content around it. A
+   whole empty panel uses `empty`. */
+.empty-line {
+  margin: 0;
+  color: var(--fc-surface_muted, #666874);
+  font-size: var(--text-m);
+}

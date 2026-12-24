@@ -29,7 +29,7 @@ FireController sometimes cannot read a PR's required CI, for example when its re
 The gate uses the pass on its next pass, within about three minutes, and says so in its status. Limits:
 
 - It counts only while the CI is unreadable. A required check that was read and has failed, is still running or never reported holds the PR as usual, and an approval is withdrawn if CI becomes readable and red. A commit whose stored CI result is a failure is refused at once.
-- It ends for good once FireController reads that commit's CI as failed, in the gate or in its regular PR checks. If the CI turns unreadable again later, the PR holds. After a rerun, passing CI counts as usual, and CI that cannot be read needs a new pass.
+- It ends for good once FireController reads that commit's CI as failed, in the gate or in its regular PR checks. If the CI turns unreadable again later, the PR holds. After a rerun, passing CI counts as usual, and CI that cannot be read needs a new pass with a new key; the old key is refused with `ci_pass_ended`. FireController's own review gate status is not CI, so a gate that is red for open reviews neither ends a pass nor refuses one.
 - It is for that one commit. A push needs a new pass.
 - It never settles a review, a finding or any other review hold.
 - GitHub must still offer a verified test merge, because that is where the status goes. GitHub's own required checks are untouched.

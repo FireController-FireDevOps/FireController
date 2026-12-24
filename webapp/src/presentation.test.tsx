@@ -191,13 +191,14 @@ describe('project appearance and metadata boundary', () => {
     // Review lane boxes are square outer surfaces too; their tiles stay rounded.
     // Phone text fields stay at 16px so iOS Safari does not zoom on focus.
     // The page paints its own colour, so the document can match the header.
+    // Buttons, form fields and empty lines come from one shared set (24 Dec 2026).
     // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
     // An empty inbox no longer sits in a large gap.
     // Styles of the old worker list and inbox sidebar are gone.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      '28e7695808ae7915d4c2ff3e60c1b14347023b0a58056167a73ca9d371c98373',
+      '41f02685cd039730f7ad2632fa012f9643f1b711c155cd81882e6642940d801a',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));
@@ -416,9 +417,7 @@ describe('project appearance and metadata boundary', () => {
     }
   });
 
-  it('pairs every review-card label and count with its status background while preserving default colors', async () => {
-    const fs = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
-    const styles = compactCss(fs.readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+  it('accepts a theme whose status surfaces differ from the panel around them', () => {
     const theme: Record<string, string> = {
       focus: '#808080',
       accent_background: '#ffffff',
@@ -466,39 +465,52 @@ describe('project appearance and metadata boundary', () => {
         project.id,
       ),
     ).toBe(true);
-    const property = (selector: string, name: string) => {
-      const rules = [...styles.replace(/\/\*[\s\S]*?\*\//gu, '').matchAll(/([^{}]+)\{([^{}]+)\}/gu)].filter((rule) =>
-        rule[1]
-          .split(',')
-          .map((value) => value.trim())
-          .includes(selector),
-      );
-      return rules
-        .flatMap((rule) => rule[2].split(';'))
-        .filter((value) => value.startsWith(`${name}:`))
-        .at(-1)
-        ?.slice(name.length + 1);
+  });
+
+  // The site without a theme had 37 greys for quiet text and 26 border colours
+  // (24 Dec 2026). A role now has one colour; these few say something else.
+  it('uses the reference palette as the fallback, apart from the listed colours', async () => {
+    const fs = await vi.importActual<{
+      readFileSync(path: URL, encoding: 'utf8'): string;
+      readdirSync(path: URL): string[];
+    }>('node:fs');
+    const own: Record<string, string[]> = {
+      // The two-tone hero, the masthead and the sign-in page.
+      hero_background: ['#d62828'],
+      hero_muted: ['#921a24', '#ffd0af'],
+      header_muted: ['#8e1721', '#ffbd8f'],
+      // White fields, buttons and menus on a grey panel, neutral badges, and the
+      // review queue's darker Hosted and CLI boxes.
+      surface_background: ['#fff', '#eee9e3', '#e4ded7', '#e8e4df', '#e7e4df', '#f9e7df', '#db827e77', '#f6e9db'],
+      // The dark selected tab, pressed buttons and warning text.
+      accent_background: ['#292c36', '#861820', '#8e1922', '#ffbd8f', '#9d592d', '#9b6b3a'],
+      accent_text: ['#f1cfcb'],
+      accent_soft_background: ['#fff0eb'],
+      surface_text: ['#755018'],
+      surface_muted: ['#677659', '#a75c4d', '#a9a4a0'],
+      surface_border: ['#a8272c', '#ac5c50', '#deb0a3', '#d2af9f'],
+      canvas_muted: ['#9b9297'],
+      completed_text: ['#237451', '#67805d'],
+      // Queue rails and the incoming state.
+      parked_background: ['#f1dfc4', '#f1e8d5'],
+      parked_text: ['#977033', '#82704c'],
     };
-    const labels = [
-      ['', '#5f4f57'],
-      ['>strong', '#a52a2c'],
-      ['>strong small', '#9b7771'],
-      [' .review-channel', '#a25a4b'],
-      [' .review-warning', '#9d592d'],
-    ];
-    for (const outcome of ['failed', 'uncertain', 'active', 'posting', 'prepared']) {
-      const role = ['failed', 'uncertain'].includes(outcome) ? 'blocked' : 'parked';
-      const card = `.review-round.review-outcome-${outcome}`;
-      for (const [descendant, fallback] of labels) {
-        const value = property(card + descendant, 'color');
-        expect(value, card + descendant).toBe(`var(--fc-${role}_text,${fallback})`);
-        const token = value?.match(/^var\(--fc-([a-z_]+),/u)?.[1];
-        expect(theme[token ?? ''], card + descendant).toBe('#000000');
-      }
-      // Hover must keep the corresponding status pair, with the original
-      // override-free hover color retained as its selector-specific fallback.
-      expect(property(`${card}:hover`, 'background')).toBe(`var(--fc-${role}_background,#f4dfd5)`);
-    }
+    const palette: Record<string, string> = presentationDefaults.theme;
+    const stray = fs
+      .readdirSync(new URL('.', import.meta.url))
+      .filter((name) => name.endsWith('.css'))
+      .flatMap((name) =>
+        Array.from(
+          fs
+            .readFileSync(new URL(`./${name}`, import.meta.url), 'utf8')
+            .matchAll(/var\(--fc-([a-z_]+), (#[0-9a-f]+)\)/gu),
+          ([, role, colour]) => ({ name, role, colour }),
+        ),
+      )
+      .filter(
+        ({ role, colour }) => colour !== palette[role]?.replace('#ffffff', '#fff') && !own[role]?.includes(colour),
+      );
+    expect(stray).toEqual([]);
   });
 
   it('gives the deferred badge the same contrast-safe parked colors in both theme modes', async () => {

@@ -13,6 +13,8 @@ type ActionsRunDiagnosticOptions struct {
 	RunID      int64 `json:"run_id"`
 	RunAttempt int64 `json:"run_attempt"`
 	Limit      int   `json:"limit,omitempty"`
+	// WaitSeconds waits up to 900 seconds for the run to end; zero reads now.
+	WaitSeconds int `json:"wait_seconds,omitempty"`
 }
 type ActionsRunDiagnosticRun struct {
 	ID           int64  `json:"id"`
@@ -51,11 +53,21 @@ type ActionsRunDiagnostic struct {
 	Capacity     string                    `json:"capacity"`
 	Completeness string                    `json:"completeness"`
 	Jobs         []ActionsRunDiagnosticJob `json:"jobs"`
+	// TimedOut marks a requested wait that ended before the run did.
+	TimedOut bool `json:"timed_out,omitempty"`
+}
+
+// ActionsRunBudget is the transport budget of a run read with this wait.
+func ActionsRunBudget(waitSeconds int) time.Duration {
+	return ActionsDiagnosticBudget + time.Duration(max(waitSeconds, 0))*time.Second
 }
 
 func ValidateActionsRunDiagnosticOptions(o ActionsRunDiagnosticOptions) error {
 	if o.RunID <= 0 || o.RunAttempt <= 0 || o.Limit < 0 || o.Limit > 20 {
 		return fail("validation_failed", "The Actions run diagnostic requires a positive run ID and attempt, and a bounded job limit.", "Use positive run and attempt IDs and a limit from 1 to 20, or use 0 for the default of 10.", http.StatusBadRequest)
+	}
+	if ValidateReviewOperationWait(o.WaitSeconds) != nil {
+		return fail("validation_failed", "wait_seconds must be from 0 to 900.", "Use a wait from 0 to 900 seconds. No request was sent.", http.StatusBadRequest)
 	}
 	return nil
 }
@@ -71,7 +83,7 @@ func (c *Client) ActionsRun(ctx context.Context, o ActionsRunDiagnosticOptions) 
 		return ActionsRunDiagnostic{}, validation()
 	}
 	var out ActionsRunDiagnostic
-	err = c.requestWithTimeout(ctx, http.MethodPost, c.projectPath("reviews", "actions-run", "observe"), nil, true, "", body, http.StatusOK, false, &out, 8<<10, decodeReviewResponse, nil, ActionsDiagnosticBudget)
+	err = c.requestWithTimeout(ctx, http.MethodPost, c.projectPath("reviews", "actions-run", "observe"), nil, true, "", body, http.StatusOK, false, &out, 8<<10, decodeReviewResponse, nil, ActionsRunBudget(o.WaitSeconds))
 	if err != nil {
 		return ActionsRunDiagnostic{}, actionsDiagnosticFailure(err)
 	}
@@ -120,6 +132,9 @@ func validActionsRunDiagnostic(out ActionsRunDiagnostic, project string, o Actio
 		return false
 	}
 	run := out.Run
+	if out.TimedOut && (o.WaitSeconds == 0 || run.Status == "completed") {
+		return false
+	}
 	created, a := time.Parse(time.RFC3339Nano, run.CreatedAt)
 	updated, b := time.Parse(time.RFC3339Nano, run.UpdatedAt)
 	if run.ID != o.RunID || run.RunAttempt != o.RunAttempt || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !controlHex(run.HeadSHA, 40) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || a != nil || b != nil || created.IsZero() || updated.Before(created) || updated.After(observed.Add(5*time.Second)) {

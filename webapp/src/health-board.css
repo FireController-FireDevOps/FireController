@@ -50,7 +50,7 @@
 }
 .health-when {
   color: var(--fc-surface_muted, #666874);
-  font-size: 0.82rem;
+  font-size: var(--text-s);
   white-space: nowrap;
 }
 
@@ -94,18 +94,18 @@
   stroke-linejoin: round;
 }
 .health-tile strong {
-  font-size: 0.98rem;
+  font-size: var(--text-l);
   overflow-wrap: anywhere;
 }
 .health-tile span {
   grid-column: 1 / -1;
-  font-size: 0.84rem;
+  font-size: var(--text-m);
   font-weight: 500;
   white-space: nowrap;
 }
 .health-note-line {
   color: var(--fc-canvas_muted, #666874);
-  font-size: 0.9rem;
+  font-size: var(--text-l);
 }
 
 .health-title {
@@ -133,7 +133,7 @@
 .health-area h4 {
   margin: 0;
   padding: 15px 0 0 18px;
-  font-size: 0.95rem;
+  font-size: var(--text-l);
   font-weight: 700;
 }
 .health-rows > li + li {
@@ -144,7 +144,7 @@
   align-items: center;
   gap: 14px;
   padding: 11px 18px;
-  cursor: pointer;
+  font-weight: 400;
   list-style: none;
 }
 .health-issue > summary::-webkit-details-marker {
@@ -172,12 +172,12 @@
   min-width: 0;
 }
 .health-what strong {
-  font-size: 0.98rem;
+  font-size: var(--text-xl);
   font-weight: 660;
 }
 .health-what span {
   color: var(--fc-surface_muted, #666874);
-  font-size: 0.88rem;
+  font-size: var(--text-m);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -197,14 +197,12 @@
 }
 .health-more a,
 .computer-alert a {
-  font-size: 0.88rem;
+  font-size: var(--text-m);
   font-weight: 650;
 }
 .health-more summary,
 .computer-card > details > summary {
-  cursor: pointer;
-  font-size: 0.88rem;
-  font-weight: 620;
+  font-size: var(--text-m);
 }
 
 .computer-card {
@@ -224,7 +222,7 @@
 }
 .computer-card h3 {
   margin: 0;
-  font-size: 1.08rem;
+  font-size: var(--text-title);
 }
 .computer-card > header .health-when {
   margin-left: auto;
@@ -234,14 +232,14 @@
   border-radius: 6px;
   background: #fbe6d0;
   color: #252833;
-  font-size: 0.92rem;
+  font-size: var(--text-l);
 }
 :is(.place-worse, .place-quiet) > .computer-alert {
   background: #fbdcd8;
 }
 .computer-line {
   color: var(--fc-surface_muted, #666874);
-  font-size: 0.86rem;
+  font-size: var(--text-m);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -275,12 +273,12 @@
   stroke-linecap: round;
 }
 .computer-dials strong {
-  font-size: 0.92rem;
+  font-size: var(--text-l);
   font-weight: 720;
 }
 .computer-dials span {
   color: var(--fc-surface_muted, #666874);
-  font-size: 0.78rem;
+  font-size: var(--text-s);
   line-height: 1.3;
 }
 .dial-fine .dial-fill {
@@ -297,7 +295,7 @@
 }
 .computer-event {
   margin-top: 10px;
-  font-size: 0.88rem;
+  font-size: var(--text-m);
 }
 .computer-event .item-meta {
   margin-bottom: 2px;

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import type { ProjectRole } from './types';
+import { DetailGap } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
@@ -83,7 +84,7 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
       <ReadState error={roles.error} loading={roles.isPending} empty={false}>
         {roles.data && (
           <>
-            {held.length === 0 && <p className="muted">This worker holds no project role.</p>}
+            {held.length === 0 && <p className="empty-line">This worker holds no project role.</p>}
             <ul className="project-role-list">
               {listedRoles(roles.data).map((role) => (
                 <li key={role.role}>
@@ -188,7 +189,9 @@ function RoleHistory({ role }: { role: string }) {
             <li key={row.revision}>
               <strong>Revision {row.revision}</strong>: {row.worker_id || 'Vacant'}{' '}
               <span className="item-meta">
-                Changed by {row.actor_worker_id || row.actor_id} · <RelativeTime value={row.created_at} />
+                Changed by {row.actor_worker_id || row.actor_id}
+                <DetailGap />
+                <RelativeTime value={row.created_at} />
               </span>
             </li>
           ))}

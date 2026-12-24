@@ -169,13 +169,14 @@ async function take(request, response) {
   const running = work();
   running.catch(() => undefined);
   try {
-    const { image, text, state, page_height, scrolled_to, section_found, cut_off, failed_requests } =
+    const { image, text, state, address, page_height, scrolled_to, section_found, cut_off, failed_requests } =
       await Promise.race([running, abandoned]);
     if (image.length > MAX_IMAGE) throw new Error('size');
     let words = Buffer.from(text).subarray(0, MAX_TEXT).toString('utf8');
     while (Buffer.byteLength(words) > MAX_TEXT) words = words.slice(0, -1);
     answer(response, 200, {
       state: state === 'ready' ? 'ready' : 'still_loading',
+      address,
       page_height,
       scrolled_to,
       section_found,

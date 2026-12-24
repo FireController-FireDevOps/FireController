@@ -1012,6 +1012,7 @@ var baselineSchema = []string{
 	`CREATE TABLE review_automatic_selections(selection_id TEXT PRIMARY KEY REFERENCES review_selections(id),project_id TEXT NOT NULL REFERENCES projects(id),scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),basis_sha256 TEXT NOT NULL CHECK(length(basis_sha256)=64),settled_basis_sha256 TEXT NOT NULL DEFAULT '',pull_number INTEGER NOT NULL DEFAULT 0 CHECK(pull_number BETWEEN 0 AND 2147483647),pull_basis_sha256 TEXT NOT NULL DEFAULT '',actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,credential_id TEXT NOT NULL,UNIQUE(project_id,basis_sha256))`,
 	reviewAutoEnrollTableSQL,
 	reviewMergeCIPassesTableSQL,
+	reviewCIGateOnlyFailuresTableSQL,
 	reviewRecordFixesTableSQL,
 	reviewRecordFixesIndexSQL,
 	`CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`,
@@ -1097,6 +1098,8 @@ var baselineSchema = []string{
 	inboxForwardingIndex,
 	namedCIWatchSchema,
 	namedCIWatchPendingIndex,
+	jobChangesRecentIndexSQL,
+	importRevisionIndexSQL,
 	`CREATE INDEX jobs_project_order ON jobs(project_id, id)`,
 	`CREATE INDEX jobs_project_worker_order ON jobs(project_id, worker_id, id)`,
 	`CREATE INDEX jobs_project_status_order ON jobs(project_id, status, id)`,
@@ -1367,14 +1370,14 @@ var baselineSchema = []string{
 // baselineDomainVersions is the schema version recorded for each storage domain.
 var baselineDomainVersions = map[string]int{
 	"connector_events":                  2,
-	"coordination_import":               2,
+	"coordination_import":               3,
 	"credential_labels":                 1,
 	"history_collection":                1,
 	"inbox":                             15,
 	"inbox_attention":                   4,
 	"instance_health":                   14,
 	"job_progress_retention":            1,
-	"jobs":                              24,
+	"jobs":                              25,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1417,7 +1420,7 @@ var baselineDomainVersions = map[string]int{
 	"review_round_adoption":             1,
 	"review_rounds":                     6,
 	"review_route_policy":               3,
-	"review_scheduling":                 5,
+	"review_scheduling":                 6,
 	"review_selection":                  1,
 	"review_selection_decision_history": 1,
 	"review_source_refresh":             3,
@@ -1498,6 +1501,14 @@ const reviewMergeCIPassesTableSQL = `CREATE TABLE review_merge_ci_passes(project
 // live.
 var MergeCIPassStep = []string{reviewMergeCIPassesTableSQL}
 
+// review_ci_gate_only_failures names the PR heads whose stored CI failure is
+// only FireController's own review gate, so the head's real CI is not red.
+const reviewCIGateOnlyFailuresTableSQL = `CREATE TABLE review_ci_gate_only_failures(project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),head_sha TEXT NOT NULL CHECK(length(head_sha)=40),PRIMARY KEY(project_id,pull_number))`
+
+// CIGateOnlyFailureStep upgrades review_scheduling v4 to v5. Remove it after it
+// is live.
+var CIGateOnlyFailureStep = []string{reviewCIGateOnlyFailuresTableSQL}
+
 // review_record_fixes keeps each damaged review record that a person or
 // FireController put right, exactly as it was, with who did what and why. Pull
 // 0 is the project's own settings.
@@ -1505,7 +1516,7 @@ const reviewRecordFixesTableSQL = `CREATE TABLE review_record_fixes(id INTEGER P
 
 const reviewRecordFixesIndexSQL = `CREATE INDEX review_record_fixes_pull ON review_record_fixes(project_id,pull_number,record,channel)`
 
-// RecordFixesStep upgrades review_scheduling v4 to v5. Remove it after it is
+// RecordFixesStep upgrades review_scheduling v5 to v6. Remove it after it is
 // live.
 var RecordFixesStep = []string{reviewRecordFixesTableSQL, reviewRecordFixesIndexSQL}
 

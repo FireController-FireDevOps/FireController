@@ -8,11 +8,15 @@ import { WorkerNameEditor } from './worker-name-editor';
 import { WorkerRoleBriefPanel } from './worker-role-brief';
 import { ProjectRolesPanel } from './project-roles';
 
-const draft = vi.hoisted(() => ({ next: [] as [unknown, unknown][] }));
+const draft = vi.hoisted(() => ({
+  next: [] as [unknown, unknown][],
+  effects: [] as { run: () => unknown; deps?: readonly unknown[] }[],
+}));
 vi.mock('react', async (original) => {
   const react = await original<typeof import('react')>();
   return {
     ...react,
+    useEffect: (run: () => unknown, deps?: readonly unknown[]) => void draft.effects.push({ run, deps }),
     useState: <T,>(initial?: T) => {
       const next = draft.next[0];
       const value = next && Object.is(initial, next[0]) ? (draft.next.shift()?.[1] as T) : initial;
@@ -141,5 +145,55 @@ it('keeps ordinary role brief conflict guidance unlocked', () => {
     expect(html).not.toContain('earlier role brief save result is unknown');
   } finally {
     draft.next = [];
+  }
+});
+
+it('reads the current role brief after a refused save and keeps the draft', async () => {
+  const conflict = new ApiError('role_brief_revision_conflict', 'Private', 409);
+  const latest = { worker_id: worker.id, revision: 2, body: 'Latest text' };
+  const read = vi.fn(async () => latest);
+  const client = new QueryClient();
+  const key = ['session', 'project_one'];
+  const briefKey = [...key, 'worker-role-brief', worker.id];
+  client.setQueryData(briefKey, { worker_id: worker.id, revision: 1, body: 'Stored' });
+  const value = {
+    session: {
+      api: { workerRoleBrief: read },
+      worker: null,
+      actions: new BrowserActionMemory(),
+      controller: new AbortController(),
+      projectController: new AbortController(),
+    },
+    key,
+  } as unknown as WorkspaceValue;
+  const view = () => {
+    draft.next = [
+      [undefined, { expectedRevision: 1, body: 'Unsent role brief' }],
+      [undefined, conflict],
+    ];
+    draft.effects = [];
+    try {
+      return renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider value={value}>
+            <WorkerRoleBriefPanel workerId={worker.id} editable />
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>,
+      );
+    } finally {
+      draft.next = [];
+    }
+  };
+  try {
+    expect(view()).not.toContain('Current text');
+    draft.effects.find((effect) => effect.deps?.includes(conflict))?.run();
+    await vi.waitFor(() => expect(client.getQueryData(briefKey)).toEqual(latest));
+    expect(read).toHaveBeenCalledTimes(1);
+    const html = view();
+    expect(html).toContain('Current text (revision 2)');
+    expect(html).toContain('Latest text');
+    expect(html).toContain('Unsent role brief');
+  } finally {
+    client.clear();
   }
 });

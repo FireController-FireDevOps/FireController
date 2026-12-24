@@ -1,7 +1,9 @@
 package reviewprovider
 
 import (
+	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +414,49 @@ func TestGroupedArchitectureOnlyPublicationImports(t *testing.T) {
 	})
 	if _, ok := architectureRows(strings.Replace(body, " · 2</summary>", " · 3</summary>", 1)); ok {
 		t.Fatal("ordinary declared count mismatch accepted")
+	}
+}
+
+// FireController #237 (24 Dec 2026): one of three architecture titles showed a
+// worker ID as inline code, and the reader gave up on the whole list.
+func TestArchitectureTitleWithInlineCodeImports(t *testing.T) {
+	var c realHostedCapture
+	if err := json.Unmarshal([]byte(readArchitectureFixture(t, "coderabbit-hosted-architecture-code-title-237.json")), &c); err != nil {
+		t.Fatal(err)
+	}
+	read := func(body string) HostedFindingInventory {
+		t.Helper()
+		snapshot := c.Snapshot
+		snapshot.Reviews = slices.Clone(snapshot.Reviews)
+		snapshot.Reviews[0].Body = body
+		got, err := ExtractHostedFindingsWithBaseline(snapshot, c.Baseline, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	body := c.Snapshot.Reviews[0].Body
+	got := read(body)
+	kinds := map[string]int{}
+	for _, f := range got.Findings {
+		kinds[f.Kind]++
+	}
+	if !got.Complete || len(got.CoverageLimits) != 0 || len(got.Findings) != 12 || kinds["architecture"] != 3 {
+		t.Fatal(got.Complete, got.Reason, got.CoverageLimits, len(got.Findings), kinds)
+	}
+	i := slices.IndexFunc(got.Findings, func(f HostedFinding) bool {
+		return strings.HasPrefix(f.Detail, "The new presence endpoint takes precedence")
+	})
+	if i < 0 || got.Findings[i].Severity != "info" {
+		t.Fatal("the finding with code in its title", i)
+	}
+	// Other markup, or code left open, is still unreadable and holds the merge.
+	title := "exact ID is <code>presence</code>.</summary>"
+	for _, other := range []string{"exact ID is <code>presence.</summary>", "exact ID is <kbd>presence</kbd>.</summary>", "exact ID is <code><b>presence</b></code>.</summary>"} {
+		edited := strings.Replace(body, title, other, 1)
+		if edited == body || read(edited).Complete {
+			t.Error("accepted", other)
+		}
 	}
 }
 

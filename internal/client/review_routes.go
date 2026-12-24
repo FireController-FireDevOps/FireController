@@ -50,11 +50,13 @@ type ReviewRoute struct {
 }
 
 // ReviewRouteDetail is a routed finding (Route, SourceAnchor, SourceFinding)
-// or, when Entry is set, a route entry with no finding behind it.
+// or, when Entry is set, a route entry with no finding behind it. The service
+// sends an entry alone, so the other three may be missing; ReviewFindingRoute
+// still refuses a routed finding without them.
 type ReviewRouteDetail struct {
-	Route         ReviewRoute           `json:"route"`
-	SourceAnchor  ReviewAnchor          `json:"source_anchor"`
-	SourceFinding ReviewEvidenceFinding `json:"source_finding"`
+	Route         ReviewRoute           `json:"route,omitempty,omitzero"`
+	SourceAnchor  ReviewAnchor          `json:"source_anchor,omitempty,omitzero"`
+	SourceFinding ReviewEvidenceFinding `json:"source_finding,omitempty,omitzero"`
 	Entry         *ReviewRouteEntry     `json:"entry,omitempty"`
 }
 
@@ -238,7 +240,7 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 		return ReviewRouteDetail{}, err
 	}
 	if value.Entry != nil {
-		if !validRouteEntry(*value.Entry, id, c.identity.ProjectID) || value.Route != (ReviewRoute{}) || value.SourceAnchor != (ReviewAnchor{}) {
+		if !validRouteEntry(*value.Entry, id, c.identity.ProjectID) || value.Route != (ReviewRoute{}) || value.SourceAnchor != (ReviewAnchor{}) || value.SourceFinding != (ReviewEvidenceFinding{}) {
 			return ReviewRouteDetail{}, invalidResponse()
 		}
 		return value, nil

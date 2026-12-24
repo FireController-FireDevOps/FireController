@@ -13,7 +13,7 @@ To take a picture from a computer instead, with its own view-only key, use the [
 ## What an agent can see
 
 - Only the project its connection selects, and only what its own key can already read. The page is opened as that key and that worker, so every request the page makes is checked as if the agent had made it.
-- Only pages of that project on this site. FireController puts the site and the caller's own project in front of the address, and rejects pictures that leave the configured origin. The connected-apps pages are outside a project, and the server refuses them to a picture sign-in as well.
+- Only pages of that project on this site. FireController puts the site and the caller's own project in front of the address, and rejects pictures that leave the configured origin. It also refuses a picture when the website moved on to another page or project, so the address in the answer is always the page in the picture. The connected-apps pages are outside a project, and the server refuses them to a picture sign-in as well.
 - Only looking. The sign-in made for a picture can't change anything, covers one project, ends within two minutes, can't be renewed and stops working at once if the key loses its access. Controls that a view-only visitor doesn't get are missing from the picture, and so are the manager-only parts of Settings, such as the login list.
 
 Pictures are returned to the agent and are not stored.

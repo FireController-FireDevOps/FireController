@@ -886,7 +886,7 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 			result.Action = "Read approved_work on the job (job_read, CLI: jobs read) and finish that work. If it is already done, or the user no longer wants it, empty approved_work in the edit that finishes the job. If you are only checking the result, ask the builder about it; don't empty the field just to get the check through."
 		case "closing_incomplete":
 			result.Message = "A job can't finish without its result and a pick for the What changed page. Nothing was changed."
-			result.Action = "Send whichever is missing together with status completed: result with delivered (CLI: --result), and what_changed with size big (with title and body), small (with a title) or none (nothing to see) (CLI: --change-size). If the job needs_check, send both without the status. If the work won't be done, send only dropped with a reason: redundant, replaced (with replaced_by), not_worth_it, not_needed or other (with note) (CLI: --drop)."
+			result.Action = "Send whichever is missing together with status completed: result with delivered (CLI: --result), and what_changed with size big (with title and body), small (with a title) or none (nothing to see) (CLI: --change-size). If the job needs_check, send both without the status. If you are its checker and what_changed is missing, ask the builder what it should say and send it in the same call as your check. If the work won't be done, send only dropped with a reason: redundant, replaced (with replaced_by), not_worth_it, not_needed or other (with note) (CLI: --drop)."
 		case "change_size_required":
 			result.Message = "A new What changed entry has to say how big it is. Nothing was changed."
 			result.Action = "Add size to what_changed (CLI: --change-size): big if people will use or notice it, small for a one-liner under Smaller changes. If there is nothing to see, send size none without a title."
@@ -959,6 +959,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "review_settings_lost":
 			result.Message = "No earlier review settings of this project can be read, so nothing was changed."
 			result.Action = "Set reviews up again with review_execution_configure, and the required channels with setting_set."
+		case "ci_pass_ended":
+			result.Message = "This pass has ended: FireController has read this commit's CI as failed since. Nothing was passed."
+			result.Action = "Check the required checks on GitHub again. If they all pass now and the CI still can't be read, pass the commit with a new idempotency key."
 		case "ci_pass_failed_checks":
 			result.Message = "FireController read this commit's CI and a required check failed, so it can't be passed."
 			result.Action = "Fix the failing check or rerun it. review_ci_pass is only for CI that can't be read."

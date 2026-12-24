@@ -339,7 +339,7 @@ export async function capture(browser, { origin, target, size, full = false, coo
       return {
         image,
         text,
-        page: new URL(page.url()).pathname,
+        address: page.url().slice(origin.length),
         state,
         page_height: height,
         scrolled_to: full ? 0 : Math.round(scrolled),

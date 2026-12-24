@@ -78,7 +78,7 @@ func subagentDefinitions() []definition {
 	}
 	key := text(128)
 	key["description"] = "Explicit idempotency key; recover an unknown outcome with this same key and exact request."
-	id := map[string]any{"type": "string", "pattern": "^review_run_[a-f0-9]{32}$"}
+	id := prefixedID("review_run_")
 	sha := map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$", "minLength": 40, "maxLength": 40}
 	decision := map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}}
 	finding := object(map[string]any{"title": text(500), "detail": map[string]any{"type": "string", "maxLength": 16384}, "severity": map[string]any{"type": "string", "enum": []string{"info", "low", "medium", "high", "unknown"}}, "disposition": map[string]any{"type": "string", "enum": []string{"unadjudicated", "accepted", "rejected", "deferred"}}, "reason": text(2048)}, "title", "detail", "severity")

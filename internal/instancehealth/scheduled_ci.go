@@ -43,7 +43,7 @@ func (m *Monitor) scheduledCI(ctx context.Context, w core.ProjectBranchWatch, br
 			}
 		}
 	}
-	reader := m.config.BranchCI(ctx, w.ProjectID)
+	reader := m.branchCIReader(ctx, w.ProjectID)
 	if reader == nil || w.RepositoryID <= 0 || ctx.Err() != nil {
 		keepOpen()
 		return
