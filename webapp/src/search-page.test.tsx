@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
-import { SearchPage } from './search-page';
+import { restartSearch, SearchPage } from './search-page';
 import { highlightParts, searchTerms } from './search-words';
 import type { SearchItem, SearchResults } from './types';
 import { WorkspaceContext } from './workspace';
@@ -174,6 +174,26 @@ describe('search page', () => {
     } finally {
       fixture.paging = undefined;
     }
+  });
+
+  it('asks to restart an outdated rank cursor without retrying it', () => {
+    fixture.query.error = new ApiError('search_cursor_changed', 'private upstream location', 409);
+    const html = page('/projects/project_one/search?q=backup&kind=job');
+    expect(html).toContain('Search results changed. Restart the search from the first page.');
+    expect(html).toContain('Restart search');
+    expect(html).not.toContain('>Retry</button>');
+    expect(html).not.toContain('Previous matches');
+    expect(html).not.toContain('private upstream location');
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const reset = vi.fn();
+    restartSearch(client, ['scope'], 'backup', 'job', reset);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ['scope', 'search', 'backup', 'job', ''],
+      exact: true,
+      refetchType: 'none',
+    });
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('tells the reader to narrow a broad query instead of retrying', () => {
@@ -383,10 +403,10 @@ describe('search words', () => {
 
 describe('search request', () => {
   afterEach(() => vi.unstubAllGlobals());
-  const json = (value: unknown) =>
-    new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+  const json = (value: unknown, status = 200) =>
+    new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 
-  async function searched(value: unknown, kind?: SearchItem['kind']) {
+  async function searched(value: unknown, kind?: SearchItem['kind'], status = 200) {
     vi.stubGlobal('location', { origin: 'https://service.example' });
     const client = new Api('synthetic-private-token', 'project_one');
     const fetch = vi
@@ -395,12 +415,19 @@ describe('search request', () => {
       .mockResolvedValueOnce(
         json({ id: 'project_one', name: 'One', github_repository_id: 1, repository: 'owner/repository' }),
       )
-      .mockResolvedValueOnce(json(value));
+      .mockResolvedValueOnce(json(value, status));
     vi.stubGlobal('fetch', fetch);
     await client.connect();
-    const result = await client.search({ query: 'backup', ...(kind ? { kind } : {}) });
+    const result = await client.search({ query: 'backup', ...(kind ? { kind } : {}), ...(status === 409 ? {cursor: 'expired_cursor'} : {}) });
     return { result, url: String(fetch.mock.calls[2][0]) };
   }
+
+  it('retains the exact stale-rank error from the authenticated search request', async () => {
+    await expect(searched({
+      error: {code: 'search_cursor_changed', message: 'Search results changed. Restart the search from the first page.'},
+      request_id: 'request-search',
+    }, 'job', 409)).rejects.toMatchObject({code: 'search_cursor_changed', status: 409});
+  });
 
   it('sends the words and kind, and accepts matching results', async () => {
     const { result, url } = await searched(
