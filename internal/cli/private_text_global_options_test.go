@@ -17,6 +17,8 @@ func TestPrivateTextMutationGlobalOptionsRespectEveryValueSlot(t *testing.T) {
 		{"inbox", "send", []string{"--key", "--to", "--body", "--body-file", "--reply-to"}},
 		{"notes", "add", []string{"--key", "--worker", "--job", "--phase", "--kind", "--body", "--body-file"}},
 		{"notes", "update", []string{"--key", "--worker", "--job", "--phase", "--kind", "--body", "--body-file", "--expect-revision", "--status", "--reason"}},
+		{"roles", "set", []string{"--key", "--expect-revision"}},
+		{"workers", "role-set", []string{"--key", "--expect-revision", "--body", "--body-file", "--worker"}},
 	}
 	for _, family := range families {
 		for _, option := range family.flags {

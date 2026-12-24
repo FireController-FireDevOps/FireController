@@ -516,6 +516,11 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 // the next option. Assigned forms and note booleans take no following token.
 func privateTextMutationOption(command, operation, argument string) bool {
 	switch command + " " + operation {
+	case "roles set":
+		return argument == "--key" || argument == "--expect-revision"
+	case "workers role-set":
+		return argument == "--key" || argument == "--expect-revision" || argument == "--body" ||
+			argument == "--body-file" || argument == "--worker"
 	case "jobs create":
 		return argument == "--key" || argument == "--title" || argument == "--brief" ||
 			argument == "--brief-file" || argument == "--worker" || argument == "--status"

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -29,6 +29,11 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   );
   const input = action.retained?.input ?? draft;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  const refetch = brief.refetch;
+  // The save was refused because the text changed, so read it again: the event feed may have missed it.
+  useEffect(() => {
+    if (conflict) void refetch();
+  }, [conflict, action.error, refetch]);
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!input || !editable) return;
@@ -86,6 +91,12 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
                 ? 'The latest retry was refused because the role brief changed.'
                 : 'The role brief changed since you opened it. Cancel and edit the current text.'}
             </p>
+          )}
+          {conflict && brief.data && brief.data.revision !== input.expectedRevision && (
+            <>
+              <p className="field-note">Current text (revision {brief.data.revision})</p>
+              <p className="worker-role-brief-body">{brief.data.body}</p>
+            </>
           )}
           {action.retained?.uncertain && (
             <p className="notice" role="alert">
