@@ -33,7 +33,7 @@ func TestLostHostedRequestIsReleasedAfterTwoReadings(t *testing.T) {
 	}
 	recover := func() RecoveredHosted {
 		t.Helper()
-		result, err := RecoverHosted(t.Context(), p, f.captures, f.engine, f.project, a.ID, f.capability.ID, query.PostingActor, f.hosted.providerActor())
+		result, err := RecoverHosted(t.Context(), p, f.hostedCaptures, f.engine, f.project, a.ID, f.capability.ID, query.PostingActor, f.hosted.providerActor())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,12 +75,12 @@ func TestFoundOrUnreadableHostedRequestIsNotLost(t *testing.T) {
 		t.Fatal(released, err)
 	}
 	p.alterSnapshot = func(s *reviewprovider.HostedPublicationSnapshot) { s.Complete = false }
-	if got, err := RecoverHosted(t.Context(), p, f.captures, f.engine, f.project, a.ID, f.capability.ID, query.PostingActor, f.hosted.providerActor()); err != nil || got.State != "uncertain" || got.Reason != "observation_incomplete" {
+	if got, err := RecoverHosted(t.Context(), p, f.hostedCaptures, f.engine, f.project, a.ID, f.capability.ID, query.PostingActor, f.hosted.providerActor()); err != nil || got.State != "uncertain" || got.Reason != "observation_incomplete" {
 		t.Fatal(got, err)
 	}
 	// The comment shows up late: the review carries on under it.
 	p.alterSnapshot = nil
-	got, err := RecoverHosted(t.Context(), p, f.captures, f.engine, f.project, a.ID, f.capability.ID, query.PostingActor, f.hosted.providerActor())
+	got, err := RecoverHosted(t.Context(), p, f.hostedCaptures, f.engine, f.project, a.ID, f.capability.ID, query.PostingActor, f.hosted.providerActor())
 	if err != nil || got.TriggerCommentID != 200 {
 		t.Fatal(got, err)
 	}
