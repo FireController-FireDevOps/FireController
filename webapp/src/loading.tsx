@@ -184,9 +184,6 @@ export function DeliveryHeroSkeleton() {
             <br />
             <span className="skeleton-ink">&nbsp;</span>
           </p>
-          <span className="project-introduction-link">
-            <span className="skeleton-ink">&nbsp;</span>
-          </span>
         </div>
       </section>
       <section className="hero delivery-merge-head">

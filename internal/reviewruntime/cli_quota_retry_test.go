@@ -257,10 +257,7 @@ func TestCLIExhaustionArtifactMissingInvalidAndAgedSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "cancelled"
-			if scenario == "aged" {
-				want = "queued"
-			}
+			want := "queued" // Without usable proof the unused request simply runs again.
 			if scenario == "unavailable" {
 				want = "preparing"
 			}

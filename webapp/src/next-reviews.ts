@@ -77,7 +77,7 @@ export const reviewFixesPending: ReviewChannelPosition = {
 const fileLimitHold: ReviewChannelPosition = {
   text: 'Too many files',
   description:
-    'This PR exceeds the project’s Maximum review size. Reduce the file count or explicitly request a review with the file-limit override.',
+    'This PR exceeds the project’s Maximum review size. Split the PR, or request a review with the file-limit override.',
 };
 const laneHolds = new Map<string, ReviewChannelPosition>([
   [

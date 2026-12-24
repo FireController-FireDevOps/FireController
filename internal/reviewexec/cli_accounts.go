@@ -64,7 +64,7 @@ func (e *Engine) availableCLIAccount(ctx context.Context, q EvidenceQuery, capab
 	}
 	var retryAt time.Time
 	for _, login := range logins {
-		due, err := cliAccountRetryDeadline(ctx, q, login, now)
+		due, err := e.cliAccountRetryDeadline(ctx, q, login, now)
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -125,7 +125,7 @@ func (e *Engine) operationWaitView(ctx context.Context, q EvidenceQuery, o Opera
 	pooled := capability.cliPooled(o.Channel)
 	now := e.sampleExecutionTime()
 	if !pooled {
-		retryAt, err := cliAccountRetryDeadline(ctx, q, capability, now)
+		retryAt, err := e.cliAccountRetryDeadline(ctx, q, capability, now)
 		if err != nil {
 			return nil, err
 		}

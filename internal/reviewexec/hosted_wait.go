@@ -201,6 +201,9 @@ func historicalCooldownOperation(ctx context.Context, q EvidenceQuery, o Operati
 	if o.AttemptID == a.ID {
 		return o, nil
 	}
+	if original, interrupted, err := historicalInterruptedOperation(ctx, q, o, a); err != nil || interrupted {
+		return original, err
+	}
 	if o.Channel == "cli" {
 		return historicalCLIExhaustionOperation(ctx, q, o, a)
 	}

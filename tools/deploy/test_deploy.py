@@ -1722,6 +1722,11 @@ class RestoreProofInstall(unittest.TestCase):
             queue = (root / "restore-proof" / deploy.BATCH_QUEUE).read_text()
             self.assertIn("TimeoutStartSec=infinity", queue)
             self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
+            key = (root / "restore-proof" / deploy.BACKUP_KEY[1]).read_text()
+            # The dash keeps a failed key copy from failing the batch.
+            self.assertRegex(key, "(?m)^ExecStartPost=-.* /custom/operator-offsite-v1/backup_key.py --tries 3$")
+            # The batch's sandbox is read-only elsewhere, so statuses need this.
+            self.assertRegex(key, "(?m)^ReadWritePaths=-/custom/operator-health$")
             timeout = (root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT).read_text()
             self.assertEqual(timeout, "[Service]\nTimeoutStartSec=93900s\n")
             policy = (root / "restore-proof" / deploy.NEEDRESTART).read_text()
@@ -1732,6 +1737,9 @@ class RestoreProofInstall(unittest.TestCase):
         install = run.call_args.args[0][-1]
         installed_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BATCH_QUEUE
         self.assertLess(install.index(installed_dropin), install.index("systemctl daemon-reload"))
+        key_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BACKUP_KEY[1]
+        self.assertLess(install.index("/custom/operator-offsite-v1/backup_key.py"), install.index(key_dropin))
+        self.assertLess(install.index(key_dropin), install.index("systemctl daemon-reload"))
         proof_dropin = "/etc/systemd/system/firecontroller-restore-proof.service.d/" + deploy.RESTORE_PROOF_TIMEOUT
         self.assertIn(str(root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT), scp)
         self.assertLess(install.index(proof_dropin), install.index("systemctl daemon-reload"))

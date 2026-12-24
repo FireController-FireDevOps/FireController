@@ -25,16 +25,26 @@ type hostedCheckReader interface {
 	ObserveHostedCheck(context.Context, string, string, time.Time, time.Time, int64) (reviewprovider.HostedActivity, error)
 }
 
+// observedHostedCheck is what one pass proved about the review's own check.
+type observedHostedCheck struct {
+	running, stopped bool
+	// ended means a newer imported review settled the attempt.
+	ended bool
+	// finishedAt is set once an earlier pass had already seen the check end,
+	// so this pass's source read came after it.
+	finishedAt time.Time
+}
+
 // observeHostedCheck binds a progress or stop observation to the original
 // trigger. A missing or ambiguous read cannot settle the attempt.
-func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery, settle bool) (stopped, ended bool) {
+func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery, settle bool) (seen observedHostedCheck) {
 	checks, ok := reader.(hostedCheckReader)
 	if !ok || trigger.CreatedAt.IsZero() || attempt.Anchor == nil {
-		return false, false
+		return observedHostedCheck{}
 	}
 	prior, err := engine.ReadHostedAttemptActivity(ctx, project, attempt)
 	if err != nil {
-		return false, false
+		return observedHostedCheck{}
 	}
 	var checkID int64
 	if prior != nil {
@@ -44,7 +54,7 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 	if checkID == 0 {
 		publications, err := engine.NewerHostedPublications(ctx, attempt, trigger.CreatedAt)
 		if err != nil {
-			return false, false
+			return observedHostedCheck{}
 		}
 		for _, publication := range publications {
 			if publication.HeadSHA == attempt.Anchor.CandidateSHA && !publication.RequestedAt.IsZero() &&
@@ -55,7 +65,7 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 	}
 	activity, err := checks.ObserveHostedCheck(ctx, repository, attempt.Anchor.CandidateSHA, trigger.CreatedAt, startedBefore, checkID)
 	if err != nil || activity.SourceID <= 0 || checkID != 0 && activity.SourceID != checkID {
-		return false, false
+		return observedHostedCheck{}
 	}
 	started := activity.StartedAt
 	if started.IsZero() {
@@ -66,7 +76,7 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 	}
 	if started.IsZero() || started.Before(trigger.CreatedAt) || started.After(activity.ObservedAt) ||
 		checkID != 0 && prior.CheckStartedAt != started.UTC().Format(time.RFC3339Nano) {
-		return false, false
+		return observedHostedCheck{}
 	}
 	v := reviewexec.ActivityEvidence{
 		AttemptID: attempt.ID, HeadSHA: attempt.Anchor.CandidateSHA, Kind: "hosted_check_observed",
@@ -77,7 +87,7 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 	// identity. A successful check may still publish a result after it ends.
 	if activity.State != "active" {
 		if activity.State != "idle" || activity.CompletedAt.IsZero() || activity.CompletedAt.Before(started) || activity.CompletedAt.After(activity.ObservedAt) {
-			return false, false
+			return observedHostedCheck{}
 		}
 		v.CheckFinishedAt = activity.CompletedAt.UTC().Format(time.RFC3339Nano)
 		switch activity.Conclusion {
@@ -86,15 +96,22 @@ func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine
 		}
 	}
 	if err := engine.RecordActivityEvidence(ctx, project, attempt.ID, v); err != nil {
-		return false, false
+		return observedHostedCheck{}
 	}
+	seen.running = v.CheckFinishedAt == ""
 	if prior != nil && prior.CheckFinishedAt != "" {
-		return prior.CheckStopped && v.CheckStopped, false
+		seen.stopped = prior.CheckStopped && v.CheckStopped
+		if !seen.running {
+			seen.finishedAt, _ = time.Parse(time.RFC3339Nano, prior.CheckFinishedAt)
+		}
+		return seen
 	}
 	if settle && activity.CheckStatus == "in_progress" {
-		return false, settleFromNewerHostedReview(ctx, checks, engine, attempt, repository, v, started)
+		seen.ended = settleFromNewerHostedReview(ctx, checks, engine, attempt, repository, v, started)
+		return seen
 	}
-	return v.CheckStopped, false
+	seen.stopped = v.CheckStopped
+	return seen
 }
 
 func settleFromNewerHostedReview(ctx context.Context, checks hostedCheckReader, engine *reviewexec.Engine, attempt reviewexec.Attempt, repository string, original reviewexec.ActivityEvidence, started time.Time) bool {
@@ -138,28 +155,53 @@ func (d *HostedDriver) observeAbandonedHostedCheck(ctx context.Context, candidat
 		reviewprovider.HostedTriggerRecovery{CommentID: triggerID, CreatedAt: triggerAt}, true)
 }
 
-// hostedSupersededGrace is the minimum trigger age for settling a proven
-// failed check whose PR moved or closed.
+// hostedStopConfirmation is how long after its check ended a review whose
+// PR moved is read once more before it is settled. A result published
+// around the end is found by that read.
+const hostedStopConfirmation = 3 * time.Minute
+
+// hostedSupersededGrace is the trigger age after which a review whose PR
+// moved or closed is settled without waiting for that second read.
 var hostedSupersededGrace = 40 * time.Minute
 
 type hostedPullReader interface {
 	Pull(context.Context, string, int64) (reviewprovider.Pull, error)
 }
 
-// hostedTriggerSuperseded verifies source movement after the grace. The
-// caller must separately prove the original provider check stopped, and pass
+// hostedMovedSettlement names the reason that ends a review with no usable
+// result once its check is over, or "" to keep waiting. The caller passes
 // this pass's fresh read time: a reused unchanged capture keeps its first
 // observation time, which never ages past the grace (FireController #203).
-func hostedTriggerSuperseded(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, observedAt time.Time) bool {
+// Only a PR that really moved is settled (hostedMove).
+func hostedMovedSettlement(reason string, check observedHostedCheck, triggered, observedAt time.Time) string {
+	confirmed := !check.finishedAt.IsZero() && observedAt.Sub(check.finishedAt) >= hostedStopConfirmation
+	aged := !triggered.IsZero() && observedAt.Sub(triggered) >= hostedSupersededGrace
+	switch {
+	case !confirmed && !aged || check.running:
+		return ""
+	case reason == "publication_not_proven" && check.stopped:
+		return reviewexec.HostedSupersededReason
+	case reason == "comparison_unproven":
+		// CodeRabbit finished, but its range is not the one asked for.
+		return reviewexec.HostedComparisonChangedReason
+	}
+	return ""
+}
+
+// hostedMove reads the PR afresh and reports whether it moved away from the
+// posted comparison: a new head, another base branch, or no longer open.
+// The base branch's own new commits don't count; a review survives those.
+func hostedMove(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor) (reviewexec.HostedMove, bool) {
 	pulls, ok := reader.(hostedPullReader)
-	if !ok || trigger.CreatedAt.IsZero() || observedAt.Sub(trigger.CreatedAt) < hostedSupersededGrace {
-		return false
+	if !ok {
+		return reviewexec.HostedMove{}, false
 	}
 	pull, err := pulls.Pull(ctx, repository, anchor.PullNumber)
 	if err != nil || pull.Number != anchor.PullNumber || pull.HeadSHA == "" {
-		return false
+		return reviewexec.HostedMove{}, false
 	}
-	return pull.HeadSHA != anchor.CandidateSHA || pull.State != "open"
+	return reviewexec.HostedMove{HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef, State: pull.State},
+		pull.HeadSHA != anchor.CandidateSHA || pull.State != "open" || pull.BaseRef != "" && pull.BaseRef != anchor.BaseRef
 }
 
 // RecoveredHosted reports one bounded recovery pass, not policy sufficiency or
@@ -198,7 +240,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		result.Reason = "already_completed"
 		return result, nil
 	}
-	if attempt.State == "rate_limited" || attempt.State == "failed" && (bound.Operation.Reason == "hosted_review_skipped" || bound.Operation.Reason == "target_superseded" || bound.Operation.Reason == reviewexec.HostedFinishedIncompleteReason) {
+	if attempt.State == "rate_limited" || attempt.State == "failed" && (bound.Operation.Reason == "hosted_review_skipped" || bound.Operation.Reason == reviewexec.HostedSupersededReason || bound.Operation.Reason == reviewexec.HostedComparisonChangedReason || bound.Operation.Reason == reviewexec.HostedFinishedIncompleteReason) {
 		result.Reason = bound.Operation.Reason
 		return result, nil
 	}
@@ -354,15 +396,26 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
 	if err != nil || !captured.Complete {
 		if err == nil && captured.rejectionState == "" && !captured.commandFinished && !captured.publicationFinished {
-			stopped, ended := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger, settle)
-			if ended {
+			check := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger, settle)
+			if check.ended {
 				result.State, result.Reason = "cancelled", reviewexec.HostedEndedWithoutResultReason
 				return result, nil
 			}
-			if settle && stopped && attempt.State == "active" && captured.Reason == "publication_not_proven" && hostedTriggerSuperseded(ctx, reader, repository.FullName, anchor, trigger, snapshot.ObservedAt) {
-				result.State, result.Reason = "failed", "target_superseded"
-				_, err = engine.Advance(ctx, project, attempt.ID, attempt.Revision, result.State, result.Reason, externalID)
-				return result, err
+			if settle && attempt.State == "active" {
+				if reason := hostedMovedSettlement(captured.Reason, check, trigger.CreatedAt, snapshot.ObservedAt); reason != "" {
+					if move, moved := hostedMove(ctx, reader, repository.FullName, anchor); moved {
+						// Pushes still arriving would stop the replacement too.
+						if reason == reviewexec.HostedSupersededReason && move.State == "open" && move.HeadSHA != anchor.CandidateSHA && snapshot.ObservedAt.Sub(trigger.CreatedAt) < hostedSupersededGrace {
+							if quiet, err := engine.HostedHeadQuiet(ctx, project, anchor.PullNumber, move.HeadSHA, snapshot.ObservedAt); err != nil || !quiet {
+								result.State, result.Reason = attempt.State, captured.Reason
+								return result, err
+							}
+						}
+						result.State, result.Reason = "failed", reason
+						_, err = engine.SettleHostedMoved(ctx, attempt, reason, externalID, move)
+						return result, err
+					}
+				}
 			}
 		}
 		// On a pending result, backfill even when this pass reused identical

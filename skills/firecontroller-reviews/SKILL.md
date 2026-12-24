@@ -17,14 +17,14 @@ For newly created automatic requests or project/PR/channel activity without a kn
 
 For CI, use one background `fc reviews ci-wait` when you have a shell, rather than running polling subagents. Pin the known PR head and base, keep working, and use verified host completion delivery if available. Without a shell, use bounded MCP `wait_for_ci`. Neither a shell handle nor a bounded MCP wait is a durable wake. See [Waiting for CI](../../docs/ci-wait.md).
 
-A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line.
+A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line. They also report `hosted_review_running`: hold pushes, retargets and restacks on that PR until the review ends, unless they can't wait. If you do push, FireController asks for the lost review again by itself, within the usual limits.
 
 Check them after every fix push and before reporting a round as done, and check that the next allowed round is queued or that you know why not.
 
 How to decide a finding:
 
 - **Accepted:** only when you will fix it here. Automated reviewers flag eagerly; fix what could realistically cause harm, keep fixes proportional, and follow the project's own fix policy (e.g. AGENTS.md).
-- **Rejected:** we won't fix it, because it's wrong, far-fetched or not worth it. The reason says which. Never reject a major finding as not worth it.
+- **Rejected:** we won't fix it, because it's wrong, already handled, far-fetched or not worth it. The reason says which. Never reject a major finding as not worth it.
 - **Routed:** a valid finding still needs fixing and you won't fix it here. Route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target.
 - **Deferred:** real, but for later. It waits on its own list and never blocks the PR. Major findings are never deferred, and FireController refuses it.
 
@@ -42,18 +42,22 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 
 ## Working through a Hosted review
 
-- **While one is running,** prepare fixes locally and push them after it finishes. A push changes the head, and the provider can drop the review.
+- **While one is running,** prepare fixes locally. Push them, or retarget the PR, after it finishes. A push changes the head, and the provider can drop the review.
 - **When it finishes,** read every unresolved thread, current and outdated, on all pages, plus the latest summary, before judging CI. Check findings that appear only in the summary or outside the diff too.
 - **Resolve a thread** once its fix is in, or once a decision not to fix it here is recorded. An accepted finding stays open until its fix lands. Leave threads people wrote for them to close.
 - **Don't comment in CodeRabbit's threads.** Comments use up an hourly chat limit the whole account shares, and FireController needs it to ask about allowance.
 - **Ask for another full review** only when current findings are handled and none is running or rate limited. Handle requests already posted before asking for new ones.
-- **Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) when you start adding something new to it. Fixing review findings, however big, doesn't count. Mark it ready once everything it's meant to do is in; passing checks alone don't make it ready. Don't hold a finished PR in draft to wait for CI: reviews run alongside it and don't start on a draft.
+- **Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) when you start adding something new to it. Fixing review findings, however big, doesn't count. Mark it ready once everything it's meant to do is in; passing checks alone don't make it ready. Don't hold a finished PR in draft to wait for CI: reviews run alongside it and don't start on a draft. If substantial new work lands after its reviews finish, you may suggest another round to the user. Don't add one yourself or hold the PR for it. Fixes to findings don't count.
 - **When told to finish and close a PR's reviews,** close its lanes before pushing the last fix, or that push can start another round.
 - **Say "N more reviews",** or "N more after this" while one is pending. "More" never includes the pending one.
 
+## PR size
+
+A file limit changes how work is split, never where code belongs or what the change needs.
+
 ## Fixing related findings
 
-When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR or moving code to fit a file limit. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
+When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
 
 ## Stack updates
 

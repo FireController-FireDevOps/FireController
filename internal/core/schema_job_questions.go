@@ -83,16 +83,6 @@ const jobQuestionRepliesTableSQL = `CREATE TABLE job_question_replies (
 
 const jobQuestionRepliesIndexSQL = `CREATE INDEX job_question_replies_question ON job_question_replies(project_id,question_id,sequence)`
 
-// JobQuestionsStep upgrades jobs v17 to v18. Remove it after it is live.
-var JobQuestionsStep = []string{
-	usersTableSQL, userLoginsTableSQL,
-	`CREATE TABLE project_users (project_id TEXT PRIMARY KEY REFERENCES projects(id),user_id TEXT NOT NULL REFERENCES users(id),set_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
-	`CREATE TABLE job_questions (project_id TEXT NOT NULL,id TEXT NOT NULL,job_id TEXT NOT NULL,worker_id TEXT NOT NULL,actor_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),
-	 question TEXT NOT NULL,detail TEXT NOT NULL,options_json TEXT NOT NULL,recommended TEXT NOT NULL,held_step TEXT NOT NULL,blocker_id TEXT NOT NULL,state TEXT NOT NULL,
-	 withdraw_reason TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,id))`,
-	jobQuestionRepliesTableSQL, jobQuestionRepliesIndexSQL,
-}
-
 // PeopleStep upgrades jobs v22 to v23: everyone who signs in has their own
 // inbox, so the one person per project goes. The question tables are rebuilt,
 // children first, because SQLite can't make user_id optional in place.

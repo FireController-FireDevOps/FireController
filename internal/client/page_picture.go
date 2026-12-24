@@ -43,6 +43,8 @@ func pagePictureFailure(err error) error {
 		failure.Message, failure.Action = "Page pictures are turned off on this FireController.", "Don't retry. An operator can turn on settings.pages.pictures."
 	case pagepicturemodel.CodeUnavailable:
 		failure.Message, failure.Action = "Page pictures are turned on, but the page picture service is not set up.", "Don't retry. Tell the operator."
+	case pagepicturemodel.CodeUnprotected:
+		failure.Message, failure.Action = "The connection to the page picture service isn't protected, so no picture was asked for.", "Don't retry. Tell the operator: docs/page-pictures.md lists the connections that work, and the server's log says what is wrong with this one."
 	case pagepicturemodel.CodeBusy:
 		failure.Message, failure.Action = "Too many page pictures are waiting.", "Try again in about 30 seconds."
 	case pagepicturemodel.CodeNoPage:

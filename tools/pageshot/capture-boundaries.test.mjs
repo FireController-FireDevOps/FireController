@@ -150,14 +150,14 @@ test('canonical same-origin 404 remains NoPage, but foreign 404 refuses capture'
   }
 });
 
-function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false } = {}) {
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false, stuckClose = false } = {}) {
   const page = fakePage();
   const calls = { closed: 0, screenshots: 0, fonts: 0 };
   page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
   let loadingReads = 0;
   page.waitForTimeout = async () => { if (nearDeadline) await new Promise(resolve => setTimeout(resolve, 35)); };
   page.evaluate = async (fn, arg) => {
-    if (fn === captureLoadingState ? stuck === (arg?.frame ? 'height' : 'loading') : String(fn).includes('body.innerText') && stuck === 'text') return new Promise(() => {});
+    if (fn === captureLoadingState ? stuck === (arg?.frame ? 'height' : 'loading') : String(fn).includes('body.innerText') && (stuck === 'text' || (stuck === 'after-text' && calls.screenshots > 0))) return new Promise(() => {});
     if (fn === captureLoadingState && !arg?.frame) {
       if (nearDeadline && ++loadingReads === 2) await new Promise(resolve => setTimeout(resolve, 35));
       return { waiting: false, signedIn, signInForm, shape: '900:12' };
@@ -172,7 +172,7 @@ function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false,
   };
   page.screenshot = async () => { calls.screenshots++; return Buffer.from('fixture'); };
   const context = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
-    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; } };
+    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; if (stuckClose) await new Promise(() => {}); } };
   return { browser: { newContext: async () => context }, calls };
 }
 
@@ -199,12 +199,33 @@ test('local copy of a protected Controller without a key refuses its sign-in for
 });
 
 test('hanging loading, height and text evaluation end safely and close the context', async () => {
-  for (const stuck of ['loading', 'height', 'text']) {
+  for (const stuck of ['loading', 'height', 'text', 'after-text']) {
     const f = fakeCapture({ signedIn: true, stuck });
     await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /Page capture timed out/);
     assert.equal(f.calls.closed, 1);
-    assert.equal(f.calls.screenshots, stuck === 'text' ? 1 : 0);
+    assert.equal(f.calls.screenshots, stuck === 'after-text' ? 1 : 0);
   }
+});
+
+test('standalone capture refuses stuck context cleanup and releases browser owner', {timeout: 5000}, async () => {
+  await Promise.all(['loading', ''].map(async stuck => {
+    const f = fakeCapture({ signedIn: true, stuck, stuckClose: true });
+    let browserClosed = false;
+    f.browser.close = async () => { browserClosed = true; };
+    const runStandalone = async () => {
+      try {
+        await capture(f.browser, {origin, target: '/projects/p', size: 'desktop', settleBudget: 20});
+      } finally {
+        // The standalone command's browser cleanup must become reachable
+        // even when the capture's context did not close.
+        await f.browser.close();
+      }
+    };
+    await assert.rejects(runStandalone(), /The browser context did not close. No picture was taken./);
+    assert.equal(browserClosed, true);
+    assert.equal(f.calls.closed, 1);
+    assert.equal(f.calls.screenshots, stuck ? 0 : 1);
+  }));
 });
 
 test('a healthy final observation may finish just after the soft settle window', async () => {
@@ -249,8 +270,9 @@ test('slow navigation and a continually loading page preserve the final capture 
   assert.equal(closed, true);
 });
 
-function changingFrame({ persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride } = {}) {
+function changingFrame({ persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride, textChange = '' } = {}) {
   const page = fakePage();
+  let visibleText = 'Queued';
   const calls = { screenshots: [], closed: false, scrolls: [] };
   page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
   page.waitForTimeout = async () => {};
@@ -266,20 +288,50 @@ function changingFrame({ persistent = false, loseAuth = false, scrollDrift = fal
       if (source.includes('querySelector')) return frame;
       return frame;
     }
-    return 'Fixture text';
+    return textChange ? visibleText : 'Fixture text';
   };
   page.screenshot = async options => {
+    const picturedText = visibleText;
     calls.screenshots.push(options);
+    if (textChange === 'persistent' || (textChange === 'once' && calls.screenshots.length === 1))
+      visibleText = visibleText === 'Queued' ? 'Active' : 'Queued';
     if (navigate) {
       page.navigate(origin + '/projects/p/jobs');
       if (navigate === 'transient') page.navigate(origin + '/projects/p');
     }
-    return Buffer.from(String(calls.screenshots.length));
+    return Buffer.from(textChange ? picturedText : String(calls.screenshots.length));
   };
   const context = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
     addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed = true; } };
   return { browser: {newContext: async () => context}, calls };
 }
+
+test('unchanged capture text accepts the first picture', async () => {
+  const f = changingFrame({ heightOverride: 1800, textChange: 'unchanged' });
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop' });
+  assert.equal(result.image.toString(), 'Queued');
+  assert.equal(result.text, 'Queued');
+  assert.equal(result.state, 'ready');
+  assert.equal(f.calls.screenshots.length, 1);
+  assert.equal(f.calls.closed, true);
+});
+
+test('same-size text change discards the old picture and retries once', async () => {
+  const f = changingFrame({ heightOverride: 1800, textChange: 'once' });
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop' });
+  assert.equal(result.image.toString(), 'Active');
+  assert.equal(result.text, 'Active');
+  assert.equal(result.state, 'still-loading');
+  assert.equal(f.calls.screenshots.length, 2);
+  assert.equal(f.calls.closed, true);
+});
+
+test('repeated same-size text changes refuse without a third screenshot', async () => {
+  const f = changingFrame({ heightOverride: 1800, textChange: 'persistent' });
+  await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop' }), /page text changed/);
+  assert.equal(f.calls.screenshots.length, 2);
+  assert.equal(f.calls.closed, true);
+});
 
 test('a changed capture height discards the old picture and remeasures once', async () => {
   const f = changingFrame();

@@ -42,6 +42,8 @@ func TestPendingHostedRecoveriesKeepsBothRepositoriesAcrossRestart(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, first)
+	markLaunched(t, f.e, second)
 	if err = f.e.RecoverInterrupted(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +81,7 @@ func TestPendingHostedRecoverySelectsInterruptedAndAdoptedOnly(t *testing.T) {
 			f, a, _ := hostedRecoveryFixture(t)
 			switch state {
 			case "uncertain":
+				markLaunched(t, f.e, a)
 				if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 					t.Fatal(err)
 				}

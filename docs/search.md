@@ -22,7 +22,7 @@ Inbox messages are not searched, because they belong to their sender and recipie
 `GET /api/v1/projects/{project_id}/search` takes `q` and optionally `kind` (`job`, `note` or `finding`), `limit` (1–100) and `cursor`. It needs ordinary project read access.
 
 - Without `kind` it returns the best 5 of each kind, or `limit` of each, and no cursor. `counts` holds the total for each kind.
-- With `kind` it returns 20 at a time and a `cursor` while `has_more` is true, up to about the first 1,000 matches.
+- With `kind` it returns 20 at a time and a `cursor` while `has_more` is true, up to about the first 1,000 matches. Cursors bind the selected project’s indexed ranking snapshot. If its index changes or reopens before continuation, the service returns `search_cursor_changed` (409): restart at the first page without a cursor. Changes in other projects do not invalidate this cursor.
 - Each result has the record's `id`, `title`, a short plain `snippet`, the `field` it came from, `status` and `at`. A finding's `id` is its run and `finding` is its place in that run, counted from 0. An import can change that place, so match a finding by its `source_finding_id`, which stays the same.
 - `indexing: true` means the current index generation has not finished its startup comparison, including when a previously built index was reopened. Even when it is false or omitted, new or edited records can be missing until the background reader follows their change events. Usually this takes a few seconds, but can take longer after a failed refresh. Retry a recent search; counts do not guarantee current completeness.
 - `search_unavailable` (503) means the index has not opened yet. Try again in a minute.

@@ -447,7 +447,7 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 	var automatic, due bool
 	var basisRevision int64
 	err := retryRunSelectionRead(ctx, func() error {
-		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return e.readAdmission(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			if due, err = e.sourceCandidateDue(ctx, tx, Operation{}, c); err != nil {
 				return err
@@ -457,7 +457,7 @@ func (e *Engine) chooseRun(ctx context.Context, r Run, repo int64, c Configurati
 			}
 			basisRevision, err = automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
 			return err
-		})
+		}))
 	})
 	if err != nil {
 		return runChoice{}, err
@@ -891,7 +891,15 @@ func (e *Engine) StartReviewRuns(ctx context.Context, readers map[string]TargetR
 					if err == nil {
 						worked, err = e.runNext(workerCtx, owned)
 					}
+					e.reportUnreadable(workerCtx)
 					worked = worked || generated
+					if automaticProjectRefused(err) && workerCtx.Err() == nil {
+						// A row that names no project or request must not end
+						// the worker, which would restart the service.
+						e.noteUnreadable("", 0, "", err)
+						timer.Reset(unreadableRetryDelay)
+						continue
+					}
 					if err != nil {
 						if workerCtx.Err() != nil {
 							return
@@ -935,7 +943,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	var expected int64
 	err := retryRunSelectionLocal(ctx, func() error {
 		project, id, expected = "", "", 0
-		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return e.readAdmission(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 			// Request capacity is a scheduling constraint, not a terminal hold.
 			// Skip saturated projects before source work so they cannot occupy
 			// both selection workers or repeatedly reacquire provider facts.
@@ -944,7 +952,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 				return nil
 			}
 			return err
-		})
+		}))
 	})
 	if err != nil || id == "" {
 		return false, err
@@ -955,7 +963,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			r, err := readRun(ctx, tx, project, id)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if r.State == "queued" && expected == 0 {
 				return runUnavailable()
@@ -970,7 +978,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 				return nil
 			}
 			if fairErr != nil {
-				return fairErr
+				return refuseRow(fairErr)
 			}
 			if nextProject != project || nextID != id || nextRevision != expected {
 				return nil
@@ -978,7 +986,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			var reason string
 			configuration, repo, reason, err = e.runBinding(ctx, tx, r)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if reason == "" && readers[configuration.CapabilityID] == nil {
 				reason = "source_reader_unavailable"
@@ -990,11 +998,11 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			if e.publishAttempt != nil {
 				metadataPins, err = reviews.PinSourceMetadata(ctx, tx, r.ProjectID, configuration.Queue)
 				if err != nil {
-					return err
+					return refuseRow(err)
 				}
 			}
 			if startFacts, err = readTurnFacts(ctx, tx, r.ProjectID, configuration.Queue); err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if err = updateRun(ctx, tx, r, "selecting", "", ""); err != nil {
 				return err
@@ -1125,7 +1133,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) (resultErr error) {
 			current, err := readRun(ctx, tx, r.ProjectID, r.ID)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if current.State != r.State || current.Revision != r.Revision {
 				return conflict()
@@ -1188,7 +1196,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}()
 			c, nowRepo, reason, err := e.runBinding(ctx, tx, current)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if reason == "" && nowRepo != repo {
 				reason = "repository_changed"
@@ -1200,7 +1208,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if choice.orderedQueue != nil {
 				order, err := orderedConfiguredQueue(ctx, tx, current.ProjectID, c)
 				if err != nil {
-					return err
+					return refuseRow(err)
 				}
 				if !slices.Equal(order, choice.orderedQueue) {
 					return updateRun(ctx, tx, current, "held", "selection_changed", "")
@@ -1208,7 +1216,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			validHistory, err := runHistoryCurrent(ctx, tx, current, repo, c, choice)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if !validHistory {
 				return updateRun(ctx, tx, current, "held", "selection_changed", "")
@@ -1216,7 +1224,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			if len(choice.pausedSuffix) > 0 {
 				paused, err := pausedRunSuffix(ctx, tx, current.ProjectID, choice.prefix, choice.pausedSuffix)
 				if err != nil {
-					return err
+					return refuseRow(err)
 				}
 				if !paused {
 					return updateRun(ctx, tx, current, "held", "selection_changed", "")
@@ -1232,7 +1240,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 				// A PR this walk read has changed since, so neither its verdicts
 				// nor its choice hold. Record that before any request is filed.
 				if contradicted, err := walkContradicted(ctx, tx, current.ProjectID, choice); err != nil {
-					return err
+					return refuseRow(err)
 				} else if contradicted {
 					return updateRun(ctx, tx, current, "held", "selection_changed", "")
 				}
@@ -1246,7 +1254,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 					// facts rather than dispatch directly from this recheck.
 					front, err := e.evaluateNextReview(ctx, tx, current, repo, choice.prefix, true)
 					if err != nil {
-						return err
+						return refuseRow(err)
 					}
 					if front.reason != choice.reason || choice.expectedHeld && !front.holdsPull(current.ExpectedPullNumber) {
 						return updateRun(ctx, tx, current, "held", "selection_changed", "")
@@ -1256,7 +1264,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			front, reason, err := e.runNextReview(ctx, tx, current, repo, choice.prefix)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if reason != "" {
 				return updateRun(ctx, tx, current, "held", reason, "")
@@ -1297,7 +1305,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			}
 			continuation, err := continuationForSelection(ctx, tx, current.ProjectID, current.ID)
 			if err != nil {
-				return err
+				return refuseRow(err)
 			}
 			if continuation != nil {
 				result, err := tx.ExecContext(ctx, `UPDATE review_hosted_continuations SET child_operation=? WHERE project_id=? AND child_selection=? AND child_operation IS NULL`, receipt.ID, current.ProjectID, current.ID)

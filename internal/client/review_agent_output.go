@@ -293,6 +293,12 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 	if channel == "hosted" && state == "active" && (reason == "trigger_recovered" || reason == "trigger_recorded" || reason == "trigger_posted") {
 		return &ReviewOperationDiagnostic{"The original Hosted review trigger was confirmed on GitHub. This proves delivery, not that CodeRabbit started or is still running. updated_at records a local state transition, not provider start or the last observation; pending observations need not change it.", "Keep the existing observer for this operation and use a bounded status wait while continuing other work. The service's driver/recovery path observes the same trigger without reposting. Use observer.last_check_at and observer.last_source_at for actual check freshness when available; observer.next_check_at is the current schedule, not an exact deadline or provider-start/finish ETA. Follow stage and evidence_id as results arrive; do not request another review, reset controls or infer a stuck provider from this reason's age alone."}
 	}
+	if channel == "hosted" && state == "failed" && reason == "target_superseded" {
+		return &ReviewOperationDiagnostic{"The PR's commit or base branch changed, or the PR closed, and CodeRabbit stopped this review without a result. It used no round.", "Read the PR's current Hosted request; FireController asks again when the usual limits allow. Don't push or change the base branch while a review runs."}
+	}
+	if channel == "hosted" && state == "failed" && reason == "hosted_comparison_changed" {
+		return &ReviewOperationDiagnostic{"The PR changed during the review, so CodeRabbit's result covers another comparison. It used no round, and its findings are kept as a separate external Hosted result.", "Handle that external result first, then request another review if one is still needed."}
+	}
 	if channel == "cli" && state == "failed" && reason == "cli_provider_reported_unverified_findings" {
 		return &ReviewOperationDiagnostic{"CodeRabbit reported unverified findings. This review earned no round credit.", "Inspect the retained evidence and handle any findings. Retrying the same comparison requires an explicit authorized request."}
 	}
@@ -328,7 +334,7 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 	case "review_evidence_pending":
 		return &ReviewOperationDiagnostic{"Earlier native evidence in this PR/channel still needs capture, adjudication, finalization, fix proof or a routed receiving resolution. This held operation is terminal and completed no new review.", "Read this operation with diagnostics to identify the current source operation/evidence, finding and route handles. Resolve the actual retained obligation through its existing controls; an outgoing accepted route without fix proof can hold the source channel. Do not reset rounds, discard evidence or start another review to clear the hold."}
 	case "project_file_limit":
-		return &ReviewOperationDiagnostic{"The materialized comparison exceeds the optional project review-file ceiling. This operation is terminal and no review was started.", "Reduce the comparison, or deliberately select override_file_limit:true on a new authorized exact-target review_request (CLI --override-file-limit), with a fresh key and current configuration/head. This overrides only the project ceiling; provider restrictions, findings, allowances and all other admission checks still apply. Do not change project defaults or replay the held key expecting execution."}
+		return &ReviewOperationDiagnostic{"The materialized comparison exceeds the optional project review-file ceiling. This operation is terminal and no review was started.", "Split the PR without moving code from where it belongs, or deliberately select override_file_limit:true on a new authorized exact-target review_request (CLI --override-file-limit), with a fresh key and current configuration/head. This overrides only the project ceiling; provider restrictions, findings, allowances and all other admission checks still apply. Do not change project defaults or replay the held key expecting execution."}
 	case "allowance_timeout":
 		if channel != "cli" {
 			return nil

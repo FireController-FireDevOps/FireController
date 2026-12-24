@@ -299,21 +299,33 @@ export async function capture(browser, { origin, target, size, full = false, coo
         stop('The page asked for a sign-in. The view-only key may not cover this project.');
       return frame;
     };
+    const readText = async () => {
+      requireFrameIdentity();
+      const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+      requireFrameIdentity();
+      return text;
+    };
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = await readFrame();
       const { height, scrolled, scrolledX } = before;
+      const beforeText = await readText();
       const remaining = captureDeadline - Date.now();
       if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
       const image = await page.screenshot({
         timeout: remaining,
         ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
       });
-      requireFrameIdentity();
-      const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+      const text = await readText();
       const after = await readFrame();
       if (before.waiting || after.waiting) state = 'still-loading';
-      if (height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX))) {
-        if (attempt === 1) stop('The page layout changed during capture. No picture was taken.');
+      const layoutChanged = height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX));
+      // Same-sized live updates can change the meaning of the picture without changing its geometry.
+      // Equality is a bounded sampling check, not an atomic renderer snapshot;
+      // transient changes that return to the original text or layout can be missed.
+      if (layoutChanged || beforeText !== text) {
+        if (attempt === 1) stop(layoutChanged
+          ? 'The page layout changed during capture. No picture was taken.'
+          : 'The page text changed during capture. No picture was taken.');
         state = 'still-loading';
         if (scrollTo) sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
         continue;
@@ -331,6 +343,23 @@ export async function capture(browser, { origin, target, size, full = false, coo
       };
     }
   } finally {
-    await context.close();
+    if (requestDeadline !== undefined) {
+      // The service owns an outer deadline and retires the entire browser on failure.
+      await context.close();
+    } else {
+      // The standalone command owns the browser. A renderer that ignores context
+      // closure must not prevent the command's finally from closing that browser.
+      let timer;
+      try {
+        await Promise.race([
+          context.close(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Stop('The browser context did not close. No picture was taken.')), 3000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
 }

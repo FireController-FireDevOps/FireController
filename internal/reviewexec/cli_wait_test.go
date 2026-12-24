@@ -313,7 +313,7 @@ func TestCLIWaitDoesNotReopenTerminalQuotaHold(t *testing.T) {
 	assertCLIWaitNoCredit(t, f)
 }
 
-func TestCLIWaitRecoveryDoesNotRetryPositiveUnusedPermit(t *testing.T) {
+func TestCLIWaitRecoveryDoesNotReusePositiveUnusedPermit(t *testing.T) {
 	f, a, in := cliAllowanceFixture(t)
 	if err := f.e.RecordCLIAllowance(t.Context(), attemptProject, a.ID, a.Revision, in); err != nil {
 		t.Fatal(err)
@@ -322,8 +322,18 @@ func TestCLIWaitRecoveryDoesNotRetryPositiveUnusedPermit(t *testing.T) {
 	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if o := cliWaitRead(t, f, a.OperationID); o.State != "cancelled" || o.Wait != nil {
-		t.Fatal("startup reused a positive old permit", o)
+	if o := cliWaitRead(t, f, a.OperationID); o.State != "queued" || o.Wait != nil {
+		t.Fatal("startup lost the unused request", o)
+	}
+	next := f.start(t, attemptProject, Receipt{ID: a.OperationID})
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := readCLIAllowanceRecord(ctx, tx, cliWaitRead(t, f, a.OperationID), next)
+		if !errors.Is(err, errAllowanceObservationAbsent) {
+			t.Fatal("next attempt inherited the old permit", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -443,16 +453,17 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 			}
 			*now = due.Add(tc.offset)
 			live := tc.offset < 0 && !tc.otherAccount
+			// Its exact end can't be read, but the login is still held.
 			invalid := live && tc.corrupt
 			tables := []string{"review_operations", "review_execution_attempts", "review_execution_transitions", "review_operation_waits", "review_cli_preflight", "review_execution_reservations", "events", "receipts"}
 			before := make(map[string]string)
 			for _, table := range tables {
 				before[table] = snapshotTable(t, f, table)
 			}
-			got, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
+			got, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
 			if invalid {
-				if !isWaitUnavailable(err) || !got.IsZero() {
-					t.Error("invalid live history was accepted", got, err)
+				if err != nil || !got.After(*now) {
+					t.Error("invalid live history released the login", got, err)
 				}
 			} else if err != nil || live && !got.Equal(due) || !live && !got.IsZero() {
 				t.Error("deadline does not describe only future account history", got, due, err)
@@ -467,9 +478,7 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 			}
 			scope := f.scope(t, otherAttemptProject, f.other, false)
 			wantCause := "awaiting_scheduler"
-			if invalid {
-				wantCause = ""
-			} else if live {
+			if live {
 				wantCause = "cli_quota_wait"
 			}
 			if got := f.e.queuedDiagnostic(t.Context(), scope, other.ID, other.Revision); got != wantCause {
@@ -495,7 +504,7 @@ func TestCLIAccountRetryDeadlineFutureHistory(t *testing.T) {
 			}
 			claim, err := f.e.StartAttempt(t.Context(), otherAttemptProject, other.ID)
 			if invalid {
-				if !isWaitUnavailable(err) || claim.ID != "" {
+				if err != nil || claim.ID != "" {
 					t.Error("claim accepted invalid live history", claim, err)
 				}
 			} else if err != nil || live && claim.ID != "" || !live && claim.ID == "" {
@@ -549,7 +558,7 @@ func TestCLIAccountRetryDeadlineLatestWithinSameMillisecond(t *testing.T) {
 	}
 	assertCLIWaitSnapshot(t, f)
 	for _, at := range []time.Time{firstDue.Add(-time.Nanosecond), firstDue, secondDue, secondDue.Add(time.Nanosecond)} {
-		got, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], at)
+		got, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], at)
 		if err != nil || at.Before(secondDue) && !got.Equal(secondDue) || !at.Before(secondDue) && !got.IsZero() {
 			t.Error("same-millisecond ordering lost the latest live deadline", at, got, err)
 		}
@@ -587,9 +596,9 @@ func TestCLIAccountRetryDeadlineRejectsNoncanonicalFuture(t *testing.T) {
 	} {
 		admissionSQL(t, f, `UPDATE review_operation_waits SET retry_not_before=? WHERE operation_id=?`, invalid, a.OperationID)
 		before := snapshotTable(t, f, "review_operation_waits")
-		got, err := cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], *now)
-		if !got.IsZero() || !isWaitUnavailable(err) {
-			t.Error("noncanonical future wait escaped retained validation", invalid, got, err)
+		got, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities["test-capability"], *now)
+		if err != nil || !got.After(*now) {
+			t.Error("noncanonical future wait released the login", invalid, got, err)
 		}
 		tx, err := f.store.DB().BeginTx(t.Context(), nil)
 		if err != nil {
@@ -646,15 +655,16 @@ func TestCLIWaitHistoryIsolatesAccountAndChannel(t *testing.T) {
 					t.Fatal("pending mutated history", table)
 				}
 			}
-			if got, err := f.e.StartAttempt(t.Context(), attemptProject, bad.ID); got.ID != "" || !isWaitUnavailable(err) {
+			if got, err := f.e.StartAttempt(t.Context(), attemptProject, bad.ID); got.ID != "" || err != nil {
 				t.Fatal("corrupt account admitted", got, err)
 			}
 			f.start(t, attemptProject, hosted)
 			f.start(t, otherAttemptProject, healthy)
 			*now = due
 			pending, err := f.e.pending(t.Context())
-			if err != nil || cancelled && (len(pending) != 1 || pending[0].ID != bad.ID) || !cancelled && len(pending) != 0 {
-				t.Fatal("expiry did not preserve account and predecessor boundaries", pending, err)
+			// The unreadable request itself stays out; the one behind it goes on.
+			if err != nil || len(pending) != 1 || pending[0].ID != bad.ID {
+				t.Fatal("expiry did not free the login for the next PR", pending, err)
 			}
 			assertCLIWaitNoCredit(t, f)
 		})
@@ -801,7 +811,7 @@ func TestCLIAccountRetryLookupUsesLiveRangesWithRetainedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := &cliRetryPlanQuery{EvidenceQuery: tx, t: t}
-	due, err := cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
+	due, err := f.e.cliAccountRetryDeadline(t.Context(), q, f.e.capabilities["test-capability"], *now)
 	if err != nil || !due.IsZero() || q.queries != 2 {
 		t.Fatal("expired history changed live account result", due, err, q.queries)
 	}

@@ -81,7 +81,7 @@ describe('compact review scheduling controls', () => {
         writes,
       );
       expect(
-        html.includes('<summary title="Allow new Hosted and CLI reviews to start again.">Resume reviews</summary>'),
+        html.includes('<summary title="Allow new Hosted and CLI reviews to start again.">Resume Reviews</summary>'),
       ).toBe(writes);
       expect(html.includes('Authorizing worker')).toBe(writes);
       // Every editor opens as the same centered dialog, wherever its button sits.
@@ -183,7 +183,7 @@ describe('per-card Scheduling block', () => {
     );
     expect(html).toContain('>Priority</button>');
     expect(html).toContain(
-      '<summary title="Allow new Hosted and CLI reviews to start again.">Resume reviews</summary>',
+      '<summary title="Allow new Hosted and CLI reviews to start again.">Resume Reviews</summary>',
     );
     expect(html.indexOf('<summary aria-label="Close reviews" title=')).toBeGreaterThan(-1);
     expect(html.indexOf('<summary aria-label="Close reviews" title=')).toBeLessThan(
@@ -200,7 +200,7 @@ describe('per-card Scheduling block', () => {
     ])
       expect(html).toContain(`title="${help}"`);
     // Each menu offers more rounds, the clean-streak target and closing the lane.
-    for (const text of ['Set remaining rounds', 'Clean-streak target', 'Close Hosted lane', 'Close CLI lane'])
+    for (const text of ['Set remaining rounds', 'Clean-streak target', 'Close Hosted Lane', 'Close CLI Lane'])
       expect(html).toContain(text);
     expect(html).toContain(
       '4 of 4 rounds taken: 4 decided, 0 awaiting adjudication · Rounds used up. Clean-streak target 2.',
@@ -220,16 +220,16 @@ describe('per-card Scheduling block', () => {
     const notRequired =
       'GitHub isn’t known to require FireController’s review check on this PR’s base branch, so auto-merge could merge it before reviews finish.';
     const blocked = render(false);
-    const helpID = blocked.match(/role="group" tabindex="0" aria-label="Auto-merge" aria-describedby="([^"]+)"/u)?.[1];
+    const helpID = blocked.match(/role="group" tabindex="0" aria-label="Auto-Merge" aria-describedby="([^"]+)"/u)?.[1];
     expect(helpID).toBeTruthy();
     expect(blocked).toContain(`title="${notRequired}"`);
-    expect(blocked).toContain(`aria-describedby="${helpID}" disabled="">Auto-merge</button>`);
+    expect(blocked).toContain(`aria-describedby="${helpID}" disabled="">Auto-Merge</button>`);
     expect(blocked).toContain(`id="${helpID}" class="review-merge-help" role="tooltip">${notRequired}</span>`);
     // Where GitHub waits for the review check, auto-merge can be turned on early.
     const gated = { ...pull, observation: { state: 'current' as const, ci_review_check: 'required' as const } };
     const early = render(false, gated);
     expect(early).toContain(
-      'title="Let GitHub merge this PR once reviews finish and its other requirements are met.">Auto-merge</button>',
+      'title="Let GitHub merge this PR once reviews finish and its other requirements are met.">Auto-Merge</button>',
     );
     expect(early).not.toContain('review-merge-help-anchor');
     expect(render(false, { ...gated, is_draft: true })).toContain('title="Draft PRs can’t auto-merge."');
@@ -240,11 +240,11 @@ describe('per-card Scheduling block', () => {
     const pending = render(true);
     expect(pending).toContain('title="Let GitHub merge this PR when its requirements are met."');
     expect(pending).not.toContain('review-merge-help-anchor');
-    expect(pending).toMatch(/Priority<\/button>[\s\S]*Resume reviews<\/summary>[\s\S]*>Auto-merge<\/button>/);
+    expect(pending).toMatch(/Priority<\/button>[\s\S]*Resume Reviews<\/summary>[\s\S]*>Auto-Merge<\/button>/);
     for (const closed of [true, false]) {
       const draft = render(closed, { ...pull, is_draft: true });
       expect(draft).toContain('title="Draft PRs can’t auto-merge."');
-      expect(draft).toContain('disabled="">Auto-merge</button>');
+      expect(draft).toContain('disabled="">Auto-Merge</button>');
     }
     // Until GitHub confirms it turned auto-merge off, it can still be turned off here.
     expect(
@@ -253,7 +253,7 @@ describe('per-card Scheduling block', () => {
         is_draft: true,
         merge_status: { state: 'pending', reason: 'fixture', auto_merge: { method: 'merge', enabled_by: 'fixture' } },
       }),
-    ).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-merge on</button>');
+    ).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-Merge On</button>');
     expect(render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean' } })).toContain(
       '>Merge</button>',
     );
@@ -270,7 +270,7 @@ describe('per-card Scheduling block', () => {
           auto_merge: { method: 'squash', enabled_by: 'fixture' },
         },
       }),
-    ).toMatch(/aria-pressed="true"[^>]*>Auto-merge on<\/button>/);
+    ).toMatch(/aria-pressed="true"[^>]*>Auto-Merge On<\/button>/);
     // Open reviews never stop anyone turning auto-merge off.
     const armedWhileOpen = render(false, {
       ...pull,
@@ -280,14 +280,14 @@ describe('per-card Scheduling block', () => {
         auto_merge: { method: 'merge', enabled_by: 'fixture' },
       },
     });
-    expect(armedWhileOpen).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-merge on</button>');
+    expect(armedWhileOpen).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-Merge On</button>');
     expect(armedWhileOpen).not.toContain('review-merge-help-anchor');
     expect(render(true, { ...pull, state: 'merged' })).toBe('');
     expect(render(true, { ...pull, state: 'merged' }, false)).toBe('');
     expect(render(true, pull, false)).not.toContain('review-merge-toggle');
     for (const [state, unavailable_action, action, label] of [
-      ['pending', 'enable', 'turn on auto-merge for', 'Auto-merge'],
-      ['pending', 'disable', 'turn off auto-merge for', 'Auto-merge on'],
+      ['pending', 'enable', 'turn on auto-merge for', 'Auto-Merge'],
+      ['pending', 'disable', 'turn off auto-merge for', 'Auto-Merge On'],
       ['ready', 'merge', 'merge', 'Merge'],
     ] as const) {
       const html = render(true, {

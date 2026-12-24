@@ -110,6 +110,8 @@ export type DemoPull = {
   hosted: ReviewRoundProgress;
   cli: ReviewRoundProgress;
   incoming?: number;
+  /** A saved review record of this PR can’t be read. */
+  unreadable?: true;
   runs: DemoRun[];
   attempts: ReviewAttemptItem[];
 };
@@ -184,6 +186,8 @@ type PullInput = {
   hosted?: Partial<ReviewRoundProgress>;
   cli?: Partial<ReviewRoundProgress>;
   incoming?: number;
+  /** A saved review record of this PR can’t be read. */
+  unreadable?: true;
   runs?: DemoRun[];
   attempts?: ReviewAttemptItem[];
 };
@@ -226,6 +230,7 @@ export function pull(at: string, input: PullInput): DemoPull {
     hosted: lane('hosted', input.hosted),
     cli: lane('cli', input.cli),
     ...(input.incoming === undefined ? {} : { incoming: input.incoming }),
+    ...(input.unreadable ? { unreadable: input.unreadable } : {}),
     runs,
     attempts,
   };
@@ -267,6 +272,14 @@ export function finding(name: string, index: number, extra: Partial<ReviewFindin
   };
 }
 
+const splitOf = {
+  critical: 'major',
+  high: 'major',
+  medium: 'minor',
+  low: 'minor',
+  info: 'trivial',
+  unknown: 'unknown',
+} as const;
 type RunInput = {
   minutesAgo: number;
   took?: number;
@@ -321,6 +334,9 @@ export function run(at: string, number: number, channel: ReviewRunSummary['chann
       return finding(name, index, { decided_at });
     });
   const { source, findings: _, ...summary } = rest;
+  const split = { major: 0, minor: 0, trivial: 0, unknown: 0, complete: true };
+  for (const { disposition, display_severity } of findings)
+    if (disposition === 'accepted') split[splitOf[display_severity ?? 'unknown']]++;
   return {
     source: source ?? 'native-executor',
     id: id('review_run', name),
@@ -345,7 +361,14 @@ export function run(at: string, number: number, channel: ReviewRunSummary['chann
     ...(source || (channel !== 'hosted' && channel !== 'cli')
       ? {}
       : { files: 12 + (number % 30), lines: { additions: 240 + minutesAgo, deletions: 61 + number } }),
-    ...(undecided ? {} : { current_accepted: accepted, current_pending_fixes: unfixed, current_routed: routed }),
+    ...(undecided
+      ? {}
+      : {
+          current_accepted: accepted,
+          current_accepted_severity: split,
+          current_pending_fixes: unfixed,
+          current_routed: routed,
+        }),
     ...summary,
     findings,
   };

@@ -49,6 +49,6 @@ A computer that goes quiet also opens a critical [`computer_quiet`](instance-hea
 
 ## Where to see it
 
-The **Computers** section of the Health page, `fc health computers` and MCP `health_computers_list` show the same: the latest reading and the last 20 things FireController saw and did. Anyone who can read the project may read it. A computer that is off or quiet is dropped after 7 days.
+The computer's tile on the [Health tab](instance-health.md#access), `fc health computers` and MCP `health_computers_list` show the same: the latest reading and the last 20 things FireController saw and did. Anyone who can read the project may read it. A computer that is off or quiet is dropped after 7 days.
 
 Readings are not kept as history. Only the latest one and the events are stored, in the `computers` table of the `instance_health` domain.

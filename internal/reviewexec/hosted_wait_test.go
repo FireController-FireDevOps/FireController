@@ -374,8 +374,8 @@ func TestCooldownRecoveryPreservesOnlyProvenFuturePreparingWait(t *testing.T) {
 				if o.Wait != nil || o.State != "preparing" || o.AttemptID != a.ID {
 					t.Fatal("missing driver discarded replayable preparation", o)
 				}
-			} else if o.Wait != nil || o.State != "cancelled" && scenario != "old held" || scenario == "old held" && o.State != "held" {
-				t.Fatal("elapsed/terminal work reopened", o)
+			} else if o.Wait != nil || o.State != "queued" && scenario != "old held" || scenario == "old held" && o.State != "held" {
+				t.Fatal("elapsed cooldown lost its request or terminal work reopened", o)
 			}
 			reservations := 0
 			if scenario == "unknown" {

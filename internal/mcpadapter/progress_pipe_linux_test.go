@@ -32,8 +32,20 @@ func TestStdioProgressInheritedBlockingPipe(t *testing.T) {
 			if err := pipe.SetWriteDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pipe.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
-				t.Fatalf("inherited pipe was not blocked: %v", err)
+			// Pipe capacity depends on the host page size. Fill it under the
+			// original deadline rather than assuming one write will block.
+			chunk := make([]byte, 64<<10)
+			for {
+				n, err := pipe.Write(chunk)
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("fill inherited pipe: %v", err)
+				}
+				if n != len(chunk) {
+					t.Fatalf("short inherited pipe write: %d of %d", n, len(chunk))
+				}
 			}
 			if err := pipe.SetWriteDeadline(time.Time{}); err != nil {
 				t.Fatal(err)

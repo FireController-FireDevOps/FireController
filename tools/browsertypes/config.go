@@ -168,6 +168,7 @@ var roots = []root{
 	}},
 	{TS: "ReviewPullStackWait", Pkg: "internal/reviews", Go: "PullStackWait", Fields: map[string]string{"channel": "ReviewChannel"}},
 	{TS: "ReviewLevelledOff", Pkg: "internal/reviews", Go: "LevelledOff"},
+	{TS: "ReviewLevelledOffChannels", Pkg: "internal/reviews", Go: "LevelledOffChannels"},
 	{TS: "ReviewPullSummary", Pkg: "internal/reviews", Go: "PullSummary", Fields: map[string]string{
 		"priority":          "?true",
 		"parent_base_moved": "?true",

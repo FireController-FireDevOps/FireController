@@ -23,7 +23,18 @@ func (f evaluatedReview) holdsPull(number int64) bool {
 	return number != 0 && f.state == "held" && f.plan != nil && f.plan.Pull.Number == number
 }
 
+// evaluatePlanWithObligations holds only this PR when its own saved records
+// cannot be read, and reports them.
 func (e *Engine) evaluatePlanWithObligations(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, policy Policy, requireClear func(context.Context, int64) error) (evaluatedReview, error) {
+	result, err := e.evaluateReadablePlan(ctx, q, r, repo, plan, policy, requireClear)
+	if storedRecordRefused(err) {
+		e.noteUnreadable(r.ProjectID, plan.Pull.Number, "", err)
+		return evaluatedReview{state: "held", reason: unreadableHold, plan: plan}, nil
+	}
+	return result, err
+}
+
+func (e *Engine) evaluateReadablePlan(ctx context.Context, q *sql.Tx, r Run, repo int64, plan *SourcePlan, policy Policy, requireClear func(context.Context, int64) error) (evaluatedReview, error) {
 	if plan.schedulingPaused {
 		control, err := readPullScheduling(ctx, q, r.ProjectID, plan.Pull.Number)
 		if err != nil {
@@ -62,6 +73,7 @@ func (e *Engine) evaluatePlanWithObligations(ctx context.Context, q *sql.Tx, r R
 	if err != nil {
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "storage_unavailable" {
+			e.noteUnreadable(r.ProjectID, plan.Pull.Number, "", err)
 			return evaluatedReview{state: "held", reason: "routed_findings_unavailable", plan: plan}, nil
 		}
 		return evaluatedReview{}, err
@@ -71,10 +83,6 @@ func (e *Engine) evaluatePlanWithObligations(ctx context.Context, q *sql.Tx, r R
 	}
 	state, err := channelProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
 	if err != nil {
-		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "storage_unavailable" {
-			return evaluatedReview{state: "held", reason: "review_evidence_unavailable", plan: plan}, nil
-		}
 		return evaluatedReview{}, err
 	}
 	if state.ExternalPending {
@@ -219,7 +227,7 @@ func (e *Engine) evaluateNextReview(ctx context.Context, q *sql.Tx, r Run, repo 
 
 func globalSourceHold(reason string) bool {
 	switch reason {
-	case "repository_changed", "source_obligations_unavailable", "routed_findings_unavailable", "review_evidence_unavailable":
+	case "repository_changed", "source_obligations_unavailable":
 		return true
 	}
 	return false

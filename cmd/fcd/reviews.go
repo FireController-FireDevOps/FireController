@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
@@ -57,6 +58,9 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 	options = append(options, reviewexec.WithCLIExhaustionRecovery(recoveryStore))
 	// Successor PID 1 is not proof about the predecessor's CLI processes.
 	// Retained runner evidence, not the replacement topology, can free capacity.
+	options = append(options, reviewexec.WithRecordFaultReporter(func(ctx context.Context, subject, detail string) error {
+		return instancehealth.ObserveControllerFault(ctx, store, subject, detail)
+	}))
 	options = append(options, reviewexec.WithPullBlockerObserver(jobs.ObservePullBlockers(refreshJobPublication)))
 	engine, err := reviewexec.New(store, capabilities, options...)
 	if err != nil {
@@ -97,6 +101,7 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		engine.SetNamedCIWatchReader(capability.ID, capability.NamedCIWatchReaderAccountID, provider)
 		engine.SetRestacker(capability.ID, reviewruntime.NewRestacker(provider, manager, capability.GitHubCredential()))
 		engine.SetIntegrator(capability.ID, reviewruntime.NewIntegrator(provider, manager, capability.GitHubCredential()))
+		engine.SetFullCIRunner(capability.ID, reviewruntime.NewFullCIRunner(provider))
 		engine.SetRestackPermission(capability.ID, reviewruntime.NewRestackPermission(store, provider, capability.ID))
 		var cli *reviewruntime.CLIDriver
 		var cliAccounts map[string]*reviewruntime.CLIDriver

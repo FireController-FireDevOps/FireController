@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
 
+const old = new Date(Date.now() - 3600e3);
+const writeOld = async (file) => {
+  await writeFile(file, '');
+  await utimes(file, old, old);
+};
+
 test('concurrent pruners tolerate missing files but do not swallow real removal errors', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-prune-'));
   try {
     const names = Array.from({ length: 202 }, (_, i) =>
       `20260101T000000-page-${i.toString(16).padStart(6, '0')}.png`);
-    await Promise.all(names.map((name) => writeFile(path.join(directory, name), '')));
+    await Promise.all(names.map((name) => writeOld(path.join(directory, name))));
     await writeFile(path.join(directory, 'unrelated'), '');
     // Both pruners snapshot the same files; the second starts removing
     // its stale snapshot only after the first has finished.
@@ -20,12 +26,12 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
     const secondSnapshot = new Promise((resolve) => { secondRead = resolve; });
     const firstFinished = new Promise((resolve) => { firstDone = resolve; });
     await Promise.all([
-      prune(directory, undefined, async (dir) => {
+      prune(directory, async (dir) => {
         const entries = await readdir(dir);
         await secondSnapshot;
         return entries;
       }).finally(firstDone),
-      prune(directory, undefined, async (dir) => {
+      prune(directory, async (dir) => {
         const entries = await readdir(dir);
         secondRead();
         await firstFinished;
@@ -35,28 +41,28 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
     assert.deepEqual((await readdir(directory)).sort(), [...names.slice(2), 'unrelated']);
     // A matching but non-file entry is a genuine non-ENOENT failure.
     await mkdir(path.join(directory, names[0]));
-    await writeFile(path.join(directory, names[1]), '');
+    await utimes(path.join(directory, names[0]), old, old);
+    await writeOld(path.join(directory, names[1]));
     await assert.rejects(prune(directory), (error) => error.code !== 'ENOENT');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test('a capture survives its own retention pass after the clock moves backwards', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-clock-'));
+test('no picture just saved is deleted, whatever its name, and the limit returns afterwards', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-fresh-'));
   try {
-    const future = Array.from({ length: 100 }, (_, i) =>
-      `20990101T000000-page-${i.toString(16).padStart(6, '0')}`);
-    const current = '20260101T000000-page-aabbcc';
-    const names = [...future, current].flatMap((base) => [`${base}.png`, `${base}.txt`]);
-    await Promise.all(names.map((name) => writeFile(path.join(directory, name), '')));
-    await writeFile(path.join(directory, 'unrelated'), '');
-
-    await prune(directory, current);
-
-    await assert.rejects(prune(directory, '../' + current), /Invalid picture basename/);
-    const retained = (await readdir(directory)).sort();
-    assert.deepEqual(retained, [...names.filter((name) => !name.startsWith(future[0] + '.')), 'unrelated'].sort());
+    const pair = (day, i) => ['png', 'txt'].map((kind) => `${day}T000000-page-${i.toString(16).padStart(6, '0')}.${kind}`);
+    // The clock went back since these were saved, so new names sort first.
+    const older = Array.from({ length: 100 }, (_, i) => pair('20990101', i)).flat();
+    const saved = [0, 1, 2].flatMap((i) => pair('20260101', i));
+    await Promise.all(older.map((name) => writeOld(path.join(directory, name))));
+    await Promise.all(saved.map((name) => writeFile(path.join(directory, name), '')));
+    await Promise.all([prune(directory), prune(directory), prune(directory)]);
+    assert.deepEqual((await readdir(directory)).sort(), [...saved, ...older].sort());
+    for (const name of saved) await utimes(path.join(directory, name), old, old);
+    await prune(directory);
+    assert.deepEqual((await readdir(directory)).sort(), older.sort());
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

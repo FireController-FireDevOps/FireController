@@ -83,6 +83,7 @@ func TestSearchRefusalsHaveDistinctSafeAdvice(t *testing.T) {
 	}{
 		{"search_too_broad", http.StatusBadRequest, "Narrow the query or reduce the page size"},
 		{"search_unavailable", http.StatusServiceUnavailable, "Try the search again in a minute"},
+		{"search_cursor_changed", http.StatusConflict, "Restart the search from the first page"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

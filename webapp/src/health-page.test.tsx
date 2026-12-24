@@ -6,6 +6,7 @@ import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueLis
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
 import { applyConfirmedHealthResolution, HealthBrowsePanel, HealthPage } from './health-page';
+import type { Computer } from './generated/api-types';
 import { WorkspaceContext, type Session } from './workspace';
 
 const open: HealthIssue = {
@@ -44,6 +45,7 @@ function render(
   staleExact = false,
   optionalFailed = false,
   baseVisible = true,
+  computers?: Computer[],
 ) {
   const client = new QueryClient();
   const session = {
@@ -94,6 +96,8 @@ function render(
         status: 'error',
         error: new ApiError('storage_unavailable', 'Try again.', 503),
       });
+  if (computers)
+    client.setQueryData(['fc', undefined, undefined, project, 'computers'], { project_id: project, items: computers });
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -272,7 +276,7 @@ describe('Health page', () => {
 
   it('shows the mockup facts and handoff without exposing a resolve control to readers', () => {
     const html = render('?status=all', false);
-    expect(html).toContain('badge status-blocked">Critical');
+    expect(html).toContain('health-pill">Critical');
     expect(html).toContain('First seen <time');
     expect(html).toContain('Last seen <time');
     // The issue's own page has the notices and reminders.
@@ -316,7 +320,7 @@ describe('Health page', () => {
     const list = render('', false, [older], 'project_home', history, undefined, true);
     const detail = render(`/${open.id}`, false, [older], 'project_home', history, exact);
     for (const html of [list, detail]) {
-      expect(html).toContain('badge status-blocked">Critical');
+      expect(html).toMatch(/(health-pill|badge status-blocked)">Critical/u);
       expect(html).toContain(newer.detail);
       expect(html).not.toContain(unrelated.detail);
       expect(html).not.toContain(older.detail);
@@ -371,10 +375,101 @@ describe('Health page', () => {
   });
 
   it('shows an empty state and shows platform faults in every project the operator opens', () => {
-    expect(render('', true, [resolved])).toContain('No open issues.');
+    expect(render('', true, [resolved])).toContain('Nothing is wrong with FireController or its server.');
     expect(render('?status=resolved', true, [])).toContain('No resolved issues.');
     const foreignProject = render('?status=all', true, [open], 'project_other');
     expect(foreignProject).not.toContain('Health issues are unavailable in this project.');
     expect(foreignProject).toContain('The branch check failed.');
+  });
+});
+
+describe('Health tiles', () => {
+  const place = (host: string, state: Computer['state'], saw = `${host} changed.`): Computer => ({
+    host,
+    name: `PC ${host}`,
+    state,
+    since: '2026-12-12T08:00:00Z',
+    seen_at: '2026-12-12T09:00:00Z',
+    steps_on: false,
+    reading: {
+      name: host,
+      memory_total_mb: 1000,
+      memory_free_mb: 500,
+      disk_total_mb: 1000,
+      disk_free_mb: 500,
+      users: [],
+      groups: [],
+    },
+    events: [{ at: '2026-12-12T08:00:00Z', state: 'quiet', saw, did: 'The user is alerted too. It may be off.' }],
+  });
+  const quiet: HealthIssue = { ...open, kind: 'computer_quiet', subject: 'desk', detail: 'No readings from desk.' };
+  const warning: HealthIssue = {
+    ...resolved,
+    state: 'open',
+    kind: 'disk_low',
+    severity: 'warning',
+    detail: '9% free.',
+  };
+  const page = (issues: HealthIssue[], computers: Computer[], path = '', visible = true) =>
+    render(
+      path,
+      true,
+      issues,
+      'project_home',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      visible,
+      computers,
+    );
+  const tiles = (html: string) =>
+    [
+      ...html.matchAll(
+        /<button[^>]*health-tile[^>]*aria-pressed="(\w+)".*?<strong>(.*?)<\/strong><span>(.*?)<\/span>/gu,
+      ),
+    ].map(([, pressed, name, text]) => `${name}: ${text}${pressed === 'true' ? ' *' : ''}`);
+
+  it('opens on the worst place and shows only that one', () => {
+    const desk = place('desk', 'quiet', 'It went quiet. More about it.');
+    const html = page([quiet, warning], [place('spare', 'ok'), desk]);
+    expect(tiles(html)).toEqual(['FireController: 1 warning', 'PC desk: Gone quiet *', 'PC spare: Fine']);
+    expect(html).toContain('<strong>It went quiet.</strong>');
+    expect(html).toContain('<p>It may be off.</p>');
+    expect(html).toMatch(new RegExp(`health/${quiet.id}"[^>]*>Open this issue`, 'u'));
+    expect(html).not.toContain(warning.detail);
+    expect(html).not.toContain(quiet.detail);
+  });
+
+  it('puts FireController first when it has a critical issue, or is what the address asks about', () => {
+    const critical = { ...open, subject: 'project_one main' };
+    const html = page([critical, warning], [place('desk', 'worse')]);
+    expect(tiles(html)).toEqual(['FireController: 1 critical, 1 warning *', 'PC desk: Very tight']);
+    expect(html).toContain('<h4>GitHub</h4>');
+    expect(html).toContain('<h4>FireController’s server</h4>');
+    expect(html).toContain('<strong>Branch CI is red (main)</strong>');
+    expect(html).not.toContain('project_one');
+    expect(tiles(page([warning], [place('desk', 'worse')], '?status=resolved'))).toEqual([
+      'FireController: 1 warning *',
+      'PC desk: Very tight',
+    ]);
+    expect(tiles(page([warning], [place('desk', 'tight')]))[0]).toBe('FireController: 1 warning *');
+    expect(tiles(page([], [place('desk', 'tight')]))[0]).toBe('FireController: Fine');
+  });
+
+  it('shows an issue about a computer that is not listed', () => {
+    const gone = page([quiet], [place('spare', 'ok')]);
+    expect(tiles(gone)).toEqual(['FireController: Fine *', 'PC spare: Fine']);
+    expect(gone).toContain(quiet.detail);
+    expect(gone).toContain('Nothing is wrong with FireController or its server.');
+  });
+
+  it('still shows the computers to someone who may not see the issues', () => {
+    const html = page([open], [place('spare', 'ok'), place('desk', 'tight')], '', false);
+    expect(tiles(html)).toEqual(['PC desk: Tight *', 'PC spare: Fine']);
+    expect(html).toContain('Health issues are unavailable in this project.');
+    expect(html).not.toContain(open.detail);
   });
 });

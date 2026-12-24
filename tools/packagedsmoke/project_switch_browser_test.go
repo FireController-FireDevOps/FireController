@@ -377,7 +377,8 @@ try {
       const text=await page.locator('body').innerText();need(![other.title,other.brief,other.worker_name,...other.workers,other.job,c.name,c.title,c.brief,c.id,c.worker].some(value=>text.includes(value)));
       const authority=await page.evaluate(async({prefix,key})=>{const s=JSON.parse(sessionStorage.getItem(key));const r=await fetch(prefix+'/browser-session',{credentials:'same-origin',headers:{'X-FC-Instance':s.instanceID,'X-FC-Browser-Session':s.sessionID}});return {status:r.status,value:await r.json()};},{prefix:p.prefix,key});
       need(authority.status===200&&authority.value.project_id===p.id&&authority.value.instance_id===config.instance&&authority.value.session_id===saved.sessionID&&authority.value.allow_writes===(p.id===a.id)&&authority.value.can_edit_presentation===(p.id===a.id));
-      await expect(nav('Settings')).toBeVisible();
+      // On a phone this tab is behind More, so it is present but folded away.
+      await expect(page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true,includeHidden:true})).toHaveCount(1);
       // The connection status lives in the header menu, so it is present but folded away.
       await expect(page.locator('.mast .connection-live[aria-label="Project updates: connected"]')).toHaveCount(1);
       const qa=await page.evaluate(()=>window.__switchQA);need(!qa.leaks&&!qa.forms);

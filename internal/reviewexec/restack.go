@@ -171,6 +171,7 @@ func (e *Engine) RunRestacks(ctx context.Context, diagnostics io.Writer) {
 			return
 		case <-ticker.C:
 			e.restackPass(ctx, diagnostics)
+			e.fullCIPass(ctx, diagnostics)
 		}
 	}
 }
@@ -337,7 +338,7 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		c.target.BeforePush = func(ctx context.Context) bool {
-			return e.restackStillEnabled(ctx, c.target.ProjectID, diagnostics)
+			return e.restackStillEnabled(ctx, c.target.ProjectID, diagnostics) && e.restackStillIdle(ctx, c.target, diagnostics)
 		}
 		outcome, err := restacker(attemptCtx, c.target)
 		cancel()
@@ -380,6 +381,23 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 	}
 	// Restacks first: a restacked head is integrated on the next pass.
 	e.integrationPass(ctx, integrate, diagnostics)
+}
+
+// restackStillIdle repeats restackBusy right before a retarget or push: a
+// review may have started since the pass listed this PR, and moving the PR
+// would stop it. An unreadable answer also holds; the next pass tries again.
+func (e *Engine) restackStillIdle(ctx context.Context, target RestackTarget, diagnostics io.Writer) bool {
+	busy := true
+	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		busy, err = restackBusy(ctx, tx, target.ProjectID, target.PullNumber)
+		return err
+	})
+	if err != nil {
+		unreadDiagnostic(diagnostics, "Auto-restack could not check for a running review on PR #%d (%s): %v", target.PullNumber, target.ProjectID, err)
+		return false
+	}
+	return !busy
 }
 
 func retargetNote(o RestackOutcome) string {

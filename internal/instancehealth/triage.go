@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/logring"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
@@ -113,6 +114,7 @@ func triageResolve(ctx context.Context, tx *sql.Tx, project, reference string) (
 	if err != nil {
 		return nil, err
 	}
+	op.reason = reviewexec.VisibleOperationReason(op.reason)
 	return &op, nil
 }
 

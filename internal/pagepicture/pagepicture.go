@@ -12,9 +12,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +40,11 @@ const (
 // Config names the browser service and the site it opens. The zero value
 // leaves page pictures unavailable whatever the setting says.
 type Config struct {
+	// Service is SocketService, or an http or https origin.
 	Service string
 	Origin  string
+	// sockets is the private folder Listen prepared for SocketService.
+	sockets string
 }
 
 func (c Config) Validate() error {
@@ -46,14 +52,72 @@ func (c Config) Validate() error {
 		return nil
 	}
 	service, err := url.Parse(c.Service)
-	if err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "" {
-		return errors.New("The page picture service must be an http or https origin without a path.")
+	if c.Service != SocketService && (err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "") {
+		return errors.New("The page picture service must be \"socket\", or an http or https origin without a path.")
 	}
 	site, err := url.Parse(c.Origin)
-	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && core.LoopbackHost(site.Hostname())) {
+	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && (site.Hostname() == "localhost" || site.Hostname() == "127.0.0.1" || site.Hostname() == "::1")) {
 		return errors.New("The page picture origin must be this site's https origin without a path.")
 	}
+	if !canonicalPictureHost(site) {
+		return errors.New("Use the browser's canonical page picture origin host (lowercase ASCII domain or canonical IP address).")
+	}
+	// The browser service compares this exact string with URL.origin, which
+	// strips default/empty ports and serializes other ports in decimal.
+	if port := site.Port(); port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || strconv.FormatUint(value, 10) != port ||
+			site.Scheme == "https" && value == 443 || site.Scheme == "http" && value == 80 {
+			return errors.New("Use the browser's canonical page picture origin port: omit default ports (:443 or :80) and use decimal without leading zeros for other ports.")
+		}
+	} else if strings.HasSuffix(site.Host, ":") {
+		return errors.New("Omit the empty port from the page picture origin.")
+	}
 	return nil
+}
+
+// canonicalPictureHost matches the browser's serialized special-URL host.
+// Require its ASCII spelling up front: callers must configure the same
+// lower-case domain (A-labels for IDNs), dotted-decimal IPv4 or compressed
+// hexadecimal IPv6 that URL.origin uses. Reject aliases, rather than silently
+// changing the origin to which the picture session is bound.
+func canonicalPictureHost(site *url.URL) bool {
+	host := site.Hostname()
+	if host == "" || strings.ToLower(host) != host {
+		return false
+	}
+	if strings.HasPrefix(site.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
+		canonical := ip.String()
+		if ip.Is4In6() {
+			// URL.origin uses hexadecimal pieces even for mapped IPv4.
+			bytes := ip.As16()
+			canonical = fmt.Sprintf("::ffff:%x:%x", uint16(bytes[12])<<8|uint16(bytes[13]), uint16(bytes[14])<<8|uint16(bytes[15]))
+		}
+		return host == canonical
+	}
+	// Special URLs require ASCII at this boundary, and disallow the WHATWG
+	// forbidden domain characters. Go's URL parser does not perform IDNA.
+	for _, r := range host {
+		if r <= ' ' || r >= 127 || strings.ContainsRune("#%/:<>?@[\\]^|", r) {
+			return false
+		}
+	}
+	// A domain ending in a numeric label is interpreted as IPv4 by URL,
+	// including hex, octal, shorthand and a trailing dot. Only its exact
+	// dotted-decimal serialized form is permitted.
+	trimmed := strings.TrimSuffix(host, ".")
+	last := trimmed[strings.LastIndexByte(trimmed, '.')+1:]
+	decimal := last != "" && strings.Trim(last, "0123456789") == ""
+	hex := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
+	if decimal || hex {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is4() && ip.String() == host
+	}
+	return true
 }
 
 type pictureTurn struct {
@@ -76,7 +140,7 @@ type handler struct {
 
 func Register(mux apiroutes.Registrar, store *core.Store, config Config, lifetime context.Context) {
 	h := &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: config, wait: pagepicturemodel.WaitBudget,
-		client: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		client: &http.Client{Transport: config.transport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.register(mux)
 }
 
@@ -112,6 +176,10 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.config.Service == "" {
 		core.WriteError(w, core.Fail(pagepicturemodel.CodeUnavailable, "Page pictures are turned on, but no page picture service is set up.", 503))
+		return
+	}
+	if h.config.refused() != "" {
+		core.WriteError(w, core.Fail(pagepicturemodel.CodeUnprotected, h.config.refused(), 503))
 		return
 	}
 	// The daemon's ordinary response deadline is shorter than one picture.
@@ -212,7 +280,7 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 		return pagepicturemodel.Picture{}, err
 	}
 	body, _ := json.Marshal(map[string]string{"origin": h.config.Origin, "path": path, "size": request.Size, "scroll_to": request.ScrollTo, "cookie_name": session.CookieName, "cookie_value": session.CookieValue})
-	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.Service+"/capture", bytes.NewReader(body))
+	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.captureURL(), bytes.NewReader(body))
 	if err != nil {
 		return pagepicturemodel.Picture{}, failed
 	}

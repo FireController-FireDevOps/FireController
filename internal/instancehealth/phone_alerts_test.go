@@ -70,7 +70,7 @@ func TestEverySentPhoneAlertIsListedAndRefusedOnesAreNot(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := titles()
-	if len(got) != 3 || got[0] != "FireController critical: disk_low" || got[1] != "FireController cleared: disk_low" || got[2] != "FireController test alert" {
+	if len(got) != 3 || got[0] != "Server disk nearly full" || got[1] != "Cleared: Server disk nearly full" || got[2] != "FireController test alert" {
 		t.Fatal(got)
 	}
 }

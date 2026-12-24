@@ -24,6 +24,7 @@ import {
   reviewQueueQuery,
 } from './review-workspace';
 import * as reloadWindow from './reload-window';
+import { healthQueryKey } from './health-banner';
 import type { NextReviews } from './next-reviews';
 import type { ReviewProgressItem } from './review-progress';
 import { reviewProgressQuery } from './review-progress-view';
@@ -57,15 +58,16 @@ function markup(
   node: React.ReactNode,
   queue?: ReviewQueue,
   presentation?: Presentation,
-  options: { history?: boolean; nextReviews?: NextReviews; progress?: ReviewProgressItem[] } = {},
+  options: { history?: boolean; nextReviews?: NextReviews; progress?: ReviewProgressItem[]; health?: unknown } = {},
 ) {
   const api = { reviewQueue: vi.fn(), reviewRuns: vi.fn() };
   const session = {
     api,
     controller: new AbortController(),
-    project: { repository: 'example/project' },
+    project: { id: 'project_1', repository: 'example/project' },
   } as unknown as Session;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (options.health) client.setQueryData([...healthQueryKey(session), 'banner'], options.health);
   if (queue) client.setQueryData(reviewQueueQuery(session, key, options.history ? 'merged' : 'recent').queryKey, queue);
   if (options.nextReviews) client.setQueryData([...key, 'reviews', 'current', 'next'], options.nextReviews);
   // Live rows wait for round progress; by default every row has loaded progress with no lane controls.
@@ -328,7 +330,21 @@ describe('truthful stored review presentation', () => {
         },
       ],
     };
+    const heldRow = (
+      <ReviewQueueRow pull={row} snapshot="snapshot" progress={{ pull_number: 2, channels: [], unreadable: true }} />
+    );
+    const unreadable = markup(heldRow);
+    expect(unreadable).toContain('A saved review of this PR can’t be read, so its reviews are on hold.');
+    expect(unreadable).not.toContain('Health');
+    expect(unreadable.match(/>On hold</g)).toHaveLength(2);
+    const issue = { id: 'health_issue_1', state: 'open', subject: 'review_record_unreadable/project_1/2' };
+    const linked = (visible: boolean, subject = issue.subject) =>
+      markup(heldRow, undefined, undefined, { health: { visible, issues: [{ ...issue, subject }] } });
+    expect(linked(true)).toContain('href="/projects/project/health/health_issue_1"');
+    expect(linked(false)).not.toContain('Health');
+    expect(linked(true, 'review_record_unreadable/project_1/22')).not.toContain('Health');
     const stopped = markup(<ReviewQueueRow pull={row} snapshot="snapshot" progress={rounds} />);
+    expect(stopped).not.toContain('A saved review of this PR');
     // The lane shows its current state; the stale stop moves into the detail.
     expect(stopped).toContain('>1 more review</span>');
     expect(stopped).not.toContain('>Last stop ·');
@@ -914,12 +930,12 @@ describe('truthful stored review presentation', () => {
       merge_status: { state: 'blocked' as const, reason: 'github_blocked' },
     };
     const label = (selected: ReviewPullSummary, reviewClosed = false) =>
-      />((?:Auto-m|M)erge: [^<]+)<\/span>/u.exec(
+      />((?:Auto-M|M)erge: [^<]+)<\/span>/u.exec(
         markup(<ReviewPullFacts pull={selected} reviewClosed={reviewClosed} />),
       )?.[1];
     expect(label(held)).toBe('Merge: After reviews');
     const auto_merge = { method: 'merge' as const, enabled_by: 'fixture' };
-    expect(label({ ...held, merge_status: { ...held.merge_status, auto_merge } })).toBe('Auto-merge: After reviews');
+    expect(label({ ...held, merge_status: { ...held.merge_status, auto_merge } })).toBe('Auto-Merge: After Reviews');
     // Anything else holding it keeps its own label.
     expect(label({ ...held, observation: { ...observation, ci_review_check: 'required' } })).toBe('Merge: Blocked');
     expect(label({ ...held, observation })).toBe('Merge: Blocked');

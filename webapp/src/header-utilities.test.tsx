@@ -59,7 +59,7 @@ describe('project header utilities', () => {
       /class="identity"|Project utilities|role="status"|<button|Work, with context|Browse jobs and read worker conversations/u,
     );
   });
-  it('uses explicit project introduction copy and a project-scoped overview link', () => {
+  it('uses explicit project introduction copy', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <ProjectIdentityHero
@@ -67,14 +67,12 @@ describe('project header utilities', () => {
           repository="owner/repo"
           category="Category <literal>"
           introduction="Project description <literal>"
-          overviewHref="/projects/example/project"
         />
       </MemoryRouter>,
     );
     expect(html).toContain('Category &lt;literal&gt;');
     expect(html).toContain('Project description &lt;literal&gt;');
-    expect(html).toContain('href="/projects/example/project"');
-    expect(html).toContain('Project overview ↗');
+    expect(html).not.toContain('Project overview');
     const empty = renderToStaticMarkup(<ProjectIdentityHero name="Project" repository="owner/repo" />);
     expect(empty).not.toContain('project-introduction-category');
     expect(empty).not.toContain('project-introduction-text');

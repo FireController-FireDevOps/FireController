@@ -152,6 +152,7 @@ type Engine struct {
 	hostedUnreadReader       HostedUnreadReader
 	restackers               map[string]Restacker
 	integrators              map[string]Integrator
+	fullCIRunners            map[string]FullCIRunner
 	restackPermissions       map[string]RestackPermission
 	restackStates            map[string]bool
 	sourceReadGroups         map[string]string
@@ -178,6 +179,10 @@ type Engine struct {
 	retainedCLIMu              sync.Mutex
 	retainedCLICursor          map[string]string
 	configurationFailureNext   map[string]time.Time
+	unreadableMu               sync.Mutex
+	unreadableNext             map[string]time.Time
+	unreadablePending          map[string]unreadableRecord
+	reportRecordFault          func(ctx context.Context, subject, detail string) error
 	deploymentMu               sync.Mutex
 	deploymentDrainUntil       time.Time // zero: not draining
 	deploymentActive           int

@@ -99,6 +99,9 @@ func TestAttemptProjectionReplacementGrowthProjectsJournalTransitions(t *testing
 					a, err = f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "captured", "")
 					want = "completed"
 				default:
+					if boundary == "restart-active" {
+						markLaunched(t, f.e, a)
+					}
 					// Start performs synchronous crash recovery before launching workers.
 					restarted, newErr := New(f.store, attemptCapabilities, WithNativeProjection())
 					if newErr != nil {

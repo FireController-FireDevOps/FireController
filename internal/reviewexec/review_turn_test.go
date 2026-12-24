@@ -720,7 +720,7 @@ func TestReviewTurnReleaseAfterCLIAllowance(t *testing.T) {
 	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("the saved answer is not valid history", err)
 	}
-	remaining, at, err := latestCLICapacityAllowance(t.Context(), f.store.DB(), a.Provider, a.Account)
+	remaining, at, err := f.e.latestCLICapacityAllowance(t.Context(), f.store.DB(), a.Provider, a.Account)
 	if err != nil || remaining != 2 || at.IsZero() {
 		t.Fatal("the login lost its newest answer", remaining, at, err)
 	}

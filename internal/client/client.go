@@ -547,6 +547,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		}
 		if wait.incomingRoutes {
 			r.Header.Set("X-FC-Incoming-Routes", "1")
+			r.Header.Set("X-FC-Hosted-Running", "1")
 		}
 		if wait.ownPendingFixes {
 			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
@@ -780,6 +781,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	if status == http.StatusBadRequest && result.Code == "search_too_broad" {
 		result.Message = "Too many matching documents in this search page."
 		result.Action = "Narrow the query or reduce the page size before retrying."
+	} else if status == http.StatusConflict && result.Code == "search_cursor_changed" {
+		result.Message = "Search results changed."
+		result.Action = "Restart the search from the first page without a cursor."
 	} else if status == http.StatusServiceUnavailable && result.Code == "search_unavailable" {
 		result.Message = "Search is starting up."
 		result.Action = "Try the search again in a minute."

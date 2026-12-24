@@ -36,6 +36,8 @@ type Result struct {
 
 // Driver is an in-process operator-selected adapter, never a client-provided
 // command. The journal records intent before Dispatch can perform its action.
+// Dispatch must call Engine.BeginLaunch immediately before a paid request and
+// send nothing if it fails; until then a restart returns the request to its queue.
 type Driver interface {
 	Prepare(context.Context, Operation, Configuration, Attempt) (Preparation, error)
 	Dispatch(context.Context, Operation, Attempt, func(context.Context, string) error) (Result, error)
@@ -334,7 +336,7 @@ AND NOT EXISTS (SELECT 1 FROM review_execution_config latest WHERE latest.projec
 
 // Expand only the reached candidate in a fresh short snapshot. Actual claim
 // still revalidates its complete authority and reservations transactionally.
-func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (Operation, bool, error) {
+func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (o Operation, eligible bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	tx, err := e.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -342,6 +344,14 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 		return Operation{}, false, err
 	}
 	defer tx.Rollback()
+	err = refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
+		o, eligible, err = e.readPendingCandidate(ctx, tx, id)
+		return err
+	})(ctx, tx)
+	return o, eligible, err
+}
+
+func (e *Engine) readPendingCandidate(ctx context.Context, tx *sql.Tx, id pendingCandidateID) (Operation, bool, error) {
 	o, err := readOperation(ctx, tx, id.project, id.operation)
 	if err != nil {
 		return o, false, err
@@ -394,7 +404,7 @@ func (e *Engine) pendingCandidate(ctx context.Context, id pendingCandidateID) (O
 						return o, err == nil && turnWait, err
 					}
 				} else {
-					due, err := cliAccountRetryDeadline(ctx, tx, capability, now)
+					due, err := e.cliAccountRetryDeadline(ctx, tx, capability, now)
 					if err != nil || now.Before(due) {
 						return o, err == nil && turnWait, err
 					}
@@ -504,11 +514,25 @@ func (e *Engine) skipUnavailableWait(ctx context.Context, o Operation, err error
 	return true
 }
 
+// skipUnreadable passes over a queued request that cannot be checked because
+// of a saved row, so the requests after it still start.
+func (e *Engine) skipUnreadable(ctx context.Context, id pendingCandidateID, o Operation, err error) bool {
+	if e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) || automaticProjectRefused(err) {
+		var earlier *predecessorUnreadable
+		if storedRecordRefused(err) && !errors.As(err, &earlier) {
+			e.noteUnreadableOperation(ctx, e.store.DB(), id.project, id.operation, err)
+		}
+		return true
+	}
+	return false
+}
+
 func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) error {
 	if !e.beginDispatchWork() {
 		return nil
 	}
 	defer e.endDispatchWork()
+	defer e.reportUnreadable(ctx)
 	probeDrafts := e.draftProbePermit.CompareAndSwap(false, true)
 	releaseProbe := func() {
 		if probeDrafts {
@@ -563,7 +587,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnreadable(ctx, candidate.pendingCandidateID, o, err) {
 				continue
 			}
 			var failure *core.Error
@@ -582,7 +606,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnreadable(ctx, candidate.pendingCandidateID, o, err) {
 				continue
 			}
 			var refusal *core.Error
@@ -603,7 +627,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() != nil {
 				return nil
 			}
-			if automaticProjectRefused(err) || e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) {
+			if e.skipUnreadable(ctx, candidate.pendingCandidateID, o, err) {
 				continue
 			}
 			var failure *core.Error
@@ -624,21 +648,13 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		c, err := e.configurationRevision(ctx, o.ProjectID, o.ConfigurationRevision)
 		if err != nil {
 			if ctx.Err() != nil {
-				return e.finishPreparation(a, "cancelled", "supervisor_stopping")
+				return nil // Startup returns this unused preparation to the queue.
 			}
-			// Reader-pool saturation that outlasts the bounded retry is local
-			// load, not lost state. Release this unused reservation the same way
-			// a stop before dispatch does (retried once under its selection)
-			// instead of stopping the daemon and every phase it is running.
-			var failure *core.Error
-			if errors.As(err, &failure) && failure.Code == "overloaded" {
-				return e.finishPreparation(a, "cancelled", "supervisor_stopping")
-			}
-			return persistenceFailureAt("configuration_read", err, o.ID, a.ID)
+			return e.releaseOverloadedPreparation(ctx, a, err, persistenceFailureAt("configuration_read", err, o.ID, a.ID))
 		}
 		driver := drivers[c.CapabilityID]
 		if driver == nil {
-			return e.finishPreparation(a, "held", "capability_unavailable")
+			return e.finishPreparation(ctx, a, "held", "capability_unavailable")
 		}
 		// Cold source retrieval has its own sixty-second bound. Leave room for
 		// source verification, workspace materialization and allowance checks.
@@ -654,18 +670,21 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		if err != nil {
 			var changed *IntentSourceChanged
 			if errors.As(err, &changed) {
+				if ctx.Err() != nil {
+					return nil
+				}
 				_, replaceErr := e.replacePreparingIntent(ctx, o, a, changed.Source)
-				if replaceErr == nil {
+				if replaceErr == nil || ctx.Err() != nil {
 					return nil
 				}
 				var refusal *core.Error
 				if errors.As(replaceErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
-					return e.finishPreparation(a, "held", preparationReason(replaceErr))
+					return e.finishPreparation(ctx, a, "held", preparationReason(replaceErr))
 				}
 				if refusal != nil && refusal.Code == "review_persistence_failed" {
 					return refusal
 				}
-				return persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID)
+				return e.releaseOverloadedPreparation(ctx, a, replaceErr, persistenceFailureAt("intent_rebind", replaceErr, o.ID, a.ID))
 			}
 			var recoverable *PreparationRecoveryError
 			if errors.As(err, &recoverable) {
@@ -676,23 +695,28 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 				if ctx.Err() != nil {
 					return &PreparationRecoveryError{Err: ctx.Err()}
 				}
-				return e.deferIssuedHostedAllowanceGate(ctx, a, issuedGate)
+				if deferErr := e.deferIssuedHostedAllowanceGate(ctx, a, issuedGate); deferErr != nil {
+					return e.releaseOverloadedPreparation(ctx, a, deferErr, deferErr)
+				}
+				return nil
 			}
 			if ctx.Err() == nil {
 				deferred, gateErr := e.deferRetainedSourceGate(ctx, a, err)
 				if gateErr != nil {
-					var stopping *unusedSourceRetryShutdown
-					if errors.As(gateErr, &stopping) {
-						return e.finishPreparation(a, "cancelled", "supervisor_stopping")
+					if ctx.Err() != nil {
+						return nil
 					}
-					return persistenceFailureAt("source_gate_deferral", gateErr, o.ID, a.ID)
+					return e.releaseOverloadedPreparation(ctx, a, gateErr, persistenceFailureAt("source_gate_deferral", gateErr, o.ID, a.ID))
 				}
 				if deferred {
 					return nil
 				}
 				scheduled, scheduleErr := e.ScheduleSourceRetry(ctx, o.ProjectID, a.ID, a.Revision, err)
 				if scheduleErr != nil {
-					return persistenceFailureAt("source_retry_schedule", scheduleErr, o.ID, a.ID)
+					if ctx.Err() != nil {
+						return nil
+					}
+					return e.releaseOverloadedPreparation(ctx, a, scheduleErr, persistenceFailureAt("source_retry_schedule", scheduleErr, o.ID, a.ID))
 				}
 				if scheduled {
 					return nil
@@ -726,21 +750,21 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 				}
 			}
 			if ctx.Err() != nil {
-				state = "cancelled"
-				reason = "supervisor_stopping"
+				// A stop decides nothing about this request. Leave the unused
+				// preparation for startup, exactly as a killed process would.
+				return nil
 			}
-			_, finishErr := e.persistAdvance(a, state, reason, "", sourceRefusalFromError(err, state, reason, o.PullNumber))
-			return finishErr
+			return e.finishPreparation(ctx, a, state, reason, sourceRefusalFromError(err, state, reason, o.PullNumber))
 		}
 		admitted, err := e.Admit(ctx, o.ProjectID, a.ID, a.Revision, prepared.Anchor, prepared.Intent)
 		if err != nil {
 			if ctx.Err() != nil {
-				return e.finishPreparation(a, "cancelled", "supervisor_stopping")
+				return nil
 			}
 			var unavailable *routeAuthorityUnavailable
 			if errors.As(err, &unavailable) {
 				// Admission rolled back without recording external intent.
-				return e.finishPreparation(a, "held", "routed_findings_unavailable")
+				return e.finishPreparation(ctx, a, "held", "routed_findings_unavailable")
 			}
 			var refusal *core.Error
 			if errors.As(err, &refusal) && refusal.Code == ReviewOrderChangedReason {
@@ -749,24 +773,24 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if errors.As(err, &refusal) && (refusal.Code == "pull_scheduling_paused" || refusal.Code == "automation_authorization_changed" || refusal.Code == CLICapacityBusyReason || refusal.Code == DispatchHeldReason) {
 				// Admit recorded no intent. Release only this unused attempt and
 				// retain the queued operation's original identity and wait state.
-				return e.finishPreparation(a, "held", refusal.Code)
+				return e.finishPreparation(ctx, a, "held", refusal.Code)
 			}
 			// A protective source hold may arrive during successful preparation.
 			// Admit has refused before recording intent or invoking Dispatch, so
 			// settle this unused reservation through the normal held transition.
 			if errors.As(err, &refusal) && refusal.Code == "external_hosted_pending" {
-				return e.finishPreparation(a, "held", refusal.Code)
+				return e.finishPreparation(ctx, a, "held", refusal.Code)
 			}
 			if reason := postPreparationHoldReason(o.Channel, err); reason != "" {
-				return e.finishPreparation(a, "held", reason)
+				return e.finishPreparation(ctx, a, "held", reason)
 			}
 			if errors.As(err, &refusal) && roundControlRefusal(refusal.Code) {
-				return e.finishPreparation(a, "held", refusal.Code)
+				return e.finishPreparation(ctx, a, "held", refusal.Code)
 			}
 			if errors.As(err, &refusal) && (refusal.Code == "review_conflict" || refusal.Code == "validation_failed") {
-				return e.finishPreparation(a, "held", "admission_changed")
+				return e.finishPreparation(ctx, a, "held", "admission_changed")
 			}
-			return persistenceFailureAt("admission", err, o.ID, a.ID)
+			return e.releaseOverloadedPreparation(ctx, a, err, persistenceFailureAt("admission", err, o.ID, a.ID))
 		}
 		a = admitted
 		var progressMu sync.Mutex
@@ -793,6 +817,21 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		cancel()
 		progressMu.Lock()
 		defer progressMu.Unlock()
+		unrecorded := result.Reason == LaunchUnrecordedReason
+		if (ctx.Err() != nil || unrecorded) && err == nil && result.State == "failed" && result.ExternalID == "" && e.stoppedBeforeLaunch(o.ProjectID, a) {
+			// A stop decides nothing about a request that was never sent.
+			// Startup returns it to the queue, exactly as after a kill.
+			if ctx.Err() != nil {
+				return nil
+			}
+			busy := core.Fail("overloaded", "The launch could not be recorded.", 503)
+			if e.releaseOverloadedPreparation(ctx, a, busy, busy) == nil {
+				return nil
+			}
+		}
+		if unrecorded {
+			result.Reason = "admission_changed"
+		}
 		if err != nil {
 			result = Result{State: "uncertain", Reason: "dispatch_interrupted", ExternalID: result.ExternalID}
 		}
@@ -814,8 +853,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		if !allowedTransition(a.State, result.State) {
 			result = Result{State: "uncertain", Reason: "adapter_result_incomplete"}
 		}
-		_, err = e.persistAdvance(a, result.State, result.Reason, result.ExternalID)
-		return err
+		return e.persistOutcome(ctx, a, result.State, result.Reason, result.ExternalID)
 	}
 	return nil
 }
@@ -862,8 +900,11 @@ func (e *Engine) readConfigurationRevision(ctx context.Context, project string, 
 	return c, nil
 }
 
-func (e *Engine) finishPreparation(a Attempt, state, reason string) error {
-	_, err := e.persistAdvance(a, state, reason, "")
+func (e *Engine) finishPreparation(ctx context.Context, a Attempt, state, reason string, refusal ...*SourceRefusal) error {
+	err := e.persistOutcome(ctx, a, state, reason, "", refusal...)
+	if err != nil && ctx.Err() != nil {
+		return nil // Startup settles the unused preparation.
+	}
 	return err
 }
 

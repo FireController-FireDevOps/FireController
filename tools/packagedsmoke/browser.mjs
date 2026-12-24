@@ -1,6 +1,7 @@
 import { chromium, expect } from '../../webapp/node_modules/@playwright/test/index.mjs';
 import fs from 'node:fs/promises';
 import {writeFileSync, renameSync} from 'node:fs';
+import { openTab, phoneBarWorks } from './project-tabs.mjs';
 import { classifyBrowserFailure, retainBrowserFailure } from './browser-diagnostics.mjs';
 
 // All inputs are synthetic, private files produced by browser_test.go. Neither
@@ -433,7 +434,7 @@ try {
   checkpoint = 'capabilities-check';
   need(readOnlyCapabilities.allow_writes===false && readOnlyCapabilities.can_edit_presentation===false);
 
-  need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true}).count()===1);
+  need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true,includeHidden:true}).count()===1);
   need(await page.locator('.mast .header-utilities .connection-note').count() === 1);
   need(await page.locator('.connection-note').count() === 1);
   need(await page.locator('.connection-card .connection-note').count() === 0);
@@ -616,7 +617,7 @@ try {
   }
   await captureLayouts('delivery', [1440, 390, 320]);
   checkpoint = 'layout-capture';
-  need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Notes',exact:true}).count() === 0);
+  need(await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Notes',exact:true,includeHidden:true}).count() === 0);
   checkpoint = 'notes-nav-absent';
   checkpoint = 'inbox-nav-click';
   const laneInbox = builderLane.getByRole('link',{name:'Worker inbox',exact:true});
@@ -721,6 +722,7 @@ try {
           && document.documentElement.scrollWidth <= innerWidth;
       } finally { element.textContent = original; }
     }));
+    need(await phoneBarWorks(page));
   }
   await page.setViewportSize({width:390, height:900});
 
@@ -795,7 +797,7 @@ try {
   // may be used to observe these changes; the project stream owns delivery.
   beginPhase('live-jobs');
   const selectedBinding = await page.evaluate(key => sessionStorage.getItem(key), bindingKey);
-  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Jobs', exact:true}).click();
+  await openTab(page, 'Jobs');
   await page.getByLabel('Job status', {exact:true}).waitFor();
   await expect(page.getByLabel('Job status', {exact:true})).toHaveValue('open');
   await expect(page.getByLabel('Job worker', {exact:true})).toHaveValue('');
@@ -888,7 +890,7 @@ try {
   beginPhase('contextual-notes');
   const pendingPanel = page.getByRole('region', {name:'Pending notes', exact:true});
   const archiveReadsBeforeEmptyJob = noteArchiveReads;
-  await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Jobs', exact:true}).click();
+  await openTab(page, 'Jobs');
   await page.getByRole('link', {name:'Live job detail updated', exact:true}).click();
   checkpoint = 'job-empty';
   const emptyJobHistory = page.getByRole('link', {name:'Notes history', exact:true});
@@ -1819,7 +1821,7 @@ try {
   conversationMatch = true;
 
   beginPhase('explicit-actions-settings');
-  await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Settings',exact:true}).click();
+  await openTab(page, 'Settings');
   await page.getByLabel('Section',{exact:true}).selectOption({label:'Queue sorting'});
   await expect(page.getByText('Queue sorting is unavailable until review execution is configured.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Save queue sorting',exact:true})).toHaveCount(0);
