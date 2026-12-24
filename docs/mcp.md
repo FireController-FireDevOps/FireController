@@ -184,7 +184,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_subagent_update` | Guarded partial decisions/fix proof/finalization on a recorded Subagent review; original capture and finalized counts retained. |
 | `review_route_create` | Required idempotency_key/target_pull_number/reason; title (new entry) or route_id/expected_revision (move); optional detail/origin_pull_number. Records a [route entry](review-routes.md#route-entries) with no finding behind it. |
 | `review_finding_route` | Required idempotency_key/evidence_id/expected_revision/finding/target_pull_number/reason; optional expected_route_revision; compact route/source revision result. |
-| `review_route_read` | Required route_id; explicit route detail with its one original source finding. |
+| `review_route_read` | Required route_id; explicit route detail with its one original source finding, or only `entry` for a route entry. |
 | `review_routes_list` | Required pull_number; optional limit/cursor; compact incoming routes in the bound project. |
 | `review_route_decide` | Required idempotency_key/route_id/expected_revision/disposition/reason; independent receiving decision. |
 | `review_route_fix` | Required idempotency_key/route_id/expected_revision/expected_sha/fix_sha/proof_note; guarded receiving fix reference. |

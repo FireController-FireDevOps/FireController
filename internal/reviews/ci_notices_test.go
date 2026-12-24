@@ -187,16 +187,12 @@ func TestCINoticeOnMovedBaseIsARealFailure(t *testing.T) {
 }
 
 // A result announced while a wait was still open reaches that worker when the
-// wait ends; one from before the wait does not repeat.
+// wait ends, once.
 func TestCIWaitEndingAfterTheResultStillGetsIt(t *testing.T) {
 	f := noticeFixture(t, "open")
 	p := sourcePull(1, "CI")
 	before := time.Now().Add(-time.Second)
 	settleCI(t, f, p, CIResult{State: "success"})
-	rememberWait(t, f, "uninvolved", p.HeadSHA, time.Now().Add(time.Second))
-	if got := recipients(sentCINotices(t, f)); !slices.Equal(got, []string{"participant"}) {
-		t.Fatal("an old result was repeated", got)
-	}
 	rememberWait(t, f, "uninvolved", p.HeadSHA, before)
 	rememberWait(t, f, "uninvolved", p.HeadSHA, before)
 	if got := recipients(sentCINotices(t, f)); !slices.Equal(got, []string{"participant", "uninvolved"}) {
@@ -207,5 +203,31 @@ func TestCIWaitEndingAfterTheResultStillGetsIt(t *testing.T) {
 	var left int
 	if err := f.store.DB().QueryRow(`SELECT (SELECT count(*) FROM review_ci_waits)+(SELECT count(*) FROM review_ci_results)`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d CI rows left after the merge: %v", left, err)
+	}
+}
+
+// A wait that starts after the result was announced has nothing new to see, so
+// its worker is told the result it missed and when, once, and still hears a
+// later rerun. A worker who has the message is not told again.
+func TestCIWaitStartedAfterTheResultIsToldOnceAndStillHearsARerun(t *testing.T) {
+	f := noticeFixture(t, "open")
+	p := sourcePull(1, "CI")
+	settleCI(t, f, p, CIResult{State: "failure"})
+	later := time.Now().Add(time.Second)
+	for range 2 {
+		rememberWait(t, f, "uninvolved", p.HeadSHA, later)
+		rememberWait(t, f, "participant", p.HeadSHA, later)
+	}
+	sent := sentCINotices(t, f)
+	if got := recipients(sent); !slices.Equal(got, []string{"participant", "uninvolved"}) {
+		t.Fatal(got)
+	}
+	if strings.Contains(sent[0].body, "before your wait started") || !strings.Contains(sent[1].body, "CI failed on") || !strings.Contains(sent[1].body, "before your wait started") {
+		t.Fatal(sent)
+	}
+	settleCI(t, f, p, CIResult{State: "success"})
+	sent = sentCINotices(t, f)
+	if got := recipients(sent[2:]); !slices.Equal(got, []string{"participant", "uninvolved"}) || !strings.Contains(sent[3].body, "CI passed on") {
+		t.Fatal(sent)
 	}
 }
