@@ -438,7 +438,7 @@ ol {
   gap: 10px;
   padding: 13px 18px;
   border-top: 1px solid var(--fc-surface_border, #cfccc7);
-  background: var(--fc-surface_background, #f7f6f3);
+  /* No background: it sits in cards and straight on the page. */
   color: var(--fc-surface_muted, #666874);
   font-size: var(--text-xs);
 }
