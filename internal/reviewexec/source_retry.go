@@ -346,7 +346,7 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 		err = retryErr
 	}
 	if err != nil && !entered && ctx.Err() != nil {
-		return false, &unusedSourceRetryShutdown{ctx.Err()}
+		return false, ctx.Err() // Startup settles the unused preparation.
 	}
 	if isWaitUnavailable(err) {
 		// Do not fall through to ordinary settlement: evidence may exist
@@ -355,12 +355,6 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 	}
 	return err == nil, err
 }
-
-// unusedSourceRetryShutdown is shutdown before the deferral write began; the
-// supervisor settles it as an ordinary stop, not a persistence failure.
-type unusedSourceRetryShutdown struct{ error }
-
-func (e *unusedSourceRetryShutdown) Unwrap() error { return e.error }
 
 func validateUnusedSourceGateFacts(ctx context.Context, tx EvidenceQuery, id string) error {
 	var occupied bool

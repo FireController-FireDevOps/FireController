@@ -83,7 +83,7 @@ import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
-import type { Computers } from './generated/api-types';
+import type { Computers, PhoneAlertList } from './generated/api-types';
 import type { ReviewScheduling, PullScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import type {
   ReviewRoutedFindingsOptions,
@@ -146,6 +146,7 @@ const serverErrorCodes = new Set([
   'response_too_large',
   'review_held',
   'review_capacity',
+  'search_too_broad',
   'search_unavailable',
   'resync_required',
   'schema_invalid',
@@ -227,6 +228,9 @@ export class ApiError extends Error {
     this.code = code;
     this.status = status;
     this.outcomeUnknown = outcomeUnknown;
+    // A deploy opens the real pages on a trial copy and refuses this line
+    // (tools/pageshot/walk.mjs).
+    if (code === 'invalid_response') console.error(`Unreadable answer: ${message}`);
   }
 }
 
@@ -489,12 +493,13 @@ function boundedText(value: unknown, max: number, empty = false): value is strin
 function boundedContentText(value: unknown, max: number, empty = false): value is string {
   return contentText(value, max, empty) && withinBytes(value, max);
 }
-// Retained job reads and Changes follow the service primary-ID contract.
-export function retainedJobID(value: unknown): value is string {
+// Retained job reads, Changes, and note worker filters follow the service primary-ID contract.
+export function retainedPrimaryID(value: unknown): value is string {
   return (
     boundedContentText(value, 128) && value !== '.' && value !== '..' && !/[\/\\%?#\p{White_Space}\p{Cc}]/u.test(value)
   );
 }
+export const retainedJobID = retainedPrimaryID;
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
@@ -717,6 +722,15 @@ function serverError(value: unknown, status: number): ApiError {
   return new ApiError('service_error', 'The service request failed.', status);
 }
 async function readFailure(response: Response, signal: AbortSignal): Promise<ApiError> {
+  // While the service restarts, the gateway in front of it answers with its own
+  // page. That says nothing about the data.
+  if (
+    [502, 503, 504].includes(response.status) &&
+    response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json'
+  ) {
+    void response.body?.cancel().catch(() => {});
+    return new ApiError('service_restarting', 'The service is not answering.', response.status);
+  }
   try {
     return serverError(await readJson(response, signal), response.status);
   } catch (error) {
@@ -2536,6 +2550,12 @@ export class Api {
     return value;
   }
 
+  async phoneAlerts(signal?: AbortSignal): Promise<PhoneAlertList> {
+    const value = await this.finiteGet(this.projectRoute('health/phone-alerts'), signal);
+    if (!conforms(value, 'PhoneAlertList')) throw new ApiError('invalid_response', 'Phone alerts are unavailable.');
+    return value;
+  }
+
   async computers(signal?: AbortSignal): Promise<Computers> {
     const value = await this.finiteGet(this.projectRoute('health/computers'), signal);
     if (!conforms(value, 'Computers') || value.project_id !== this.projectId)
@@ -3105,7 +3125,7 @@ export class Api {
     const query = coordinationQuery(options);
     for (const field of ['worker_id', 'job_id'] as const)
       if (options[field] !== undefined) {
-        if (!(field === 'job_id' ? retainedJobID(options[field]) : id(options[field])))
+        if (!(field === 'job_id' ? retainedJobID(options[field]) : retainedPrimaryID(options[field])))
           throw new ApiError('invalid_request', 'The note scope filter is invalid.');
         query.set(field, options[field]);
       }
@@ -3583,7 +3603,8 @@ export class Api {
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
-          idPattern.test(item.id) &&
+          (item.kind === 'job' ? retainedJobID(item.id) : idPattern.test(item.id)) &&
+          (item.kind !== 'note' || item.job_id === undefined || retainedJobID(item.job_id)) &&
           (item.kind === 'finding'
             ? /^review_run_[a-f0-9]{32}$/u.test(item.id) &&
               nonnegative(item.finding) &&

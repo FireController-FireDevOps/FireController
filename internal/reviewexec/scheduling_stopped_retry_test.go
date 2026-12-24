@@ -67,8 +67,8 @@ func TestAutomaticStoppedPreparationRetryBothChannels(t *testing.T) {
 	}
 }
 
-// A restart that kills the server while a review is being prepared leaves the
-// attempt for startup to cancel. Its lane sat on "Tried this commit" for good.
+// A restart that kills the server while a review is being prepared returns the
+// same request to its queue. Its lane once sat on "Tried this commit" for good.
 func TestAutomaticPreparationKilledByRestartIsReviewedAgain(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
 		t.Run(channel, func(t *testing.T) {
@@ -78,10 +78,18 @@ func TestAutomaticPreparationKilledByRestartIsReviewedAgain(t *testing.T) {
 			generate(t, f, true)
 			selectionNext(t, f, &refreshTestReader{})
 			o := cliWaitRead(t, f, schedulingLatest(t, f).OperationID)
+			for range interruptedPreparationLimit {
+				a := f.start(t, attemptProject, Receipt{ID: o.ID})
+				if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				interruptedRequeued(t, f, o, a)
+			}
 			f.start(t, attemptProject, Receipt{ID: o.ID})
 			if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			// Past the limit the lane gets a new request on the fault schedule.
 			stopped := cliWaitRead(t, f, o.ID)
 			if stopped.State != "cancelled" || stopped.Reason != "supervisor_interrupted" {
 				t.Fatal(stopped)

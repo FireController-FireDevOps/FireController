@@ -272,9 +272,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Pending review results lead the lane status box
 
-- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
-- **Origin.** The user, 13 Dec 2026.
-- **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
+- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details. A review that has not started yet reads "1 queued" instead of "1 awaiting review result".
+- **Origin.** The user, 13 Dec 2026; "queued" until it starts, the user, 24 Dec 2026.
+- **Pinned by.** `webapp/src/review-progress.test.tsx` checks the queued wording. `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
 
 ### B33 Derived-data backfills run online after startup
 
@@ -335,10 +335,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B41 Queue order decides the next review slot
 
-- **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
+- **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated; it has started once its request may have been sent to CodeRabbit. One that a restart stopped before that goes back to its place and is sent afterwards. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
 - **Why:** a PR moved to the front was overtaken because a later PR had asked earlier.
-- **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception.
-- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
+- **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception, and on 24 Dec 2026 that a review stopped before it was sent is sent afterwards.
+- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/launch_marker_test.go`: `TestStopAroundLaunchSendsAtMostOnce`, `TestPossiblySentReviewIsNeverQueuedAgain`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
 
 ### B42 Agents log mistakes in one line and the coordinator reviews them
 
@@ -478,6 +478,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
 - **Origin.** The user, 23 Dec 2026.
 - **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
+
+### The phone only gets alerts FireController knows about
+
+- **Rule.** FireController sends every health alert to the operators' phone itself, records it, and [shows it](instance-health.md#phone-alerts) on the Health page and to agents. The one exception is the outside monitor's "site down", because FireController can't report that. The [signal that it is alive](instance-health.md#heartbeats) comes from the controller, after a full round of its own checks, and no other script alerts the phone.
+- **Origin.** The user, 24 Dec 2026 (about ten alerts a day, most of them false, from a separate backup check that no agent could see). Asked for fewer separate pieces.
+- **Pinned by.** `internal/instancehealth/phone_alerts_test.go`; `internal/instancehealth/instancehealth_test.go`: `TestBackupKeyCopyFailureOrSilenceOpensAnIssue`; `tools/recovery/test_backup_key.py`.
 
 ### The backup key is stored beside the backups
 

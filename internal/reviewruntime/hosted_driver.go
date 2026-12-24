@@ -518,10 +518,19 @@ func (d *HostedDriver) Dispatch(ctx context.Context, operation reviewexec.Operat
 	if err := d.engine.VerifyReviewDispatch(ctx, operation.ProjectID, "hosted"); err != nil {
 		return failed(actionRefusalReason(err, "admission_changed"))
 	}
+	if err := d.engine.BeginLaunch(ctx, attempt); err != nil {
+		if reason := reviewexec.LaunchRefusal(ctx, err); reason != "" {
+			return failed(reason)
+		}
+		return failed(actionRefusalReason(err, "admission_changed"))
+	}
 	comment, err := d.provider.PostIssueComment(ctx, prepared.plan.Repository.FullName, operation.PullNumber, body)
 	if err != nil {
 		var failure *reviewprovider.Error
 		if errors.As(err, &failure) && !failure.OutcomeUnknown {
+			if failure.Status == 0 && errors.Is(ctx.Err(), context.Canceled) {
+				_ = d.engine.RetractLaunch(attempt) // Stopped before the request left.
+			}
 			return failed("provider_post_rejected")
 		}
 		return reviewexec.Result{State: "uncertain", Reason: "trigger_post_unproven"}, nil

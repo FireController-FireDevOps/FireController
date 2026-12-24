@@ -406,16 +406,16 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				if err := f.store.DB().QueryRow(`SELECT state,reason FROM review_operations WHERE id=?`, receipt.ID).Scan(&state, &reason); err != nil {
 					t.Fatal(err)
 				}
-				wantState, wantReason, wantProvider := "held", "preparation_failed", int32(0)
+				wantState, wantReason, wantProvider, wantReservations := "held", "preparation_failed", int32(0), 0
 				if outcome == "recovered" {
 					wantState, wantReason, wantProvider = "completed", "synthetic_capture", 1
 				} else if outcome == "cancelled" {
-					wantState, wantReason = "cancelled", "supervisor_stopping"
+					wantState, wantReason, wantReservations = "preparing", "", 1
 				}
 				if state != wantState || reason != wantReason || driver.prepares.Load() != 1 || providerPreparation.Load() != wantProvider || driver.calls.Load() != wantProvider {
 					t.Fatal("retry changed preparation or terminal semantics", state, reason, driver.prepares.Load(), providerPreparation.Load(), driver.calls.Load())
 				}
-				if attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+				if attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != wantReservations {
 					t.Fatal("retry duplicated retained work or leaked the reservation")
 				}
 			})

@@ -59,23 +59,26 @@ func (c Config) Validate() error {
 	return nil
 }
 
+type pictureTurn struct {
+	caller string
+	ready  chan struct{}
+}
+
 type handler struct {
 	// lifetime ends with the daemon, so pictures never delay its shutdown.
 	lifetime context.Context
 	store    *core.Store
 	config   Config
 	client   *http.Client
-	// turn is held by the picture being taken; Go serves blocked senders in
-	// arrival order. waiting also counts the holder.
-	turn    chan struct{}
-	waiting chan struct{}
+	// Admission under mu defines FIFO order; the front includes the holder.
 	wait    time.Duration
 	mu      sync.Mutex
+	queue   []*pictureTurn
 	callers map[string]int
 }
 
 func Register(mux apiroutes.Registrar, store *core.Store, config Config, lifetime context.Context) {
-	h := &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: config, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: pagepicturemodel.WaitBudget,
+	h := &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: config, wait: pagepicturemodel.WaitBudget,
 		client: &http.Client{Transport: config.transport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.register(mux)
 }
@@ -137,21 +140,38 @@ func turnedOff() error {
 	return core.Fail(pagepicturemodel.CodeOff, "Page pictures are turned off on this instance.", 409)
 }
 
-func (h *handler) join(caller string) bool {
+func (h *handler) join(caller string) *pictureTurn {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.callers[caller] >= callerLimit {
-		return false
+	if h.callers[caller] >= callerLimit || len(h.queue) >= waitingLimit+1 {
+		return nil
 	}
+	turn := &pictureTurn{caller: caller, ready: make(chan struct{})}
 	h.callers[caller]++
-	return true
+	h.queue = append(h.queue, turn)
+	if len(h.queue) == 1 {
+		close(turn.ready)
+	}
+	return turn
 }
 
-func (h *handler) leave(caller string) {
+func (h *handler) leave(turn *pictureTurn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.callers[caller]--; h.callers[caller] == 0 {
-		delete(h.callers, caller)
+	for i, queued := range h.queue {
+		if queued != turn {
+			continue
+		}
+		copy(h.queue[i:], h.queue[i+1:])
+		h.queue[len(h.queue)-1] = nil
+		h.queue = h.queue[:len(h.queue)-1]
+		if h.callers[turn.caller]--; h.callers[turn.caller] == 0 {
+			delete(h.callers, turn.caller)
+		}
+		if i == 0 && len(h.queue) != 0 {
+			close(h.queue[0].ready)
+		}
+		return
 	}
 }
 
@@ -160,30 +180,26 @@ func (h *handler) take(ctx context.Context, scope core.Scope, request pagepictur
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(h.lifetime, cancel)()
-	if !h.join(scope.PrincipalID) {
+	deadline := time.Now().Add(h.wait)
+	turn := h.join(scope.PrincipalID)
+	if turn == nil {
 		return pagepicturemodel.Picture{}, busy
 	}
-	defer h.leave(scope.PrincipalID)
-	select {
-	case h.waiting <- struct{}{}:
-		defer func() { <-h.waiting }()
-	default:
-		return pagepicturemodel.Picture{}, busy
-	}
-	timer := time.NewTimer(h.wait)
+	defer h.leave(turn)
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
-	case h.turn <- struct{}{}:
-		defer func() { <-h.turn }()
+	case <-turn.ready:
 	case <-timer.C:
 		return pagepicturemodel.Picture{}, busy
 	case <-ctx.Done():
 		return pagepicturemodel.Picture{}, busy
 	}
 	// The setting may have been turned off, or the caller gone, during the wait.
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !time.Now().Before(deadline) {
 		return pagepicturemodel.Picture{}, busy
 	}
+
 	if !Enabled(ctx, h.store) {
 		return pagepicturemodel.Picture{}, turnedOff()
 	}

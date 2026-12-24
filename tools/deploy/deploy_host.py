@@ -434,7 +434,7 @@ def keep_replay_results(root):
         candidate.replace(root / "deployed.json")
 
 
-TRIAL_SECONDS = 180
+TRIAL_SECONDS = 420
 # A network of its own with nothing but loopback, so the trial copy can reach
 # nobody; the process namespace ends the service with its driver.
 SEALED = ["unshare", "--net", "--pid", "--fork", "--kill-child"]
@@ -464,7 +464,14 @@ def trial_options(arguments):
     return options, sorted(set(withheld))
 
 
-def start_trial(fcd, copy, arguments, accept="", custody_fds=()):
+def page_browser_image():
+    """The page picture browser's image, or "" when this server has none."""
+    p = subprocess.run([*KUBECTL, "get", "deployment", "firecontroller-page-pictures", "--ignore-not-found", "-o",
+                        "jsonpath={.spec.template.spec.containers[0].image}"], capture_output=True, text=True, timeout=30)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def start_trial(fcd, copy, arguments, accept="", custody_fds=(), browser_image=""):
     """Start the new release on the migrated copy, ask its main pages and API,
     and stop it. A failure stops the deploy before anything live changes,
     unless accept says why it may go on. Returns the log fields."""
@@ -472,7 +479,7 @@ def start_trial(fcd, copy, arguments, accept="", custody_fds=()):
     options, withheld = trial_options(arguments)
     try:
         p = subprocess.run([*COPY_SCOPE, *SEALED, sys.executable, "-I", str(HERE / "trial_start.py"), "--fcd", str(fcd),
-                            "--data-dir", str(copy), "--", *options], capture_output=True, text=True,
+                            "--data-dir", str(copy), "--browser-image", browser_image, "--", *options], capture_output=True, text=True,
                            timeout=TRIAL_SECONDS + 30, pass_fds=custody_fds)
         if p.returncode != 0:
             raise ValueError(p.stderr.strip()[-900:])
@@ -1609,7 +1616,7 @@ def main(argv=None):
                 custody_fds=lock_descriptors))
             log("trial_started", **start_trial(
                 a.fcd, copy, controller_args(before), accept=a.accept_trial_start or ("crash-loop recovery" if a.recover_crashloop else ""),
-                custody_fds=lock_descriptors))
+                custody_fds=lock_descriptors, browser_image=page_browser_image()))
         rehearsal = rehearse_migration(
             a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors,
             domain_timeout=controller_option(before, "schema-migration-timeout") or STARTUP_MIGRATION_TIMEOUT,

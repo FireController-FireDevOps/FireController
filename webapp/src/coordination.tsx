@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { retainedJobID } from './api';
+import { retainedJobID, retainedPrimaryID } from './api';
 import type { FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
@@ -25,7 +25,7 @@ import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
 import { ApiError } from './api';
-import { terminalBrowserSession } from './browser-session';
+import { sessionIdentity, terminalBrowserSession } from './browser-session';
 import { projectMatches } from './project-address';
 
 const pageSize = 20;
@@ -256,9 +256,8 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
 const noteFilterFields = ['worker_id', 'job_id', 'phase', 'kind', 'status'] as const;
 function validNoteFilters(options: NoteOptions): boolean {
   // Match Api.notes admission before either URL reads or form navigation.
-  const identity = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
   if (
-    (options.worker_id !== undefined && !identity.test(options.worker_id)) ||
+    (options.worker_id !== undefined && !retainedPrimaryID(options.worker_id)) ||
     (options.job_id !== undefined && !retainedJobID(options.job_id))
   )
     return false;
@@ -441,9 +440,13 @@ function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'jo
         <div>
           <dt>Worker</dt>
           <dd>
-            <Link to={workerPath(home, value.worker_id)}>
-              <WorkerName id={value.worker_id} />
-            </Link>
+            {sessionIdentity(value.worker_id) ? (
+              <Link to={workerPath(home, value.worker_id)}>
+                <WorkerName id={value.worker_id} />
+              </Link>
+            ) : (
+              value.worker_id
+            )}
           </dd>
         </div>
       )}

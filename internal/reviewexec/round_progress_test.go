@@ -490,6 +490,7 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, posting)
 	for _, channel := range readProgress(t, f, 2).Items[0].Channels {
 		if channel.Epoch != 1 || channel.Pending != 1 || channel.Used != 0 {
 			t.Fatal("startup fixture lacks current-epoch pending work", channel)
@@ -512,18 +513,18 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	}
 	cancelled := roundOperation(t, f, preparingReceipt.ID)
 	uncertain := roundOperation(t, f, postingReceipt.ID)
-	if cancelled.State != "cancelled" || cancelled.Reason != "supervisor_interrupted" || uncertain.State != "uncertain" || uncertain.Reason != "supervisor_interrupted" {
+	if cancelled.State != "queued" || cancelled.AttemptID != "" || uncertain.State != "uncertain" || uncertain.Reason != "supervisor_interrupted" {
 		t.Fatal("startup recovery changed the wrong lifecycle states", cancelled, uncertain)
 	}
 	progress := readProgress(t, f, 2)
-	if c := progress.Items[0].Channels[1]; c.Pending != 0 || c.Used != 0 || c.Dry != 0 || c.Epoch != 1 {
-		t.Fatal("preparing cancellation kept pending capacity or gained credit", c)
+	if c := progress.Items[0].Channels[1]; c.Pending != 1 || c.Used != 0 || c.Dry != 0 || c.Epoch != 1 {
+		t.Fatal("interrupted preparation lost its pending round or gained credit", c)
 	}
 	if c := progress.Items[0].Channels[0]; c.Pending != 1 || c.Used != 0 || c.Dry != 0 || c.Epoch != 1 {
 		t.Fatal("ambiguous hosted dispatch incorrectly released capacity or gained credit", c)
 	}
 	if count := attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.operation_updated' AND project_id=? AND resource_id=? AND revision=? AND payload_json='{}'`, attemptProject, preparingReceipt.ID, cancelled.Revision); count != 1 {
-		t.Fatal("startup cancellation lacks one compact matching invalidation", count)
+		t.Fatal("startup requeue lacks one compact matching invalidation", count)
 	}
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, preparing.ID) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, posting.ID) != 1 {
 		t.Fatal("startup recovery released the wrong reservations")

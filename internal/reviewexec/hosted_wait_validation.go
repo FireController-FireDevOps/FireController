@@ -20,7 +20,7 @@ func ValidateOperationWaitsSnapshot(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT coalesce(o.project_id,''),w.operation_id FROM review_operation_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
 		UNION SELECT project_id,id FROM review_operations WHERE reason IN (?,?,?)
 		UNION SELECT a.project_id,a.operation_id FROM review_execution_attempts a JOIN review_execution_transitions t ON t.attempt_id=a.id WHERE t.reason IN (?,?,?)
-		UNION SELECT o.project_id,o.id FROM review_operations o JOIN review_execution_attempts a ON a.operation_id=o.id JOIN review_execution_transitions t ON t.attempt_id=a.id WHERE a.id<>o.attempt_id AND t.reason IN ('pull_scheduling_paused','automation_authorization_changed','intent_source_changed','supervisor_stopping',?,?,?,?,?,?,?)
+		UNION SELECT o.project_id,o.id FROM review_operations o JOIN review_execution_attempts a ON a.operation_id=o.id JOIN review_execution_transitions t ON t.attempt_id=a.id WHERE a.id<>o.attempt_id AND t.reason IN ('pull_scheduling_paused','automation_authorization_changed','intent_source_changed','supervisor_stopping','supervisor_interrupted',?,?,?,?,?,?,?)
 		ORDER BY 2`, cliDraftWait, CLICapacityBusyReason, sourceGateReason, cliDraftWait, CLICapacityBusyReason, sourceGateReason, transientCLISourceHold, legacyCLISourceHold, cliAllowanceLookupHold, cliAllowanceTimeoutHold, overloadedCLISourceHold, overloadedHostedAllowanceHold, ReviewOrderChangedReason)
 	if err != nil {
 		return err
@@ -90,6 +90,7 @@ func validateOperationWaitHistory(ctx context.Context, tx *sql.Tx, o Operation) 
 	unusedRetries := 0
 	foundIntent := false
 	foundChat := false
+	foundInterrupted := false
 	for _, id := range ids {
 		a, err := readAttempt(ctx, tx, o.ProjectID, id)
 		if err != nil {
@@ -102,10 +103,10 @@ func validateOperationWaitHistory(ctx context.Context, tx *sql.Tx, o Operation) 
 			foundCurrent = true
 			continue
 		}
-		if a.State == "cancelled" && hasBaseline && o.Channel == "hosted" {
-			if err := validateUnqueriedRetryHistory(ctx, tx, o, a.ID, o.Wait.BaselineAttemptID); err != nil {
-				return err
-			}
+		if _, interrupted, err := historicalInterruptedOperation(ctx, tx, o, a); err != nil {
+			return err
+		} else if interrupted {
+			foundInterrupted = true
 			continue
 		}
 		intent, err := historicalIntentReplacement(ctx, tx, o, a)
@@ -235,7 +236,7 @@ func validateOperationWaitHistory(ctx context.Context, tx *sql.Tx, o Operation) 
 			return waitUnavailable()
 		}
 	}
-	if !foundCurrent || o.Reason == sourceGateReason && !foundGate || o.Reason == CLICapacityBusyReason && !foundBusy || o.Wait == nil && !foundBusy && !foundDraft && !foundGate && !foundSource && !foundUnusedRetry && unusedRetries == 0 && !foundIntent && !foundChat {
+	if !foundCurrent || o.Reason == sourceGateReason && !foundGate || o.Reason == CLICapacityBusyReason && !foundBusy || o.Wait == nil && !foundBusy && !foundDraft && !foundGate && !foundSource && !foundUnusedRetry && unusedRetries == 0 && !foundIntent && !foundChat && !foundInterrupted {
 		return waitUnavailable()
 	}
 	if hasBaseline && (baselineDeadline.IsZero() || !baselineDeadline.Equal(firstDeadline) || lastDeadline.UTC().Format(time.RFC3339Nano) != o.Wait.RetryNotBefore) {

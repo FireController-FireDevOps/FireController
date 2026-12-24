@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
@@ -35,6 +38,8 @@ type replaySummary struct {
 	// SkippedPolls is the part of Skipped that a later capture of the same review covers.
 	SkippedPolls int `json:"skipped_polls"`
 	Unavailable  int `json:"unavailable"`
+	// SavedReplies counts GitHub's own Actions, check and status replies read.
+	SavedReplies int `json:"saved_replies"`
 	reviewruntime.ReplayComparison
 	RegressionCount int     `json:"regression_count"`
 	Seconds         float64 `json:"seconds"`
@@ -91,12 +96,19 @@ func runReplayReviewsCommand(ctx context.Context, args []string, stdout, stderr 
 	}
 	bounded, cancel := context.WithTimeout(ctx, *budget)
 	defer cancel()
+	// The review captures use up the budget, so these few seconds come first.
+	savedReplies, saved, err := replaySavedReplies(bounded, filepath.Join(*captures, "github-conditional-cache"))
+	if err != nil {
+		diagnosticError(stderr, err)
+		return 3
+	}
 	report, err := reviewruntime.ReplayRetained(bounded, store.DB(), engine, hosted, cli, started.Add(-*window), *workers)
 	if err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}
-	summary := replaySummary{State: "passed", Replayed: len(report.Outcomes), Missing: report.Missing, Skipped: report.Skipped, SkippedPolls: report.SkippedPolls, Unavailable: report.Unavailable,
+	report.Outcomes = append(report.Outcomes, savedReplies...)
+	summary := replaySummary{SavedReplies: saved, State: "passed", Replayed: len(report.Outcomes) - len(savedReplies), Missing: report.Missing, Skipped: report.Skipped, SkippedPolls: report.SkippedPolls, Unavailable: report.Unavailable,
 		ReplayComparison: reviewruntime.CompareReplay(prior, report.Outcomes)}
 	for _, outcome := range report.Outcomes {
 		if outcome.Imported {
@@ -129,6 +141,38 @@ func runReplayReviewsCommand(ctx context.Context, args []string, stdout, stderr 
 		return 3
 	}
 	return 0
+}
+
+// replaySavedReplies reads the CI replies the live service last got from
+// GitHub, one outcome per kind. The replies change between deploys, so the
+// kind, not the reply, is what a build is held to.
+func replaySavedReplies(ctx context.Context, directory string) ([]reviewruntime.ReplayOutcome, int, error) {
+	files, err := filepath.Glob(filepath.Join(directory, "*.gob"))
+	if err != nil {
+		return nil, 0, err
+	}
+	total := 0
+	var outcomes []reviewruntime.ReplayOutcome
+	for _, file := range files {
+		kinds, err := reviewprovider.ReadSavedReplies(ctx, file)
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		if err != nil {
+			// The service writes the cache itself and starts empty when it is unusable.
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(file), ".gob")
+		for _, kind := range kinds {
+			total += kind.Read + kind.Refused
+			outcome := reviewruntime.ReplayOutcome{Attempt: "saved-replies/" + name, Capture: "/" + kind.Kind, Channel: "github", Proven: kind.Refused == 0, State: "read"}
+			if kind.Refused > 0 {
+				outcome.State = fmt.Sprintf("refused %d of %d, such as %s", kind.Refused, kind.Read+kind.Refused, kind.First)
+			}
+			outcomes = append(outcomes, outcome)
+		}
+	}
+	return outcomes, total, nil
 }
 
 func replayDirectory(path string) bool {

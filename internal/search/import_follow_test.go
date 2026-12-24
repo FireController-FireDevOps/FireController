@@ -64,12 +64,25 @@ func TestFollowIndexesExactCoordinationImportBatch(t *testing.T) {
 		}
 	}
 
+	assertProgress := func(project, query, id, field, at string) {
+		t.Helper()
+		got := f.search(project, query, "&kind=job")
+		if len(got.Items) != 1 || got.Items[0].ID != id || got.Items[0].Field != field ||
+			(at != "" && got.Items[0].At != at) {
+			t.Fatalf("%q progress classification: %+v", query, got)
+		}
+	}
+
 	old := importJob("one", 700, 0, "old", "Oldjob", "previouscheckpoint")
 	// Project two has a batch at the revision about to be imported in one.
 	importJob("two", 701, 0, "first", "Foreignfirst", "foreignhistory")
 	other := importJob("two", 701, 1, "second", "Foreignsecond", "anotherhistory")
 	f.must(f.index.follow(t.Context()))
 	assertMatch("one", "oldjob previouscheckpoint", old)
+	// Both imported checkpoints have the same job revision. Only the newest
+	// retained sequence owns current progress, regardless of revision equality.
+	assertProgress("one", "previouscheckpoint", old, "earlier_progress", "2024-01-02T00:00:00Z")
+	assertProgress("one", "laterprogress", old, "progress", "2024-01-03T00:00:00Z")
 	assertMatch("two", "foreignsecond anotherhistory", other)
 	// Indexing the new batch must not rewrite an earlier (or another
 	// project's) job. Replacing any already-indexed job is a test failure.
@@ -133,6 +146,8 @@ func TestFollowIndexesExactCoordinationImportBatch(t *testing.T) {
 	f.must(f.index.follow(t.Context()))
 	assertMatch("one", "renamedjob nativekeyword", id)
 	assertMatch("one", "renamedjob historicalcheckpoint", id)
+	assertProgress("one", "historicalcheckpoint", id, "earlier_progress", "2024-01-02T00:00:00Z")
+	assertProgress("one", "nativekeyword", id, "progress", "")
 	_, err = f.index.writer.Exec(`CREATE TRIGGER preserve_imported_jobs BEFORE DELETE ON sources WHEN OLD.source='job'
 		BEGIN SELECT RAISE(ABORT,'unexpected replay rebuild'); END`)
 	f.must(err)
@@ -143,4 +158,6 @@ func TestFollowIndexesExactCoordinationImportBatch(t *testing.T) {
 	f.must(f.index.follow(t.Context()))
 	assertMatch("one", "renamedjob nativekeyword", id)
 	assertMatch("one", "renamedjob historicalcheckpoint", id)
+	assertProgress("one", "historicalcheckpoint", id, "earlier_progress", "2024-01-02T00:00:00Z")
+	assertProgress("one", "nativekeyword", id, "progress", "")
 }

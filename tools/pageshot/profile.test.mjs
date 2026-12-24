@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { signIn } from './pageshot.mjs';
 
 test('empty profile credentials refuse before creating output or opening a browser', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-profile-'));
@@ -65,3 +68,31 @@ test('private profile and credential FIFOs refuse without waiting for a writer',
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+test('sign-in reports an HTTP refusal before parsing a non-JSON body', async () => {
+  let status = 502;
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push({method:request.method, path:request.url});
+    response.writeHead(status, {'Content-Type':'text/html'});
+    response.end('<html>private diagnostic that must not be printed</html>');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  try {
+    const profile = {
+      origin:'http://127.0.0.1:'+server.address().port,
+      instance:'synthetic-instance', project:'synthetic-project', token:'synthetic-private-key',
+    };
+    for (const [code, message] of [
+      [502,'The server refused the sign-in (HTTP 502).'],
+      [200,'The server returned an invalid sign-in response.'],
+    ]) {
+      status=code;
+      await assert.rejects(signIn(profile), error => error.message===message);
+    }
+    assert.deepEqual(requests, Array.from({length:2},()=>({method:'POST',path:'/api/v1/projects/synthetic-project/browser-session'})));
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+  }
+});

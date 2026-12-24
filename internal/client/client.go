@@ -777,6 +777,13 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	}
 
 	result.Details = c.safeDetails(value.Error.Details, result.Code)
+	if status == http.StatusBadRequest && result.Code == "search_too_broad" {
+		result.Message = "Too many matching documents in this search page."
+		result.Action = "Narrow the query or reduce the page size before retrying."
+	} else if status == http.StatusServiceUnavailable && result.Code == "search_unavailable" {
+		result.Message = "Search is starting up."
+		result.Action = "Try the search again in a minute."
+	}
 	if result.Code == "review_busy" && status != http.StatusConflict {
 		result.Details = nil
 	}
