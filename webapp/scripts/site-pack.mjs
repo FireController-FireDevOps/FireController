@@ -264,6 +264,7 @@ async function capture(page, address, at) {
     const box = document.querySelector('main')?.getBoundingClientRect();
     return {
       width: innerWidth,
+      screen: innerHeight,
       height: document.documentElement.scrollHeight,
       extra: document.documentElement.scrollWidth - innerWidth,
       main: box && { left: box.left, top: box.top + scrollY, right: box.right, bottom: box.bottom + scrollY },
@@ -271,6 +272,15 @@ async function capture(page, address, at) {
   });
   if (layout.extra > 0) problems.push(`${at}: ${layout.extra}px wider than the screen`);
   const height = Math.min(layout.height, TALLEST);
+  // A bar fixed to the bottom of the screen would cover the middle of a long picture.
+  await page.evaluate((lower) => {
+    for (const node of document.querySelectorAll('body *')) {
+      if (getComputedStyle(node).position !== 'fixed') continue;
+      const box = node.getBoundingClientRect();
+      if (box.height && box.top > innerHeight / 2 && box.bottom >= innerHeight - 1)
+        node.style.translate = `0 ${lower}px`;
+    }
+  }, height - layout.screen);
   const picture = await page.screenshot({ fullPage: true, clip: { x: 0, y: 0, width: layout.width, height } });
   return { png: picture.toString('base64'), main: layout.main, cut: layout.height > TALLEST };
 }

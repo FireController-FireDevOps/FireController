@@ -138,7 +138,7 @@
   let size = 'phone';
   const compared = () => pack.versions.length > 1;
   const aboutChange = (entry) => {
-    const text = [entry.area, entry.group];
+    const text = compared() ? [entry.area, entry.group] : [entry.group];
     if (entry.shots.some((shot) => shot.cut)) text.push('cut at 6,000 px');
     return [...new Set(text)].join(' · ');
   };
@@ -165,7 +165,7 @@
         image.dataset.address = shot.preview;
         seen.observe(image);
         open.append(image);
-        open.onclick = () => (location.hash = entry.id);
+        open.onclick = () => (location.hash === `#${entry.id}` ? openEntry() : (location.hash = entry.id));
         figure.append(open);
       } else figure.append(make('p', 'missing', 'Not in this version'));
       versions.append(figure);
@@ -262,7 +262,13 @@
     if (next) location.replace(`#${next.id}`);
   };
   // Closing keeps the list where it was.
-  byId('viewer').addEventListener('close', () => location.hash && history.replaceState(null, '', location.pathname + location.search));
+  byId('viewer').addEventListener('close', () => {
+    try {
+      history.replaceState(null, '', location.pathname + location.search);
+    } catch {
+      // A page inside another one may not change its address.
+    }
+  });
   byId('close').onclick = () => byId('viewer').close();
   byId('previous').onclick = () => step(-1);
   byId('next').onclick = () => step(1);
