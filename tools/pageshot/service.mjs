@@ -162,16 +162,18 @@ async function read(request, response) {
   try {
     const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
     const valid =
+      body !== null && typeof body === 'object' && !Array.isArray(body) &&
       body.origin === site.origin &&
-      PATH.test(body.path) &&
-      Object.hasOwn(SIZES, body.size) &&
-      COOKIE.test(body.cookie_name) &&
-      /^[a-f0-9]{32}$/u.test(body.session_id) && body.cookie_name.endsWith("-"+body.session_id) &&
-      /^[A-Za-z0-9_-]{1,128}$/u.test(body.instance_id) && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(body.project_id) &&
+      typeof body.path === 'string' && PATH.test(body.path) &&
+      typeof body.size === 'string' && Object.hasOwn(SIZES, body.size) &&
+      typeof body.cookie_name === 'string' && COOKIE.test(body.cookie_name) &&
+      typeof body.session_id === 'string' && /^[a-f0-9]{32}$/u.test(body.session_id) && body.cookie_name.endsWith("-"+body.session_id) &&
+      typeof body.instance_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(body.instance_id) &&
+      typeof body.project_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(body.project_id) &&
       (body.path === "/projects/"+body.project_id || body.path.startsWith("/projects/"+body.project_id+"/")) &&
       typeof body.expires_at === "string" && Number.isFinite(Date.parse(body.expires_at)) && Date.parse(body.expires_at) > Date.now() && Date.parse(body.expires_at) <= Date.now()+125000 &&
       typeof body.worker_id === "string" && /^[A-Za-z0-9_-]{0,128}$/u.test(body.worker_id) &&
-      /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
+      typeof body.cookie_value === 'string' && /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
     return valid ? body : null;
   } catch {
     return null;
