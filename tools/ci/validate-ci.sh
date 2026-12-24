@@ -44,6 +44,14 @@ require_stack_pr() {
     test "$BASE_REF" != develop
 }
 
+# A code PR into main whose reviews are still open (README.md#review-closed-race).
+require_review_pr() {
+    test "$EVENT_NAME" = pull_request
+    test "$SAME_REPOSITORY" = true
+    test "$BASE_REF" = main
+    test "${HEAD_REF:-}" != develop
+}
+
 if [[ "$HEAVY_REUSE" == true ]]; then
     require_stack_pr
     test "$RACE_MODE" = full
@@ -68,7 +76,11 @@ fi
 
 case "$RACE_MODE" in
     light)
-        require_stack_pr
+        if [[ "$BASE_REF" == main ]]; then
+            require_review_pr
+        else
+            require_stack_pr
+        fi
         test "$LINUX_RESULT" = skipped
         test "$NATIVE_OS" = '["windows-latest"]'
         ;;

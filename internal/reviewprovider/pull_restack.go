@@ -127,3 +127,55 @@ func (g *GitHub) DispatchWorkflow(ctx context.Context, repository, workflow, bra
 	}
 	return g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/dispatches", nil, body, http.StatusNoContent, nil)
 }
+
+// RerunPullCI reruns a PR's newest run of one workflow for the exact head and
+// base, so the run's own check selection is made again. It is how the merge
+// gate starts the full race once a PR's reviews close: the light run on the
+// same comparison is rerun and now selects full. It reruns only a completed
+// run and reports started=false while that run is still going or when no
+// run matches.
+func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (started bool, err error) {
+	if !validRepositorySelector(repository) || !validPullNumber(number) || !lowerCISHA(head) || !lowerCISHA(base) ||
+		workflow == "" || strings.ContainsAny(workflow, "/?#%") {
+		return false, invalidSelector()
+	}
+	query := url.Values{"event": {"pull_request"}, "head_sha": {head}, "per_page": {"20"}, "page": {"1"}}
+	var page struct {
+		Runs []struct {
+			ID           int64  `json:"id"`
+			RunNumber    int64  `json:"run_number"`
+			Status       string `json:"status"`
+			Event        string `json:"event"`
+			HeadSHA      string `json:"head_sha"`
+			PullRequests []struct {
+				Number int64 `json:"number"`
+				Base   struct {
+					SHA string `json:"sha"`
+				} `json:"base"`
+			} `json:"pull_requests"`
+		} `json:"workflow_runs"`
+	}
+	if err := g.requestJSON(ctx, http.MethodGet, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/runs", query, nil, http.StatusOK, &page); err != nil {
+		return false, err
+	}
+	var newest int64
+	var id int64
+	completed := false
+	for _, run := range page.Runs {
+		if run.Event != "pull_request" || run.HeadSHA != head || run.ID <= 0 || run.RunNumber <= newest {
+			continue
+		}
+		for _, pull := range run.PullRequests {
+			if pull.Number == number && pull.Base.SHA == base {
+				newest, id, completed = run.RunNumber, run.ID, run.Status == "completed"
+			}
+		}
+	}
+	if id == 0 || !completed {
+		return false, nil
+	}
+	if err := g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/runs/"+strconv.FormatInt(id, 10)+"/rerun", nil, nil, http.StatusCreated, nil); err != nil {
+		return false, err
+	}
+	return true, nil
+}
