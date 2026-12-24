@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // Waits tell a PR's agent to hold its push while a Hosted review runs on the
@@ -28,7 +30,19 @@ func TestWaitsReportAHostedReviewRunningOnTheCurrentHead(t *testing.T) {
 		}
 		return strings.Contains(w.Body.String(), `"hosted_review_running":true`)
 	}
-	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("a", 40), "main")
+	record := func(head string) {
+		t.Helper()
+		var revision int64
+		if err := f.store.DB().QueryRow(`SELECT revision FROM review_workspace WHERE project_id=?`, attemptProject).Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		pull := projectionPull(2)
+		pull.HeadSHA = head
+		w := f.request("POST", "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, "head-"+head[:7], encoded(reviews.ObservationRequest{ExpectedRevision: adjudicationRevision(revision), RepositoryID: 801, Source: "stored-baseline", ObservedAt: stamp(), Queue: []reviews.PullInput{pull, projectionPull(4)}}))
+		if w.Code != 201 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
 	if !running("pull_number=2", true) {
 		t.Fatal("a running review was not reported")
 	}
@@ -36,14 +50,14 @@ func TestWaitsReportAHostedReviewRunningOnTheCurrentHead(t *testing.T) {
 		t.Fatal("reported without opt-in, for another PR or for the whole project")
 	}
 	pushed := strings.Repeat("7", 40)
-	seedOpenPull(t, f, attemptProject, 2, pushed, "main")
+	record(pushed)
 	if running("pull_number=2", true) {
 		t.Fatal("asked to hold a push for a review the PR already moved away from")
 	}
 	if _, err := f.e.SettleHostedMoved(t.Context(), a, HostedSupersededReason, a.ExternalID, HostedMove{pushed, "main", "open"}); err != nil {
 		t.Fatal(err)
 	}
-	admissionSQL(t, f, `UPDATE review_pull_versions SET head_sha=? WHERE project_id=? AND number=2`, strings.Repeat("a", 40), attemptProject)
+	record(strings.Repeat("a", 40))
 	if running("pull_number=2", true) {
 		t.Fatal("a settled review still counts as running")
 	}
