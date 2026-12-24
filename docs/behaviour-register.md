@@ -35,10 +35,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers. On phones the Notices button carries the number of notices in its panel, fills only while one is new to that device, and is absent when there are none. A bad restart leaves the banner after an hour without another; the Health page keeps it.
 - **Why:** a banner full of normal waits hides the faults that need the user.
-- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
-- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
+- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts); the number and fill, the user 24 Dec 2026 (a filled button with nothing to act on behind it).
+- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues", "puts both notices in the header as exclusive badges, or one Notices button on phones", "leaves out a bad restart once an hour passes without another".
 
 ### B04 A stack is a queue; the merge gate judges only its front PR
 

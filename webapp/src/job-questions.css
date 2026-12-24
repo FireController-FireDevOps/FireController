@@ -1,13 +1,8 @@
 .question-count {
-  display: inline-block;
-  min-width: 1.5em;
   margin-left: 7px;
-  padding: 1px 6px;
-  border-radius: 999px;
+  vertical-align: middle;
   background: var(--fc-blocked_text, #a32234);
   color: var(--fc-blocked_background, #ecd9dc);
-  font-size: 0.75rem;
-  text-align: center;
 }
 .user-inbox,
 .question-section,

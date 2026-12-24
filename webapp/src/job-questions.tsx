@@ -49,7 +49,7 @@ export function QuestionCount() {
   }, [query.data, query.dataUpdatedAt]);
   if (!count) return null;
   return (
-    <span className="question-count">
+    <span className="count-bubble question-count">
       <span aria-hidden="true">{count}</span>
       <span className="visually-hidden">
         {count === 1 ? '1 question needs your answer' : `${count} questions need your answer`}

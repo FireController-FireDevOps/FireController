@@ -261,12 +261,36 @@ describe('health banner', () => {
     // Instance health is the rightmost badge, and reads last too.
     expect(badges.indexOf('stuck work')).toBeLessThan(badges.indexOf('instance health issue is open'));
     const menu = render('menu');
-    expect(menu).toContain('class="header-menu mobile-notices mobile-notices-critical"');
-    expect(menu).toContain('<summary class="header-icon-button">Notices</summary>');
+    expect(menu).toContain('class="header-menu mobile-notices mobile-notices-new"');
+    // The number is every notice in the panel: one health issue and one PR.
+    expect(menu.replace(/<[^>]+>/gu, '')).toContain('Notices 2 need attention, new');
     expect(menu.match(/name="header-popover"/gu)).toHaveLength(1);
     const bars = render('bars');
     expect(bars).not.toMatch(/header-popover|mast-notice|Notices/u);
     expect(bars.match(/<details class="health-banner/gu)).toHaveLength(2);
+  });
+
+  it('leaves out a bad restart once an hour passes without another', () => {
+    const render = (minutes: number) => {
+      const at = new Date(Date.now() - minutes * 60000).toISOString();
+      const list = {
+        visible: true,
+        operators_configured: true,
+        issues: [
+          {
+            id: 'i1',
+            kind: 'unclean_restart',
+            severity: 'warning',
+            state: 'open',
+            first_seen_at: at,
+            last_seen_at: at,
+          },
+        ],
+      } as unknown as HealthIssueList;
+      return renderToStaticMarkup(<HealthBannerView list={list} placement="menu" />);
+    };
+    expect(render(30)).toContain('Unclean restart');
+    expect(render(61)).toBe('');
   });
 
   it('shows front-of-queue stuck work as its own non-critical line, without health issues', () => {
