@@ -162,12 +162,99 @@
 .coordination .item-meta + button {
   margin-top: 12px;
 }
-.project-role-list > li + li {
-  margin-top: 16px;
+.worker-role-brief-short {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+  overflow: hidden;
 }
-.project-role-list button {
+.coordination .text-button {
+  min-height: 44px;
+}
+.project-role-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-role-list > li + li {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.project-role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding: 8px 0;
+}
+.project-role p {
+  margin: 0;
+}
+.project-role strong {
   display: block;
-  margin-top: 8px;
+}
+.project-role strong::first-letter {
+  text-transform: uppercase;
+}
+.project-role-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.project-role-others > summary,
+.worker-fold > summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+  font-weight: 650;
+}
+.worker-settings {
+  margin: 0;
+}
+.worker-settings > div {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 0;
+}
+.worker-settings > div + div {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.worker-settings dt {
+  color: var(--fc-surface_muted, #666874);
+}
+.worker-settings dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.worker-settings dd p {
+  margin: 0;
+}
+.worker-settings dd:has(> button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.project-role-history {
+  padding-bottom: 12px;
+}
+.project-role-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.coordination > .worker-fold {
+  margin-bottom: 0;
+  padding-block: 4px;
+}
+.coordination > .worker-fold + .worker-fold {
+  border-top: 0;
+}
+.worker-fold > div {
+  padding: 8px 0 16px;
 }
 .coordination .action-buttons {
   margin-top: 12px;

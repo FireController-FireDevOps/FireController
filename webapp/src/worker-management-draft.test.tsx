@@ -78,23 +78,22 @@ it('retains local role brief and name drafts without permitting stale submission
   draft.next.push([undefined, { expectedRevision: 1, body: 'Unsent brief' }]);
   const brief = render(<WorkerRoleBriefPanel workerId={worker.id} editable={false} />);
   expect(brief).toContain('Unsent brief');
-  expect(brief).toContain('disabled="">Save role brief');
+  expect(brief).toContain('disabled="">Save instructions');
   draft.next.push(['', 'review-lead']);
   const role = render(<ProjectRolesPanel workerId={worker.id} editable={false} />);
   expect(role).toContain('value="review-lead"');
   expect(role).toContain('data-browser-dirty="true"');
-  expect(role).toContain('disabled="">Assign role');
+  expect(role).toContain('disabled="">Add role');
 });
 
 it('exposes retained role history to read-only workers without offering role mutation', () => {
   draft.next.push(['', ''], ['', 'builder']);
   const html = render(<ProjectRolesPanel workerId={worker.id} editable={false} />, true);
   expect(html).toContain('Hide history');
-  expect(html).toContain('builder role history');
-  expect(html).toContain('Revision 3');
-  expect(html).toContain('Vacant');
-  expect(html).toContain('Changed by worker_two');
-  expect(html).not.toContain('Move to this worker');
+  expect(html).toContain('History of builder');
+  expect(html).toContain('<strong>Nobody</strong>');
+  expect(html).toContain('by worker_two');
+  expect(html).not.toMatch(/Remove|Move here|Revision/u);
 });
 
 it('preserves the unknown role brief outcome and exact recovery details when a retry conflicts', async () => {
@@ -124,10 +123,10 @@ it('preserves the unknown role brief outcome and exact recovery details when a r
   ).rejects.toMatchObject({ code: 'role_brief_revision_conflict' });
   const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />, false, actions);
   expect(html).toContain('Retry save');
-  expect(html).toContain('earlier role brief save result is unknown');
+  expect(html).toContain('whether the earlier save worked');
   expect(html).toContain('brief-original');
   expect(html).toContain('Original role brief');
-  expect(html).toContain('latest retry was refused because the role brief changed.');
+  expect(html).toContain('latest retry was refused because the instructions changed.');
   expect(html).not.toContain('Cancel and edit');
   expect(html).not.toContain('Keep my draft instead');
   expect(html).not.toContain('>Cancel</button>');
@@ -143,10 +142,10 @@ it('keeps ordinary role brief conflict guidance unlocked', () => {
     const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />);
     expect(html).toContain('Cancel and edit the current text.');
     expect(html).toContain('>Cancel</button>');
-    expect(html).toContain('disabled="">Save role brief');
+    expect(html).toContain('disabled="">Save instructions');
     // Offered only once the newer text is on screen.
     expect(html).not.toContain('Keep my draft instead');
-    expect(html).not.toContain('earlier role brief save result is unknown');
+    expect(html).not.toContain('whether the earlier save worked');
   } finally {
     draft.next = [];
   }

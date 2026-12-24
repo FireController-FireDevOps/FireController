@@ -74,7 +74,7 @@ describe('contextual pending notes', () => {
       expect(contextualNoteScope(target as never)).toBeUndefined();
   });
   it('omits the fetched-empty panel but keeps concise loading and safe failure visible', () => {
-    const settled = renderPanel(empty);
+    const settled = renderPanel(empty, undefined, { jobId: 'job_one' });
     expect(settled).toContain('Notes history');
     expect(settled).not.toContain('Pending notes');
     const loading = renderPanel();
@@ -115,17 +115,16 @@ describe('contextual pending notes', () => {
     }
     expect(renderPanel(undefined, new Error('PRIVATE_RAW_ERROR'))).not.toContain('Previous pending notes');
   });
-  it('keeps empty worker and job history explicitly linked to their project and target without an archive read', () => {
+  it('keeps empty job history explicitly linked to its project and target without an archive read', () => {
     for (const project of ['project_one', 'project_two']) {
-      for (const target of [{ workerId: 'worker_one' }, { jobId: 'job_one' }]) {
-        const read = vi.fn();
-        const html = renderPanel(empty, undefined, target, project, read);
-        const field = 'workerId' in target ? 'worker_id=worker_one' : 'job_id=job_one';
-        expect(html).toContain(`href="/projects/${project}/notes?status=all&amp;${field}"`);
-        expect(html.replace(/<[^>]*>/gu, '')).toBe('Notes history');
-        expect(html).not.toMatch(/<section|<button|include_assigned_jobs|cursor=/u);
-        expect(read).not.toHaveBeenCalled();
-      }
+      const read = vi.fn();
+      const html = renderPanel(empty, undefined, { jobId: 'job_one' }, project, read);
+      expect(html).toContain(`href="/projects/${project}/notes?status=all&amp;job_id=job_one"`);
+      expect(html.replace(/<[^>]*>/gu, '')).toBe('Notes history');
+      expect(html).not.toMatch(/<section|<button|include_assigned_jobs|cursor=/u);
+      // A worker's page has its own link to them, under History and ID.
+      expect(renderPanel(empty, undefined, { workerId: 'worker_one' }, project, read)).toBe('');
+      expect(read).not.toHaveBeenCalled();
     }
   });
   it('shows bounded pending previews with clear detail/history links and no repeated scope IDs', () => {

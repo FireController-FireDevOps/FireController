@@ -96,7 +96,7 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
             setDraft({ expectedName: worker.name, name: worker.name });
           }}
         >
-          Rename worker
+          Rename
         </button>
       )}
       {input && (

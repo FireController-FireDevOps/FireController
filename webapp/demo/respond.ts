@@ -1357,6 +1357,25 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
     case 'settings':
       return settingAnswer(at, rest, query);
     case 'roles':
+      if (rest[1] === 'history') {
+        const holder = at.workers.find((item) => item.role === rest[0]);
+        return ok({
+          role: rest[0],
+          items: holder
+            ? [
+                {
+                  revision: 1,
+                  worker_id: workerRef(at, holder.key),
+                  actor_id: actor,
+                  actor_worker_id: '',
+                  created_at: ago(9 * days),
+                },
+              ]
+            : [],
+          cursor: '',
+          has_more: false,
+        });
+      }
       return ok({
         items:
           at.reads.roles ??
