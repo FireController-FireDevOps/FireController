@@ -73,14 +73,16 @@ export function captureLoadingState({ full, maxFullHeight }) {
   return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
-async function settle(page, deadline, refused, full, authenticated) {
+async function settle(page, deadline, captureDeadline, evaluationBudget, refused, full, authenticated) {
   let previous = '';
   let still = 0;
   let formSince = 0;
   let signedIn = false;
-  while (Date.now() < deadline) {
-    const now = await evaluateBefore(page, deadline, captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT }, undefined, true);
-    if (!now) break;
+  do {
+    // The settling window decides whether to start another observation, not
+    // whether a valid in-flight observation is allowed to finish. A healthy
+    // renderer can respond across that soft boundary (especially at 1s).
+    const now = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + evaluationBudget), captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
     signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
     if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
@@ -88,7 +90,7 @@ async function settle(page, deadline, refused, full, authenticated) {
     previous = now.shape;
     if (still >= 4) return 'ready';
     await page.waitForTimeout(Math.max(0, Math.min(250, deadline - Date.now())));
-  }
+  } while (Date.now() < deadline);
   return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
@@ -161,12 +163,9 @@ export function observeCaptureOrigin(page, origin) {
 
 // Playwright evaluate has no per-call timeout. Race the driver-side call
 // against the same deadline, and let capture's finally close the context.
-async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.', allowExpired = false) {
+async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.') {
   const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    if (allowExpired) return undefined; // Settling may finish between its loop check and this call.
-    stop(message);
-  }
+  if (remaining <= 0) stop(message);
   let timer;
   try {
     return await Promise.race([
@@ -183,7 +182,7 @@ async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture t
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
-export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, settleBudget = 25000 }) {
+export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, settleBudget = 25000, captureDeadline: requestDeadline }) {
   const context = await browser.newContext({
     ...SIZES[size],
     ...(scale ? { deviceScaleFactor: scale } : {}),
@@ -209,13 +208,22 @@ export async function capture(browser, { origin, target, size, full = false, coo
     const page = await context.newPage();
     const failures = observeFailures(page, origin);
     const requireOrigin = observeCaptureOrigin(page, origin);
-    const captureDeadline = Date.now() + settleBudget + 5000;
+    const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
+    // Navigation and settling share an absolute budget. Reserve time for the
+    // fonts, dimensions, screenshot and text even when navigation was slow.
+    const reserve = Math.min(5000, Math.max(1, Math.floor((captureDeadline - Date.now()) / 2)));
+    const settleCutoff = captureDeadline - reserve;
+    // A final in-flight observation may cross the soft cutoff by up to one
+    // second, without consuming the entire final capture reserve.
+    const observationCutoff = settleCutoff + Math.min(1000, Math.floor(reserve / 5));
+    const navigationBudget = settleCutoff - Date.now();
+    if (navigationBudget <= 0) stop('Page capture timed out. No picture was taken.');
     const response = await page
-      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
+      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: navigationBudget })
       .catch(() => null);
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
     requireOrigin(response.url());
-    const state = await settle(page, Math.min(captureDeadline, Date.now() + settleBudget), failures.refused, full, Boolean(cookie || binding));
+    const state = await settle(page, Math.min(settleCutoff, Date.now() + settleBudget), observationCutoff, settleBudget, failures.refused, full, Boolean(cookie || binding));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
     await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
