@@ -157,7 +157,9 @@ Local [operator backup, inspection, inactive restore and managed scheduling](bac
 
 After the [migration rehearsal](#startup-schema-migrations) and the [review replay](review-replay.md), the deploy starts the new release once on the same private copy of the live database, before anything live changes. It waits for the service to serve, reads the site's front page with its browser files, and the main API reads of every project, then stops it and expects a clean exit. The deploy logs `trial_started` with the times. A failure stops the deploy with the live service unchanged. `--accept-trial-start 'REASON'` deploys anyway and logs the reason. `--recover-crashloop` only logs a failure, because the live service is already down.
 
-The copy can't act on the world. It runs in a network of its own that has no way out, under the replay's low limits, for at most three minutes. It gets the live controller's options except every file (keys, webhook secret, catalog, alert address, health records) and the backup schedule. Those options are only checked to exist in the new release. The reader signs in with an administrator that exists only in the copy.
+If the server has the [page picture](page-pictures.md) browser, the trial then opens real pages of the copy in it, for up to two minutes: every project's main pages, then the PRs at the front of each review queue. A page that can't read one of the server's answers, or crashes, stops the deploy, and the log names the page. The browser joins the copy's sealed network, with at most one core and 1 GB. If it can't run, the log says `not_run` and the deploy goes on.
+
+The copy can't act on the world. It runs in a network of its own that has no way out, under the replay's low limits, for at most seven minutes. It gets the live controller's options except every file (keys, webhook secret, catalog, alert address, health records) and the backup schedule. Those options are only checked to exist in the new release. The reader signs in with an administrator that exists only in the copy.
 
 What it can't catch:
 

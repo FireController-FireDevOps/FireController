@@ -227,6 +227,9 @@ export class ApiError extends Error {
     this.code = code;
     this.status = status;
     this.outcomeUnknown = outcomeUnknown;
+    // A deploy opens the real pages on a trial copy and refuses this line
+    // (tools/pageshot/walk.mjs).
+    if (code === 'invalid_response') console.error(`Unreadable answer: ${message}`);
   }
 }
 
