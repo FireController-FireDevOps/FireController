@@ -64,7 +64,15 @@ func TestHostedWaitHistoryIsolatesProjectAndChannel(t *testing.T) {
 				if seen[cli.ID] != 1 || seen[hosted.ID] != 1 || seen[blocked.ID] != 0 || seen[a.OperationID] != 0 || driver.calls.Load() != 0 {
 					t.Fatal("healthy work or damaged scope changed", seen)
 				}
-				if supervisorOperationState(t, f, a.OperationID) != "queued" || supervisorOperationState(t, f, blocked.ID) != "queued" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+				state := "queued"
+				if due {
+					// Its turn came, so it was withdrawn and filed again.
+					state = "cancelled"
+					if next := withdrawnAndFiledAgain(t, f, a.OperationID); seen[next] != 0 {
+						t.Fatal("the request filed again did not wait", seen)
+					}
+				}
+				if supervisorOperationState(t, f, a.OperationID) != state || supervisorOperationState(t, f, blocked.ID) != "queued" || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
 					t.Fatal("damaged wait changed lifecycle or acquired capacity")
 				}
 				if before[table] != snapshotTable(t, f, table) {

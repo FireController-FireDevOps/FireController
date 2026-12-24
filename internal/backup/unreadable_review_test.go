@@ -3,6 +3,7 @@ package backup
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,15 +60,29 @@ func TestBackupPassesOnlyReportedUnreadableReviews(t *testing.T) {
 		table, column := c[0], c[1]
 		var id int64
 		var saved string
+		// These hold what GitHub showed, not review records. Nothing reports them
+		// as unreadable, so their damage still fails the backup.
+		if slices.Contains([]string{"review_finding_versions", "review_pull_versions", "review_run_versions"}, table) {
+			continue
+		}
 		if db.QueryRow(`SELECT rowid,`+column+` FROM `+table+` WHERE `+column+`<>'' ORDER BY rowid LIMIT 1`).Scan(&id, &saved) != nil {
 			continue
 		}
-		if _, err := db.Exec(`UPDATE `+table+` SET `+column+`='{' WHERE rowid=?`, id); err != nil {
+		damage := func(body string) error {
+			_, err := db.Exec(`UPDATE `+table+` SET `+column+`=? WHERE rowid=?`, body, id)
+			return err
+		}
+		// An indexed or checked column takes only JSON, but not only its own.
+		err := damage(`{`)
+		if err != nil {
+			err = damage(`{}`)
+		}
+		if err != nil {
 			t.Logf("%s.%s cannot be damaged here: %v", table, column, err)
 			continue
 		}
 		name := table + "." + column
-		_, err := Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "unreported"))
+		_, err = Create(t.Context(), f.store, f.dir, filepath.Join(t.TempDir(), "unreported"))
 		if err != nil {
 			var failure *core.Error
 			if !errors.As(err, &failure) || failure.Code != "backup_invalid" {
@@ -104,7 +119,7 @@ func TestRestoreListsReportedUnreadableReviews(t *testing.T) {
 	if err := db.QueryRow(`SELECT o.pull_number FROM review_execution_evidence e JOIN review_operations o ON o.id=e.operation_id WHERE o.channel='cli'`).Scan(&pull); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE review_execution_evidence SET body_json='{' WHERE operation_id IN (SELECT id FROM review_operations WHERE channel='cli')`); err != nil {
+	if _, err := db.Exec(`UPDATE review_execution_evidence SET body_json='{}' WHERE operation_id IN (SELECT id FROM review_operations WHERE channel='cli')`); err != nil {
 		t.Fatal(err)
 	}
 	reportUnreadable(t, f.store, f.project, pull+1, time.Now())
@@ -165,7 +180,7 @@ func TestRetentionKeepsNewestBackupFromBeforeTheDamage(t *testing.T) {
 			t.Errorf("bundle %d is %s, want %s", i, got, want)
 		}
 	}
-	if _, err := f.store.DB().Exec(`UPDATE instance_health_issues SET state='resolved'`); err != nil {
+	if _, err := f.store.DB().Exec(`UPDATE instance_health_issues SET state='resolved',resolved_at=last_seen_at`); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.retain(t.Context()); err != nil {

@@ -360,9 +360,8 @@ func TestCLIComparisonReadyRunCannotMaskPendingRun(t *testing.T) {
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
 	adjudicationDecide(t, f, receipt.ID, "close-second", 0, 0, "rejected")
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true})
-	// A completed intent with no retained capture also dominates ready credit.
 	comparisonCompleteMissingCapture(t, f, "missing-after-ready", "cli", current.Pull.HeadSHA)
-	coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
+	missingResultHoldsOnlyTheMerge(t, f, "cli")
 }
 
 func TestComparisonGrowthUsesStateAndAnchorIndexes(t *testing.T) {
@@ -371,7 +370,8 @@ func TestComparisonGrowthUsesStateAndAnchorIndexes(t *testing.T) {
 	coverageSeedOperations(t, f, a, 1536, "failed")
 	comparisonCompleteMissingCapture(t, f, "indexed-hosted-missing", "hosted", current.Pull.HeadSHA)
 	coverageRead(t, f, a, current, true)
-	hostedComparisonRead(t, f, a, current, ComparisonState{Pending: true})
+	hostedComparisonRead(t, f, a, current, ComparisonState{})
+	missingResultHoldsOnlyTheMerge(t, f, "hosted")
 	assertComparisonGrowthQueryPlans(t, f, current)
 	var obsolete int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='review_operations_cli_admission'`).Scan(&obsolete); err != nil || obsolete != 0 {

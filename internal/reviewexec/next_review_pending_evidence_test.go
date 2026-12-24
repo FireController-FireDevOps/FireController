@@ -203,12 +203,6 @@ func TestNextReviewPendingFixesRequiresBooleanFinalization(t *testing.T) {
 			// dirty-proof fence covered above. Production source mutations stay dirty.
 			admissionSQL(t, f, `UPDATE review_comparison_proofs SET state='pending'`)
 			got, err := pendingReviewFixes(t.Context(), f.store.DB(), attemptProject, 2, "cli")
-			if body == `{broken` {
-				if err == nil {
-					t.Fatal("malformed JSON silently classified")
-				}
-				return
-			}
 			if err != nil || got {
 				t.Fatal("non-boolean finalization supplied fixes-only proof", got, err)
 			}

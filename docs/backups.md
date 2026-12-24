@@ -38,7 +38,7 @@ Rederivation can exceed the configured deadline even on a valid installation and
 
 ### Reported unreadable review records
 
-One damaged review record must not stop every backup. When a snapshot holds a [`review_record_unreadable`](alerts.md) issue, open or resolved, creation, inspection, restore and the newest keeper's check pass over damaged review records of that PR, and of the project's own records when the issue names pull `0`. The summaries of backup, inspection and restore list those reviews in `unreadable_reviews` as `project/pull`. The database file, its structure and every capture file are still checked in full. Damage that nobody has reported, or damage outside review records, still fails the backup.
+One damaged review record must not stop every backup. When a snapshot holds a [`review_record_unreadable`](alerts.md) issue, open or resolved, creation, inspection, restore and the newest keeper's check pass over damaged review records of that PR, and of the project's own records when the issue names pull `0`. The summaries of backup, inspection and restore list those reviews in `unreadable_reviews` as `project/pull`. The database file, its structure and every capture file are still checked in full. Damage that nobody has reported, or damage outside review records, still fails the backup. That includes the PR, check run and finding history collected from GitHub (`review_pull_versions`, `review_run_versions`, `review_finding_versions`).
 
 ## Inactive restore
 

@@ -74,17 +74,14 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 			if err != nil {
 				return err
 			}
-			var configurationBody, policyBody string
-			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' THEN body_json END FROM review_execution_config WHERE project_id=? AND revision=?`, r.ProjectID, r.ConfigurationRevision).Scan(&configurationBody); err != nil {
-				return runUnavailable()
-			}
-			configurationBody, err = reviews.ResolveQueueConfiguration(ctx, q, r.ProjectID, configurationBody)
+			var policyBody string
+			c, err := snapshotSelectionSettings(ctx, q, r)
 			if err != nil {
-				return err
-			}
-			var c Configuration
-			if strictjson.Decode([]byte(configurationBody), &c) != nil || validateConfigurationShape(c) != nil || *c.ExpectedRevision != r.ConfigurationRevision-1 || c.Paused || !slices.Contains(c.Channels, r.Channel) {
-				return runUnavailable()
+				if err = PassReportedSettings(ctx, err, r.ProjectID); err != nil {
+					return err
+				}
+				last = k.id
+				continue
 			}
 			if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' AND length(CAST(body_json AS BLOB))<=1024 THEN body_json END FROM review_policy_config WHERE project_id=? AND revision=?`, r.ProjectID, r.PolicyRevision).Scan(&policyBody); err != nil {
 				return runUnavailable()
@@ -108,6 +105,20 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 			return nil
 		}
 	}
+}
+
+func snapshotSelectionSettings(ctx context.Context, q EvidenceQuery, r Run) (c Configuration, err error) {
+	var body string
+	if err = q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(body_json)='text' THEN body_json END FROM review_execution_config WHERE project_id=? AND revision=?`, r.ProjectID, r.ConfigurationRevision).Scan(&body); err != nil {
+		return c, runUnavailable()
+	}
+	if body, err = reviews.ResolveQueueConfiguration(ctx, q, r.ProjectID, body); err != nil {
+		return c, err
+	}
+	if strictjson.Decode([]byte(body), &c) != nil || validateConfigurationShape(c) != nil || *c.ExpectedRevision != r.ConfigurationRevision-1 || c.Paused || !slices.Contains(c.Channels, r.Channel) {
+		return c, runUnavailable()
+	}
+	return c, nil
 }
 
 func validateSelectionPhysical(ctx context.Context, q EvidenceQuery) error {

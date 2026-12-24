@@ -2,6 +2,8 @@ package reviewexec
 
 import (
 	"context"
+	"maps"
+	"slices"
 )
 
 const unreadableSubject = "review_record_unreadable/"
@@ -81,6 +83,27 @@ func PassReportedPull(ctx context.Context, err error, project string, pull int64
 		return nil
 	}
 	return err
+}
+
+// PassReportedSettings drops the refusal of a project's saved review settings
+// when any record of that project is reported. Requests of several PRs share
+// one revision of the settings, so its damage is reported under one of them.
+func PassReportedSettings(ctx context.Context, err error, project string) error {
+	if err == nil || ctx.Err() != nil || slices.Contains(ReportedProjects(ctx), project) {
+		return ctx.Err()
+	}
+	return err
+}
+
+// ReportedProjects lists the projects with a reported record, for checks that
+// are one query over all projects.
+func ReportedProjects(ctx context.Context) []string {
+	reported, _ := ctx.Value(reportedUnreadableKey{}).(map[UnreadableReview]bool)
+	projects := map[string]bool{}
+	for review := range reported {
+		projects[review.ProjectID] = true
+	}
+	return slices.AppendSeq(make([]string, 0, len(projects)), maps.Keys(projects))
 }
 
 // PassReportedOperation is PassReportedPull for a record known by its request.

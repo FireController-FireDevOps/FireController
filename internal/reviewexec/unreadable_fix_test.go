@@ -309,9 +309,16 @@ func TestLostResultWithoutReviewsLeftAsksForOneMore(t *testing.T) {
 		t.Fatal("no review could replace the lost one", status, body)
 	}
 	f.choose(t, hold, fixSetRounds, &one)
-	if c := f.rounds(t); c.Used != 1 || c.Maximum != 2 {
-		t.Fatalf("%+v", c)
-	}
+	f.read(t, func(ctx context.Context, tx *sql.Tx) error {
+		record, err := readRoundRecord(ctx, tx, attemptProject, 2, "cli")
+		if err != nil {
+			return err
+		}
+		if record.Used != 1 || record.Maximum != 2 {
+			t.Fatalf("%+v", record)
+		}
+		return ValidateRoundSnapshot(reportedPull(ctx), tx)
+	})
 	requireStrictProgressRefusal(t, f.attemptFixture, "cli")
 }
 

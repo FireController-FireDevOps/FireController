@@ -651,12 +651,15 @@ func TestAdoptionHoldsIntegrationSupervisorSettlesRepositoryChangeDuringPrepare(
 				}}
 				err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver})
 				if corrupt {
-					attemptCode(t, err, "review_persistence_failed")
+					// Findings nobody can read hold only the merge.
+					if err != nil {
+						t.Fatal("unreadable findings stopped the review", err)
+					}
 					if op := roundOperation(t, f, receipt.ID); op.State == "held" {
 						t.Fatal("storage corruption was disguised as a normal policy hold", op)
 					}
-					if driver.calls.Load() != 0 {
-						t.Fatal("corrupt retained source reached dispatch")
+					if driver.calls.Load() != 1 {
+						t.Fatal("unreadable findings held the review")
 					}
 					return
 				}

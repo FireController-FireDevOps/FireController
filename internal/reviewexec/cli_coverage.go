@@ -103,7 +103,8 @@ const unreadablePartialCLI = ` FROM review_operations o
  CROSS JOIN review_execution_evidence e ON e.project_id=o.project_id AND e.attempt_id=o.attempt_id AND e.operation_id=o.id
  LEFT JOIN review_adjudication_state s ON s.project_id=e.project_id AND s.evidence_id=e.id
  WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND o.state IN ('failed','cancelled','rate_limited')
- AND (NOT json_valid(e.body_json) OR s.evidence_id IS NOT NULL AND NOT json_valid(s.body_json))`
+ AND (CASE WHEN json_valid(e.body_json) THEN json_type(e.body_json,'$.capture.review') IS NOT 'object' ELSE 1 END
+ OR s.evidence_id IS NOT NULL AND CASE WHEN json_valid(s.body_json) THEN json_type(s.body_json,'$.findings') IS NULL ELSE 1 END)`
 
 // Compare the admitted Git identities. A change in scheduling or adjudication
 // alone must not spend another automatic CLI run on the same partial input.
@@ -140,9 +141,17 @@ func channelProgress(ctx context.Context, tx *sql.Tx, project string, repository
 		if err != nil {
 			return ComparisonState{}, err
 		}
-		if !replaced {
-			return ComparisonState{}, &automaticProjectStateError{adjudicationStorageError()}
+		if replaced {
+			continue
 		}
+		// A finished review whose result was never saved is owed, not damaged.
+		if proof, err := deriveComparisonProof(ctx, tx, project, operation); err == nil && proof.evidence == "" {
+			result.Pending = true
+			continue
+		} else if err != nil && !storedRecordRefused(err) {
+			return ComparisonState{}, err
+		}
+		return ComparisonState{}, &automaticProjectStateError{adjudicationStorageError()}
 	}
 	return result, nil
 }

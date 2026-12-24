@@ -10,6 +10,11 @@ import (
 
 const refiledSubject = "review_record_unreadable/" + attemptProject + "/2"
 
+// reportedPull is what a backup sees once the damage of this PR is reported.
+func reportedPull(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reportedUnreadableKey{}, map[UnreadableReview]bool{{ProjectID: attemptProject, PullNumber: 2}: true})
+}
+
 // refiled runs the pass that finds the damage and returns the replacement.
 func refiled(t *testing.T, f *attemptFixture, old string) (Operation, IntentLineage) {
 	t.Helper()
@@ -36,6 +41,7 @@ func refiled(t *testing.T, f *attemptFixture, old string) (Operation, IntentLine
 		t.Fatal("the replacement is not the same request", before, next, err)
 	}
 	if err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		ctx = reportedPull(ctx)
 		if err := ValidateIntentRebindingSnapshot(ctx, tx); err != nil {
 			return err
 		}
@@ -49,6 +55,16 @@ func refiled(t *testing.T, f *attemptFixture, old string) (Operation, IntentLine
 		t.Fatal("the withdrawn request was handled again", again, err)
 	}
 	return next, *lineage
+}
+
+// withdrawnAndFiledAgain returns the request that replaced a damaged one.
+func withdrawnAndFiledAgain(t *testing.T, f *attemptFixture, old string) string {
+	t.Helper()
+	var state, reason, next string
+	if err := f.store.DB().QueryRow(`SELECT o.state,o.reason,b.successor_operation_id FROM review_operations o JOIN review_intent_rebindings b ON b.predecessor_operation_id=o.id WHERE o.id=?`, old).Scan(&state, &reason, &next); err != nil || state != "cancelled" || reason != unreadableWithdrawnReason {
+		t.Fatal("the damaged request was not withdrawn and filed again", state, reason, err)
+	}
+	return next
 }
 
 func refusedRefile(t *testing.T, f *attemptFixture, old string) {
@@ -212,7 +228,7 @@ func TestRefiledRequestKeepsItsAutomaticSelection(t *testing.T) {
 			if _, err = readOperation(ctx, tx, attemptProject, root.ID); err != nil {
 				return err
 			}
-			return ValidateIntentRebindingSnapshot(ctx, tx)
+			return ValidateIntentRebindingSnapshot(reportedPull(ctx), tx)
 		}); err != nil {
 			t.Fatal(err)
 		}
