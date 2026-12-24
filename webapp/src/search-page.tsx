@@ -200,9 +200,14 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
             .map((entry) => (
               <SearchGroup key={entry.kind} {...entry} results={results} />
             ))}
-          {!(kind ? results.counts[kind] : found) && (
+          {!results.has_more && !(kind ? results.counts[kind] : found) && (
             <section className="panel">
               <p className="empty">Nothing matches these words.</p>
+            </section>
+          )}
+          {!results.has_more && (kind ? results.counts[kind] : found) > 0 && results.items.length === 0 && (
+            <section className="panel">
+              <p className="empty">No current matches on this page. The indexed count may include records that have changed.</p>
             </section>
           )}
           {kind && (paging.number > 1 || results.has_more) && (
