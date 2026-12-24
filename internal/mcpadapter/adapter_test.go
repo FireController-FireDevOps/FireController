@@ -616,6 +616,10 @@ func TestOpenJobFilterDiscoveryAndMutationRefusal(t *testing.T) {
 		if tool.Name == "jobs_assigned" {
 			wantLength = 6
 		}
+		// A job is closed after it exists, so creating one cannot complete it.
+		if tool.Name == "jobs_create" {
+			wantLength = 3
+		}
 		if found != read || len(values) != wantLength {
 			t.Fatalf("%s status enum=%v", tool.Name, values)
 		}
