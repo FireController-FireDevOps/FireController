@@ -24,13 +24,13 @@
 
 ## Rounds used up, auto-merge ready
   heading: +01 | #4 Change 4
-  strip: Review closed | Based on develop | Required CI: Success {ok} | Auto-merge: Ready {ok}
+  strip: Review closed | Based on develop | Required CI: Success {ok} | Auto-Merge: Ready {ok}
   Hosted CodeRabbit [ok]: 0 runs | Rounds used up
   CLI CodeRabbit [ok]: 0 runs | Rounds used up
 
 ## Auto-merge blocked, CI not required
   heading: +01 | #5 Change 5
-  strip: Based on develop | Required CI: None {none} | Auto-merge: Blocked {bad}
+  strip: Based on develop | Required CI: None {none} | Auto-Merge: Blocked {bad}
   Hosted CodeRabbit [waiting]: 0 runs | hosted execution: Waiting for #1 Hosted | Waiting for #1 Hosted | 2 to 4 more reviews · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | cli execution: Waiting for #1 CLI | Waiting for #1 CLI | 2 to 4 more reviews · Clean streak 0/2
 

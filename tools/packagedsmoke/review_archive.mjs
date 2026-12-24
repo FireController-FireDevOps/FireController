@@ -333,6 +333,11 @@ try {
   await expect(queue.locator('#review-pr-205 .review-mergeability')).toHaveText('Merge: Unknown');
   need(await queue.locator('.review-queue-panel').evaluate(panel=>getComputedStyle(panel).borderTopLeftRadius === '0px'));
   const attention = current.page.getByRole('region', {name:'Routed findings requiring attention',exact:true});
+  // Above the queue the list is one line until it is opened.
+  await expect(attention.getByRole('button')).toHaveCount(1);
+  await expect(attention.getByRole('button')).toContainText('Open: 1');
+  await attention.getByRole('button').click();
+  await expect(attention.getByRole('heading', {name:'Routed Findings',exact:true})).toBeFocused();
   await expect(attention).toContainText('Synthetic routed follow-up');
   const attentionToggle = attention.getByRole('button',{name:'Synthetic routed follow-up',exact:true});
   await expect(attentionToggle).toHaveAttribute('aria-expanded','false');
@@ -505,7 +510,7 @@ try {
     await current.page.goto(`${config.origin}${current.home}${hash}`);
     await expect(current.page).toHaveURL(`${config.origin}${current.home}/reviews${hash}`);
     await expect(queue.locator('.review-queue-row')).toHaveCount(3);
-    await expect(queue.getByRole('heading', {name:'Routed Findings',exact:true})).toBeVisible();
+    await expect(queue.locator('.review-routed-folded')).toBeVisible();
     let movedChecked = false;
     for (const [direction, count] of [['Next',2],['Previous',3]]) {
       const cursorReadsBefore = queueReads.filter(read=>read.cursor === 'mobile-page-two').length;
