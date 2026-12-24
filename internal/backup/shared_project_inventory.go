@@ -166,13 +166,50 @@ LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
-	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries e
- LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
- WHERE c.job_id IS NULL OR e.last_revision>c.revision
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.first_revision AND (h.title<>e.title OR h.created_at<>e.original_at))
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.last_revision AND (h.title<>e.title OR h.body<>e.body))
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision>=e.first_revision AND h.revision<=c.revision AND h.title='')
- LIMIT 1`).Scan(&bad)
+	// The contiguous terminal history suffix (after any retained clear) proves
+	// every distinct active title in that suffix. Older retained rows across
+	// a gap might have been withdrawn, while durable entries whose history
+	// was pruned may still legitimately be active. Require the proven subset,
+	// never reconstruct or compare the entire projection to pruned history.
+	err = db.QueryRowContext(ctx, `WITH ordered AS (
+ SELECT project_id,job_id,revision,title,lag(revision,1,0) OVER(PARTITION BY project_id,job_id ORDER BY revision) AS previous
+ FROM job_summary_history
+), frontier AS (
+ SELECT project_id,job_id,
+ max(CASE WHEN revision<>previous+1 THEN revision ELSE 1 END) AS start_revision,
+ max(CASE WHEN title='' THEN revision ELSE 0 END) AS clear_revision
+ FROM ordered GROUP BY project_id,job_id
+), active AS (
+ SELECT h.project_id,h.job_id,h.title,min(h.revision) AS first_proven,max(h.revision) AS last_proven
+ FROM job_summary_history h JOIN frontier f USING(project_id,job_id)
+ WHERE h.revision>=f.start_revision AND h.revision>f.clear_revision AND h.title<>''
+ GROUP BY h.project_id,h.job_id,h.title
+)
+SELECT 1 FROM active a JOIN job_summary_history h
+ ON h.project_id=a.project_id AND h.job_id=a.job_id AND h.revision=a.last_proven
+ WHERE NOT EXISTS(SELECT 1 FROM job_change_entries e
+ WHERE e.project_id=a.project_id AND e.job_id=a.job_id AND e.title=a.title
+ AND e.first_revision<=a.first_proven AND e.last_revision=a.last_proven AND e.body=h.body)
+LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	err = db.QueryRowContext(ctx, jobChangeEntryHistoryConsistency).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	// A summary revision names exactly one title, even if its source row
+	// has been pruned. Group the two durable endpoints per entry, allowing
+	// one title's first and last endpoints to coincide but never two titles.
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM (
+ SELECT project_id,job_id,title,first_revision AS revision FROM job_change_entries
+ UNION ALL
+ SELECT project_id,job_id,title,last_revision AS revision FROM job_change_entries
+) GROUP BY project_id,job_id,revision HAVING min(title)<>max(title) LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	err = db.QueryRowContext(ctx, jobChangeEntryFirstSourceConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
@@ -210,3 +247,64 @@ LIMIT 1`).Scan(&bad)
 	}
 	return nil
 }
+
+// The exact endpoint checks use the history primary key. Aggregate the
+// latest retained title and clear revisions once rather than rescanning
+// each job's history range for every durable change entry. A surviving active
+// first revision also proves no clear after it, even across a retention gap.
+// Require every retained title in that proven active suffix to have a durable
+// entry covering its retained interval, without treating pruned endpoints as
+// missing or assuming the newest retained body is the actual newest body.
+const jobChangeEntryHistoryConsistency = `WITH oldest AS MATERIALIZED (
+ SELECT project_id,job_id,min(first_revision) AS revision
+ FROM job_change_entries GROUP BY project_id,job_id
+), latest AS MATERIALIZED (
+ SELECT h.project_id,h.job_id,h.title,max(h.revision) AS revision,
+ min(CASE WHEN h.revision>=o.revision THEN h.revision END) AS first_proven
+ FROM job_summary_history h
+ LEFT JOIN oldest o ON o.project_id=h.project_id AND o.job_id=h.job_id
+ LEFT JOIN job_summaries c ON c.project_id=h.project_id AND c.job_id=h.job_id
+ WHERE h.title<>'' OR h.revision<=c.revision
+ GROUP BY h.project_id,h.job_id,h.title
+)
+SELECT 1 FROM job_change_entries e
+ LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
+ LEFT JOIN job_summary_history first ON first.project_id=e.project_id AND first.job_id=e.job_id AND first.revision=e.first_revision
+ LEFT JOIN job_summary_history predecessor ON predecessor.project_id=e.project_id AND predecessor.job_id=e.job_id AND predecessor.revision=e.first_revision-1
+ LEFT JOIN job_summary_history last ON last.project_id=e.project_id AND last.job_id=e.job_id AND last.revision=e.last_revision
+ LEFT JOIN latest corrected ON corrected.project_id=e.project_id AND corrected.job_id=e.job_id AND corrected.title=e.title
+ LEFT JOIN latest cleared ON cleared.project_id=e.project_id AND cleared.job_id=e.job_id AND cleared.title=''
+ WHERE c.job_id IS NULL OR e.last_revision>c.revision
+ OR first.title<>e.title OR first.created_at<>e.original_at
+ OR predecessor.title=e.title
+ OR last.title<>e.title OR last.body<>e.body
+ OR corrected.revision>e.last_revision OR corrected.first_proven<e.first_revision
+ OR cleared.revision>=e.first_revision
+UNION ALL
+SELECT 1 FROM latest l
+ LEFT JOIN job_change_entries e ON e.project_id=l.project_id AND e.job_id=l.job_id AND e.title=l.title
+ WHERE l.title<>'' AND l.first_proven IS NOT NULL
+ AND (e.title IS NULL OR e.first_revision>l.first_proven OR e.last_revision<l.revision)
+ LIMIT 1`
+
+// An older contiguous retained segment can disprove a claimed first source
+// even when a later retention gap has excluded it from the terminal suffix.
+// A gap or clear starts a new segment; no first-source assertion crosses it.
+// Scan history once for all entries, not a history range for each title.
+const jobChangeEntryFirstSourceConsistency = `WITH ordered AS (
+ SELECT project_id,job_id,revision,title,lag(revision,1,0) OVER(PARTITION BY project_id,job_id ORDER BY revision) AS previous
+ FROM job_summary_history
+), segments AS (
+ SELECT project_id,job_id,revision,title,
+ max(CASE WHEN revision<>previous+1 OR title='' THEN revision ELSE 1 END)
+ OVER(PARTITION BY project_id,job_id ORDER BY revision ROWS UNBOUNDED PRECEDING) AS segment
+ FROM ordered
+), firsts AS (
+ SELECT project_id,job_id,revision,title,min(revision)
+ OVER(PARTITION BY project_id,job_id,segment,title) AS first_proven
+ FROM segments WHERE title<>''
+)
+SELECT 1 FROM firsts f JOIN job_change_entries e
+ ON e.project_id=f.project_id AND e.job_id=f.job_id AND e.title=f.title AND e.first_revision=f.revision
+ WHERE f.first_proven<e.first_revision
+ LIMIT 1`

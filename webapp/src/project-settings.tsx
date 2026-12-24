@@ -82,11 +82,85 @@ type PresentationAction = { worker: string; config: BrowserPresentationConfig; r
 
 type Section = { slug: string; title: string; body: ReactNode };
 
+/** The menu's two parts, in order, with each section's icon (a 24 by 24 outline). */
+const menu = [
+  {
+    title: 'Way of working',
+    icons: {
+      'how-you-work': 'M4 18V9l4-4 4 4v9M12 18v-6l4-4 4 4v6M2 18h20',
+      reviews: 'M4 5h16v11H11l-5 4v-4H4zM8 11l2.5 2.5L16 8',
+      'queue-sorting': 'M4 6h13M4 12h9M4 18h5M18 10v9m-3-3 3 3 3-3',
+      ci: 'M12 3a9 9 0 1 0 9 9M8 12l3 3 9-10',
+      jobs: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
+      reminders: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4',
+    },
+  },
+  {
+    title: 'Project',
+    icons: {
+      appearance: 'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',
+      access: 'M8 15a4 4 0 1 1 3.5-6H21v4h-2v3h-3v-3h-4.5A4 4 0 0 1 8 15',
+      'add-worker': 'M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M3 20c0-8 14-8 14 0M19 8v6M16 11h6',
+      health: 'M3 12h4l3-7 4 14 3-7h4',
+      retention: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M12 7v5l4 2',
+      archive: 'M3 5h18v4H3zM5 9v11h14V9M10 13h4',
+    },
+  },
+];
+
+/** A menu down the side; on a narrow screen, one box to pick from. */
+function SettingsMenu({ sections, current }: { sections: Section[]; current: string }) {
+  const [, setParams] = useSearchParams();
+  const parts = menu.map(({ title, icons }) => ({
+    title,
+    items: Object.entries(icons).flatMap(([slug, icon]) =>
+      sections.filter((section) => section.slug === slug).map((section) => ({ slug, icon, title: section.title })),
+    ),
+  }));
+  return (
+    <>
+      <nav className="settings-menu" aria-label="Settings sections">
+        {parts.map(({ title, items }) => (
+          <div key={title}>
+            <p>{title}</p>
+            {items.map((item) => (
+              <Link
+                key={item.slug}
+                to={{ search: `?section=${item.slug}` }}
+                aria-current={item.slug === current ? 'page' : undefined}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d={item.icon} />
+                </svg>
+                {item.title}
+              </Link>
+            ))}
+          </div>
+        ))}
+      </nav>
+      <label className="settings-picker">
+        Section
+        <select aria-label="Section" value={current} onChange={(event) => setParams({ section: event.target.value })}>
+          {parts.map(({ title, items }) => (
+            <optgroup key={title} label={title}>
+              {items.map((item) => (
+                <option key={item.slug} value={item.slug}>
+                  {item.title}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+}
+
 /** Everyone who can read the project can look; each section says what this sign-in may change. */
 export function ProjectSettings() {
   const { session } = useWorkspace();
   const manager = session.api.browserCapabilities.can_edit_presentation;
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const catalog = useSettingsCatalog();
   const sections: Section[] = [
     { slug: 'how-you-work', title: 'How you work', body: <WorkStylePanel /> },
@@ -114,23 +188,7 @@ export function ProjectSettings() {
         <h2>Settings</h2>
       </div>
       <div className="settings-layout">
-        <nav className="panel settings-menu" aria-label="Settings sections">
-          {sections.map(({ slug, title }) => (
-            <Link key={slug} to={{ search: `?section=${slug}` }} aria-current={slug === current ? 'page' : undefined}>
-              {title}
-            </Link>
-          ))}
-        </nav>
-        <label className="settings-picker">
-          Section
-          <select aria-label="Section" value={current} onChange={(event) => setParams({ section: event.target.value })}>
-            {sections.map(({ slug, title }) => (
-              <option key={slug} value={slug}>
-                {title}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SettingsMenu sections={sections} current={current} />
         <div className="settings-section">
           {sections
             .filter(({ slug }) => slug === current || opened.includes(slug))

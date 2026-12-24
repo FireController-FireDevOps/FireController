@@ -288,11 +288,11 @@ func TestSupervisorBusyQueueDoesNotEnterWriterAndCoordinationStaysUsable(t *test
 	}
 	r := f.enqueue(t, attemptProject, "reserved", "cli", 2, 2)
 	busy := f.start(t, attemptProject, r)
-	busy, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), "")
+	launched, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	markLaunched(t, f.e, busy)
+	markLaunched(t, f.e, launched)
 	for i := range 31 {
 		f.enqueue(t, attemptProject, fmt.Sprintf("busy-%02d", i), "cli", int64(100+i), 2)
 	}

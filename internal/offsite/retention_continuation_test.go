@@ -217,6 +217,8 @@ func TestOffsiteRetentionIntegrityCancellationAndSaveFailuresRemainTerminal(t *t
 			defer cancel()
 			m := &retentionBoundaryTransport{memoryTransport: remote}
 			code := "offsite_remote_conflict"
+			oldKey := f.c.Remote + "/" + f.c.InstanceID + "/" + old.ID + "/archive.tar.gz"
+			var changed []byte
 			switch kind {
 			case "keeper":
 				remote.corruptDownload = true
@@ -226,7 +228,8 @@ func TestOffsiteRetentionIntegrityCancellationAndSaveFailuresRemainTerminal(t *t
 					t.Fatal(err)
 				}
 			case "old-object":
-				remote.files[f.c.Remote+"/"+f.c.InstanceID+"/"+old.ID+"/archive.tar.gz"] = []byte("CHANGED")
+				changed = bytes.Repeat([]byte("Z"), len(remote.files[oldKey]))
+				remote.files[oldKey] = changed
 			case "cancellation":
 				m.readHook = cancel
 				code = "offsite_cancelled"
@@ -268,7 +271,7 @@ func TestOffsiteRetentionIntegrityCancellationAndSaveFailuresRemainTerminal(t *t
 					t.Fatal("failure lost ownership/warning", before, after)
 				}
 			}
-			if kind == "old-object" && !bytes.Equal(remote.files[f.c.Remote+"/"+f.c.InstanceID+"/"+old.ID+"/archive.tar.gz"], []byte("CHANGED")) {
+			if kind == "old-object" && !bytes.Equal(remote.files[oldKey], changed) {
 				t.Fatal("changed old object was overwritten")
 			}
 		})

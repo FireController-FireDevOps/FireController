@@ -22,6 +22,7 @@ type questionView struct {
 	BlockerID           string `json:"blocker_id"`
 	HeldStep            string `json:"held_step"`
 	WithdrawReason      string `json:"withdraw_reason"`
+	UserName            string `json:"user_name"`
 	ProjectID           string `json:"project_id"`
 	EarlierReplies      int    `json:"earlier_replies"`
 	Replies             []struct {
@@ -32,11 +33,11 @@ type questionView struct {
 
 type questionInbox struct {
 	User            *struct{ ID, Name string }
-	ProjectUser     *struct{ ID, Name string } `json:"project_user"`
-	NeedsAnswer     []questionView             `json:"needs_answer"`
-	WaitingForAgent []questionView             `json:"waiting_for_agent"`
+	NeedsAnswer     []questionView `json:"needs_answer"`
+	WaitingForAgent []questionView `json:"waiting_for_agent"`
 	Closed          []questionView
-	Elsewhere       int
+	Count           int                       `json:"needs_answer_count"`
+	AgentProblems   []struct{ Reason string } `json:"agent_problems"`
 }
 
 type questionFixture struct {
@@ -87,13 +88,33 @@ func (f *questionFixture) browse(b browser, method, path string, body any) *http
 	r.AddCookie(b.cookie)
 	if method != "GET" {
 		f.key++
-		r.Header.Set("Idempotency-Key", "browser-"+strings.Repeat("x", f.key))
-		r.Header.Set("Origin", "http://localhost")
-		r.Header.Set("Content-Type", "application/json")
+		r = browserPost(f.store.InstanceID(), b, "browser-"+strings.Repeat("x", f.key), path, encoded)
+		r.Method = method
 	}
+	return f.serve(r)
+}
+
+func browserPost(instance string, b browser, key, path string, body []byte) *http.Request {
+	r := httptest.NewRequest("POST", "http://localhost"+path, bytes.NewReader(body))
+	r.Header.Set("X-FC-Browser-Session", b.id)
+	r.Header.Set("X-FC-Instance", instance)
+	r.AddCookie(b.cookie)
+	r.Header.Set("Idempotency-Key", key)
+	r.Header.Set("Origin", "http://localhost")
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+func (f *questionFixture) serve(r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
 	return w
+}
+
+func (f *questionFixture) request(method, path string) *http.Request {
+	r := httptest.NewRequest(method, path, nil)
+	r.Header.Set("Authorization", "Bearer "+f.token)
+	return r
 }
 
 func (f *questionFixture) agent(method, path, worker string, body any) *httptest.ResponseRecorder {
@@ -202,11 +223,9 @@ func TestOptionAnswerSettlesQuestionAndWakesOnce(t *testing.T) {
 	job := f.job(f.builder, "active")
 	path := "/jobs/" + job + "/questions"
 	whole := map[string]any{"question": "Which look?", "detail": "Pictures are linked.", "options": []string{"Plain", "Coloured"}, "recommended": "Coloured", "whole_job": true}
-	f.want(f.agent("POST", path, f.builder, whole), 409, "no_project_user")
-
 	user := f.login(f.admin, f.project)
-	setUser := "/api/v1/projects/" + f.project + "/question-user"
-	f.want(f.browse(user, "POST", setUser, map[string]any{}), 400, "validation_failed")
+	setUser := "/api/v1/projects/" + f.project + "/my-profile"
+	f.want(f.browse(user, "POST", setUser, map[string]any{"name": "Everyone"}), 400, "validation_failed")
 	f.want(f.call("POST", setUser, f.admin, "bearer", map[string]any{"name": "Sam"}), 403, "browser_session_required")
 	f.want(f.browse(user, "POST", setUser, map[string]any{"name": "Sam"}), 200, "")
 
@@ -238,7 +257,9 @@ func TestOptionAnswerSettlesQuestionAndWakesOnce(t *testing.T) {
 	f.want(f.answer(user, id, 1, "option", "Purple"), 400, "validation_failed")
 
 	messages, ready := f.notices(f.builder)
-	f.want(f.answer(user, id, 1, "option", "Plain"), 200, "")
+	if sent := f.want(f.answer(user, id, 1, "option", "Plain"), 200, ""); !strings.Contains(sent.Body.String(), `"sent_to":"builder"`) {
+		t.Fatalf("the receipt doesn't say who got the answer: %s", sent.Body)
+	}
 	f.wantNotices("option answer", f.builder, messages, ready, 1, 0)
 	f.wantMessage(f.builder, "The whole job was waiting for this. Carry on with it.")
 	q, current = f.question(job, id)
@@ -259,7 +280,7 @@ func TestOptionAnswerSettlesQuestionAndWakesOnce(t *testing.T) {
 func TestTypedReplyWaitsForTheAgent(t *testing.T) {
 	f := newQuestionFixture(t)
 	user := f.login(f.admin, f.project)
-	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/question-user", map[string]any{"name": "Sam"}), 200, "")
+	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/my-profile", map[string]any{"name": "Sam"}), 200, "")
 	job := f.job(f.builder, "active")
 	step := f.ask(job, map[string]any{"question": "What name?", "held_step": "Rename the page"})
 	whole := f.ask(job, map[string]any{"question": "Go on?", "whole_job": true})
@@ -302,7 +323,7 @@ func TestTypedReplyWaitsForTheAgent(t *testing.T) {
 func TestAnswerWithNobodyAssignedReachesTheNextAssignee(t *testing.T) {
 	f := newQuestionFixture(t)
 	user := f.login(f.admin, f.project)
-	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/question-user", map[string]any{"name": "Sam"}), 200, "")
+	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/my-profile", map[string]any{"name": "Sam"}), 200, "")
 	job := f.job("", "active")
 	id := f.ask(job, map[string]any{"question": "Go on?", "options": []string{"Yes", "No"}, "whole_job": true})
 	f.want(f.answer(user, id, 1, "option", "Yes"), 200, "")
@@ -323,7 +344,7 @@ func TestAnswerWithNobodyAssignedReachesTheNextAssignee(t *testing.T) {
 func TestAnswerMessageFitsWhatTheJobCanDo(t *testing.T) {
 	f := newQuestionFixture(t)
 	user := f.login(f.admin, f.project)
-	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/question-user", map[string]any{"name": "Sam"}), 200, "")
+	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/my-profile", map[string]any{"name": "Sam"}), 200, "")
 	question := map[string]any{"question": "Go on?", "options": []string{"Yes", "No"}, "whole_job": true}
 
 	waiting := f.job(f.builder, "active")
@@ -357,56 +378,5 @@ func TestAnswerMessageFitsWhatTheJobCanDo(t *testing.T) {
 	}
 	if q, _ := f.question(loose, id); len(q.Replies) != 6 || q.EarlierReplies != 2 || q.Replies[5].Body != "Yes" {
 		t.Fatalf("a long exchange: %+v", q)
-	}
-}
-
-func TestQuestionBelongsToItsUserAcrossProjects(t *testing.T) {
-	f := newQuestionFixture(t)
-	user := f.login(f.admin, f.project)
-	setUser := "/api/v1/projects/" + f.project + "/question-user"
-	f.want(f.browse(user, "POST", setUser, map[string]any{"name": "Sam"}), 200, "")
-	job := f.job(f.builder, "active")
-	id := f.ask(job, map[string]any{"question": "Go on?", "held_step": "Go on"})
-
-	other := f.createProject("other", "example/other")
-	const phone, stranger = "synthetic-question-phone-token-12345", "synthetic-question-writer-token-1234"
-	f.grant(f.project, phone, "read", "write", "manage")
-	f.grant(f.project, stranger, "read", "write")
-	writer := f.login(stranger, f.project)
-	f.want(f.answer(writer, id, 1, "reply", "Hi"), 403, "not_your_question")
-	f.want(f.browse(writer, "POST", setUser, map[string]any{"name": "Eve"}), 403, "forbidden")
-	second := f.login(phone, f.project)
-	if got := f.inbox(second); got.User != nil || got.ProjectUser == nil || len(got.NeedsAnswer) != 0 {
-		t.Fatalf("an unlinked login: %+v", got)
-	}
-	f.want(f.browse(second, "POST", setUser, map[string]any{"same_person": true}), 200, "")
-	if got := f.inbox(second); got.User == nil || got.User.Name != "Sam" || len(got.NeedsAnswer) != 1 {
-		t.Fatalf("a second login of the same person: %+v", got)
-	}
-
-	// The administrator's sign-in on another project lists and answers it too.
-	elsewhere := f.login(f.admin, other)
-	var out questionInbox
-	decodeResponse(t, f.want(f.browse(elsewhere, "GET", "/api/v1/projects/"+other+"/my-questions", nil), 200, ""), &out)
-	if len(out.NeedsAnswer) != 1 || out.NeedsAnswer[0].ProjectID != f.project || out.ProjectUser != nil {
-		t.Fatalf("inbox from another project: %+v", out)
-	}
-	// A sign-in that can't open the question's project still counts it.
-	const narrow = "synthetic-question-narrow-token-1234"
-	f.grant(other, narrow, "read", "write", "manage")
-	otherUser := "/api/v1/projects/" + other + "/question-user"
-	f.want(f.browse(elsewhere, "POST", otherUser, map[string]any{}), 200, "")
-	third := f.login(narrow, other)
-	f.want(f.browse(third, "POST", otherUser, map[string]any{"same_person": true}), 200, "")
-	out = questionInbox{}
-	decodeResponse(t, f.want(f.browse(third, "GET", "/api/v1/projects/"+other+"/my-questions", nil), 200, ""), &out)
-	if len(out.NeedsAnswer) != 0 || out.Elsewhere != 1 {
-		t.Fatalf("inbox without the question's project: %+v", out)
-	}
-	answers := "/api/v1/projects/" + other + "/my-questions/" + id + "/answers"
-	f.want(f.browse(elsewhere, "POST", answers, map[string]any{"project_id": "project_unknown", "expected_revision": 1, "reply": "Yes"}), 403, "forbidden")
-	f.want(f.browse(elsewhere, "POST", answers, map[string]any{"project_id": f.project, "expected_revision": 1, "reply": "Yes"}), 200, "")
-	if q, _ := f.question(job, id); q.State != "replied" {
-		t.Fatalf("answered from another project: %+v", q)
 	}
 }

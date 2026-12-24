@@ -14,10 +14,32 @@ case "${1:-}" in
         fi
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
+    review)
+        # Full race once reviews close (README.md#review-closed-race): a code
+        # PR into main runs light until the FireController review gate on this
+        # exact merge says reviews closed, then the gate reruns this run in
+        # full. A light run reports review-validate, which never satisfies
+        # main's required validate. Off until the repository variable
+        # FC_REVIEW_RACE is "on"; the full-ci label always runs full.
+        policy=full
+        if [[ "$REVIEW_RACE" == on && "$GITHUB_EVENT_NAME" == pull_request &&
+              "$SAME_REPOSITORY" == true && "$BASE_REF" == main &&
+              "$HEAD_REF" != develop && "$DOCS_ONLY" != true && "$FULL_LABEL" != true ]]; then
+            policy=review
+            gate="$(timeout 20s gh api "repos/$GH_REPO/commits/$GITHUB_SHA/statuses?per_page=100" \
+                --jq '[.[] | select(.context == "FireController review gate")][0] | "\(.state) \(.description)"' \
+                2>/dev/null || true)"
+            if [[ "$gate" == "success "* || "${gate#* }" == "Reviews closed."* ]]; then
+                policy=full
+            fi
+            printf 'Review gate on this merge: %s\n' "${gate:-none}" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
+        ;;
     race)
         # See tools/ci/scheduling.md.
         mode=full
-        if [[ "$STACK_POLICY" == scoped ]]; then
+        if [[ "$STACK_POLICY" == scoped || "${REVIEW_POLICY:-full}" == review ]]; then
             mode=light
         fi
         printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"

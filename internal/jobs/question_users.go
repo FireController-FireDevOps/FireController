@@ -7,14 +7,16 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
-// The user's side of job questions: who they are, their inbox and their
-// answers. Only a signed-in browser session acts as the user, through the user
-// its login is linked to.
+// The person's side of job questions: their profile, their inbox and their
+// answers. Only a signed-in browser session acts as a person, and signing in is
+// what makes their profile.
 const (
 	maxUserNameBytes  = 80
 	myQuestionsLimit  = 100
@@ -38,10 +40,6 @@ func readUser(ctx context.Context, q queryer, query string, args ...any) (*quest
 	return &user, nil
 }
 
-func readProjectUser(ctx context.Context, q queryer, project string) (*questionUser, error) {
-	return readUser(ctx, q, `SELECT u.id,u.name FROM project_users p JOIN users u ON u.id=p.user_id WHERE p.project_id=?`, project)
-}
-
 func readLoginUser(ctx context.Context, q queryer, principal string) (*questionUser, error) {
 	return readUser(ctx, q, `SELECT u.id,u.name FROM user_logins l JOIN users u ON u.id=l.user_id WHERE l.principal_id=?`, principal)
 }
@@ -56,16 +54,86 @@ type myQuestion struct {
 }
 
 type myQuestionList struct {
-	// User is the person this login is linked to.
-	User *questionUser `json:"user"`
-	// ProjectUser gets this project's questions.
-	ProjectUser     *questionUser `json:"project_user"`
+	// User is the person signed in.
+	User            *questionUser `json:"user"`
 	NeedsAnswer     []myQuestion  `json:"needs_answer"`
 	WaitingForAgent []myQuestion  `json:"waiting_for_agent"`
 	Closed          []myQuestion  `json:"closed"`
-	// Elsewhere counts questions that need an answer in projects outside this
-	// sign-in's list, which holds at most eight.
-	Elsewhere int64 `json:"elsewhere"`
+	// AgentProblems are not questions, so no count includes them.
+	AgentProblems []agentProblem `json:"agent_problems"`
+	// Replies are the conversations with a reply the person has not read.
+	// Nothing counts them or notifies about them.
+	Replies     []inbox.PersonReply `json:"replies"`
+	RepliesMore bool                `json:"replies_more"`
+	// NeedsAnswerCount is exact, while the lists hold the first hundred.
+	NeedsAnswerCount int64 `json:"needs_answer_count"`
+}
+
+// agentProblem is a job whose agent FireController asked for news and couldn't
+// reach, or got no answer from. It shows until the job moves or waits. See
+// docs/job-state.md#quiet-work.
+type agentProblem struct {
+	ProjectID     string `json:"project_id"`
+	ProjectHandle string `json:"project_handle"`
+	ProjectName   string `json:"project_name"`
+	JobID         string `json:"job_id"`
+	JobTitle      string `json:"job_title"`
+	WorkerName    string `json:"worker_name"`
+	Reason        string `json:"reason"`
+	LastMovedAt   string `json:"last_moved_at"`
+}
+
+// readAgentProblems finds those jobs for whoever asked for each one, or for
+// everyone on the project when that isn't recorded or they have left it.
+func readAgentProblems(ctx context.Context, tx *sql.Tx, user string, projects []string) ([]agentProblem, error) {
+	allowed, err := json.Marshal(projects)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,COALESCE(h.handle,p.id),p.name,j.id,j.title,w.name
+		FROM jobs j JOIN projects p ON p.id=j.project_id JOIN workers w ON w.project_id=j.project_id AND w.id=j.worker_id
+		LEFT JOIN project_handles h ON h.project_id=p.id LEFT JOIN job_requesters r ON r.project_id=j.project_id AND r.job_id=j.id
+		WHERE j.project_id IN (SELECT value FROM json_each(?2)) AND j.status='active'
+		 AND EXISTS(SELECT 1 FROM job_log l WHERE l.project_id=j.project_id AND l.job_id=j.id AND l.worker_id=j.worker_id AND l.kind IN ('unreachable','no_answer'))
+		 AND (r.user_id IS NULL OR r.user_id=?1 OR NOT `+core.WritableByUserSQL("r.user_id", "j.project_id")+`)
+		ORDER BY p.id,j.updated_at,j.id`, user, string(allowed))
+	if err != nil {
+		return nil, err
+	}
+	var found []agentProblem
+	jobs := map[string][]string{}
+	for rows.Next() {
+		var item agentProblem
+		if err := rows.Scan(&item.ProjectID, &item.ProjectHandle, &item.ProjectName, &item.JobID, &item.JobTitle, &item.WorkerName); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		found = append(found, item)
+		jobs[item.ProjectID] = append(jobs[item.ProjectID], item.JobID)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	work := map[string]map[string]*jobWork{}
+	for project, ids := range jobs {
+		if work[project], err = readJobWork(ctx, tx, project, ids, time.Now()); err != nil {
+			return nil, err
+		}
+	}
+	out := []agentProblem{}
+	for _, item := range found {
+		if now := work[item.ProjectID][item.JobID]; now != nil && (now.Reason == "unreachable" || now.Reason == "no_answer") {
+			item.Reason, item.LastMovedAt = now.Reason, now.LastMovedAt
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+// questionIsForSQL is true for a question that is for this person: theirs since
+// they answered it, sent to them, or still for everyone on the project.
+func questionIsForSQL(question, user string) string {
+	return `coalesce(` + question + `.taken_by,` + question + `.user_id,` + user + `)=` + user
 }
 
 func requireUserSession(scope core.Scope) error {
@@ -89,25 +157,9 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 			return
 		}
 		only := r.URL.Query().Get("question_id")
-		session, err := store.CurrentBrowserSession(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		projects := []string{scope.ProjectID}
-		if session.Projects != nil {
-			for _, project := range *session.Projects {
-				if project.ID != scope.ProjectID {
-					projects = append(projects, project.ID)
-				}
-			}
-		}
-		out := myQuestionList{NeedsAnswer: []myQuestion{}, WaitingForAgent: []myQuestion{}, Closed: []myQuestion{}}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		out := myQuestionList{NeedsAnswer: []myQuestion{}, WaitingForAgent: []myQuestion{}, Closed: []myQuestion{}, AgentProblems: []agentProblem{}, Replies: []inbox.PersonReply{}}
+		err = store.ReadBrowserWritableProjects(r, func(ctx context.Context, tx *sql.Tx, projects []string) error {
 			var err error
-			if out.ProjectUser, err = readProjectUser(ctx, tx, scope.ProjectID); err != nil {
-				return err
-			}
 			if out.User, err = readLoginUser(ctx, tx, scope.PrincipalID); err != nil || out.User == nil {
 				return err
 			}
@@ -127,12 +179,20 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 					return err
 				}
 			}
+			if only == "" {
+				if out.AgentProblems, err = readAgentProblems(ctx, tx, out.User.ID, projects); err != nil {
+					return err
+				}
+				if out.Replies, out.RepliesMore, err = inbox.PersonReplies(ctx, tx, out.User.ID, projects); err != nil {
+					return err
+				}
+			}
 			listed, err := json.Marshal(projects)
 			if err != nil {
 				return err
 			}
-			return tx.QueryRowContext(ctx, `SELECT count(*) FROM job_questions q WHERE q.user_id=? AND q.state='open' AND q.project_id NOT IN (SELECT value FROM json_each(?))
-				AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=q.project_id)`, out.User.ID, string(listed)).Scan(&out.Elsewhere)
+			return tx.QueryRowContext(ctx, `SELECT count(*) FROM job_questions q WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND q.state='open' AND `+questionIsForSQL("q", "?1"),
+				out.User.ID, string(listed)).Scan(&out.NeedsAnswerCount)
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -149,8 +209,7 @@ func readMyQuestions(ctx context.Context, tx *sql.Tx, user string, projects []st
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+questionColumns+`,COALESCE(h.handle,p.id),p.name,j.title,j.status`+questionTables+`
 		JOIN jobs j ON j.project_id=q.project_id AND j.id=q.job_id JOIN projects p ON p.id=q.project_id LEFT JOIN project_handles h ON h.project_id=p.id
-		WHERE q.user_id=? AND q.project_id IN (SELECT value FROM json_each(?)) AND (?3='' OR q.id=?3)
-		AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=q.project_id) AND `+where+` LIMIT ?4`, user, string(allowed), only, limit)
+		WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND (?3='' OR q.id=?3) AND `+questionIsForSQL("q", "?1")+` AND `+where+` LIMIT ?4`, user, string(allowed), only, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -229,11 +288,14 @@ func saveAnswer(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, re
 	if err != nil {
 		return nil, err
 	}
-	if user == nil || user.ID != q.userID {
-		return nil, core.Fail("not_your_question", "This question is for "+q.UserName+".", http.StatusForbidden)
+	if user == nil {
+		return nil, core.Fail("no_login_user", "Sign in again to answer.", http.StatusConflict)
 	}
 	if q.settled() {
 		return nil, questionSettled()
+	}
+	if q.userID != "" && q.userID != user.ID {
+		return nil, core.Fail("not_your_question", "This question is with "+q.UserName+" now.", http.StatusForbidden)
 	}
 	if q.Revision != req.ExpectedRevision {
 		return nil, questionConflict(q.Revision)
@@ -261,6 +323,11 @@ func saveAnswer(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, re
 	if err != nil {
 		return nil, err
 	}
+	// The first answer to a shared question makes it that person's.
+	if _, err := tx.ExecContext(ctx, `UPDATE job_questions SET taken_by=?,away=0 WHERE project_id=? AND id=?`, user.ID, scope.ProjectID, id); err != nil {
+		return nil, err
+	}
+	q.userID, q.UserName = user.ID, user.Name
 	if err := setQuestionState(ctx, tx, scope, &q, state, "", at); err != nil {
 		return nil, err
 	}
@@ -268,7 +335,7 @@ func saveAnswer(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, re
 	if err != nil {
 		return nil, err
 	}
-	delivered, err := deliverReply(ctx, tx, scope, q, sequence, body, j)
+	delivered, err := deliverReply(ctx, tx, scope, q, sequence, user.Name, body, j)
 	if err != nil {
 		return nil, err
 	}
@@ -277,24 +344,24 @@ func saveAnswer(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, re
 			return nil, err
 		}
 	}
-	outcome := "delivered"
-	if !delivered {
-		outcome = "waiting_for_assignee"
+	out := questionReceipt{ID: q.ID, JobID: q.JobID, Revision: q.Revision, State: q.State, Outcome: "waiting_for_assignee"}
+	if delivered {
+		out.Outcome = "delivered"
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM workers WHERE project_id=? AND id=?`, scope.ProjectID, j.WorkerID).Scan(&out.SentTo); err != nil {
+			return nil, err
+		}
 	}
-	return questionReceipt{ID: q.ID, JobID: q.JobID, Revision: q.Revision, State: q.State, Outcome: outcome}, nil
+	return out, nil
 }
 
-type questionUserRequest struct {
-	// Name is needed the first time a login is used.
-	Name string `json:"name,omitempty"`
-	// SamePerson links this login to the user the project already has.
-	SamePerson bool `json:"same_person,omitempty"`
+type profileRequest struct {
+	Name string `json:"name"`
 }
 
-// setQuestionUser sends the project's questions to the person signed in.
-func setQuestionUser(store *core.Store) http.HandlerFunc {
+// saveProfile changes the name agents see for the person signed in.
+func saveProfile(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req questionUserRequest
+		var req profileRequest
 		scope, key, ok := questionMutation(store, w, r, &req)
 		if !ok {
 			return
@@ -305,12 +372,27 @@ func setQuestionUser(store *core.Store) http.HandlerFunc {
 		}
 		scope.WorkerID = ""
 		req.Name = strings.TrimSpace(req.Name)
-		if !validCheckpointText(req.Name, maxUserNameBytes, false) || strings.ContainsAny(req.Name, "\r\n\t") || req.SamePerson && req.Name != "" {
+		if !validCheckpointText(req.Name, maxUserNameBytes, true) || strings.ContainsAny(req.Name, "\r\n\t") || strings.EqualFold(req.Name, core.Everyone) {
 			core.WriteError(w, core.Fail("validation_failed", "Use a name of at most 80 bytes on one line.", http.StatusBadRequest))
 			return
 		}
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.question_user", Target: scope.ProjectID, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			return saveQuestionUser(ctx, tx, scope, req)
+		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "users.profile", Target: scope.PrincipalID, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			user, err := requireLoginUser(ctx, tx, scope)
+			if err != nil {
+				return nil, err
+			}
+			taken, err := core.UserNameTaken(ctx, tx, req.Name, user.ID)
+			if err != nil {
+				return nil, err
+			}
+			if taken {
+				return nil, core.Fail("name_taken", "Someone else already has this name. Agents use it to say who a question is for, so pick another.", http.StatusConflict)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET name=? WHERE id=?`, req.Name, user.ID); err != nil {
+				return nil, err
+			}
+			user.Name = req.Name
+			return user, core.AppendEvent(ctx, tx, scope, "project.question_user_changed", user.ID, 1, struct{}{})
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -318,51 +400,4 @@ func setQuestionUser(store *core.Store) http.HandlerFunc {
 		}
 		core.WriteJSON(w, http.StatusOK, json.RawMessage(result))
 	}
-}
-
-func saveQuestionUser(ctx context.Context, tx *sql.Tx, scope core.Scope, req questionUserRequest) (any, error) {
-	at := timestamp()
-	user, err := readLoginUser(ctx, tx, scope.PrincipalID)
-	if err != nil {
-		return nil, err
-	}
-	current, err := readProjectUser(ctx, tx, scope.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	link := user == nil
-	switch {
-	case req.SamePerson && current == nil:
-		return nil, core.Fail("no_project_user", "This project has no user yet. Give your name instead.", http.StatusConflict)
-	case req.SamePerson && user != nil && user.ID != current.ID:
-		return nil, core.Fail("login_already_linked", "This login already belongs to "+user.Name+".", http.StatusConflict)
-	case req.SamePerson:
-		user = current
-	case user == nil && req.Name == "":
-		return nil, core.Fail("validation_failed", "Give the name agents should see.", http.StatusBadRequest)
-	case user == nil:
-		user = &questionUser{ID: core.NewID("user"), Name: req.Name}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,name,created_at,actor_id) VALUES(?,?,?,?)`, user.ID, user.Name, at, scope.PrincipalID); err != nil {
-			return nil, err
-		}
-	}
-	if link {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO user_logins(principal_id,user_id,linked_at) VALUES(?,?,?)`, scope.PrincipalID, user.ID, at); err != nil {
-			return nil, err
-		}
-	}
-	if current == nil || current.ID != user.ID {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO project_users(project_id,user_id,set_at,actor_id) VALUES(?,?,?,?)
-			ON CONFLICT(project_id) DO UPDATE SET user_id=excluded.user_id,set_at=excluded.set_at,actor_id=excluded.actor_id`, scope.ProjectID, user.ID, at, scope.PrincipalID); err != nil {
-			return nil, err
-		}
-		// Unsettled questions move to the person who now answers for the project.
-		if _, err := tx.ExecContext(ctx, `UPDATE job_questions SET user_id=? WHERE project_id=? AND state IN ('open','replied')`, user.ID, scope.ProjectID); err != nil {
-			return nil, err
-		}
-	}
-	if err := core.AppendEvent(ctx, tx, scope, "project.question_user_changed", user.ID, 1, struct{}{}); err != nil {
-		return nil, err
-	}
-	return user, nil
 }

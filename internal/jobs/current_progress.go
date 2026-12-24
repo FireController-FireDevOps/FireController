@@ -400,6 +400,10 @@ type currentJob struct {
 	Questions           *[]jobQuestion     `json:"questions,omitempty"`
 	Finish              *jobFinish         `json:"finish,omitempty"`
 	Work                *jobWork           `json:"work,omitempty"`
+	// SummaryRevision is the shareable summary's own revision (0 when there
+	// is none), for what_changed.expected_revision. Sent only on request.
+	SummaryRevision *int64        `json:"summary_revision,omitempty"`
+	AskedBy         *questionUser `json:"asked_by,omitempty"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {

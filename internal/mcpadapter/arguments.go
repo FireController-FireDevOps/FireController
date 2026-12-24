@@ -79,6 +79,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if name == "wait_for_reviews" {
 		return reviewWatchArguments(data)
 	}
+	if name == queuePriorityRead || name == queuePrioritySet {
+		return queuePriorityArguments(name, data)
+	}
 	if reviewSchedulingTool(name) {
 		return reviewSchedulingArguments(name, data)
 	}
@@ -341,7 +344,7 @@ func mutationTool(name string) bool {
 	if reviewBatchTool(name) {
 		return true
 	}
-	if name == "review_queue_add" || name == "review_queue_move" || name == "review_queue_remove" || name == "review_queue_restore" || name == "review_queue_reorder" || name == "review_start" || name == "review_rounds_configure" {
+	if name == "review_queue_add" || name == "review_queue_move" || name == "review_queue_remove" || name == "review_queue_restore" || name == "review_queue_reorder" || name == queuePrioritySet || name == "review_start" || name == "review_rounds_configure" {
 		return true
 	}
 	if name == "job_summary_set" || name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" || name == "job_checklist_item_update" || jobQuestionTool(name) {
@@ -379,6 +382,7 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 			Done     string `json:"done_when,omitempty"`
 			Check    bool   `json:"needs_check,omitempty"`
 			Approved string `json:"approved_work,omitempty"`
+			AskedBy  string `json:"asked_by,omitempty"`
 		}
 		if strictjson.Decode(data, &input) != nil {
 			return args, invalidArguments()
@@ -392,7 +396,7 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
-		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status, DoneWhen: input.Done, NeedsCheck: input.Check, ApprovedWork: input.Approved}
+		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status, DoneWhen: input.Done, NeedsCheck: input.Check, ApprovedWork: input.Approved, AskedBy: input.AskedBy}
 	case "inbox_send":
 		var input struct {
 			Key       string  `json:"idempotency_key"`
@@ -496,7 +500,7 @@ func toolDefinitions() []definition {
 		{"inbox_thread", "Read one explicit conversation page. Worker reports on the page become seen for the acting recipient with write access. Questions stay open until answered or closed. historical_import:true marks a sender an administrator supplied in a coordination import, not a native authenticated send; its absence proves nothing.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
 		{"inbox_delivery_read", "Read current recipient seen/acknowledged state for one selected message in the bound project, without its body or another worker inbox. Never changes receipt state.", schema(map[string]any{"message_id": id}, "message_id")},
 		{"inbox_message_read", "Read one selected full message. Worker reports become seen for the acting recipient with write access. Questions stay open until answered or closed. Expand conversation context explicitly when needed.", schema(map[string]any{"message_id": id}, "message_id")},
-		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history. worker_notice in the receipt means the worker is paused or cannot be woken: consider another worker.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status, "done_when": doneWhenSchema(), "needs_check": needsCheckSchema(), "approved_work": approvedWorkSchema()}, "idempotency_key", "title")},
+		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history. worker_notice in the receipt means the worker is paused or cannot be woken: consider another worker.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status, "done_when": doneWhenSchema(), "needs_check": needsCheckSchema(), "approved_work": approvedWorkSchema(), "asked_by": askedBySchema()}, "idempotency_key", "title")},
 		{"inbox_send", "Send a report (default) or a question as the bound worker with an explicit key. Reply to the question or a later message in the conversation to answer it. Returns a compact receipt. recipient_worker_id takes a worker ID, role:NAME (the role's current holder, see project_roles_list), coordinator (the worker running the project, when you do not know who handles something) or job:JOB_ID (the job's current assignee); the receipt names the resolved worker. worker_notice in the receipt means the recipient is paused or cannot be woken.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": id, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id, "kind": map[string]any{"type": "string", "enum": []string{"report", "question"}, "default": "report"}}, "idempotency_key", "recipient_worker_id", "body")},
 		{"inbox_seen", "Mark a message seen as its bound recipient using the supplied key. A worker report clears from pending. A question stays open.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
 		{"inbox_ack_batch", "Acknowledge your messages by message_ids (1 to 500) or through_message_id in delivery order. Open questions are skipped and listed in the receipt. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},

@@ -31,8 +31,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input) return;
-    void action.run({ ...input, actor: session.worker?.id ?? '' });
+    if (!input || !editable) return;
+    void action.run(action.retained?.input ?? { ...input, actor: session.worker?.id ?? '' });
   }
   return (
     <section className="panel worker-role-brief">
@@ -82,14 +82,22 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
           </label>
           {conflict && (
             <p className="notice" role="alert">
-              The role brief changed since you opened it. Cancel and edit the current text.
+              {action.locked
+                ? 'The latest retry was refused because the role brief changed.'
+                : 'The role brief changed since you opened it. Cancel and edit the current text.'}
+            </p>
+          )}
+          {action.retained?.uncertain && (
+            <p className="notice" role="alert">
+              The earlier role brief save result is unknown. Retry only the retained text and recovery key:{' '}
+              <code>{action.retained.key}</code>.
             </p>
           )}
           <div className="action-buttons">
             <button
               className="primary"
               type="submit"
-              disabled={action.busy || (!action.locked && input.body === brief.data?.body)}
+              disabled={!editable || action.busy || (!action.locked && input.body === brief.data?.body)}
             >
               {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save role brief'}
             </button>

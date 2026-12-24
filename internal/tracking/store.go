@@ -317,6 +317,13 @@ func applyItem(ctx context.Context, tx *sql.Tx, scope core.Scope, repository, ke
 			f.Links = slices.Clone(current.Links)
 		}
 	}
+	// Positive guards name an exact existing revision. Reject a stale
+	// move before evaluating targets against newer state.
+	if expected != nil && *expected > 0 {
+		if err = guard(expected, exists, current.Revision); err != nil {
+			return Receipt{}, err
+		}
+	}
 	if f, err = normalizeItem(f); err != nil {
 		return Receipt{}, err
 	}

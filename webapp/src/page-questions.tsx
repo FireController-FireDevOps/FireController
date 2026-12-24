@@ -1,166 +1,328 @@
 import { useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from './api';
+import type { BrowserMessageReceipt } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
-import { DetailJoin } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
+import { JobBar, Message } from './question-zones';
 import { RelativeTime } from './relative-time';
-import type { PageConversation, PageQuestion, PageQuestions } from './types';
+import type { PageConversation, PageQuestion, PageRecipient, PersonReply } from './types';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 import './page-questions.css';
 
 export type QuestionPage = { page: PageQuestionKind; pageId: string };
 export type PageQuestionKind = 'pull' | 'job';
-type AskInput = QuestionPage & { question: string; conversationId: string };
+export type AskInput = QuestionPage & {
+  question: string;
+  conversationId: string;
+  /** The new replies on screen, which writing back marks as read. */
+  readReplyIds?: string[];
+  /** Set when writing from the inbox, which covers every project. */
+  projectId?: string;
+};
+export type ReadRepliesInput = { projectId: string; conversationId: string; replyIds: string[] };
 
-const stateLabels: Record<PageQuestion['state'], string> = { open: 'Open', answered: 'Answered', closed: 'Closed' };
+const visible = 'Visible to everyone who can read this project.';
+const noCoordinator = 'This project has no coordinator to answer. Set the coordinator role on a worker’s page first.';
 
-function AskForm({
-  page,
-  pageId,
-  conversationId = '',
-  label,
-  onSent,
-}: QuestionPage & { conversationId?: string; label: string; onSent: (notice: string) => void }) {
-  const { session, key } = useWorkspace();
+/** Who gets a message sent from this page, said before it is sent. */
+function goesTo(to: PageRecipient, page: PageQuestionKind): string {
+  switch (to.kind) {
+    case 'holder':
+      return `Goes to ${to.worker_name}, who has this job. ${visible}`;
+    case 'next_holder':
+      return `Nobody has this job. Whoever takes it next gets your message. ${visible}`;
+    case 'coordinator':
+      return page === 'job'
+        ? `This job is finished, so it goes to ${to.worker_name}, the project’s coordinator. ${visible}`
+        : `Goes to ${to.worker_name}, the project’s coordinator. ${visible}`;
+    case 'nobody':
+      return noCoordinator;
+  }
+}
+
+const allReplies = (questions: PageQuestion[]) => questions.flatMap((question) => question.replies);
+/** The newest reply shown. IDs carry no order, so this goes by time. */
+export const newestReply = (questions: PageQuestion[]) =>
+  allReplies(questions).reduce<PageQuestion['replies'][number] | undefined>(
+    (newest, reply) => (!newest || Date.parse(reply.created_at) >= Date.parse(newest.created_at) ? reply : newest),
+    undefined,
+  );
+/** The new replies on screen. Only these count as read afterwards. */
+const unreadReplies = (questions: PageQuestion[]) =>
+  allReplies(questions)
+    .filter((reply) => reply.unread)
+    .map((reply) => reply.id);
+
+function useRefresh({ page, pageId }: QuestionPage) {
+  const { key } = useWorkspace();
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [question, setQuestion] = useState('');
-  const action = useBrowserAction<AskInput, Awaited<ReturnType<typeof session.api.askPageQuestion>>>(
-    JSON.stringify(['ask', page, pageId, conversationId]),
+  return async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: [...key, 'page-questions', page, pageId] }),
+      queryClient.invalidateQueries({ queryKey: [...key, 'my-questions'] }),
+    ]);
+  };
+}
+
+const askSlot = ({ page, pageId }: QuestionPage, conversationId: string) =>
+  JSON.stringify(['ask', page, pageId, conversationId]);
+
+function Compose({
+  target,
+  conversationId = '',
+  readReplyIds,
+  projectId,
+  to,
+  focus,
+  onSent,
+}: {
+  target: QuestionPage;
+  conversationId?: string;
+  readReplyIds?: string[];
+  projectId?: string;
+  to?: PageRecipient;
+  focus?: boolean;
+  onSent: (notice: string) => void;
+}) {
+  const { session } = useWorkspace();
+  const refresh = useRefresh(target);
+  const [text, setText] = useState('');
+  const action = useBrowserAction<AskInput, BrowserMessageReceipt>(
+    askSlot(target, conversationId),
     (input, actionKey, signal) => session.api.askPageQuestion(input, actionKey, signal),
     async (receipt) => {
       onSent(receipt.worker_notice?.message ?? '');
-      setQuestion('');
-      setOpen(false);
-      await queryClient.invalidateQueries({ queryKey: [...key, 'page-questions', page, pageId] });
+      setText('');
+      await refresh();
     },
   );
-  const shown = open || action.locked;
+  const retained = action.retained?.input;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void action.run({ page, pageId, question, conversationId });
+    void action.run(retained ?? { ...target, question: text, conversationId, readReplyIds, projectId });
   };
+  const nobody = to?.kind === 'nobody';
   return (
-    <div className="page-question-ask" data-browser-dirty={Boolean(question)}>
-      <button type="button" aria-expanded={shown} disabled={action.locked} onClick={() => setOpen((value) => !value)}>
-        {label}
+    <form className="question-answer" data-browser-draft data-browser-dirty={Boolean(text)} onSubmit={submit}>
+      <label>
+        Message
+        <textarea
+          value={retained?.question ?? text}
+          onChange={(event) => setText(event.target.value)}
+          disabled={action.locked || nobody}
+          required
+          autoFocus={focus}
+          maxLength={2000}
+          rows={2}
+        />
+      </label>
+      {to && <p className="question-recommended">{goesTo(to, target.page)}</p>}
+      <button className="primary" type="submit" disabled={action.busy || (!action.locked && (nobody || !text.trim()))}>
+        {action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : 'Send'}
       </button>
-      {shown && (
-        <form className="browser-action-form" data-browser-draft onSubmit={submit}>
-          <label>
-            Question
-            <textarea
-              value={action.retained?.input.question ?? question}
-              onChange={(event) => setQuestion(event.target.value)}
-              disabled={action.locked}
-              required
-              autoFocus
-              maxLength={2000}
-              rows={3}
-            />
-          </label>
-          <button className="primary" type="submit" disabled={action.busy || (!action.locked && !question.trim())}>
-            {action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : 'Send'}
-          </button>
-          {action.error instanceof ApiError && action.error.code === 'no_role_holder' ? (
-            <p className="notice" role="alert">
-              This project has no coordinator to answer. Set the coordinator role on a worker’s page first.
-            </p>
-          ) : (
-            <ActionNotice error={action.error} />
-          )}
-        </form>
-      )}
-    </div>
+      <ActionNotice error={action.error} />
+    </form>
   );
 }
 
-type OnSent = { onSent: (notice: string) => void };
-function Conversation({
-  value,
-  target,
-  canAsk,
-  onSent,
-}: OnSent & { value: PageConversation; target: QuestionPage; canAsk: boolean }) {
+function MarkRead({ target, input }: { target: QuestionPage; input: ReadRepliesInput }) {
+  const { session } = useWorkspace();
+  const refresh = useRefresh(target);
+  const action = useBrowserAction<ReadRepliesInput, unknown>(
+    JSON.stringify(['read-replies', input.conversationId]),
+    (value, actionKey, signal) => session.api.markRepliesRead(value, actionKey, signal),
+    refresh,
+  );
   return (
-    <li>
-      {value.questions.map((question) => (
-        <div key={question.id} className="page-question">
-          <p className="page-question-text">{question.question}</p>
-          <p className="page-question-detail">
-            <span className={`badge ${question.state === 'open' ? 'status-active' : 'neutral'}`}>
-              {stateLabels[question.state]}
-            </span>
-            <RelativeTime value={question.created_at} />
-          </p>
-          {question.close_reason && <p className="page-question-reply">{question.close_reason}</p>}
-          {question.replies.map((reply) => (
-            <div key={reply.id} className="page-question-reply">
-              <p className="page-question-detail">
-                <DetailJoin parts={[<strong>{reply.worker_name}</strong>, <RelativeTime value={reply.created_at} />]} />
-              </p>
-              <EditorialMarkdown>{reply.body}</EditorialMarkdown>
-            </div>
-          ))}
-        </div>
+    <>
+      <button type="button" disabled={action.busy} onClick={() => void action.run(action.retained?.input ?? input)}>
+        Mark as read
+      </button>
+      <ActionNotice error={action.error} />
+    </>
+  );
+}
+
+function Messages({ questions, author, own }: { questions: PageQuestion[]; author: string; own: boolean }) {
+  return questions.map((question) => (
+    <div key={question.id} className="page-message">
+      <Message name={author} at={question.created_at} own={own}>
+        <p className="page-question-text">{question.question}</p>
+        {question.waiting && <p className="question-meta">Saved for whoever takes this job next</p>}
+      </Message>
+      {question.replies.map((reply) => (
+        <Message key={reply.id} name={reply.worker_name} at={reply.created_at}>
+          {reply.late && <p className="question-meta">{reply.worker_name} no longer has this job</p>}
+          <EditorialMarkdown>{reply.body}</EditorialMarkdown>
+        </Message>
       ))}
-      {canAsk && value.questions.at(-1)?.state !== 'open' && (
-        <AskForm {...target} conversationId={value.conversation_id} label="Reply" onSent={onSent} />
-      )}
-    </li>
-  );
+      {question.close_reason && <p className="question-message question-withdrawn">{question.close_reason}</p>}
+    </div>
+  ));
 }
 
-function PageQuestionList({
-  value,
-  target,
-  canAsk,
-  onSent,
-}: OnSent & {
-  value: PageQuestions;
-  target: QuestionPage;
-  canAsk: boolean;
-}) {
-  if (!value.items.length) return null;
+function standing(questions: PageQuestion[]): string {
+  if (allReplies(questions).some((reply) => reply.unread)) return 'New reply';
+  return questions.some((question) => question.state === 'open') ? 'Waiting for the agent' : '';
+}
+
+function ConversationCard({ value, children }: { value?: PageConversation; children?: ReactNode }) {
+  const questions = value?.questions ?? [];
+  const label = standing(questions);
+  const title = value?.user_name && !value.mine ? `Messages from ${value.user_name}` : 'Messages';
   return (
-    <section className="panel page-questions" aria-label="Questions">
-      <div className="section-heading">
-        <h3>Questions</h3>
-      </div>
-      <ul>
-        {value.items.map((item) => (
-          <Conversation key={item.conversation_id} value={item} target={target} canAsk={canAsk} onSent={onSent} />
-        ))}
-      </ul>
-      {value.truncated && <p className="notice">Older questions are left out.</p>}
-    </section>
+    <article className="question-card" aria-label={title}>
+      <p className="question-strip question-news">
+        <span>{title}</span> {label && <span className="question-when">{label}</span>}
+      </p>
+      <Messages
+        questions={questions}
+        author={value?.mine ? 'You' : value?.user_name || 'Question'}
+        own={Boolean(value?.mine)}
+      />
+      {children}
+    </article>
   );
 }
 
-/** Asks the project's coordinator about this page and shows the replies here. */
+/** Messages the agent that has this job, or the coordinator from a PR, and shows the replies here. */
 export function AskAboutThis(target: QuestionPage) {
-  const { session, key } = useWorkspace();
-  // Kept here because a reply's own form goes away once it is sent.
+  // Kept here because the form can go away once its message is sent.
   const [notice, setNotice] = useState('');
+  const [open, setOpen] = useState(false);
+  const { session, key } = useWorkspace();
   const read = useQuery({
     queryKey: [...key, 'page-questions', target.page, target.pageId],
     queryFn: ({ signal }) => session.api.pageQuestions(target.page, target.pageId, signalFor(session, signal)),
     staleTime: Infinity,
   });
   const canAsk = session.api.browserCapabilities.allow_writes;
+  const items = read.data?.items ?? [];
+  // Someone writing here goes on with their own newest conversation.
+  const own = items.find((item) => item.mine);
+  const unconfirmed = Boolean(read.data && session.actions.get(askSlot(target, own?.conversation_id ?? '')));
+  const composing = canAsk && read.data && (own || open || unconfirmed);
+  const unread = own ? unreadReplies(own.questions) : [];
   return (
-    <>
-      {canAsk && <AskForm {...target} label="Ask about this" onSent={setNotice} />}
+    <section className="job-questions page-questions" aria-label="Messages">
+      {canAsk && !own && (
+        <button
+          type="button"
+          className="page-question-open"
+          aria-expanded={Boolean(composing)}
+          disabled={unconfirmed}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {target.page === 'job' ? 'Message the agent' : 'Ask about this'}
+        </button>
+      )}
       {notice && (
         <ActionNotice error={null} done>
-          Question sent. {notice}
+          Message sent. {notice}
         </ActionNotice>
       )}
       <ReadState error={read.error} loading={false} empty={false} retained>
-        {read.data && <PageQuestionList value={read.data} target={target} canAsk={canAsk} onSent={setNotice} />}
+        {(own || composing) && (
+          <ConversationCard value={own}>
+            {own && canAsk && unread.length > 0 && (
+              <div className="question-answer page-question-actions">
+                <MarkRead
+                  target={target}
+                  input={{
+                    projectId: session.project.id,
+                    conversationId: own.conversation_id,
+                    replyIds: unread,
+                  }}
+                />
+              </div>
+            )}
+            {composing && (
+              <Compose
+                key={own?.conversation_id ?? ''}
+                target={target}
+                conversationId={own?.conversation_id}
+                readReplyIds={unread}
+                to={read.data.to}
+                focus={open && !own}
+                onSent={(value) => {
+                  setNotice(value);
+                  setOpen(false);
+                }}
+              />
+            )}
+          </ConversationCard>
+        )}
+        {items
+          .filter((item) => item !== own)
+          .map((item) => (
+            <ConversationCard key={item.conversation_id} value={item} />
+          ))}
+        {read.data?.truncated && <p className="notice">Older messages are left out.</p>}
       </ReadState>
-    </>
+    </section>
+  );
+}
+
+/** A reply the person signed in has not read, in their inbox. */
+export function ReplyCard({ value, onSent }: { value: PersonReply; onSent: (notice: string) => void }) {
+  const { session } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const target = { page: value.page, pageId: value.page_id };
+  const refresh = useRefresh(target);
+  const newest = newestReply(value.questions);
+  const unread = unreadReplies(value.questions);
+  const canAsk = session.api.browserCapabilities.allow_writes;
+  const composing = open || Boolean(session.actions.get(askSlot(target, value.conversation_id)));
+  const project = `/projects/${encodeURIComponent(value.project_handle)}`;
+  return (
+    <article className="question-card" aria-label="New reply">
+      <p className="question-strip question-news">
+        <span>New reply</span>{' '}
+        {newest && (
+          <span className="question-when">
+            <RelativeTime value={newest.created_at} />
+          </span>
+        )}
+      </p>
+      <JobBar
+        kind={value.page === 'job' ? 'Job' : 'PR'}
+        title={value.page === 'job' ? value.job_title || value.page_id : `#${value.page_id}`}
+        href={`${project}/${value.page === 'job' ? 'jobs' : 'reviews/pulls'}/${encodeURIComponent(value.page_id)}`}
+        project={value.project_id === session.project.id ? '' : value.project_name}
+      />
+      <Messages questions={value.questions} author="You" own />
+      {canAsk && newest && (
+        <div className="question-answer page-question-actions">
+          {!composing && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(true);
+                // Who has the job may have changed since this was read.
+                void refresh();
+              }}
+            >
+              Reply
+            </button>
+          )}
+          <MarkRead
+            target={target}
+            input={{ projectId: value.project_id, conversationId: value.conversation_id, replyIds: unread }}
+          />
+        </div>
+      )}
+      {canAsk && composing && (
+        <Compose
+          target={target}
+          conversationId={value.conversation_id}
+          readReplyIds={unread}
+          projectId={value.project_id}
+          to={value.to}
+          focus={open}
+          onSent={onSent}
+        />
+      )}
+    </article>
   );
 }

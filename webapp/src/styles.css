@@ -2763,32 +2763,11 @@ select {
 .review-findings > .empty {
   padding: 16px 18px;
 }
-.credential-add .checkbox-label {
-  white-space: nowrap;
-}
 :is(.credential-add, .tab-heading) .checkbox-label input {
   margin-right: 8px;
 }
-.credential-add > label {
-  display: block;
-  margin: 10px 0;
-}
-.credential-list > li + li {
-  margin-top: 12px;
-}
 .review-detail-page .review-queue > .review-queue-schedule {
   padding: 12px;
-}
-.credential-list code,
-.credential-list span {
-  overflow-wrap: anywhere;
-}
-.credential-list .inline-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 0;
 }
 .health-note,
 .health-browse-status {

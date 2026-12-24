@@ -217,9 +217,11 @@ export function actionErrorText(error: unknown): string {
       return 'This role has no active holder. Choose a worker directly or assign the role before sending.';
     if (error.code === 'job_unassigned') return 'This job has no assigned worker. Choose a worker or role instead.';
     if (error.code === 'role_limit')
-      return 'This project already has the most roles it can hold. Reuse an existing role.';
+      return 'This project already has the most role names it can hold. Reuse an existing role name; vacating a role does not free its name.';
     if (error.code === 'worker_already_configured')
       return 'An active worker already uses this name. Choose a different name.';
+    if (error.code === 'worker_retired')
+      return 'This worker is retired. Select an active worker for new coordination work.';
     if (error.status === 409)
       return 'The record changed. Reload the current settings and reconcile your edit before saving again.';
     if (error.code === 'invalid_request') return 'Check the selected worker and entered values before trying again.';
@@ -235,6 +237,8 @@ export function useBrowserAction<T, R>(
   slot: string,
   execute: (input: T, key: string, signal: AbortSignal) => Promise<R>,
   success: (result: R) => void | Promise<void>,
+  /** Let a sent change finish when its view goes away; ending the session still cancels it. */
+  { outlivesView = false } = {},
 ) {
   const { session, fail } = useWorkspace();
   const controller = useRef(new AbortController());
@@ -259,9 +263,15 @@ export function useBrowserAction<T, R>(
     if (session.actions.get<T>(slot)?.running) return;
     setDone(false);
     setError(undefined);
-    const pending = session.actions.run(slot, input, execute, signalFor(session, controller.current.signal));
+    const pending = session.actions.run(
+      slot,
+      input,
+      execute,
+      outlivesView ? session.controller.signal : signalFor(session, controller.current.signal),
+    );
     try {
       const result = await pending;
+      if (outlivesView && !active.current && !session.controller.signal.aborted) await success(result);
       if (!active.current || controller.current.signal.aborted || session.controller.signal.aborted) return;
       setDone(true);
       await success(result);

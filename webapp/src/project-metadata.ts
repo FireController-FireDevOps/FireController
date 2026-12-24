@@ -164,7 +164,10 @@ export async function refreshProjectMetadata(
       'changes',
       'workers',
       'worker-retirement',
+      'project-roles',
+      'project-role-history',
       'worker',
+      'worker-role-brief',
       'worker-pause',
       'worker-pause-history',
       'worker-primary',
@@ -224,6 +227,8 @@ export async function refreshProjectMetadata(
       add('checklist-current', id);
       add('checkpoint-latest', id);
       add('job-log', id);
+      // Who a message from the job page goes to is its current worker.
+      add('page-questions');
       // Assigned-job note lists depend on the job's current worker.
       add('notes');
     } else if (type === 'job.summary_replaced') {
@@ -256,6 +261,7 @@ export async function refreshProjectMetadata(
       add('workers');
       add('worker', id);
       add('worker-retirement', id);
+      if (type === 'workers.retired') add('project-roles');
     } else if (type === 'worker.pause_changed') {
       add('delivery');
       add('worker-pause', id);
@@ -271,6 +277,7 @@ export async function refreshProjectMetadata(
       add('note-history', id);
     } else if (type === 'page_question.changed') {
       add('page-questions');
+      add('my-questions');
     } else if (type === 'job.question_changed') {
       add('job-log');
       add('job', id);

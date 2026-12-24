@@ -63,7 +63,7 @@ func (f *questionFixture) edit(job, worker string, status int, code string, body
 
 func (f *questionFixture) nameUser() {
 	f.t.Helper()
-	f.want(f.browse(f.login(f.admin, f.project), "POST", "/api/v1/projects/"+f.project+"/question-user", map[string]any{"name": "Sam"}), 200, "")
+	f.want(f.browse(f.login(f.admin, f.project), "POST", "/api/v1/projects/"+f.project+"/my-profile", map[string]any{"name": "Sam"}), 200, "")
 }
 
 func (f *questionFixture) messages(worker, text string) int {

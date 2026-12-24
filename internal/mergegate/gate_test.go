@@ -33,6 +33,9 @@ type gateFixture struct {
 	sameContent  bool
 	contentErr   error
 	contentReads int
+	reviewRace   bool
+	reruns       []string
+	rerunRunning bool
 }
 
 func (f *gateFixture) SameMergeContent(context.Context, reviewprovider.CICandidate) (bool, error) {
@@ -113,6 +116,14 @@ func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovi
 	return proof, nil
 }
 
+func (f *gateFixture) RerunPullCI(_ context.Context, _, workflow string, number int64, head, base string) (bool, error) {
+	if f.rerunRunning {
+		return false, nil
+	}
+	f.reruns = append(f.reruns, fmt.Sprintf("%s #%d %s %s", workflow, number, head[:1], base[:1]))
+	return true, nil
+}
+
 func (f *gateFixture) Publish(_ context.Context, _ string, check Check) error {
 	if check.OnlyExisting && f.statuses[check.SHA].ExternalID == "" {
 		return nil
@@ -125,6 +136,9 @@ func (f *gateFixture) reconcile(t *testing.T, r *Reconciler) {
 	t.Helper()
 	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
 		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}, AcceptPreviousBase: f.previousBase}
+	if f.reviewRace {
+		config.ReviewRace = ReviewRace{Workflow: "ci.yml", Check: "Test"}
+	}
 	if err := r.Reconcile(t.Context(), f, func(string) Source { return f }, f, config); err != nil {
 		t.Fatal(err)
 	}
@@ -650,3 +664,69 @@ func TestMergeGateReviewChangeRequestsPassOnlyForChangedHold(t *testing.T) {
 
 // The live gate reads through the GitHub adapter, so it must offer the proof.
 var _ mergeContentProver = (*reviewprovider.GitHub)(nil)
+
+// The full race runs once a PR's reviews close (17 Dec 2026): the gate says
+// so on the test merge, then reruns the PR's light CI run so it selects full.
+func TestMergeGateStartsTheFullRaceOnceReviewsClose(t *testing.T) {
+	f := newGateFixture()
+	f.reviewRace = true
+	missing := func(proof *reviewprovider.CIObservation) {
+		proof.State = "unproven"
+		proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{Context: "Test", State: "unproven", Reason: "ci_required_check_missing"}}
+	}
+	f.changeCI = missing
+	// Reviews still open: light only, no rerun, no "Reviews closed".
+	f.badReview = 1
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	if s := f.statuses[gateSHA("d")]; s.Conclusion != "" || strings.HasPrefix(s.Summary, ReviewsClosed) || len(f.reruns) != 0 {
+		t.Fatalf("open reviews: status %+v, reruns %v", s, f.reruns)
+	}
+	// Reviews close: pending with "Reviews closed", and one rerun of the exact comparison.
+	f.badReview = 0
+	f.reconcile(t, gate)
+	if s := f.statuses[gateSHA("d")]; s.Conclusion != "" || !strings.HasPrefix(s.Summary, ReviewsClosed) {
+		t.Fatalf("closed reviews must say so and stay pending: %+v", s)
+	}
+	if !slices.Equal(f.reruns, []string{"ci.yml #1 a c"}) {
+		t.Fatalf("reruns = %v", f.reruns)
+	}
+	// A run still going is not rerun; the cap stops a loop.
+	f.rerunRunning = true
+	f.reconcile(t, gate)
+	f.rerunRunning = false
+	f.reconcile(t, gate)
+	f.reconcile(t, gate)
+	if len(f.reruns) != maxReviewRaceReruns {
+		t.Fatalf("reruns = %v, want at most %d", f.reruns, maxReviewRaceReruns)
+	}
+	// The full race reported and passed: success, no more reruns.
+	f.changeCI = nil
+	f.reconcile(t, gate)
+	if f.statuses[gateSHA("d")].Conclusion != "success" || len(f.reruns) != maxReviewRaceReruns {
+		t.Fatalf("passing full race: %+v, reruns %v", f.statuses[gateSHA("d")], f.reruns)
+	}
+	// Reopened reviews take "Reviews closed" away again.
+	f.badReview = 1
+	f.reconcile(t, gate)
+	if s := f.statuses[gateSHA("d")]; s.Conclusion == "success" || strings.HasPrefix(s.Summary, ReviewsClosed) {
+		t.Fatalf("reopened reviews: %+v", s)
+	}
+}
+
+func TestMergeGateDoesNotRerunWithoutReviewRaceOrWhenCIFailed(t *testing.T) {
+	f := newGateFixture()
+	f.changeCI = func(proof *reviewprovider.CIObservation) {
+		proof.State = "unproven"
+		proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{Context: "Test", State: "unproven", Reason: "ci_required_check_missing"}}
+	}
+	f.reconcile(t, &Reconciler{})
+	if len(f.reruns) != 0 {
+		t.Fatalf("review race off but reran: %v", f.reruns)
+	}
+	f.reviewRace, f.changeCI, f.badCI = true, nil, 1
+	f.reconcile(t, &Reconciler{})
+	if len(f.reruns) != 0 || f.statuses[gateSHA("d")].Conclusion != "failure" {
+		t.Fatalf("failed CI: %+v, reruns %v", f.statuses[gateSHA("d")], f.reruns)
+	}
+}

@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+import { capture, captureLoadingState, observeCaptureOrigin, MAX_FULL_HEIGHT, NoPage } from './capture.mjs';
+
+const origin = 'https://controller.example';
+function fakePage() {
+  const page = new EventEmitter();
+  let url = origin + '/projects/p';
+  const frame = { url: () => url };
+  page.mainFrame = () => frame;
+  page.url = () => url;
+  page.navigate = (next) => {
+    url = next;
+    page.emit('framenavigated', frame);
+  };
+  return page;
+}
+
+test('foreign final redirect and transient main navigation refuse capture', () => {
+  const first = fakePage();
+  const check = observeCaptureOrigin(first, origin);
+  check(origin + '/projects/p');
+  assert.throws(() => check('https://other.example/redirect'), /No picture was taken/);
+  first.navigate('https://other.example/redirect');
+  first.navigate(origin + '/projects/p');
+  assert.throws(check, /No picture was taken/);
+});
+
+test('foreign HTTP response refuses capture even if the top-level URL remains unchanged', () => {
+  const page = fakePage();
+  const check = observeCaptureOrigin(page, origin);
+  page.emit('response', { url: () => 'data:image/png;base64,AA' });
+  page.emit('response', { url: () => origin + '/same' });
+  check();
+  page.emit('response', { url: () => 'https://other.example/foreign-resource' });
+  assert.throws(check, /No picture was taken/);
+});
+
+test('full loading check includes only the actual captured document height', () => {
+  const definitions = {};
+  const save = (key, value) => {
+    definitions[key] = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+  let top = 1000;
+  const node = { getBoundingClientRect: () => ({ width: 10, height: 20, top, bottom: top + 20 }) };
+  save('document', {
+    documentElement: { scrollHeight: 20000 },
+    body: { innerText: 'text' },
+    querySelectorAll: () => [node],
+    querySelector: () => null,
+  });
+  save('innerHeight', 900);
+  save('scrollY', 0);
+  try {
+    const waiting = (full) => captureLoadingState({full, maxFullHeight: MAX_FULL_HEIGHT}).waiting;
+    assert.equal(waiting(false), false);
+    assert.equal(waiting(true), true);
+    top = MAX_FULL_HEIGHT;
+    assert.equal(waiting(true), false);
+    top = MAX_FULL_HEIGHT - 1;
+    assert.equal(waiting(true), true);
+    globalThis.scrollY = 300;
+    assert.equal(waiting(true), false);
+    top = 50;
+    assert.equal(waiting(false), true);
+    assert.equal(waiting(true), true);
+  } finally {
+    for (const [key, descriptor] of Object.entries(definitions)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
+
+
+test('capture rejects a redirected navigation before screenshot or text collection', async () => {
+  const page = fakePage();
+  let screenshots = 0, evaluations = 0, closed = false;
+  page.goto = async () => {
+    page.navigate('https://other.example/redirect');
+    return { ok: () => true, url: () => page.url() };
+  };
+  page.evaluate = async () => { evaluations++; throw new Error('unsafe page evaluation'); };
+  page.screenshot = async () => { screenshots++; throw new Error('unsafe screenshot'); };
+  const context = {
+    route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
+    newPage: async () => page,
+    close: async () => { closed = true; },
+  };
+  await assert.rejects(
+    capture({newContext: async () => context}, {origin, target: '/projects/p', size: 'desktop'}),
+    /No picture was taken/,
+  );
+  assert.equal(screenshots, 0);
+  assert.equal(evaluations, 0);
+  assert.equal(closed, true);
+});
+
+
+test('canonical same-origin 404 remains NoPage, but foreign 404 refuses capture', async () => {
+  for (const foreign of [false,true]) {
+    const page=fakePage();
+    page.goto=async()=>{
+      if(foreign)page.navigate('https://other.example/missing');
+      return {ok:()=>false,status:()=>404,url:()=>page.url()};
+    };
+    const context={route:async()=>{},routeWebSocket:async()=>{},addInitScript:async()=>{},
+      newPage:async()=>page,close:async()=>{}};
+    await assert.rejects(
+      capture({newContext:async()=>context},{origin,target:'/projects/p/missing',size:'desktop'}),
+      foreign ? /No picture was taken/ : NoPage,
+    );
+  }
+});
+
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false } = {}) {
+  const page = fakePage();
+  const calls = { closed: 0, screenshots: 0, fonts: 0 };
+  page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
+  let loadingReads = 0;
+  page.waitForTimeout = async () => { if (nearDeadline) await new Promise(resolve => setTimeout(resolve, 35)); };
+  page.evaluate = async (fn) => {
+    if (fn === captureLoadingState ? stuck === 'loading' : (String(fn).includes('scrollHeight') && stuck === 'height') || (String(fn).includes('body.innerText') && stuck === 'text')) return new Promise(() => {});
+    if (fn === captureLoadingState) {
+      if (nearDeadline && ++loadingReads === 2) await new Promise(resolve => setTimeout(resolve, 35));
+      return { waiting: false, signedIn, signInForm, shape: '900:12' };
+    }
+    if (String(fn).includes('document.fonts.ready')) {
+      calls.fonts++;
+      if (stuckFonts) return new Promise(() => {});
+      return;
+    }
+    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0};
+    return 'Fixture text';
+  };
+  page.screenshot = async () => { calls.screenshots++; return Buffer.from('fixture'); };
+  const context = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
+    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; } };
+  return { browser: { newContext: async () => context }, calls };
+}
+
+test('static capture settles without authenticated navigation, but authenticated captures refuse absent navigation', async () => {
+  const unsigned = fakeCapture();
+  const result = await capture(unsigned.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 1000 });
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(unsigned.calls, { closed: 1, screenshots: 1, fonts: 1 });
+  const signed = fakeCapture();
+  await assert.rejects(capture(signed.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /asked for a sign-in/);
+  assert.deepEqual(signed.calls, { closed: 1, screenshots: 0, fonts: 0 });
+});
+
+test('unresolved fonts refuse capture within budget and close the context', async () => {
+  const f = fakeCapture({ signedIn: true, stuckFonts: true });
+  await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /fonts did not become ready/);
+  assert.deepEqual(f.calls, { closed: 1, screenshots: 0, fonts: 1 });
+});
+
+test('local copy of a protected Controller without a key refuses its sign-in form', async () => {
+  const local = fakeCapture({ signInForm: true });
+  await assert.rejects(capture(local.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20 }), /asked for a sign-in/);
+  assert.deepEqual(local.calls, { closed: 1, screenshots: 0, fonts: 0 });
+});
+
+test('hanging loading, height and text evaluation end safely and close the context', async () => {
+  for (const stuck of ['loading', 'height', 'text']) {
+    const f = fakeCapture({ signedIn: true, stuck });
+    await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /Page capture timed out/);
+    assert.equal(f.calls.closed, 1);
+    assert.equal(f.calls.screenshots, stuck === 'text' ? 1 : 0);
+  }
+});
+
+test('a healthy final observation may finish just after the soft settle window', async () => {
+  const f = fakeCapture({ signedIn: true, nearDeadline: true });
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 60, cookie: {name:'fixture',value:'fixture'} });
+  assert.equal(result.state, 'still-loading');
+  assert.deepEqual(f.calls, { closed: 1, screenshots: 1, fonts: 1 });
+});
+
+test('slow navigation and a continually loading page preserve the final capture reserve', async t => {
+  let now = 100000;
+  t.mock.method(Date, 'now', () => now);
+  const page = fakePage();
+  let navigationTimeout, finalTimeout, fontStarted, closed = false;
+  page.goto = async (_, options) => {
+    navigationTimeout = options.timeout;
+    now += 4000;
+    return { ok: () => true, status: () => 200, url: () => page.url() };
+  };
+  page.waitForTimeout = async ms => { now += ms; };
+  page.evaluate = async fn => {
+    if (fn === captureLoadingState) {
+      now += 125;
+      return { waiting: true, signedIn: true, signInForm: false, shape: '900:12' };
+    }
+    if (String(fn).includes('document.fonts.ready')) { fontStarted = now; return; }
+    if (String(fn).includes('scrollHeight')) return {height:900,scrolled:0};
+    return 'Fixture text';
+  };
+  page.screenshot = async options => { finalTimeout = options.timeout; return Buffer.from('fixture'); };
+  const context = { route: async () => {}, routeWebSocket: async () => {},
+    addInitScript: async () => {}, addCookies: async () => {}, newPage: async () => page,
+    close: async () => { closed = true; } };
+  const result = await capture({newContext: async () => context}, {
+    origin, target: '/projects/p', size: 'desktop', settleBudget: 9000,
+    captureDeadline: 110000, cookie: {name:'fixture',value:'fixture'},
+  });
+  assert.equal(result.state, 'still-loading');
+  assert.ok(navigationTimeout <= 5000, navigationTimeout);
+  assert.ok(fontStarted <= 106000, fontStarted);
+  assert.ok(finalTimeout >= 4000 && finalTimeout <= 6000, finalTimeout);
+  assert.equal(closed, true);
+});

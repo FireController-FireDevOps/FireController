@@ -54,6 +54,72 @@ afterEach(() => {
 });
 
 describe('verified browser action capabilities', () => {
+  it('reads exact project role history without write permission and preserves numeric server cursors', async () => {
+    const api = await connected(false, false);
+    const row = {
+      revision: 3,
+      worker_id: 'worker_one',
+      actor_id: 'principal_one',
+      actor_worker_id: 'worker_two',
+      created_at: '2026-01-01T00:00:00Z',
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe('/api/v1/projects/project_one/roles/builder/history');
+      expect(url.searchParams.get('limit')).toBe('1');
+      expect(init.method).toBe('GET');
+      return url.searchParams.get('cursor') === '3'
+        ? json({ role: 'builder', items: [{ ...row, revision: 2, worker_id: '' }], cursor: '', has_more: false })
+        : json({ role: 'builder', items: [row], cursor: '3', has_more: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const first = await api.projectRoleHistory('builder', { limit: 1 });
+    expect(first.cursor).toBe('3');
+    expect((await api.projectRoleHistory('builder', { limit: 1, cursor: first.cursor })).items[0]).toMatchObject({
+      revision: 2,
+      worker_id: '',
+    });
+    await expect(api.projectRoleHistory('builder', { cursor: 'opaque' })).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const bad of [
+      { role: 'other', items: [row], cursor: '', has_more: false },
+      { role: 'builder', items: [row], cursor: '2', has_more: true },
+      { role: 'builder', items: [row, row], cursor: '', has_more: false },
+      { role: 'builder', items: [{ ...row, actor_id: '' }], cursor: '', has_more: false },
+      { role: 'builder', items: [{ ...row, created_at: 'bad' }], cursor: '', has_more: false },
+    ]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(bad)),
+      );
+      await expect(api.projectRoleHistory('builder', { limit: 1, cursor: '4' })).rejects.toMatchObject({
+        code: 'invalid_response',
+      });
+    }
+  });
+
+  it('preserves the role brief revision conflict as a known safe refusal', async () => {
+    const api = await connected();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      expect(new URL(String(input)).pathname).toBe('/api/v1/projects/project_one/workers/worker_one/role-brief');
+      expect(init.method).toBe('PUT');
+      expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 3, body: 'Current edit' });
+      return refusal(409, 'role_brief_revision_conflict');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      api.replaceWorkerRoleBrief('worker_one', 'worker_two', 3, 'Current edit', 'role-brief-key'),
+    ).rejects.toMatchObject({
+      code: 'role_brief_revision_conflict',
+      status: 409,
+      outcomeUnknown: false,
+      message: 'The service request failed (role_brief_revision_conflict).',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [false, false],
     [true, false],

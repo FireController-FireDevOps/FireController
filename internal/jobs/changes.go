@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"container/heap"
 	"context"
 	"database/sql"
 	"net/http"
@@ -44,9 +45,12 @@ func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision 
 	// If the upgrade encountered a missing epoch, even a previously unseen
 	// spelling may correct an older lost entry. Only a real clear resets that
 	// uncertainty. Corrections never move the date or its certainty flag.
+	// All active entries of a job share the epoch flag (also enforced during
+	// backup validation), so read one PK-prefix row instead of scanning every
+	// known-date entry to prove absence of an uncertain date.
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_change_entries
 (project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start)
-VALUES(?1,?2,?3,?4,?5,?5,?6,EXISTS(SELECT 1 FROM job_change_entries WHERE project_id=?1 AND job_id=?2 AND at_is_latest_possible_start=1))
+VALUES(?1,?2,?3,?4,?5,?5,?6,COALESCE((SELECT at_is_latest_possible_start FROM job_change_entries WHERE project_id=?1 AND job_id=?2 LIMIT 1),0))
 ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision`,
 		project, job, title, body, revision, at)
 	return err
@@ -56,21 +60,80 @@ const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_s
 WHERE project_id=?1 AND (unixepoch(original_at) IS NULL OR unixepoch(original_at)>=unixepoch(?2)-1)
 ORDER BY job_id,first_revision`
 
+// datedChange retains the original row order to break exact-time ties the
+// same way as the former stable sort of job_id,first_revision.
+type datedChange struct {
+	Change
+	at      time.Time
+	ordinal int64
+}
+
+func changeOrder(a, b datedChange) int {
+	if c := b.at.Compare(a.at); c != 0 {
+		return c
+	}
+	if a.ordinal < b.ordinal {
+		return -1
+	}
+	if a.ordinal > b.ordinal {
+		return 1
+	}
+	return 0
+}
+
+// changeHeap has the least desirable retained row at its root.
+type changeHeap []datedChange
+
+func (h changeHeap) Len() int           { return len(h) }
+func (h changeHeap) Less(i, j int) bool { return changeOrder(h[i], h[j]) > 0 }
+func (h changeHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *changeHeap) Push(v any)        { *h = append(*h, v.(datedChange)) }
+func (h *changeHeap) Pop() any {
+	old := *h
+	n := len(old) - 1
+	v := old[n]
+	old[n] = datedChange{}
+	*h = old[:n]
+	return v
+}
+
+func (h *changeHeap) retain(item datedChange, limit int) {
+	if limit == 0 {
+		*h = append(*h, item)
+		return
+	}
+	if len(*h) < limit {
+		heap.Push(h, item)
+		return
+	}
+	if changeOrder(item, (*h)[0]) < 0 {
+		(*h)[0] = item
+		heap.Fix(h, 0)
+	}
+}
+
 // ReadChanges lists active authored changes independently of prunable history.
 // Time bounds are exact in Go, including fractional seconds and time offsets.
 func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Time) ([]Change, error) {
+	return readChanges(ctx, tx, project, since, 0)
+}
+
+// The HTTP response needs only one more row than the advertised maximum.
+// Validate all candidates even if they are not among the retained newest rows.
+func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Time, limit int) ([]Change, error) {
 	rows, err := tx.QueryContext(ctx, changesSQL, project, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	type dated struct {
-		Change
-		at time.Time
+	var found changeHeap
+	var ordinal int64
+	if limit > 0 {
+		found = make(changeHeap, 0, limit)
 	}
-	var found []dated
 	for rows.Next() {
-		var item dated
+		ordinal++
+		item := datedChange{ordinal: ordinal}
 		var uncertain int
 		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain); err != nil {
 			return nil, err
@@ -82,13 +145,13 @@ func ReadChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 		}
 		item.AtIsLatestPossibleStart = uncertain == 1
 		if !item.at.Before(since) {
-			found = append(found, item)
+			found.retain(item, limit)
 		}
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(found, func(a, b dated) int { return b.at.Compare(a.at) })
+	slices.SortFunc(found, changeOrder)
 	items := make([]Change, len(found))
 	for i := range found {
 		items[i] = found[i].Change
@@ -117,7 +180,7 @@ func listChanges(store *core.Store) http.HandlerFunc {
 		}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			out.Items, err = ReadChanges(ctx, tx, scope.ProjectID, time.Now().AddDate(0, 0, -out.Days))
+			out.Items, err = readChanges(ctx, tx, scope.ProjectID, time.Now().AddDate(0, 0, -out.Days), maxChanges+1)
 			return err
 		})
 		if err != nil {

@@ -330,7 +330,9 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	}
 	// Local capture retention remains finite but survives caller cancellation.
 	retentionCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	retained, err := RetainCLI(retentionCtx, d.captures, d.engine, d.manager, attempt, prepared.workspace, capture, started, finished)
+	// Any execution error means the runner could not prove a clean end, so
+	// output that looks complete earns no coverage credit.
+	retained, err := retainCLI(retentionCtx, d.captures, d.engine, d.manager, attempt, prepared.workspace, capture, started, finished, executionErr != nil)
 	cancel()
 	failureReason := "capture_retention_failed"
 	if err != nil {

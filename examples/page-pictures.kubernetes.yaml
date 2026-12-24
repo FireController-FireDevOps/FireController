@@ -1,6 +1,6 @@
 # The optional page picture service, for a FireController that runs in the same
 # namespace behind a Service named "firecontroller". See docs/page-pictures.md.
-# Set the image, then: kubectl -n firecontroller apply -f page-pictures.kubernetes.yaml
+# Set the image and the controller's fixed node hostname, then: kubectl -n firecontroller apply -f page-pictures.kubernetes.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -48,6 +48,18 @@ spec:
       labels: {app: firecontroller-page-pictures}
     spec:
       automountServiceAccountToken: false
+      # The route-removing init container cannot reply to off-node clients.
+      # Pin both this Deployment and the controller Deployment to the same
+      # persistent node. Affinity additionally refuses placement before a
+      # matching controller pod exists there.
+      nodeSelector:
+        kubernetes.io/hostname: REPLACE_CONTROLLER_NODE_HOSTNAME
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: firecontroller}
+              topologyKey: kubernetes.io/hostname
       # Puts the firecontroller Service's address in the environment, so the
       # browser needs no DNS.
       enableServiceLinks: true

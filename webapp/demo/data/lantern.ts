@@ -80,7 +80,7 @@ const jobs: DemoJob[] = [
     published: 'Search results are easier to scan.',
     workstream: 'search',
     created: 9 * days,
-    updated: 2 * hours,
+    updated: 9 * hours,
     createdBy: { writer: 'unknown' },
   },
   {
@@ -640,7 +640,17 @@ export const lantern: DemoProject = {
       items: [
         {
           conversation_id: id('conversation', 'page/offline'),
+          user_name: 'Robin',
+          mine: true,
           questions: [
+            {
+              id: id('message', 'page/offline/3'),
+              question: 'Does it work on a tablet?',
+              state: 'closed',
+              close_reason: 'Answered in the brief.',
+              created_at: ago(2 * days),
+              replies: [],
+            },
             {
               id: id('message', 'page/offline/1'),
               question: 'Will saved articles include comments?',
@@ -653,6 +663,7 @@ export const lantern: DemoProject = {
                   worker_name: 'Builder',
                   body: 'No. Only the article and its images.',
                   created_at: ago(4 * hours),
+                  unread: true,
                 },
               ],
             },
@@ -661,14 +672,6 @@ export const lantern: DemoProject = {
               question: 'When can I try it?',
               state: 'open',
               created_at: ago(20),
-              replies: [],
-            },
-            {
-              id: id('message', 'page/offline/3'),
-              question: 'Does it work on a tablet?',
-              state: 'closed',
-              close_reason: 'Answered in the brief.',
-              created_at: ago(2 * days),
               replies: [],
             },
           ],

@@ -63,7 +63,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 	if err != nil || json.Unmarshal(data, &fields) != nil || fields == nil {
 		return response
 	}
-	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds, "next_action": fmt.Sprintf("MCP waits run at most %d seconds. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", mcpWaitCeilingSeconds, maxToolWaitSeconds)}
+	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds, "next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", mcpWaitCeilingSeconds, maxToolWaitSeconds)}
 	return result(fields, false)
 }
 
@@ -144,6 +144,7 @@ type arguments struct {
 	projectStatus              *projectStatusCall
 	search                     client.SearchOptions
 	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
+	queuePriority              client.ReviewQueuePriorityChange
 	reviewOperations           client.ReviewOperationsOptions
 	reviewWatch                client.ReviewWatchOptions
 }
@@ -192,6 +193,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, fleetWakeReportDefinition(), reviewActivityDefinition(), reviewDeferredDefinition(), hostedUnreadDefinition(), searchDefinition(), pagePictureDefinition())
 	definitions = append(definitions, actionsDiagnosticDefinition(), actionsRunDiagnosticDefinition(), actionsJobLogDefinition())
 	definitions = append(definitions, reviewSchedulingDefinitions()...)
+	definitions = append(definitions, queuePriorityDefinitions()...)
 	definitions = append(definitions, operationListDefinition(), reviewWatchDefinition())
 	definitions = append(definitions, jobStatusDefinitions()...)
 	definitions = append(definitions, varReadDefinition())
@@ -236,7 +238,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		}
 		openWorld := tool.name == "worker_spawn" || tool.name == "health_test_push" || tool.name == "review_pull_scheduling_update" || existingManagementExternal(tool.name) || checkpointWrite(tool.name) || tool.name == "review_start" || tool.name == "review_request" || tool.name == "review_source_refresh" || tool.name == "actions_liveness_read" || tool.name == "actions_run_read" || tool.name == "actions_job_log_read" || tool.name == "wait_for_ci"
 		destructive := settingWrite(tool.name) || trackingWrite(tool.name) || reviewSchedulingWrite(tool.name) || existingManagementDestructive(tool.name) || ownerManagementDestructive(tool.name) || tool.name == "review_queue_move" || tool.name == "review_queue_remove" || tool.name == "review_subagent_update" || tool.name == "review_rounds_configure" || tool.name == "worker_pause_replace" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_summary_set" || tool.name == "job_checklist_replace" || tool.name == "job_checklist_item_update" || tool.name == jobQuestionUpdateTool || reviewBatchTool(tool.name) || tool.name == externalHostedSettlementTool || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_operational_fix" || tool.name == "review_finding_route" || tool.name == "review_route_create" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
-		destructive = destructive || tool.name == workStyleSet || tool.name == "review_queue_reorder" || tool.name == "review_finding_correct_fix"
+		destructive = destructive || tool.name == workStyleSet || tool.name == "review_queue_reorder" || tool.name == queuePrioritySet || tool.name == "review_finding_correct_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			defer func() { updates.Apply(response) }()
 			var args arguments
@@ -398,6 +400,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					}
 				case "review_queue_add", "review_queue_move", "review_queue_remove", "review_queue_restore", "review_queue_reorder":
 					value, err = service.ChangeReviewQueue(ctx, strings.TrimPrefix(tool.name, "review_queue_"), args.key, args.queueChange)
+				case queuePriorityRead:
+					value, err = service.ReadReviewQueuePriority(ctx)
+				case queuePrioritySet:
+					value, err = service.SetReviewQueuePriority(ctx, args.key, args.queuePriority)
 				case "review_following_read":
 					value, err = service.ReviewFollowing(ctx, args.pullNumber)
 				case "review_following_update":
@@ -549,6 +555,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.RoleBrief(ctx, args.worker)
 				case "worker_role_replace":
 					value, err = service.ReplaceRoleBrief(ctx, args.key, args.roleBrief, args.worker)
+				case "people_list":
+					value, err = service.People(ctx)
 				case "project_roles_list":
 					value, err = service.ProjectRoles(ctx)
 				case "project_role_set":

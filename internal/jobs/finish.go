@@ -35,6 +35,14 @@ const jobFinishHeader = "X-FC-Job-Finish"
 
 func wantsJobFinish(r *http.Request) bool { return r.Header.Get(jobFinishHeader) == "1" }
 
+// jobSummaryRevisionHeader asks for summary_revision on a job read, which
+// older strict clients would refuse.
+const jobSummaryRevisionHeader = "X-FC-Job-Summary-Revision"
+
+func wantsJobSummaryRevision(r *http.Request) bool {
+	return r.Header.Get(jobSummaryRevisionHeader) == "1"
+}
+
 type jobResult struct {
 	Delivered  string `json:"delivered"`
 	HowChecked string `json:"how_checked"`

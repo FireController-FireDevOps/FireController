@@ -22,6 +22,17 @@ func pagePictureArguments(raw json.RawMessage) (arguments, error) {
 	if len(raw) > 4096 || strictjson.Decode(raw, &args.pagePicture) != nil {
 		return args, invalidArguments()
 	}
+	// The schema permits omission of optional strings, not explicit null or empty values.
+	// Decode the present fields before applying the omitted-size default.
+	var fields map[string]*string
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return args, invalidArguments()
+	}
+	for _, value := range fields {
+		if value == nil || *value == "" {
+			return args, invalidArguments()
+		}
+	}
 	if args.pagePicture.Size == "" {
 		args.pagePicture.Size = "desktop"
 	}

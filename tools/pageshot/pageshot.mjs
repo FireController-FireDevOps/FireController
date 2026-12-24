@@ -2,15 +2,14 @@
 // See README.md. Nothing here may print the credential: errors name a fixed
 // cause, never a raw library message, because those can quote request headers.
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { capture, launch, SIZES, Stop, stop, MAX_FULL_HEIGHT } from './capture.mjs';
+import { prune } from './retention.mjs';
 
-const KEEP = 100;
-const SHOT = /^\d{8}T\d{6}-[a-z0-9-]+-[0-9a-f]{6}\.(?:png|txt)$/u;
 const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
 const stateHome = process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state');
 const USAGE = `Usage: node tools/pageshot/pageshot.mjs PAGE [options]
@@ -34,7 +33,8 @@ const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
 async function privateFile(file, limit, what) {
   let handle;
   try {
-    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // Open nonblocking so a FIFO cannot stall before the descriptor's regular-file check.
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
     const info = await handle.stat();
     if (!info.isFile() || info.size > limit || (info.mode & 0o077) !== 0) throw new Error();
     return await handle.readFile('utf8');
@@ -66,8 +66,9 @@ async function loadProfile(file, name) {
   const local = LOOPBACK.includes(server.hostname);
   if (server.protocol !== 'https:' && !(server.protocol === 'http:' && local))
     stop('The profile server_url must use https.');
-  const token = await privateFile(path.resolve(path.dirname(file), entry.credential_file), 4096, 'credential file');
-  return { origin: server.origin, instance: entry.instance_id, project: entry.project_id, token: token.trim() };
+  const token = (await privateFile(path.resolve(path.dirname(file), entry.credential_file), 4096, 'credential file')).trim();
+  if (!token) stop('The credential file is empty. A profile requires a nonempty view-only key.');
+  return { origin: server.origin, instance: entry.instance_id, project: entry.project_id, token };
 }
 
 // A local copy never involves the key: no profile is read and no sign-in is
@@ -141,11 +142,6 @@ async function signIn({ origin, instance, project, token }) {
   const pair = line.split(';', 1)[0];
   const at = pair.indexOf('=');
   return { name: pair.slice(0, at), value: pair.slice(at + 1) };
-}
-
-async function prune(directory) {
-  const shots = (await readdir(directory)).filter((name) => SHOT.test(name)).sort();
-  for (const name of shots.slice(0, Math.max(0, shots.length - KEEP * 2))) await rm(path.join(directory, name));
 }
 
 async function main() {

@@ -295,7 +295,9 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 	if !errors.As(failure, &stage) || !errors.As(stage.err, &gate) || (stage.stage != "source_resolution" && stage.stage != "source_refresh") {
 		return false, nil
 	}
-	_, err := e.advanceGuarded(ctx, a.ProjectID, a.ID, a.Revision, "held", sourceGateReason, "", nil, func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+	entered := false
+	guard := func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
+		entered = true
 		if a.Revision != 1 || a.State != "preparing" || o.State != "preparing" || o.AttemptID != a.ID ||
 			a.Anchor != nil || a.Intent != "" || a.ExternalID != "" || o.Revision == math.MaxInt64 ||
 			(o.Channel != "hosted" && (o.Channel != "cli" || stage.stage != "source_resolution")) {
@@ -327,7 +329,25 @@ func (e *Engine) deferRetainedSourceGate(ctx context.Context, a Attempt, failure
 			return waitUnavailable()
 		}
 		return nil
+	}
+	// A busy database writer refuses admission before the write starts.
+	// Retry only that, briefly; once the guard ran, the outcome stands.
+	local, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var err error
+	retryErr := retryRunSelectionLocal(local, func() error {
+		_, err = e.advanceGuarded(local, a.ProjectID, a.ID, a.Revision, "held", sourceGateReason, "", nil, guard)
+		if entered {
+			return nil
+		}
+		return err
 	})
+	if retryErr != nil && !entered {
+		err = retryErr
+	}
+	if err != nil && !entered && ctx.Err() != nil {
+		return false, ctx.Err() // Startup settles the unused preparation.
+	}
 	if isWaitUnavailable(err) {
 		// Do not fall through to ordinary settlement: evidence may exist
 		// that requires the original preparation and its reservation.
@@ -437,6 +457,17 @@ func (e *Engine) scheduleSourceRetryWithWrite(ctx context.Context, project, atte
 		}
 		sequence := 1
 		if previous != nil {
+			// The reader refuses a retry chain whose credential group
+			// changes. Keep later retries in the original group; a changed
+			// group settles as an ordinary preparation hold instead.
+			var previousGroup string
+			if err := tx.QueryRowContext(ctx, `SELECT source_group FROM review_source_retries WHERE operation_id=? AND attempt_id=? AND sequence=?`,
+				o.ID, previous.AttemptID, previous.Sequence).Scan(&previousGroup); err != nil {
+				return err
+			}
+			if previousGroup != group {
+				return nil
+			}
 			sequence = previous.Sequence + 1
 		}
 		lineage, err := readIntentLineage(ctx, tx, o.ProjectID, o.ID)

@@ -107,7 +107,7 @@ func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts review
 	ids, checks := map[int64]bool{}, map[int64]bool{}
 	for _, job := range facts.Jobs {
 		label, validLabel := reviewprovider.NormalizeActionsDiagnosticJobLabel(job.Name)
-		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.CompletedAt.After(latestObservedTime) {
+		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.StartedAt.After(latestObservedTime) || job.CompletedAt.After(latestObservedTime) {
 			return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 		}
 		ids[job.ID], checks[job.CheckRunID] = true, true

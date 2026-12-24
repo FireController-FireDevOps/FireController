@@ -60,7 +60,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
 - [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
 - [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
-- [Page questions](page-questions.md): "Ask about this" on PR and job pages, answered by the project coordinator through the inbox.
+- [Messages from a page](page-questions.md): messaging a job's agent from its page, or the coordinator from a PR page, with the replies in the person's inbox.
 - [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
 - [How a job finishes](job-finish.md): "Done when", the result, and the optional check by another worker.
 - [A job's history](job-history.md): everything that happened on a job, newest first, in one list.

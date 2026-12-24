@@ -8,6 +8,14 @@ import (
 )
 
 // parseSearch reads `search all|jobs|notes|findings QUERY [--limit N] [--cursor C]`.
+func searchOperation(operation string) bool {
+	switch operation {
+	case "all", "jobs", "notes", "findings":
+		return true
+	}
+	return false
+}
+
 func parseSearch(operation string, args []string) (*client.SearchOptions, bool) {
 	out := &client.SearchOptions{}
 	switch operation {
@@ -24,6 +32,10 @@ func parseSearch(operation string, args []string) (*client.SearchOptions, bool) 
 	var words []string
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			words = append(words, args[i+1:]...)
+			break
+		}
 		if !strings.HasPrefix(args[i], "--") {
 			words = append(words, args[i])
 			continue

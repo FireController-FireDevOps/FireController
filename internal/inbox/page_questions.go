@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,9 +19,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// A page question is a question a person asks from a PR or job page. It goes
-// to the project coordinator as an ordinary question message, and the replies are
-// read back on that page. See docs/page-questions.md.
+// A page question is a message a person sends from a PR or job page. It goes to
+// whoever has the job, or from a PR to the project coordinator, as an ordinary
+// question message. The replies are read back on that page and in the person's
+// inbox. See docs/page-questions.md.
 const (
 	pagePull = "pull"
 	pageJob  = "job"
@@ -28,8 +30,11 @@ const (
 	maxPageQuestionBytes  = 8 << 10
 	pageConversationLimit = 10
 	pageReplyLimit        = 20
-	pageQuestionEvent     = "page_question.changed"
-	pageMailboxName       = "Page questions"
+	// pageUnreadLimit is how many new replies one conversation shows at once. Older
+	// ones follow when these are read.
+	pageUnreadLimit   = 100
+	pageQuestionEvent = "page_question.changed"
+	pageMailboxName   = "Page questions"
 )
 
 // pageMailbox is the project's sender for page questions. Its worker row is
@@ -55,6 +60,10 @@ type pageQuestionRequest struct {
 	PageID         string `json:"page_id"`
 	Question       string `json:"question"`
 	ConversationID string `json:"conversation_id,omitempty"`
+	// ReadReplyIDs are the new replies the person was shown when they wrote back.
+	ReadReplyIDs []string `json:"read_reply_ids,omitempty"`
+	// ProjectID is set when a person writes back from another project's inbox.
+	ProjectID string `json:"project_id,omitempty"`
 }
 
 func validPage(page, id string) bool {
@@ -109,7 +118,7 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	if !validPage(request.Page, request.PageID) || strings.TrimSpace(request.Question) == "" || len(request.Question) > maxPageQuestionBytes || !utf8.ValidString(request.Question) || request.ConversationID != "" && !cleanID(request.ConversationID) {
+	if !validPage(request.Page, request.PageID) || strings.TrimSpace(request.Question) == "" || len(request.Question) > maxPageQuestionBytes || !utf8.ValidString(request.Question) || request.ConversationID != "" && !cleanID(request.ConversationID) || len(request.ReadReplyIDs) > 0 && request.ConversationID == "" || !validReplies(request.ReadReplyIDs) {
 		core.WriteError(w, core.Fail("validation_failed", "Provide a pull or job page and a nonempty question of at most 8 KiB.", http.StatusBadRequest))
 		return
 	}
@@ -118,13 +127,36 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	if request.ProjectID != "" && request.ProjectID != scope.ProjectID {
+		if !scope.BrowserSession() {
+			core.WriteError(w, core.Fail("browser_session_required", "Only a person signed in to the website can write to another project.", http.StatusForbidden))
+			return
+		}
+		if scope, err = h.store.BrowserProjectWriteScope(r, request.ProjectID); err != nil {
+			core.WriteError(w, err)
+			return
+		}
+	}
 	name, link := pageAddress(r, scope.ProjectID, request.Page, request.PageID)
 	mailbox := pageMailbox(scope.ProjectID)
 	result, err := h.store.Mutate(r.Context(), scope, core.Mutation{Operation: "page_questions.ask", Target: "collection", Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if err := checkPage(ctx, tx, scope.ProjectID, request.Page, request.PageID); err != nil {
 			return nil, err
 		}
-		coordinator, _, err := resolveRecipient(ctx, tx, scope.ProjectID, CoordinatorRecipient)
+		to, err := readPageRecipient(ctx, tx, scope.ProjectID, request.Page, request.PageID)
+		if err != nil {
+			return nil, err
+		}
+		recipient := to.workerID
+		switch to.Kind {
+		case toNobody:
+			if recipient, _, err = resolveRecipient(ctx, tx, scope.ProjectID, CoordinatorRecipient); err != nil {
+				return nil, err
+			}
+		case toNextHolder:
+			recipient = mailbox
+		}
+		person, err := sessionPerson(ctx, tx, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -139,6 +171,11 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)`, scope.ProjectID, conversation, id); err != nil {
 				return nil, err
 			}
+			if person.id != "" {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO page_question_people(project_id,conversation_id,user_id) VALUES(?,?,?)`, scope.ProjectID, conversation, person.id); err != nil {
+					return nil, err
+				}
+			}
 		} else {
 			var last string
 			if err := tx.QueryRowContext(ctx, `SELECT m.id FROM inbox_messages m WHERE m.project_id=?1 AND m.conversation_id=?2
@@ -146,27 +183,43 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
  ORDER BY m.sequence DESC LIMIT 1`, scope.ProjectID, conversation, request.Page, request.PageID).Scan(&last); err != nil {
 				return nil, missing(err)
 			}
+			owner, err := conversationPerson(ctx, tx, scope.ProjectID, conversation)
+			if err != nil {
+				return nil, err
+			}
+			if owner.id != person.id {
+				return nil, core.Fail("not_your_conversation", "This conversation is someone else's. Send a new message instead.", http.StatusForbidden)
+			}
+			if len(request.ReadReplyIDs) > 0 {
+				if err := readReplies(ctx, tx, scope.ProjectID, conversation, request.ReadReplyIDs); err != nil {
+					return nil, err
+				}
+			}
 			reply = last
 		}
-		body := fmt.Sprintf("Question from the %s page: %s\n\nPage: %s\nReply to this message, addressed to its sender (%s). The reply shows on that page to the person who asked.", name, request.Question, link, mailbox)
+		from, shows := "Message", "The reply shows on that page."
+		if person.name != "" {
+			from, shows = "Message from "+person.name, "The reply shows on that page and in their inbox."
+		}
+		body := fmt.Sprintf("%s on %s: %s\n\nPage: %s\nReply to this message, addressed to its sender (%s). %s", from, name, request.Question, link, mailbox, shows)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,kind,question_state) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			scope.ProjectID, id, conversation, mailbox, coordinator, reply, body, at, questionKind, questionOpen); err != nil {
+			scope.ProjectID, id, conversation, mailbox, recipient, reply, body, at, questionKind, questionOpen); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)`, scope.ProjectID, id, coordinator); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)`, scope.ProjectID, id, recipient); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page_questions(project_id,message_id,conversation_id,page,page_id,question) VALUES(?,?,?,?,?,?)`,
 			scope.ProjectID, id, conversation, request.Page, request.PageID, request.Question); err != nil {
 			return nil, err
 		}
-		if err := core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "sender_worker_id": mailbox, "recipient_worker_id": coordinator}); err != nil {
+		if err := core.AppendEvent(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "sender_worker_id": mailbox, "recipient_worker_id": recipient}); err != nil {
 			return nil, err
 		}
 		if err := pageQuestionChanged(ctx, tx, scope, conversation); err != nil {
 			return nil, err
 		}
-		notice, err := core.NoticeForQuestion(ctx, tx, scope, coordinator)
+		notice, err := core.NoticeForQuestion(ctx, tx, scope, to.workerID, to.Kind == toHolder)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +250,12 @@ type pageReply struct {
 	WorkerName string `json:"worker_name"`
 	Body       string `json:"body"`
 	CreatedAt  string `json:"created_at"`
-	sequence   int64
+	// Unread is only ever true for the conversation's own person.
+	Unread bool `json:"unread,omitempty"`
+	// Late is true when the agent no longer had the job.
+	Late     bool `json:"late,omitempty"`
+	sequence int64
+	question string
 }
 
 type pageQuestion struct {
@@ -206,18 +264,24 @@ type pageQuestion struct {
 	State       string `json:"state"`
 	CloseReason string `json:"close_reason,omitempty"`
 	CreatedAt   string `json:"created_at"`
-	// Replies sent after this question and before the next one in its conversation.
+	// Waiting is true while nobody has the job, so nobody has the message yet.
+	Waiting  bool        `json:"waiting,omitempty"`
 	Replies  []pageReply `json:"replies"`
 	sequence int64
 }
 
 type pageConversation struct {
-	ConversationID string         `json:"conversation_id"`
-	Questions      []pageQuestion `json:"questions"`
+	ConversationID string `json:"conversation_id"`
+	// UserName is whose conversation it is. Older ones belong to nobody.
+	UserName  string         `json:"user_name,omitempty"`
+	Mine      bool           `json:"mine,omitempty"`
+	Questions []pageQuestion `json:"questions"`
 }
 
 type pageQuestions struct {
 	ProjectID string `json:"project_id"`
+	// To is who a new message from this page goes to now.
+	To pageRecipient `json:"to"`
 	// The newest conversations on this page, newest first.
 	Items []pageConversation `json:"items"`
 	// Older conversations or replies are left out.
@@ -241,6 +305,13 @@ func (h *handler) readPageQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	result := pageQuestions{ProjectID: scope.ProjectID, Items: []pageConversation{}}
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		viewer, err := sessionPerson(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		if result.To, err = pageGoesTo(ctx, tx, scope.ProjectID, page, id); err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT q.conversation_id FROM page_questions q JOIN inbox_messages m ON m.project_id=q.project_id AND m.id=q.message_id
  WHERE q.project_id=? AND q.page=? AND q.page_id=? GROUP BY q.conversation_id ORDER BY max(m.sequence) DESC LIMIT ?`, scope.ProjectID, page, id, pageConversationLimit+1)
 		if err != nil {
@@ -254,7 +325,7 @@ func (h *handler) readPageQuestions(w http.ResponseWriter, r *http.Request) {
 			conversations, result.Truncated = conversations[:pageConversationLimit], true
 		}
 		for _, conversation := range conversations {
-			item, truncated, err := readPageConversation(ctx, tx, scope.ProjectID, conversation)
+			item, truncated, err := readPageConversation(ctx, tx, scope.ProjectID, conversation, viewer.id)
 			if err != nil {
 				return err
 			}
@@ -271,60 +342,74 @@ func (h *handler) readPageQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 // readPageConversation returns the newest questions and replies of one
-// conversation, oldest first. Messages agents send each other in the same
-// conversation are not addressed to the page and stay out.
-func readPageConversation(ctx context.Context, tx *sql.Tx, project, conversation string) (pageConversation, bool, error) {
+// conversation, oldest first, with every reply its person has not read and the
+// message each reply answers, however old. Messages agents send each other in the
+// same conversation are not addressed to the page and stay out.
+func readPageConversation(ctx context.Context, tx *sql.Tx, project, conversation, viewer string) (pageConversation, bool, error) {
+	mailbox := pageMailbox(project)
 	item := pageConversation{ConversationID: conversation, Questions: []pageQuestion{}}
-	rows, err := tx.QueryContext(ctx, `SELECT m.sequence,m.id,q.question,m.question_state,m.close_reason,m.created_at FROM page_questions q
+	owner, err := conversationPerson(ctx, tx, project, conversation)
+	if err != nil {
+		return item, false, err
+	}
+	item.UserName, item.Mine = owner.name, viewer != "" && owner.id == viewer
+	const fromAgents = `m.project_id=?1 AND m.conversation_id=?2 AND m.recipient_worker_id=?3 AND m.sender_worker_id<>?3 AND m.origin_kind='worker'`
+	rows, err := tx.QueryContext(ctx, `SELECT m.sequence,m.id,m.sender_worker_id,coalesce(w.name,m.sender_worker_id),m.body,m.created_at,coalesce(p.question_id,''),coalesce(p.read=0,0),coalesce(p.late,0) FROM inbox_messages m
+ LEFT JOIN page_replies p ON p.project_id=m.project_id AND p.message_id=m.id
+ LEFT JOIN workers w ON w.project_id=m.project_id AND w.id=m.sender_worker_id
+ WHERE `+fromAgents+` AND (m.id IN (SELECT m.id FROM inbox_messages m WHERE `+fromAgents+` ORDER BY m.sequence DESC LIMIT ?4)
+  OR ?5 AND m.id IN (SELECT m.id FROM inbox_messages m JOIN page_replies n ON n.project_id=m.project_id AND n.message_id=m.id AND n.read=0 WHERE `+fromAgents+` ORDER BY m.sequence DESC LIMIT ?6))
+ ORDER BY m.sequence`, project, conversation, mailbox, pageReplyLimit, item.Mine, pageUnreadLimit)
+	if err != nil {
+		return item, false, err
+	}
+	var replies []pageReply
+	answered := []string{}
+	for rows.Next() {
+		var reply pageReply
+		if err := rows.Scan(&reply.sequence, &reply.ID, &reply.WorkerID, &reply.WorkerName, &reply.Body, &reply.CreatedAt, &reply.question, &reply.Unread, &reply.Late); err != nil {
+			rows.Close()
+			return item, false, err
+		}
+		reply.Unread = reply.Unread && item.Mine
+		replies, answered = append(replies, reply), append(answered, reply.question)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return item, false, err
+	}
+	parents, err := json.Marshal(answered)
+	if err != nil {
+		return item, false, err
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT m.sequence,m.id,q.question,m.question_state,m.close_reason,m.created_at,m.question_state='open' AND m.recipient_worker_id=?3 FROM page_questions q
  JOIN inbox_messages m ON m.project_id=q.project_id AND m.id=q.message_id
- WHERE q.project_id=? AND q.conversation_id=? ORDER BY m.sequence DESC LIMIT ?`, project, conversation, pageReplyLimit+1)
+ WHERE q.project_id=?1 AND q.conversation_id=?2 AND (m.id IN (SELECT value FROM json_each(?5)) OR m.id IN (SELECT m.id FROM page_questions q
+  JOIN inbox_messages m ON m.project_id=q.project_id AND m.id=q.message_id WHERE q.project_id=?1 AND q.conversation_id=?2 ORDER BY m.sequence DESC LIMIT ?4))
+ ORDER BY m.sequence`, project, conversation, mailbox, pageReplyLimit, string(parents))
 	if err != nil {
 		return item, false, err
 	}
 	for rows.Next() {
 		value := pageQuestion{Replies: []pageReply{}}
-		if err := rows.Scan(&value.sequence, &value.ID, &value.Question, &value.State, &value.CloseReason, &value.CreatedAt); err != nil {
+		if err := rows.Scan(&value.sequence, &value.ID, &value.Question, &value.State, &value.CloseReason, &value.CreatedAt, &value.Waiting); err != nil {
 			rows.Close()
 			return item, false, err
 		}
-		item.Questions = append([]pageQuestion{value}, item.Questions...)
+		item.Questions = append(item.Questions, value)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return item, false, err
 	}
-	truncated := len(item.Questions) > pageReplyLimit
-	if truncated {
-		item.Questions = item.Questions[1:]
-	}
-	rows, err = tx.QueryContext(ctx, `SELECT m.sequence,m.id,m.sender_worker_id,coalesce(w.name,m.sender_worker_id),m.body,m.created_at FROM inbox_messages m
- LEFT JOIN workers w ON w.project_id=m.project_id AND w.id=m.sender_worker_id
- WHERE m.project_id=? AND m.conversation_id=? AND m.recipient_worker_id=? AND m.origin_kind='worker' ORDER BY m.sequence DESC LIMIT ?`,
-		project, conversation, pageMailbox(project), pageReplyLimit+1)
-	if err != nil {
-		return item, false, err
-	}
-	defer rows.Close()
-	var replies []pageReply
-	for rows.Next() {
-		var reply pageReply
-		if err := rows.Scan(&reply.sequence, &reply.ID, &reply.WorkerID, &reply.WorkerName, &reply.Body, &reply.CreatedAt); err != nil {
-			return item, false, err
-		}
-		replies = append([]pageReply{reply}, replies...)
-	}
-	if err := rows.Err(); err != nil {
-		return item, false, err
-	}
-	if len(replies) > pageReplyLimit {
-		replies, truncated = replies[1:], true
-	}
 	for _, reply := range replies {
 		for i := len(item.Questions) - 1; i >= 0; i-- {
-			if item.Questions[i].sequence < reply.sequence {
+			// Replies from before each one named its message follow the one before them.
+			if item.Questions[i].ID == reply.question || reply.question == "" && item.Questions[i].sequence < reply.sequence {
 				item.Questions[i].Replies = append(item.Questions[i].Replies, reply)
 				break
 			}
 		}
 	}
-	return item, truncated, nil
+	var all int
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM inbox_messages m WHERE `+fromAgents+`)+(SELECT count(*) FROM page_questions WHERE project_id=?1 AND conversation_id=?2)`, project, conversation, mailbox).Scan(&all)
+	return item, all > len(replies)+len(item.Questions), err
 }

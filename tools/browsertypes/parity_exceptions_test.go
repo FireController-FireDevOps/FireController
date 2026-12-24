@@ -141,9 +141,12 @@ var websiteOnlyTypes = map[string]string{
 	"PageReply":            "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageQuestion":         "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageConversation":     "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
+	"PageRecipient":        "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
+	"PersonReply":          "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageQuestions":        "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"QuestionUser":         "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"MyQuestion":           "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"AgentProblem":         "by design: agents read the same reason in a job's work state (docs/job-state.md)",
 	"MyQuestions":          "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"QuestionDevice":       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"QuestionDevices":      "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
@@ -186,9 +189,10 @@ var websiteOnlyRoutes = map[string]string{
 	"GET project-events/stream":                              "by design: tells an open page to refresh; agents have quiet waits",
 	"GET page-questions":                                     "by design: agents use the inbox (docs/page-questions.md)",
 	"POST page-questions":                                    "by design: agents use the inbox (docs/page-questions.md)",
+	"POST page-questions/read":                               "by design: agents use the inbox (docs/page-questions.md)",
 	"GET my-questions":                                       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"POST question-user":                                     "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST my-profile":                                        "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
 	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices/{device_id}/remove":               "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
@@ -203,6 +207,7 @@ var websiteOnlyRoutes = map[string]string{
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
+	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
 	"GET outbox/{worker_id}":                          "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}/delivery":              "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}":                       "by design: the conversation page shows the message",
@@ -217,7 +222,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET workers/{worker_id}/wake-location":           "gap: whether and how an agent can be woken",
 	"GET reviews/lanes/*":                             "gap: why a review lane skipped a PR",
 	"GET reviews/activity":                            "gap: review counts per hour",
-	"GET roles/{role}/history":                        "by design: audit detail behind pages that show the current state",
 	"GET reviews/pulls/{pull_number}/following":       "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history":               "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history/{revision}":    "by design: audit detail behind pages that show the current state",
@@ -255,8 +259,6 @@ var agentOnlyRoutes = map[string]string{
 
 // oneSidedOperations are on only one of the CLI and MCP.
 var oneSidedOperations = map[string]string{
-	"ReadReviewQueuePriority": "gap: MCP has no priority tool",
-	"SetReviewQueuePriority":  "gap: MCP has no priority tool",
 	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
 	"SetOperatorVariable":     "by design: MCP has no variable write (docs/operator-variables.md)",
 	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
@@ -293,6 +295,7 @@ var dynamicAgentPaths = map[string][]string{
 // unshownFields are website response fields no page uses.
 var unshownFields = map[string]string{
 	"Job.created_by":                                "gap: who wrote a job's instructions, and its earlier versions",
+	"Job.summary_revision":                          "by design: sent only when an agent asks, to guard its what_changed edit; the website doesn't write summaries",
 	"Job.instructions_by":                           "gap: who wrote a job's instructions, and its earlier versions",
 	"DeliveryProgress.summary_truncated":            "gap: sent to the website but unused; show it or drop it",
 	"DeliveryProgress.next_truncated":               "gap: sent to the website but unused; show it or drop it",

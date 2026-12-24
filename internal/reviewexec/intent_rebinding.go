@@ -280,7 +280,13 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 		}
 		observed, valid := attemptRecordedTime(source.ObservedAt)
 		recorded, recordedValid := attemptRecordedTime(at)
-		if !valid || !recordedValid || observed.After(recorded) || recorded.Sub(observed) > time.Minute {
+		// The read check refuses a rebound time before the intent was
+		// created, so a backward clock step must not write one.
+		intentCreated, createdValid := attemptRecordedTime(v.IntentCreatedAt)
+		if !createdValid {
+			return waitUnavailable()
+		}
+		if !valid || !recordedValid || recorded.Before(intentCreated) || observed.After(recorded) || recorded.Sub(observed) > time.Minute {
 			return sourceHold("observation_incomplete")
 		}
 		v.ReboundAt = at

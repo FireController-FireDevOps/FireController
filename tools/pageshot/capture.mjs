@@ -54,41 +54,51 @@ async function installFont(context) {
 // until nothing on screen says it is loading and the layout stopped moving.
 // The sign-in form also flashes up while the site picks up the cookie, so it
 // only counts once the server refused the cookie or the form stayed.
-async function settle(page, budget, refused) {
-  const deadline = Date.now() + budget;
+// Standalone function passed into the page; full capture begins at document
+// y=0, whereas viewport capture uses the current viewport coordinates.
+export function captureLoadingState({ full, maxFullHeight }) {
+  const root = document.documentElement;
+  const visible = (node) => {
+    const box = node.getBoundingClientRect();
+    const offset = full ? scrollY : 0;
+    const boundary = full ? Math.min(root.scrollHeight, maxFullHeight) : innerHeight;
+    return box.width > 0 && box.height > 0 && box.top + offset < boundary && box.bottom + offset > 0;
+  };
+  const waiting = [
+    ...document.querySelectorAll(
+      '.page-skeleton, .public-project-skeleton, .review-round-placeholder, [aria-busy="true"]',
+    ),
+  ].some(visible);
+  const signedIn = Boolean(document.querySelector('nav.navigation'));
+  const signInForm = Boolean(document.querySelector('#project-credential'));
+  return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
+}
+
+async function settle(page, deadline, captureDeadline, evaluationBudget, refused, full, authenticated) {
   let previous = '';
   let still = 0;
   let formSince = 0;
-  while (Date.now() < deadline) {
-    const now = await page.evaluate(() => {
-      const visible = (node) => {
-        const box = node.getBoundingClientRect();
-        return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0;
-      };
-      const waiting = [
-        ...document.querySelectorAll(
-          '.page-skeleton, .public-project-skeleton, .review-round-placeholder, [aria-busy="true"]',
-        ),
-      ].some(visible);
-      const signedIn = Boolean(document.querySelector('nav.navigation'));
-      const signInForm = Boolean(document.querySelector('#project-credential'));
-      const root = document.documentElement;
-      return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
-    });
+  let signedIn = false;
+  do {
+    // The settling window decides whether to start another observation, not
+    // whether a valid in-flight observation is allowed to finish. A healthy
+    // renderer can respond across that soft boundary (especially at 1s).
+    const now = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + evaluationBudget), captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
+    signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
     if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
-    still = now.signedIn && !now.waiting && now.shape === previous ? still + 1 : 0;
+    still = !now.signInForm && (!authenticated || now.signedIn) && !now.waiting && now.shape === previous ? still + 1 : 0;
     previous = now.shape;
     if (still >= 4) return 'ready';
-    await page.waitForTimeout(250);
-  }
-  return 'still-loading';
+    await page.waitForTimeout(Math.max(0, Math.min(250, deadline - Date.now())));
+  } while (Date.now() < deadline);
+  return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
 // Brings a pixel position, or the first place that shows the given words, to the
 // top. Headings win over other text, so a section's name finds the section.
-const scrollPage = (page, to) =>
-  page.evaluate((wanted) => {
+const scrollPage = (page, to, deadline) =>
+  evaluateBefore(page, deadline, (wanted) => {
     const go = (top) => window.scrollTo({ top, behavior: 'instant' });
     if (/^\d+$/u.test(wanted)) {
       go(Number(wanted));
@@ -112,9 +122,98 @@ const scrollPage = (page, to) =>
     return true;
   }, to);
 
+// Keep only bounded same-origin path labels. A browser failure message can
+// contain request credentials or other private details, so it is only compared
+// with Chromium's code for a request the page itself cancelled, such as the
+// event stream it reopens after the sign-in; that is no failure.
+export function observeFailures(page, origin) {
+  const failed = new Set();
+  let signInRefused = false;
+  const pathname = (value) => {
+    try {
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) && url.origin === origin && !url.username && !url.password
+        ? url.pathname
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  const record = (category, path) => {
+    if (failed.size < 10) failed.add(`${category} ${path.slice(0, 512)}`);
+  };
+  page.on('response', (response) => {
+    if (response.status() < 400) return;
+    const path = pathname(response.url());
+    if (path === null) return;
+    if (path.endsWith('/browser-session/adopt')) signInRefused = true;
+    // Asked behind the sign-in form; 404 only means the project is unpublished.
+    if (response.status() !== 404 || !path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
+  });
+  page.on('requestfailed', (request) => {
+    if (request.failure()?.errorText === 'net::ERR_ABORTED') return;
+    const path = pathname(request.url());
+    if (path !== null) record('transport_failure', path);
+  });
+  return {
+    refused: () => signInRefused,
+    requests: () => [...failed],
+  };
+}
+
+// Chromium may follow a redirect without re-entering Playwright's request
+// route handler. Refuse captured foreign content (even a transient navigation
+// or foreign HTTP response), but this is not a network-level egress control.
+export function observeCaptureOrigin(page, origin) {
+  let escaped = false;
+  const sameOrigin = (value) => {
+    try {
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) && url.origin === origin && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  };
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame() && !sameOrigin(frame.url())) escaped = true;
+  });
+  page.on('response', (response) => {
+    // Data/blob resources do not represent cross-origin HTTP egress.
+    try {
+      const url = new URL(response.url());
+      if (['http:', 'https:'].includes(url.protocol) && !sameOrigin(response.url())) escaped = true;
+    } catch {
+      escaped = true;
+    }
+  });
+  return (responseURL = page.url()) => {
+    if (escaped || !sameOrigin(page.url()) || !sameOrigin(responseURL))
+      stop('The page left its configured origin. No picture was taken.');
+  };
+}
+
+// Playwright evaluate has no per-call timeout. Race the driver-side call
+// against the same deadline, and let capture's finally close the context.
+async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.') {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) stop(message);
+  let timer;
+  try {
+    return await Promise.race([
+      page.evaluate(fn, arg),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Stop(message)), remaining);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
-// carries over to the next one. Requests to any other site are refused.
-export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000 }) {
+// carries over. Browser routing blocks direct foreign requests; redirects may
+// bypass that routing. The installed service also requires network isolation.
+export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000, captureDeadline: requestDeadline }) {
   const context = await browser.newContext({
     ...SIZES[size],
     ...(scale ? { deviceScaleFactor: scale } : {}),
@@ -134,53 +233,65 @@ export async function capture(browser, { origin, target, size, full = false, coo
       ]);
     await installFont(context);
     const page = await context.newPage();
-    const failed = new Set();
-    let signInRefused = false;
-    page.on('response', (response) => {
-      if (response.status() < 400) return;
-      const { pathname } = new URL(response.url());
-      if (pathname.endsWith('/browser-session/adopt')) signInRefused = true;
-      // Asked behind the sign-in form; 404 only means the project is unpublished.
-      if (!pathname.startsWith('/api/v1/public/project-locations/')) failed.add(`${response.status()} ${pathname}`);
-    });
+    const failures = observeFailures(page, origin);
+    const requireOrigin = observeCaptureOrigin(page, origin);
+    const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
+    // Navigation and settling share an absolute budget. Reserve time for the
+    // fonts, dimensions, screenshot and text even when navigation was slow.
+    const reserve = Math.min(5000, Math.max(1, Math.floor((captureDeadline - Date.now()) / 2)));
+    const settleCutoff = captureDeadline - reserve;
+    // A final in-flight observation may cross the soft cutoff by up to one
+    // second, without consuming the entire final capture reserve.
+    const observationCutoff = settleCutoff + Math.min(1000, Math.floor(reserve / 5));
+    const navigationBudget = settleCutoff - Date.now();
+    if (navigationBudget <= 0) stop('Page capture timed out. No picture was taken.');
     const response = await page
-      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
+      .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: navigationBudget })
       .catch(() => null);
+    if (response) requireOrigin(response.url());
     if (response?.status() === 404) throw new NoPage('There is no page at that address.');
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    const deadline = Date.now() + settleBudget;
-    let state = await settle(page, settleBudget, () => signInRefused);
+    const deadline = Math.min(settleCutoff, Date.now() + settleBudget);
+    let state = await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, Boolean(cookie));
+    requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
     let sectionFound = true;
     if (scrollTo) {
-      sectionFound = await scrollPage(page, scrollTo);
+      sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
       // Parts further down can load once they are on screen and move the rest.
       if (sectionFound && state === 'ready') {
-        state = await settle(page, Math.max(0, deadline - Date.now()), () => signInRefused);
-        await scrollPage(page, scrollTo);
+        const remaining = deadline - Date.now();
+        state = remaining > 0 ? await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, Boolean(cookie)) : 'still-loading';
+        if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
+        requireOrigin();
+        await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
       }
     }
-    const { height, scrolled } = await page.evaluate(() => ({
+    const { height, scrolled } = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => ({
       height: document.documentElement.scrollHeight,
       scrolled: Math.round(window.scrollY),
     }));
     const { viewport } = SIZES[size];
-    const image = await page.screenshot(
-      full
-        ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } }
-        : {},
-    );
+    requireOrigin();
+    const remaining = captureDeadline - Date.now();
+    if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
+    const image = await page.screenshot({
+      timeout: remaining,
+      ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
+    });
+    const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+    requireOrigin();
     return {
       image,
-      text: await page.evaluate(() => document.body.innerText),
+      text,
       page: new URL(page.url()).pathname,
       state,
       page_height: height,
       scrolled_to: full ? 0 : scrolled,
       section_found: sectionFound,
       cut_off: height > (full ? MAX_FULL_HEIGHT : scrolled + viewport.height),
-      failed_requests: [...failed].slice(0, 10),
+      failed_requests: failures.requests(),
     };
   } finally {
     await context.close();

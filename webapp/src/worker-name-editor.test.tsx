@@ -1,11 +1,11 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
 import { BrowserActionMemory, actionErrorText } from './browser-actions';
 import { ProjectRolesPanel } from './project-roles';
 import type { Worker } from './types';
-import { WorkerNameEditor } from './worker-name-editor';
+import { WorkerNameEditor, readCurrentWorkerName, reloadWorkerNameDraft } from './worker-name-editor';
 
 const context = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('./workspace', () => ({
@@ -16,7 +16,13 @@ vi.mock('./workspace', () => ({
 
 function workspace(actions = new BrowserActionMemory(() => 'rename-original')) {
   context.value = {
-    session: { api: {}, actions, controller: new AbortController(), worker: { id: 'worker_one', name: 'Worker' } },
+    session: {
+      api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true } },
+      actions,
+      controller: new AbortController(),
+      projectController: new AbortController(),
+      worker: { id: 'worker_one', name: 'Worker' },
+    },
     key: ['test', 'worker_one'],
     fail: vi.fn(),
   };
@@ -64,7 +70,7 @@ it.each([
   ['role_brief_revision_conflict', 'The record changed'],
   ['no_role_holder', 'no active holder'],
   ['job_unassigned', 'no assigned worker'],
-  ['role_limit', 'most roles'],
+  ['role_limit', 'most role names'],
   ['worker_already_configured', 'already uses this name'],
 ])('passes the %s refusal through to the page', async (code, message) => {
   vi.stubGlobal('location', { origin: 'https://service.example' });
@@ -86,4 +92,105 @@ it.each([
   expect(error).toMatchObject({ code });
   expect(actionErrorText(error)).toContain(message);
   expect(actionErrorText(error)).not.toContain('PRIVATE');
+});
+
+it('applies a pending name reload only to the identical current draft', async () => {
+  const old = { expectedName: 'Old', name: 'Unsent name' };
+  let current: typeof old | undefined = old;
+  const apply = vi.fn((draft: typeof old) => {
+    current = draft;
+  });
+  let resolve!: (name: string) => void;
+  const reload = () =>
+    reloadWorkerNameDraft(
+      old,
+      () =>
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+      () => current,
+      apply,
+    );
+
+  const cancelled = reload();
+  current = undefined;
+  resolve('Now');
+  await cancelled;
+  expect(current).toBeUndefined();
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const edited = reload();
+  const newer = { ...old, name: 'New edit' };
+  current = newer;
+  resolve('Now');
+  await edited;
+  expect(current).toBe(newer);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const reopened = reload();
+  current = { ...old };
+  resolve('Now');
+  await reopened;
+  expect(current).not.toBe(old);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const unchanged = reload();
+  resolve('Now');
+  await unchanged;
+  expect(current).toEqual({ expectedName: 'Now', name: 'Unsent name' });
+  expect(apply).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the rename conflict and draft when the exact worker detail reload fails or never runs', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const detailKey = ['test', 'worker_one', 'worker', 'worker_two'];
+  const detail = { id: 'worker_two', project_id: 'project_one', name: 'Old' } as Worker;
+  client.setQueryData(detailKey, detail);
+  const queryFn = vi
+    .fn<() => Promise<Worker>>()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ ...detail, name: 'Fresh' });
+  const observer = new QueryObserver(client, { queryKey: detailKey, queryFn });
+  const unsubscribe = observer.subscribe(() => {});
+  const draft = { expectedName: 'Old', name: 'Unsent name' };
+  let current = draft;
+  const clearNotice = vi.fn();
+  const apply = vi.fn((next: typeof draft) => {
+    current = next;
+    clearNotice();
+  });
+  const reload = () =>
+    reloadWorkerNameDraft(
+      current,
+      () => readCurrentWorkerName(client, detailKey),
+      () => current,
+      apply,
+    );
+  try {
+    await reload();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(detailKey)?.status).toBe('error');
+    expect(client.getQueryData(detailKey)).toEqual(detail);
+    expect(current).toBe(draft);
+    expect(apply).not.toHaveBeenCalled();
+    expect(clearNotice).not.toHaveBeenCalled();
+
+    await reload();
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(current).toEqual({ expectedName: 'Fresh', name: 'Unsent name' });
+    expect(clearNotice).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    const retained = current;
+    await reload();
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(current).toBe(retained);
+    expect(clearNotice).toHaveBeenCalledTimes(1);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
 });

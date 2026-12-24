@@ -628,6 +628,10 @@ func scanIssues(rows *sql.Rows) ([]Issue, error) {
 		}
 		out = append(out, issue)
 	}
+	// A read that stopped early is an error, not a shorter list.
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return out, rows.Close()
 }
 
