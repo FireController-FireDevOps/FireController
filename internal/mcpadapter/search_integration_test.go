@@ -1,15 +1,22 @@
 package mcpadapter_test
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/benhook1013/FireController/internal/client"
 	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/benhook1013/FireController/internal/search"
 )
 
-func TestWhatChangedMCP(t *testing.T) {
-	f := mutationFixture(t)
+func TestSearchAndWhatChangedMCP(t *testing.T) {
+	f := mutationFixture(t, reviews.EnsureSchema)
+	index := search.New(f.store, t.TempDir())
+	index.Register(f.handler.(*http.ServeMux))
 	service := httptest.NewServer(f.handler)
 	defer service.Close()
 	binding := localContext()
@@ -32,6 +39,24 @@ func TestWhatChangedMCP(t *testing.T) {
 	decodeResult(t, call(t, session, "job_changes_list", map[string]any{"days": 7}), &changes)
 	if len(changes.Items) != 1 || changes.Items[0].Title != "Shipped" || changes.Days != 7 {
 		t.Fatal(changes)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := index.Run(ctx)
+	defer func() { cancel(); <-done }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		result := call(t, session, "project_search", map[string]any{"query": "quokka", "kind": "job", "limit": 1})
+		if !result.IsError {
+			var got client.SearchResults
+			decodeResult(t, result, &got)
+			if len(got.Items) == 1 && got.Items[0].ID == job.ID {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("search not indexed")
+		}
+		time.Sleep(30 * time.Millisecond)
 	}
 	for _, bad := range []map[string]any{{"title": "only"}, {"title": nil, "body": ""}, {"body": ""}} {
 		invalid := map[string]any{"job_id": job.ID, "idempotency_key": "invalid-pair", "expected_revision": 2, "what_changed": bad}

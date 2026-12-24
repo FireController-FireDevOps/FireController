@@ -9,6 +9,7 @@ import (
 
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/benhook1013/FireController/internal/search"
 )
 
 // The selected import boundary is installed but deliberately not advertised
@@ -48,8 +49,9 @@ func TestDaemonPrivateSelectedImportRoutes(t *testing.T) {
 	}
 }
 
-// Prove the What changed route metadata and access refusal without a provider.
-func TestDaemonChangesRouteIndex(t *testing.T) {
+// Mirror production registration after the base daemon routes. The local
+// index needs no provider to prove its route metadata and access refusal.
+func TestDaemonSearchAndChangesRouteIndex(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := core.Open(t.Context(), dir)
 	if err != nil {
@@ -61,7 +63,8 @@ func TestDaemonChangesRouteIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := newDaemonRoutes(t.Context(), store, execution, nil)
-	for _, suffix := range []string{"changes"} {
+	search.New(store, dir).Register(mux)
+	for _, suffix := range []string{"search", "changes"} {
 		path := "/api/v1/projects/{project_id}/" + suffix
 		count := 0
 		for _, route := range mux.Index().Routes {

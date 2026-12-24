@@ -18,6 +18,40 @@ export interface JobChanges {
   truncated?: boolean;
 }
 
+export interface SearchCounts {
+  job: number;
+  note: number;
+  finding: number;
+}
+
+export interface SearchItem {
+  kind: 'job'|'note'|'finding';
+  id: string;
+  finding?: number;
+  source_finding_id?: string;
+  title: string;
+  snippet: string;
+  field: string;
+  status: string;
+  severity?: string;
+  pull_number?: number;
+  channel?: string;
+  job_id?: string;
+  worker_id?: string;
+  at: string;
+}
+
+export interface SearchResults {
+  project_id: string;
+  query: string;
+  kind?: 'job'|'note'|'finding';
+  counts: SearchCounts;
+  items: SearchItem[];
+  cursor?: string;
+  has_more: boolean;
+  indexing?: boolean;
+}
+
 export interface BrowserSession {
   session_id: string;
   instance_id: string;
@@ -1230,6 +1264,9 @@ export const apiShapes = {
   ReviewSourceRetry: { attempt_id: 's', observed_at: 's', retry_not_before: 's', sequence: 'i', timing_state: '?s' },
   ReviewSourceReviewState: { state: 's', reason: 's', observed_at: 's', pull_state: 's', draft: 'b', mergeable: 's', merge_state_status: 's', review_decision: '~s', total_threads: 'i', unresolved_current: 'i', unresolved_outdated: 'i' },
   ReviewSubmissionEvidence: { attempt_id: 's', head_sha: 's', trigger_id: 's', submitted_at: 's' },
+  SearchCounts: { job: 'i', note: 'i', finding: 'i' },
+  SearchItem: { kind: 's', id: 's', finding: '?i', source_finding_id: '?s', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
+  SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
   Worker: { retired: '?b', id: 's', project_id: 's', name: 's' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
   WorkerPause: { worker_id: 's', revision: 'i', paused: 'b', reason: 's' },
@@ -1346,6 +1383,9 @@ export interface ApiShapeTypes {
   ReviewSourceRetry: ReviewSourceRetry;
   ReviewSourceReviewState: ReviewSourceReviewState;
   ReviewSubmissionEvidence: ReviewSubmissionEvidence;
+  SearchCounts: SearchCounts;
+  SearchItem: SearchItem;
+  SearchResults: SearchResults;
   Worker: Worker;
   WorkerContact: WorkerContact;
   WorkerPause: WorkerPause;

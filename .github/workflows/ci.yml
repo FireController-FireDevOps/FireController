@@ -158,11 +158,15 @@ jobs:
       - name: Vet all Go packages
         run: make vet
       - run: make workflow-check ci-selection-check fmt-check docs-check browser-check browser-build
-      - name: Verify generated browser embeds without tracking its output
+      - name: Verify ordinary search runtime budget and generated browser embeds
         env:
           FC_REQUIRE_BROWSER_BUILD: "1"
         run: |
           set -euo pipefail
+          witness=TestSearchStaysSmallAtRealSize
+          go test -race=false -json -count=1 -run "^$witness$" ./internal/search |
+            tee "$RUNNER_TEMP/search-runtime-budget.json" |
+            jq -es --arg witness "$witness" 'any(.[]; .Test == $witness and .Action == "pass")'
           go test -count=1 -run '^TestPublicHandlerUsesEmbeddedBuild$' ./internal/webui
           test "$(git ls-files -- internal/webui/assets)" = "internal/webui/assets/.gitkeep"
           git diff --exit-code -- internal/webui/assets

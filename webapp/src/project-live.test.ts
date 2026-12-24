@@ -607,7 +607,7 @@ it('accepts only a verified stable handle or canonical project within the curren
 });
 
 it('refreshes What changed from the exact current-project summary event and metadata recovery only', async()=>{
-  const f=fixture(), changes=f.add(['changes']), other=f.add(['changes'],true,['fc','session','instance','other','worker']);
+  const f=fixture(), changes=f.add(['changes']), other=f.add(['changes'],true,['fc','session','instance','other','worker']), search=f.add(['search','word','','']);
   const signal=new AbortController().signal;
   try {
     await refreshProjectMetadata(f.client,key,page([{event_type:'job.updated',resource_id:'job-one'}]),signal);
@@ -617,5 +617,8 @@ it('refreshes What changed from the exact current-project summary event and meta
     await refreshProjectMetadata(f.client,key,undefined,signal);
     expect(changes.reads()).toBe(2);
     expect(other.reads()).toBe(0);
+    // Search uses a derived index which may still be catching up; do not
+    // pretend the primary-source event proves its new index generation.
+    expect(search.reads()).toBe(0);
   } finally {f.close();}
 });
