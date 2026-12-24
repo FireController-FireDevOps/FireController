@@ -35,6 +35,11 @@ case "$*" in
       final-ipv6-fail) exit 9;;
       final-ipv6-present) printf '%s\n' 'inet6 2001:db8::1/64';;
     esac;;
+  '-6 route show table all type unicast')
+    case "$SCENARIO" in
+      final-ipv6-route-fail) exit 11;;
+      final-ipv6-route-present) printf '%s\n' 'default via fe80::1 dev eth0 proto ra';;
+    esac;;
   '-4 route replace 192.0.2.10/32 via 192.0.2.1 dev eth0' | '-4 route del default dev eth0' | 'link set dev eth0 addrgenmode none' | '-6 addr flush dev eth0' | '-6 route flush table local dev eth0') ;;
   *) exit 99;;
 esac
@@ -48,7 +53,8 @@ printf '%s\n' "$gateway"
       const script = fileURLToPath(new URL('./only-firecontroller.sh', import.meta.url));
       for (const scenario of [
         'initial-fail', 'initial-partial', 'awk-fail', 'final-ipv4-fail', 'final-ipv6-fail',
-        'final-ipv4-present', 'final-ipv6-present', 'already-isolated', 'default-present',
+        'final-ipv4-present', 'final-ipv6-present', 'final-ipv6-route-fail',
+        'final-ipv6-route-present', 'already-isolated', 'default-present',
       ]) {
         await t.test(scenario, async () => {
           await writeFile(trace, '');
@@ -60,7 +66,8 @@ printf '%s\n' "$gateway"
           const commands = (await readFile(trace, 'utf8')).trim().split('\n');
           const expected = {
             'initial-fail': 7, 'initial-partial': 7, 'awk-fail': 10, 'final-ipv4-fail': 8, 'final-ipv6-fail': 9,
-            'final-ipv4-present': 1, 'final-ipv6-present': 1, 'already-isolated': 0, 'default-present': 0,
+            'final-ipv4-present': 1, 'final-ipv6-present': 1, 'final-ipv6-route-fail': 11,
+            'final-ipv6-route-present': 1, 'already-isolated': 0, 'default-present': 0,
           }[scenario];
           assert.equal(run.status, expected, scenario);
           if (scenario.startsWith('initial-')) {
@@ -70,7 +77,7 @@ printf '%s\n' "$gateway"
           } else if (expected === 0) {
             assert.equal(commands.includes('-4 route del default dev eth0'), scenario === 'default-present');
             assert.equal(commands.includes('-4 route replace 192.0.2.10/32 via 192.0.2.1 dev eth0'), scenario === 'default-present');
-            assert.deepEqual(commands.slice(-2), ['-4 route show default', '-6 addr show dev eth0']);
+            assert.deepEqual(commands.slice(-3), ['-4 route show default', '-6 addr show dev eth0', '-6 route show table all type unicast']);
           }
         });
       }

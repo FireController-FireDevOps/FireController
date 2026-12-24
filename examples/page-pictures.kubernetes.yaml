@@ -12,7 +12,8 @@ spec:
   # The pod policy allows the FireController path between pods. It does not
   # restrict traffic to or from the pod's own node. Independently establish
   # host isolation as documented before enabling pictures. The init step
-  # below removes the default route and disables IPv6.
+  # below removes the IPv4 default route and flushes current IPv6 addressing;
+  # the operator must independently establish persistent IPv4-only networking.
   ingress:
     - from:
         - podSelector:
