@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { retainedJobID } from './api';
+import { retainedJobID, retainedPrimaryID } from './api';
 import type { FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
@@ -7,6 +7,7 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 import type { Note, NoteHistorySummary, NoteOptions, NoteRevision, NoteSummary, WorkerPause, WorkerPrimary } from './types';
 import { useProjectHeading } from './presentation-context';
 import { WorkerDeliveryConsole } from './worker-delivery-console';
+import { workerIdentity } from './browser-session';
 import './coordination.css';
 
 const pageSize = 20;
@@ -64,8 +65,7 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
 const noteFilterFields = ['worker_id', 'job_id', 'phase', 'kind', 'status'] as const;
 function validNoteFilters(options: NoteOptions): boolean {
   // Match Api.notes admission before either URL reads or form navigation.
-  const identity = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-  if (options.worker_id !== undefined && !identity.test(options.worker_id) || options.job_id !== undefined && !retainedJobID(options.job_id)) return false;
+  if (options.worker_id !== undefined && !retainedPrimaryID(options.worker_id) || options.job_id !== undefined && !retainedJobID(options.job_id)) return false;
   if (options.phase !== undefined && (!options.phase || /[\uD800-\uDFFF\p{Cc}]/u.test(options.phase) || /^\p{White_Space}*$/u.test(options.phase) || new TextEncoder().encode(options.phase).byteLength > 200)) return false;
   if (options.kind !== undefined && options.kind !== 'reminder' && options.kind !== 'source') return false;
   if (options.status !== undefined && !['pending', 'consumed', 'dismissed', 'all'].includes(options.status)) return false;
@@ -127,7 +127,7 @@ function NotesList({ options }: { options: NoteOptions }) {
   return <section className="panel" data-browser-window-unsafe={Boolean(paging.cursor)}><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><NoteSummaryRows rows={query.data?.items ?? []} home={home} /></ReadState><Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} /></section>;
 }
 function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'job_id' | 'phase'>; home: string }) {
-  return <dl className="coordination-scope"><div><dt>Worker selector</dt><dd>{value.worker_id ? <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link> : 'No worker selector'}</dd></div><div><dt>Job selector</dt><dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd></div><div><dt>Phase selector</dt><dd className="full-text">{value.phase || 'No phase selector'}</dd></div></dl>;
+  return <dl className="coordination-scope"><div><dt>Worker selector</dt><dd>{workerIdentity(value.worker_id) ? <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link> : value.worker_id || 'No worker selector'}</dd></div><div><dt>Job selector</dt><dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd></div><div><dt>Phase selector</dt><dd className="full-text">{value.phase || 'No phase selector'}</dd></div></dl>;
 }
 export function NoteSummaryRows({ rows, home }: { rows: NoteSummary[]; home: string }) {
   return <ul className="coordination-notes">{rows.map(note => <li key={note.id}><p><span className="badge neutral">{note.kind} · {note.status}</span> · Revision {note.revision}</p><NoteScope value={note} home={home} /><p className="full-text">{note.body_preview}</p><p className="item-meta">{note.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the note to read its full body.</p><Link to={notePath(home, note.id)}>Read note {note.id}</Link></li>)}</ul>;

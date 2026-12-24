@@ -23,13 +23,14 @@ const server = await createServer({
           "import { createRoot } from 'react-dom/client';",
           "import { BrowserUpdate } from '/src/browser-update.tsx';",
           "import { NotesView } from '/src/coordination.tsx';",
+          "import { SearchPage } from '/src/search-page.tsx';",
           "import { WorkspaceContext } from '/src/workspace.tsx';",
           "import { BrowserRouter } from 'react-router';",
           "import { QueryClient, QueryClientProvider } from '@tanstack/react-query';",
           'const controller = new AbortController();',
           'const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });',
           "const context = { key: ['fixture'], home: '/project-fixture', fail: error => { throw error; },",
-          "  session: { controller, api: { notes: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', kind: 'source', status: 'pending', revision: 1, body_preview: cursor ? 'Note page two' : 'Note page one'}], has_more: !cursor, cursor: cursor ? undefined : 'next_note' }), jobs: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', title: cursor ? 'Job page two' : 'Job page one', status: 'active', revision: 1}], has_more: !cursor, cursor: cursor ? undefined : 'next_job' }) } } };",
+          "  session: { controller, projectController: controller, project: { id: 'project-fixture' }, api: { search: async ({query, kind}) => { window.searchReads = (window.searchReads || 0) + 1; return { project_id: 'project-fixture', query, kind, counts: { job: 0, note: 0, finding: 0 }, items: [], has_more: false }; }, notes: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', kind: 'source', status: 'pending', revision: 1, body_preview: cursor ? 'Note page two' : 'Note page one'}], has_more: !cursor, cursor: cursor ? undefined : 'next_note' }), jobs: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', title: cursor ? 'Job page two' : 'Job page one', status: 'active', revision: 1}], has_more: !cursor, cursor: cursor ? undefined : 'next_job' }) } } };",
           "const mode = new URLSearchParams(location.search);",
           "function ReadingFixture() {",
           "  const root = useRef(null);",
@@ -47,7 +48,7 @@ const server = await createServer({
 
           "createRoot(document.querySelector('#root')).render(h(BrowserRouter, null,",
           '  h(QueryClientProvider, { client: query }, h(WorkspaceContext.Provider, { value: context },',
-          "    mode.has('reading') ? h(ReadingFixture) : mode.has('jobs') ? h(Jobs) : h(NotesView), h(BrowserUpdate)))));",
+          "    mode.has('reading') ? h(ReadingFixture) : mode.has('jobs') ? h(Jobs) : mode.has('search') ? h(SearchPage) : h(NotesView), h(BrowserUpdate)))));",
         ].join('\n');
       },
       configureServer(vite) {
@@ -133,6 +134,29 @@ try {
   await page.waitForFunction(() => document.querySelector('.browser-update button')?.disabled === true);
   await page.getByRole('button', { name: 'Previous jobs' }).click();
   await page.getByText('Job page one', {exact: true}).waitFor();
+  await page.waitForFunction(() => document.querySelector('.browser-update button')?.disabled === false);
+  await page.goto('http://127.0.0.1:' + port + '/test-browser-continuity?search&q=backup&kind=job');
+  const search = page.getByRole('searchbox', { name: 'Search jobs, notes and findings' });
+  await search.waitFor();
+  await page.getByText('Nothing matches these words.').waitFor();
+  const appliedURL = page.url();
+  const beforeRefresh = await page.evaluate(() => window.searchReads);
+  await search.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((before) => window.searchReads > before, beforeRefresh);
+  assert.equal(await search.evaluate((input) => document.activeElement === input), true, 'repeating a search by keyboard must keep focus');
+  assert.equal(page.url(), appliedURL, 'repeating a search must not navigate');
+  assert.equal(await search.inputValue(), 'backup');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' later');
+  assert.equal(await search.inputValue(), 'backup later', 'typing immediately after refresh must edit the draft');
+  assert.equal(page.url(), appliedURL, 'unapplied edits must not navigate');
+  const searchForm = page.getByRole('search');
+  assert.notEqual(await searchForm.getAttribute('data-browser-readonly-filter'), null);
+  assert.equal(await searchForm.getAttribute('data-browser-dirty'), 'true');
+  await page.waitForFunction(() => document.querySelector('.browser-update button')?.disabled === true);
+  await search.fill('backup');
+  await page.getByRole('button', { name: 'Search', exact: true }).focus();
   await page.waitForFunction(() => document.querySelector('.browser-update button')?.disabled === false);
   for (const terminal of ['omitted', 'ready', 'empty', 'error']) {
     await page.goto('http://127.0.0.1:' + port + '/test-browser-continuity?reading=' + terminal);

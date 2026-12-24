@@ -18,6 +18,9 @@ func TestCurrentSharedResponseFields(t *testing.T) {
 		{"Project", "internal/server", "projectValue", "ProjectSummary"},
 		{"JobChange", "internal/jobs", "Change", "JobChange"},
 		{"JobChanges", "internal/jobs", "Changes", "JobChanges"},
+		{"SearchCounts", "internal/search", "Counts", "SearchCounts"},
+		{"SearchItem", "internal/search", "Item", "SearchItem"},
+		{"SearchResults", "internal/search", "Results", "SearchResults"},
 
 		{"Worker", "internal/server", "workerValue", "Worker"},
 		{"JobSummary", "internal/jobs", "compactJob", "JobSummary"},

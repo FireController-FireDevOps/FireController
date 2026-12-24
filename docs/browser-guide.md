@@ -96,6 +96,6 @@ Clean combined checkpoint `8ad178f384769204af73dcdaba0fc3cd55443410` passed full
 
 The private **Project settings** view shows the current [review enrollment defaults](review-round-controls.md#inspect-and-configure-enrollment-size-tiers) when a project policy exists. The panel is read-only, does not change stored rounds, and does not start review or CI work. An administrator edits the policy through the existing CLI or MCP policy command.
 
-## Recent changes
+## Search and recent changes
 
-What changed shows explicitly authored job summaries grouped by your local calendar day, rather than private progress excerpts, and refreshes on the scoped summary-change event. See [job summaries](job-summaries.md#what-changed).
+Use Search for retained jobs, notes and review findings. The results show the best matches by kind, bounded snippets and links to the original records; select a kind to page further results. An index still being built may omit older matches. What changed shows explicitly authored job summaries grouped by your local calendar day, rather than private progress excerpts, and refreshes on the scoped summary-change event. See [project search](search.md) and [job summaries](job-summaries.md#what-changed).

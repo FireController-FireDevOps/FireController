@@ -1,6 +1,7 @@
 import { conforms } from './shape';
 import type { BrowserSession as GeneratedBrowserSession, BrowserSessionProject as GeneratedBrowserSessionProject } from './generated/api-types';
-import type { JobChanges } from './types';
+import type { SearchItem, SearchResults, JobChanges } from './types';
+import { searchTerms } from './search-words';
 import { retainedTimestampMillis } from './retained-timestamp';
 import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
 import { retainedTimestampForParse, retainedWideOffset } from './retained-timestamp';
@@ -42,7 +43,7 @@ const serverErrorCodes = new Set([
   'idempotency_conflict', 'idempotency_key_required', 'instance_mismatch', 'internal_error', 'invalid_brief',
   'invalid_cursor', 'invalid_filter', 'invalid_query', 'invalid_revision', 'invalid_status', 'invalid_title',
   'method_not_allowed', 'not_found', 'note_not_found', 'worker_not_found', 'overloaded', 'provider_unavailable', 'response_too_large', 'review_held', 'review_capacity', 'resync_required', 'schema_invalid',
-  'schema_unsupported', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
+  'schema_unsupported', 'search_cursor_changed', 'search_too_broad', 'search_unavailable', 'storage_unavailable', 'stream_failed', 'stream_frame_too_large', 'stream_unavailable',
   'unauthorized', 'validation_failed', 'worker_already_configured',
   'project_presentation_revision_conflict', 'reviews_policy_unconfigured', 'worker_required',
 ]);
@@ -178,6 +179,11 @@ function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
 function id(value: unknown): value is string { return typeof value === 'string' && idPattern.test(value); }
+// Retained note worker scope follows jobs.validPrimaryID, not a live worker selector.
+export function retainedPrimaryID(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && value !== '.' && value !== '..' &&
+    !/[\/\\%?#\p{White_Space}\p{Control}\p{Surrogate}]/u.test(value) && new TextEncoder().encode(value).length <= 128;
+}
 function cursor(value: unknown, optional = false): value is string | undefined {
   return optional && value === undefined || typeof value === 'string' && value.length > 0 && value.length <= 4096 && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 }
@@ -405,7 +411,7 @@ function validWorkerPause(value: unknown, worker: string): value is WorkerPause 
 const noteFields = ['id', 'project_id', 'revision', 'worker_id', 'job_id', 'phase', 'kind', 'status', 'created_at', 'updated_at'];
 const noteActors = ['actor_id', 'actor_worker_id', 'recorded_at'];
 function validNoteFields(value: Record<string, unknown>, project: string): boolean {
-  return id(value.id) && value.project_id === project && positive(value.revision) && (value.worker_id === '' || id(value.worker_id)) && (value.job_id === '' || retainedJobID(value.job_id)) && coordinationText(value.phase, 200, value.phase !== '') && (value.worker_id !== '' || value.job_id !== '' || value.phase !== '') && (value.kind === 'reminder' || value.kind === 'source') && typeof value.status === 'string' && ['pending', 'consumed', 'dismissed'].includes(value.status) && (value.revision !== 1 || value.status === 'pending') && assessmentTime(value.created_at) && assessmentTime(value.updated_at);
+  return retainedPrimaryID(value.id) && value.project_id === project && positive(value.revision) && (value.worker_id === '' || retainedPrimaryID(value.worker_id)) && (value.job_id === '' || retainedJobID(value.job_id)) && coordinationText(value.phase, 200, value.phase !== '') && (value.worker_id !== '' || value.job_id !== '' || value.phase !== '') && (value.kind === 'reminder' || value.kind === 'source') && typeof value.status === 'string' && ['pending', 'consumed', 'dismissed'].includes(value.status) && (value.revision !== 1 || value.status === 'pending') && assessmentTime(value.created_at) && assessmentTime(value.updated_at);
 }
 function validNoteActor(value: Record<string, unknown>): boolean {
   return id(value.actor_id) && (value.actor_worker_id === '' || id(value.actor_worker_id)) && assessmentTime(value.recorded_at) && value.recorded_at === value.updated_at;
@@ -1214,9 +1220,24 @@ export class Api {
     for (let i = 1; i < value.items.length; i++) if (compareRetainedInstants(value.items[i].at, value.items[i-1].at) > 0) throw new ApiError('invalid_response', 'The service returned changes out of order.');
     return value;
   }
+  async search(options: PageOptions & {query: string; kind?: SearchItem['kind']}, signal?: AbortSignal): Promise<SearchResults> {
+    const kinds = ['job', 'note', 'finding'];
+    if (!contentText(options.query, 200) || searchTerms(options.query).length < 1 || searchTerms(options.query).length > 12 || options.kind !== undefined && !kinds.includes(options.kind) || !options.kind && options.cursor !== undefined)
+      throw new ApiError('invalid_request', 'Select search words and a valid kind.');
+    const query = pageOptions(options);
+    query.set('q', options.query);
+    if (options.kind) query.set('kind', options.kind);
+    const limit = options.limit ?? (options.kind ? 20 : 5);
+    const value = await this.finiteGet(withQuery(this.projectRoute('search'), query), signal, undefined, 2 << 20, assessmentJSON);
+    if (!record(value) || !keys(value, ['project_id', 'query', 'counts', 'items', 'has_more'], ['kind', 'cursor', 'indexing']) || value.project_id !== this.projectId || value.query !== options.query || value.kind !== options.kind || typeof value.has_more !== 'boolean' || (value.has_more ? !options.kind || !cursor(value.cursor) : value.cursor !== undefined) || value.indexing !== undefined && typeof value.indexing !== 'boolean' || !record(value.counts) || !keys(value.counts, kinds) || !kinds.every(kind => nonnegative((value.counts as Record<string, unknown>)[kind])) || !Array.isArray(value.items) || value.items.length > (options.kind ? limit : 3 * limit) || !value.items.every(item => record(item) && keys(item, ['kind', 'id', 'title', 'snippet', 'field', 'status', 'at'], ['finding', 'source_finding_id', 'severity', 'pull_number', 'channel', 'job_id', 'worker_id']) && typeof item.kind === 'string' && kinds.includes(item.kind) && (!options.kind || item.kind === options.kind) && (item.kind === 'finding' ? reviewRunID(item.id) && nonnegative(item.finding) && pullNumber(item.pull_number) && checkpointText(item.source_finding_id, 256, true) : (item.kind === 'job' ? retainedJobID(item.id) : retainedPrimaryID(item.id)) && item.finding === undefined && item.source_finding_id === undefined) && contentText(item.title, 1 << 20, true) && contentText(item.snippet, 8192, true) && text(item.field, 128) && contentText(item.status, 128, true) && (validRetainedDecisionTimestamp(item.at) || item.kind === 'finding' && item.at === '') && (item.severity === undefined || text(item.severity, 64)) && (item.channel === undefined || text(item.channel, 64)) && (item.pull_number === undefined || pullNumber(item.pull_number)) && (item.job_id === undefined || (item.kind === 'note' ? retainedJobID(item.job_id) : id(item.job_id))) && (item.worker_id === undefined || (item.kind === 'job' ? jobOwner(item.worker_id) : item.kind === 'note' ? retainedPrimaryID(item.worker_id) : id(item.worker_id)))))
+      throw new ApiError('invalid_response', 'The service returned invalid search results.');
+    if (!conforms(value, 'SearchResults')) throw new ApiError('invalid_response', 'The service returned invalid search results.');
+    for (const kind of kinds as SearchItem['kind'][]) { const count = value.items.filter(item => item.kind === kind).length; if (count > limit || count > value.counts[kind]) throw new ApiError('invalid_response', 'The service returned too many search results.'); }
+    return value;
+  }
   async notes(options: NoteOptions = {}, signal?: AbortSignal): Promise<Page<NoteSummary>> {
     const query = coordinationQuery(options);
-    for (const field of ['worker_id', 'job_id'] as const) if (options[field] !== undefined) { if (!(field === 'job_id' ? retainedJobID(options[field]) : id(options[field]))) throw new ApiError('invalid_request', 'The note scope filter is invalid.'); query.set(field, options[field]); }
+    for (const field of ['worker_id', 'job_id'] as const) if (options[field] !== undefined) { if (!(field === 'job_id' ? retainedJobID(options[field]) : retainedPrimaryID(options[field]))) throw new ApiError('invalid_request', 'The note scope filter is invalid.'); query.set(field, options[field]); }
     if (options.phase !== undefined) { if (!coordinationText(options.phase, 200, true)) throw new ApiError('invalid_request', 'The note phase filter is invalid.'); query.set('phase', options.phase); }
     if (options.kind !== undefined) { if (options.kind !== 'reminder' && options.kind !== 'source') throw new ApiError('invalid_request', 'The note kind filter is invalid.'); query.set('kind', options.kind); }
     if (options.status !== undefined) { if (!['pending', 'consumed', 'dismissed', 'all'].includes(options.status)) throw new ApiError('invalid_request', 'The note status filter is invalid.'); query.set('status', options.status); }
@@ -1226,13 +1247,13 @@ export class Api {
     return value;
   }
   async note(noteId: string, signal?: AbortSignal): Promise<Note> {
-    if (!id(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
+    if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
     const value = await this.finiteGet(this.projectRoute(`notes/${encodeURIComponent(noteId)}`), signal, undefined, 128 << 10, assessmentJSON);
     if (!validNote(value, this.projectId, noteId)) throw new ApiError('invalid_response', 'The service returned an invalid note.');
     return value;
   }
   async noteHistory(noteId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<NoteHistorySummary>> {
-    if (!id(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
+    if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
     const value = await this.finiteGet(withQuery(this.projectRoute(`notes/${encodeURIComponent(noteId)}/history`), coordinationQuery(options)), signal, undefined, 512 << 10, assessmentJSON);
     if (!coordinationPage(value, defaultLimit(options))) throw new ApiError('invalid_response', 'The service returned invalid note history.');
     let previous = Infinity;
@@ -1240,7 +1261,7 @@ export class Api {
     return value as Page<NoteHistorySummary>;
   }
   async noteRevision(noteId: string, revision: number, signal?: AbortSignal): Promise<NoteRevision> {
-    if (!id(noteId) || !positive(revision)) throw new ApiError('invalid_request', 'The selected note revision is invalid.');
+    if (!retainedPrimaryID(noteId) || !positive(revision)) throw new ApiError('invalid_request', 'The selected note revision is invalid.');
     const value = await this.finiteGet(this.projectRoute(`notes/${encodeURIComponent(noteId)}/history/${revision}`), signal, undefined, 128 << 10, assessmentJSON);
     if (!validNote(value, this.projectId, noteId, true) || value.revision !== revision) throw new ApiError('invalid_response', 'The service returned an invalid note revision.');
     return value as NoteRevision;

@@ -30,6 +30,7 @@ var selectedHelpGroups = map[string][]string{
 	"notes":  {"list", "read", "add", "update"},
 	"import": {"state", "preview", "apply"},
 	"map":    {"import-preview", "import-apply", "import-read", "import-history", "import-revision"},
+	"search": {"all", "jobs", "notes", "findings"},
 }
 
 func selectedHelpPath(args []string) (string, bool) {
@@ -57,7 +58,7 @@ func selectedHelpPath(args []string) (string, bool) {
 	if _, ok := selectedOperationHelp[path]; ok {
 		return path, true
 	}
-	for _, existing := range []string{"jobs read", "jobs history", "jobs checklist-item", "jobs summary", "jobs summary-set", "jobs changes", "inbox delivery"} {
+	for _, existing := range []string{"jobs read", "jobs history", "jobs checklist-item", "jobs summary", "jobs summary-set", "jobs changes", "inbox delivery", "search all", "search jobs", "search notes", "search findings"} {
 		if path == existing {
 			return path, true
 		}
@@ -67,7 +68,7 @@ func selectedHelpPath(args []string) (string, bool) {
 
 func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 	if group, ok := strings.CutSuffix(operation, " help"); ok {
-		if children, exists := selectedHelpGroups[group]; exists {
+		if children, exists := selectedHelpGroups[group]; exists && group != "search" {
 			out := operationHelpResponse{Usage: "<bound launcher> " + operation, Required: []string{}, Semantics: []string{"Selected command discovery, no profile, credential, input file or service access. Listing an operation grants no authority."}, Documentation: "docs/development.md"}
 			for _, child := range children {
 				out.Optional = append(out.Optional, group+" "+child+" --help")

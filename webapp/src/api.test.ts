@@ -75,6 +75,159 @@ async function connect(client: Api): Promise<void> {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+describe('search retained job owners', () => {
+  const jobItem = {kind: 'job', id: 'job_one', title: 'Backup', snippet: 'backup work', field: 'brief', status: 'active', at: '2026-10-15T12:00:00Z'};
+  const noteItem = {...jobItem, kind: 'note', id: 'note_one', field: 'note'};
+  const findingItem = {...jobItem, kind: 'finding', id: 'review_run_' + 'a'.repeat(32), field: 'finding', finding: 0, source_finding_id: 'original-first', pull_number: 1};
+  async function search(item: unknown, kind: 'job' | 'note' | 'finding' = 'job') {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const response = {project_id: 'project_one', query: 'backup', kind, counts: {job: 1, note: 1, finding: 1}, items: [item], has_more: false};
+    vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+    return client.search({query: 'backup', kind});
+  }
+
+  it.each([
+    {field: 'brief', owner: 'legacy/worker'},
+    {field: 'earlier_progress', owner: 'ops west'},
+    {field: 'progress', owner: 'w'.repeat(3400)},
+  ])('accepts retained opaque job owners on $field matches', async ({field, owner}) => {
+    const item = {...jobItem, field, worker_id: owner};
+    await expect(search(item)).resolves.toMatchObject({items: [item]});
+  });
+
+  it.each(['_worker', 'legacy:worker', '工'.repeat(42), 'worker@example.com', '!', 'w'.repeat(128)])('accepts note worker IDs in the retained primary-ID grammar: %s', async worker_id => {
+    const item = {...noteItem, worker_id};
+    await expect(search(item, 'note')).resolves.toMatchObject({items: [item]});
+  });
+
+  it.each(['', '.', '..', 'legacy/worker', 'legacy\\worker', 'worker%20', 'worker?query', 'worker#fragment',
+    'worker space', 'worker\u0085space', 'worker\u007f', 'worker\ud800', '工'.repeat(43), 'w'.repeat(129), null])
+  ('rejects invalid retained note worker IDs: %s', async worker_id => {
+    await expect(search({...noteItem, worker_id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it('opens an exact search result with a retained note worker selector', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const item = {...noteItem, worker_id: 'legacy:worker'};
+    const result = {project_id: 'project_one', query: 'backup', kind: 'note', counts: {job: 0, note: 1, finding: 0}, items: [item], has_more: false};
+    const note = {id: item.id, project_id: 'project_one', revision: 1, worker_id: item.worker_id, job_id: '', phase: '', kind: 'source', status: 'pending', created_at: item.at, updated_at: item.at, body: 'backup work', status_reason: ''};
+    const fetched = vi.fn().mockResolvedValueOnce(json(result)).mockResolvedValueOnce(json(note));
+    vi.stubGlobal('fetch', fetched);
+    const found = await client.search({query: 'backup', kind: 'note'});
+    await expect(client.note(found.items[0].id)).resolves.toEqual(note);
+    expect(new URL(String(fetched.mock.calls[1][0])).pathname).toBe('/api/v1/projects/project_one/notes/note_one');
+    const summary = {id: note.id, project_id: note.project_id, revision: note.revision, worker_id: note.worker_id, job_id: note.job_id, phase: note.phase, kind: note.kind, status: note.status, created_at: note.created_at, updated_at: note.updated_at, body_preview: note.body, body_truncated: false};
+    fetched.mockResolvedValueOnce(json({items: [summary], has_more: false}));
+    await expect(client.notes()).resolves.toEqual({items: [summary], has_more: false});
+    for (const worker_id of ['legacy/worker', 'worker space', '工'.repeat(43), 'worker%20', null]) {
+      fetched.mockResolvedValueOnce(json({...note, worker_id}));
+      await expect(client.note(note.id)).rejects.toMatchObject({code: 'invalid_response'});
+    }
+  });
+
+  it.each(['legacy:note', 'note.retained', '工作', '😀'.repeat(32)])('opens retained note identities alongside job and finding hits: %s', async id => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const item = {...noteItem, id, worker_id: 'worker_one'};
+    const result = {project_id: 'project_one', query: 'backup', counts: {job: 1, note: 1, finding: 1}, items: [jobItem, item, findingItem], has_more: false};
+    const note = {id, project_id: 'project_one', revision: 1, worker_id: 'worker_one', job_id: '', phase: '', kind: 'source', status: 'pending', created_at: item.at, updated_at: item.at, body: 'backup work', status_reason: ''};
+    const {body, status_reason: _reason, ...fields} = note;
+    const summary = {...fields, body_preview: body, body_truncated: false};
+    const actor = {actor_id: 'principal_one', actor_worker_id: '', recorded_at: item.at};
+    const fetched = vi.fn().mockResolvedValueOnce(json(result)).mockResolvedValueOnce(json(note))
+      .mockResolvedValueOnce(json({items: [summary], has_more: false}))
+      .mockResolvedValueOnce(json({items: [{...summary, ...actor}], has_more: false}))
+      .mockResolvedValueOnce(json({...note, ...actor}));
+    vi.stubGlobal('fetch', fetched);
+    const found = await client.search({query: 'backup'});
+    expect(found).toEqual(result);
+    await expect(client.note(found.items[1].id)).resolves.toEqual(note);
+    await expect(client.notes()).resolves.toEqual({items: [summary], has_more: false});
+    await expect(client.noteHistory(id)).resolves.toEqual({items: [{...summary, ...actor}], has_more: false});
+    await expect(client.noteRevision(id, 1)).resolves.toEqual({...note, ...actor});
+    const base = '/api/v1/projects/project_one/notes/' + encodeURIComponent(id);
+    expect(new URL(String(fetched.mock.calls[1][0])).pathname).toBe(base);
+    expect(new URL(String(fetched.mock.calls[3][0])).pathname).toBe(base + '/history');
+    expect(new URL(String(fetched.mock.calls[4][0])).pathname).toBe(base + '/history/1');
+  });
+
+  it.each(['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb', '\ud800', '😀'.repeat(33), 'a'.repeat(129)])('rejects unsafe retained note selectors before any request: %s', async id => {
+    await expect(search({...noteItem, id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const fetched = vi.fn();
+    vi.stubGlobal('fetch', fetched);
+    await expect(client.note(id)).rejects.toMatchObject({code: 'invalid_request'});
+    await expect(client.noteHistory(id)).rejects.toMatchObject({code: 'invalid_request'});
+    await expect(client.noteRevision(id, 1)).rejects.toMatchObject({code: 'invalid_request'});
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stricter finding and resource ID grammar', async () => {
+    await expect(search({...findingItem, worker_id: 'legacy:worker'}, 'finding')).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...noteItem, id: 'legacy/note', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...jobItem, job_id: 'legacy:job'})).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it.each(['legacy:job', 'legacy.job', '工作', '.retained', '😀'.repeat(32)])('accepts exact retained job identities in job and linked note results: %s', async job_id => {
+    const job = {...jobItem, id: job_id};
+    const note = {...noteItem, job_id, worker_id: 'legacy:worker'};
+    await expect(search(job)).resolves.toMatchObject({items: [job]});
+    await expect(search(note, 'note')).resolves.toMatchObject({items: [note]});
+  });
+
+  it.each(['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb',
+    '\ud800', '😀'.repeat(33), 'a'.repeat(129), null])('rejects unsafe retained job selectors in both result kinds: %s', async job_id => {
+    await expect(search({...jobItem, id: job_id})).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...noteItem, job_id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it.each(['note', 'finding'] as const)('retains strict worker ID checks on %s items', async kind => {
+    const item = kind === 'note' ? noteItem : findingItem;
+    await expect(search({...item, worker_id: 'worker_one'}, kind)).resolves.toMatchObject({items: [{worker_id: 'worker_one'}]});
+    await expect(search({...item, worker_id: 'legacy/worker'}, kind)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it.each([
+    {...jobItem, worker_id: 'w'.repeat(4096)},
+    {...jobItem, worker_id: '<'.repeat(700)},
+    {...jobItem, worker_id: null},
+    {...jobItem, id: 'legacy/job', worker_id: 'legacy/worker'},
+    {...jobItem, job_id: 'legacy/job', worker_id: 'legacy/worker'},
+  ])('refuses over-budget owners and still validates resource identifiers', async item => {
+    await expect(search(item)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+});
+
+describe('retained note worker filters', () => {
+  it.each(['legacy:worker', 'legacy.worker', '工作', '_worker', '😀'.repeat(32)])('reads the exact retained worker scope %s', async worker_id => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const note = {id:'note_one',project_id:'project_one',revision:1,worker_id,job_id:'',phase:'',kind:'source',status:'pending',created_at:job.created_at,updated_at:job.updated_at,body_preview:'Retained history',body_truncated:false};
+    const response = {items:[note],has_more:false};
+    const fetched = vi.fn(async (input: RequestInfo | URL) => {
+      const request = new URL(String(input));
+      expect(request.pathname).toBe('/api/v1/projects/project_one/notes');
+      expect(request.searchParams.get('worker_id')).toBe(worker_id);
+      return json(response);
+    });
+    vi.stubGlobal('fetch',fetched);
+    await expect(client.notes({worker_id})).resolves.toEqual(response);
+    expect(fetched).toHaveBeenCalledTimes(1);
+    for (const unsafe of ['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb', '\ud800', '😀'.repeat(33), 'a'.repeat(129)]) {
+      await expect(client.notes({worker_id:unsafe})).rejects.toMatchObject({code:'invalid_request'});
+    }
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('retained Changes job IDs', () => {
   it('accepts the service retained primary-ID contract without widening unsafe IDs', async () => {
     setupLocation();
