@@ -639,6 +639,9 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if err = s.save(); err != nil {
 		return result, err
 	}
+	if shared != nil && shared.started != nil {
+		shared.started()
+	}
 	discardOnCancel := false
 	defer func() {
 		if deployInterrupted(ctx, err) {

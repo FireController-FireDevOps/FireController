@@ -204,7 +204,7 @@ type PullSummary struct {
 	// earlier PR in the stack, from the scheduler's latest walk.
 	StackWaits []PullStackWait `json:"stack_waits,omitempty"`
 	// LevelledOff is opt-in with merge status, on one PR's own page only.
-	LevelledOff      *LevelledOff           `json:"levelled_off,omitempty"`
+	LevelledOff      *LevelledOffChannels   `json:"levelled_off,omitempty"`
 	ReviewSize       *reviewsize.Assessment `json:"review_size,omitempty"`
 	mergeStateStatus string
 	autoMerge        *PullAutoMerge

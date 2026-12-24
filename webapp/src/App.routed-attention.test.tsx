@@ -66,8 +66,7 @@ describe('route attention without browser review observations', () => {
     const { html, api } = render(false);
     expect(html).toContain('No review queue yet');
     expect(html).toContain('Routed findings requiring attention');
-    expect(html).toContain('Retained work before first observation');
-    expect(html).toContain('Unassigned work remains unresolved');
+    expect(html).toContain('Open: <strong>1</strong>');
     expect(api.reviewRoute).not.toHaveBeenCalled();
   });
 

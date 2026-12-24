@@ -72,9 +72,9 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 			out = append(out, p)
 		}
 	}
-	// A head the integration branch could not take counts while it is still
-	// the open PR's current head.
-	for _, p := range integrationBlocked(now, enabled) {
+	// A head the integration branch could not take, or whose full CI is
+	// overdue, counts while it is still the open PR's current head.
+	for _, p := range append(integrationBlocked(now, enabled), fullCIBlocked(now)...) {
 		var current bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_pulls c
  JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
@@ -85,13 +85,15 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 		if !current {
 			continue
 		}
-		// The integrator role, when held, resolves these instead of the
-		// PR's review owner.
-		holder, err := inbox.RoleHolder(ctx, tx, p.ProjectID, inbox.RoleIntegrator)
-		if err != nil {
-			return nil, err
+		if p.Reason == "integration_blocked" {
+			// The integrator role, when held, resolves these instead of the
+			// PR's review owner.
+			holder, err := inbox.RoleHolder(ctx, tx, p.ProjectID, inbox.RoleIntegrator)
+			if err != nil {
+				return nil, err
+			}
+			p.Recipient = holder
 		}
-		p.Recipient = holder
 		out = append(out, p)
 	}
 	return out, nil

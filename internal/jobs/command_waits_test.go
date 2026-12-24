@@ -166,7 +166,7 @@ func TestCommandWaitUpgradeKeepsLiveWaits(t *testing.T) {
 		`DROP TABLE job_typed_blockers`,
 		`ALTER TABLE kept RENAME TO job_typed_blockers`,
 		`DROP TABLE job_requesters`,
-		core.JobQuestionsStep[2],
+		oldProjectUsersTableSQL,
 		`UPDATE metadata SET value='21' WHERE key='schema:jobs'`,
 	} {
 		if _, err := f.a.store.DB().Exec(statement); err != nil {

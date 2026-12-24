@@ -153,10 +153,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab](instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController and one for each computer its agents run on, coloured by how it is doing. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** the user selected options 1A and 2A on 12 Dec 2026.
-- **Pinned by:** `webapp/src/health-page.test.tsx` checks visibility in any project, URL filters, details, handoff and writer controls.
+- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to".
+- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, visibility in any project, URL filters, details, handoff and writer controls.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
@@ -361,8 +361,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The queue merge control follows GitHub state, and auto-merge can be set early
 
-- **Rule.** A project writer can merge a clean queued PR after its [review closes](review-workspace.md), and can turn GitHub auto-merge on or off at any time. Turning it on while reviews are open never merges the PR, and works only where GitHub requires the merge gate on its base branch; elsewhere the button stays off and says why on hover. When only the review check holds the PR, the merge label says "After reviews" instead of "Blocked". While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
-- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026; turning it on early and the "After reviews" label 24 Dec 2026.
+- **Rule.** A project writer can merge a clean queued PR after its [review closes](review-workspace.md), and can turn GitHub auto-merge on or off at any time. Turning it on while reviews are open never merges the PR, and works only where GitHub requires the merge gate on its base branch; elsewhere the button stays off and says why on hover. When only the review check holds the PR, the merge label says "After reviews" instead of "Blocked". Buttons in the queue's Scheduling block, menu and popups capitalise each word ("Pause Reviews", "Auto-Merge On"), and "Auto-Merge" is written that way in the merge label too. While the count of incoming findings can't be read, FireController won't merge or turn auto-merge on. The control applies to every base branch. A merged row retains its merged badge and timestamp, when known, without a redundant disabled merge control. A known GitHub refusal greys out the matching action and explains why on hover. Unknown credential access leaves the control available. A draft can't turn auto-merge on, in the browser or through the API. GitHub turns auto-merge off when a PR becomes a draft, and nothing turns it back on.
+- **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026; turning it on early and the "After reviews" label 24 Dec 2026; the capitals 24 Dec 2026 ("I prefer upcase such as Reviews and -Merge On").
 - **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeTurnsAutoMergeOnWhileReviewsAreOpen`, `TestCIReviewCheckHoldsOnlyWhenEveryOtherRequiredCheckPassed`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
 ### A running Hosted review survives source movement
@@ -397,7 +397,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Edit popups open as a centered dialog
 
-- **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
+- **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
 - **Origin.** The user, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
 
@@ -427,14 +427,14 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Review rounds are scored major 5, minor 2, trivial 1
 
-- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. See [the review graphs](browser-experience.md).
-- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
-- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
+- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. [The review graphs](browser-experience.md) show each round as a bar split by severity. Hosted and CLI never share a graph or a scale.
+- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors). The bars and the separate graphs: the user, 24 Dec 2026 ("one can taper to 0 while the other one's still got heaps of findings, so they cannot be mixed").
+- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`, `stacks a bar by severity, keeps a scale for each channel and shows a zero and an unknown round`.
 
 ### "Levelled off" is advice only
 
-- **Rule.** A PR's page says "Levelled off", with the reason beside it, when its last 3 Hosted and CLI rounds together found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
-- **Origin.** The user, 23 Dec 2026.
+- **Rule.** A PR's page says "Levelled off", with the reason beside it, on the Hosted or CLI graph whose last 3 rounds found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Each channel is judged by itself, never together. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
+- **Origin.** The user, 23 Dec 2026. Each channel by itself: the user agreed on 24 Dec 2026.
 - **Pinned by.** `internal/reviews/levelled_off_test.go`: `TestLevelledOffRule`.
 
 ### Findings are listed by severity, then decision
@@ -445,9 +445,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Every person and every agent has their own inbox
 
-- **Rule.** Signing in makes someone's profile, and their [inbox](job-questions.md#people-and-their-inboxes) is there with nothing to claim or set up. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
-- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan.
-- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`.
+- **Rule.** A person's [inbox](job-questions.md#people-and-their-inboxes) is there when they sign in, with nothing to claim or set up. Their profile is made the first time they do something in their own name, so a login that agents use to look at pages never becomes a person. The inbox asks once what to call them, and a login's label is never their name. A person can always change their own name and answer their own questions, whatever worker is selected and without permission to manage the project. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
+- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan. The user, 24 Dec 2026: the name rules, and that agents' logins are not people. Making the profile at the first action instead of at sign-in was our choice.
+- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`, `asks once what to call someone, and never shows the name they started with`; `webapp/src/job-questions-api.test.ts`.
 
 ### A message from a job page goes to the agent that has the job
 
@@ -466,6 +466,18 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** The project banner with the review queue is folded into one bar on a person's own inbox, so the first question shows without scrolling. A tap opens it. Every other page keeps it open.
 - **Origin.** The user, 24 Dec 2026.
 - **Pinned by.** `webapp/src/project-views.test.tsx`: `folds the banner only on the person's own inbox, one tap from open`.
+
+### An answer is confirmed where the question was
+
+- **Rule.** After an answer, a confirmation takes the question's place, with the question, the answer and who got it, until the user leaves the page. The page doesn't jump. A tapped notification puts its question at the top of the screen, just below the page's header, also when it has been answered since. See [where it shows](job-questions.md#where-it-shows).
+- **Origin.** The user, 24 Dec 2026 (the old "Sent to" line was barely noticeable).
+- **Pinned by.** `webapp/src/job-questions.test.tsx`: `confirms an answer where the question was, until the agent asks again`; `internal/jobs/question_push_test.go` for the address a notification opens. Where the page scrolls is checked in the demo with a browser.
+
+### People only read a worker's inbox
+
+- **Rule.** On the website, a worker's inbox shows whether each message is unread, seen or acknowledged, with no button to change that. Only the worker clears its messages, through its own tools, so nobody makes it miss one.
+- **Origin.** The user, 24 Dec 2026 (approved removing "Mark seen" and "Acknowledge").
+- **Pinned by.** `webapp/src/controller-inbox.test.tsx`: `labels the inbox author Controller without a fake worker identity, and only the agent clears its messages`.
 
 ### An agent's login works only as that agent
 
@@ -493,8 +505,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A new question can reach the user's phone
 
-- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
-- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
+- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The choices are a notification with a sound, one without, or off, with the current one marked. Each new question notifies once, and the app's icon shows how many questions need an answer. One icon covers every project. Answers, follow-ups and reminders don't notify.
+- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon); 24 Dec 2026 (asked for a clear choice). The number without a notification is not offered, because Apple shows every notification.
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
 
 ### One question sets a project up, and nothing changes until it is saved
@@ -511,14 +523,20 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The website's pages stay plain
 
-- **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation.
-- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think.").
+- **Rule.** The PR header is only as tall as its content. Above the review queue, Routed Findings and Review states are one line each until opened, and open major findings show in red. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. A Health issue is one line, and opens to first seen, last seen, how often and what can be done; with nothing open it says "Nothing is wrong with FireController or its server." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation.
+- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think."). The two folded lines: the user, 24 Dec 2026, from versions of the queue page on a phone.
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
+
+### A phone's tabs are a bar at the bottom
+
+- **Rule.** On a phone the project tabs are a bar that stays at the bottom of the screen: Delivery, Review queue, Workers, Inbox and More. Workers is never behind More, because a worker's page leads to its inbox. On a computer every tab is one click, in one row sorted into groups. The Inbox number and a mark for an open Health issue show without opening anything. See [Delivery and Project website](browser-experience.md).
+- **Origin.** The user, 24 Dec 2026, from three working versions ("Version 3: Bar at the bottom"). They were worried about losing one-click access as tabs were added.
+- **Pinned by.** `webapp/src/project-tabs.test.tsx`; `TestPackagedBrowserSmoke` checks the bar at 320px and 390px. The space for the iPhone's home bar and hiding for the keyboard are CSS. Gap: neither is tested on a real iPhone.
 
 ### Rejected, deferred and routed each mean one thing
 
-- **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
-- **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"). It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
+- **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, already handled, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
+- **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"); the user agreed to add "already handled" on 24 Dec 2026. It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
 
 ### PR titles open our page, and only the GitHub link opens GitHub

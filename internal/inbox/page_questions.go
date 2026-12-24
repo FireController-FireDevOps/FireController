@@ -156,9 +156,11 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		case toNextHolder:
 			recipient = mailbox
 		}
-		person, err := sessionPerson(ctx, tx, scope)
-		if err != nil {
-			return nil, err
+		var person pagePerson
+		if scope.BrowserSession() {
+			if person.id, person.name, err = core.EnsureLoginUser(ctx, tx, scope.PrincipalID); err != nil {
+				return nil, err
+			}
 		}
 		at := time.Now().UTC().Format(time.RFC3339Nano)
 		if err := ensurePageMailbox(ctx, tx, scope, mailbox, at); err != nil {

@@ -101,6 +101,7 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		engine.SetNamedCIWatchReader(capability.ID, capability.NamedCIWatchReaderAccountID, provider)
 		engine.SetRestacker(capability.ID, reviewruntime.NewRestacker(provider, manager, capability.GitHubCredential()))
 		engine.SetIntegrator(capability.ID, reviewruntime.NewIntegrator(provider, manager, capability.GitHubCredential()))
+		engine.SetFullCIRunner(capability.ID, reviewruntime.NewFullCIRunner(provider))
 		engine.SetRestackPermission(capability.ID, reviewruntime.NewRestackPermission(store, provider, capability.ID))
 		var cli *reviewruntime.CLIDriver
 		var cliAccounts map[string]*reviewruntime.CLIDriver

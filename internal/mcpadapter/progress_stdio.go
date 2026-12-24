@@ -14,12 +14,20 @@ import (
 // cancellation, so bound actual I/O rather than only the notification context.
 const stdioProgressWriteBudget = time.Second
 
+// Bound the entire encoded notification, including the caller's token and
+// escaping. This is a memory bound, not an atomic stream-write guarantee.
+const stdioProgressMaxFrameBytes = 4 << 10
+
 type progressStdioWriter struct {
 	writer         io.Writer
 	progressWriter io.Writer
 	tryProgress    func([]byte) (int, error)
 	mu             sync.Mutex
 	poison         error
+	// An optional send may have started a frame. Own at most one bounded
+	// suffix until the next required write, which already has ordinary
+	// response blocking semantics.
+	pendingProgress []byte
 }
 
 // Select a genuinely deadline-capable progress stream before the SDK starts.
@@ -60,7 +68,21 @@ func (w *progressStdioWriter) Write(data []byte) (int, error) {
 		return 0, w.poison
 	}
 	if !isProgressFrame(data) {
+		if len(w.pendingProgress) != 0 {
+			n, err := w.writer.Write(w.pendingProgress)
+			if n != len(w.pendingProgress) || err != nil {
+				if err == nil {
+					err = io.ErrShortWrite
+				}
+				w.poison = err
+				return 0, err // No bytes of the required frame were written.
+			}
+			w.pendingProgress = nil
+		}
 		return w.writer.Write(data)
+	}
+	if len(data) > stdioProgressMaxFrameBytes || len(w.pendingProgress) != 0 {
+		return len(data), nil
 	}
 	if w.tryProgress != nil {
 		n, err := w.tryProgress(data)
@@ -94,12 +116,19 @@ func (w *progressStdioWriter) finishProgress(data []byte, n int, err error) (int
 	if n == len(data) && err == nil {
 		return n, nil
 	}
-	if n == 0 && (errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) {
+	timedOut := errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
+	if n == 0 && timedOut {
 		return len(data), nil // Nothing went on the wire; safely drop progress.
 	}
-	// A partial JSON frame cannot be withdrawn. Never allow a later result
-	// or notification to append to that frame, even if the SDK ignores the
-	// cancelled notification's error.
+	if n > 0 && n < len(data) && (err == nil || timedOut) {
+		// The prefix is irrevocable. Preserve the exact remaining bytes
+		// before reporting acceptance, and finish them before any required
+		// frame. Optional ticks never block trying to finish this suffix.
+		w.pendingProgress = append([]byte(nil), data[n:]...)
+		return len(data), nil
+	}
+	// An unknown or terminal write failure is still fail closed. Never
+	// append a required frame to a corrupt or indeterminate prefix.
 	if err == nil {
 		err = io.ErrShortWrite
 	}

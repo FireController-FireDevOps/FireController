@@ -1,7 +1,10 @@
 // The page picture browser service. FireController asks it for one picture at a
 // time; it holds no credential, keeps nothing and opens one configured site.
 // The browser starts for the first request and closes once the line is empty.
+import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { connect, createServer as createTunnel } from 'node:net';
+import { join } from 'node:path';
 import { capture, launch, NoPage, SIZES } from './capture.mjs';
 
 const number = (name, fallback) => {
@@ -12,15 +15,24 @@ const number = (name, fallback) => {
 const site = new URL(process.env.FC_PAGE_PICTURE_ORIGIN ?? '');
 const port = number('FC_PAGE_PICTURE_PORT', 8090);
 const host = process.env.FC_PAGE_PICTURE_HOST || '127.0.0.1';
+// The folder FireController shares with a service on its own machine. With it,
+// both directions use Unix sockets and this service needs no network.
+const sockets = process.env.FC_PAGE_PICTURE_SOCKETS || '';
 // Optional address that serves the site inside a private network.
-const connectTo = process.env.FC_PAGE_PICTURE_CONNECT_TO || '';
+let connectTo = process.env.FC_PAGE_PICTURE_CONNECT_TO || '';
 const idle = number('FC_PAGE_PICTURE_IDLE_MS', 15000);
 const limit = number('FC_PAGE_PICTURE_LIMIT_MS', 30000);
-const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(site.hostname);
+const local = (name) => ['127.0.0.1', 'localhost', '[::1]'].includes(name);
+const loopback = local(site.hostname);
 if (process.env.FC_PAGE_PICTURE_ORIGIN !== site.origin || !(site.protocol === 'https:' || loopback))
   throw new Error('FC_PAGE_PICTURE_ORIGIN must be the FireController https origin without a path.');
 if (connectTo && !/^[A-Za-z0-9.-]+:\d{1,5}$/u.test(connectTo))
   throw new Error('FC_PAGE_PICTURE_CONNECT_TO must be HOST:PORT.');
+// The browser sends the sign-in there. Over https the certificate proves where
+// it went; plain HTTP may not leave this machine.
+if (connectTo && site.protocol !== 'https:' && !local(connectTo.split(':')[0]))
+  throw new Error('FC_PAGE_PICTURE_CONNECT_TO may only lead to another address when FC_PAGE_PICTURE_ORIGIN is https.');
+if (sockets && connectTo) throw new Error('FC_PAGE_PICTURE_SOCKETS replaces FC_PAGE_PICTURE_CONNECT_TO. Set only one.');
 
 // Any page of one project; FireController puts the caller's own project in front.
 const PATH =
@@ -28,6 +40,24 @@ const PATH =
 const COOKIE = /^(?:__Host-fc-browser|fc-local-browser)-[0-9a-f]{32}$/u;
 const MAX_IMAGE = 2 << 20;
 const MAX_TEXT = 64 << 10;
+
+// The browser can't open a Unix socket, so a loopback port leads it to the
+// site's socket.
+if (sockets && site.protocol === 'http:') {
+  const tunnel = createTunnel((browserSide) => {
+    const siteSide = connect(join(sockets, 'site.sock'));
+    for (const [from, to] of [
+      [browserSide, siteSide],
+      [siteSide, browserSide],
+    ]) {
+      from.on('error', () => to.destroy());
+      from.on('close', () => to.destroy());
+      from.pipe(to);
+    }
+  });
+  await new Promise((resolve, reject) => tunnel.once('error', reject).listen(0, '127.0.0.1', resolve));
+  connectTo = `127.0.0.1:${tunnel.address().port}`;
+}
 
 // Nothing but the site resolves, so the browser cannot look up another host.
 const sitePort = site.port || (site.protocol === 'https:' ? '443' : '80');
@@ -206,7 +236,11 @@ const server = createServer(async (request, response) => {
   }
 });
 server.requestTimeout = 10000;
-server.listen(port, host, () => console.log(`Page picture service ready on ${host}:${port}`));
+if (sockets) {
+  const path = join(sockets, 'service.sock');
+  rmSync(path, { force: true }); // left by the container before this one
+  server.listen(path, () => console.log('Page picture service ready on its socket'));
+} else server.listen(port, host, () => console.log(`Page picture service ready on ${host}:${port}`));
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.once(signal, async () => {
     server.close();

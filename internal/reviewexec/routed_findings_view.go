@@ -13,11 +13,14 @@ import (
 )
 
 type RoutedFindingCounts struct {
-	Open     int64 `json:"open"`
-	Fixed    int64 `json:"fixed"`
-	Rejected int64 `json:"rejected"`
-	Deferred int64 `json:"deferred"`
-	Resolved int64 `json:"resolved"`
+	Open int64 `json:"open"`
+	// OpenMajor is the part of Open whose source finding is major. Carried and
+	// entry work keeps no severity, so it is never counted here.
+	OpenMajor int64 `json:"open_major"`
+	Fixed     int64 `json:"fixed"`
+	Rejected  int64 `json:"rejected"`
+	Deferred  int64 `json:"deferred"`
+	Resolved  int64 `json:"resolved"`
 }
 
 type RoutedFindingItem struct {
@@ -106,8 +109,9 @@ func (e *Engine) ReadRoutedFindings(ctx context.Context, scope core.Scope, pull 
 		// One pass over the routes gives both: counts always returns its row, and
 		// a page with nothing on it leaves the item columns null.
 		rows, err := tx.QueryContext(ctx, query+`, counts AS (SELECT coalesce(sum(state='open'),0) AS open,coalesce(sum(state='fixed'),0) AS fixed,coalesce(sum(state='rejected'),0) AS rejected,coalesce(sum(state='deferred'),0) AS deferred,coalesce(sum(state='resolved'),0) AS resolved,coalesce(sum(state='invalid'),0) AS invalid FROM selected),
+	major AS (SELECT count(*) AS open FROM selected s JOIN review_finding_routes r ON r.id=s.id JOIN review_execution_evidence e ON e.id=r.source_evidence_id WHERE s.kind='native' AND s.state='open' AND json_extract(e.body_json,'$.capture.review.Findings['||r.finding_index||'].Severity') IN ('high','critical')),
 	page AS (SELECT id,kind,state,target,target_state,revision,created_at FROM selected WHERE (kind,id)>(?,?) ORDER BY kind,id LIMIT ?)
-	SELECT c.open,c.fixed,c.rejected,c.deferred,c.resolved,c.invalid,p.id IS NOT NULL,coalesce(p.id,''),coalesce(p.kind,''),coalesce(p.state,''),coalesce(p.target,0),coalesce(p.target_state,''),coalesce(p.revision,0),coalesce(p.created_at,'') FROM counts c LEFT JOIN page p ORDER BY p.kind,p.id`, pageArgs...)
+	SELECT c.open,m.open,c.fixed,c.rejected,c.deferred,c.resolved,c.invalid,p.id IS NOT NULL,coalesce(p.id,''),coalesce(p.kind,''),coalesce(p.state,''),coalesce(p.target,0),coalesce(p.target_state,''),coalesce(p.revision,0),coalesce(p.created_at,'') FROM counts c CROSS JOIN major m LEFT JOIN page p ORDER BY p.kind,p.id`, pageArgs...)
 		if err != nil {
 			return err
 		}
@@ -116,7 +120,7 @@ func (e *Engine) ReadRoutedFindings(ctx context.Context, scope core.Scope, pull 
 		for rows.Next() {
 			var item RoutedFindingItem
 			var present bool
-			if err = rows.Scan(&out.Counts.Open, &out.Counts.Fixed, &out.Counts.Rejected, &out.Counts.Deferred, &out.Counts.Resolved, &invalidCount, &present, &item.ID, &item.Kind, &item.State, &item.TargetPullNumber, &item.TargetState, &item.Revision, &item.CreatedAt); err != nil {
+			if err = rows.Scan(&out.Counts.Open, &out.Counts.OpenMajor, &out.Counts.Fixed, &out.Counts.Rejected, &out.Counts.Deferred, &out.Counts.Resolved, &invalidCount, &present, &item.ID, &item.Kind, &item.State, &item.TargetPullNumber, &item.TargetState, &item.Revision, &item.CreatedAt); err != nil {
 				break
 			}
 			if present {

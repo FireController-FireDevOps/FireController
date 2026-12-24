@@ -117,6 +117,8 @@ The [packaged publication fixture](publication_test.go) withdraws a disposable p
 
 ## Subagent review reports
 
+`make browser-smoke` also runs `TestPackagedEditorialBrowserSmoke`: the Project page, its editorial content and its refusal of invalid pages, in Chromium.
+
 `make browser-smoke` also runs `TestPackagedSubagentReportsSmoke` against the already built binaries. It records, decides and fixes a subagent review through the CLI and MCP, restarts the daemon, then opens the Review queue in Chromium, follows the PR's title to our PR page and checks the finding there.
 
 ## Additive prepared review transfer

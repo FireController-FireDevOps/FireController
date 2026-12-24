@@ -34,6 +34,15 @@ function render(message: Message, inbox = false, writes = true, flags = { seen: 
     has_more: false,
   });
   client.setQueryData([...key, 'inbox', ''], { items: [item], has_more: false });
+  const older = {
+    ...item,
+    id: 'message_older',
+    conversation_id: 'conversation_older',
+    preview: 'Handled long ago',
+    seen: true,
+    acknowledged: true,
+  };
+  client.setQueryData([...key, 'inbox', '', 'all'], { items: [item, older], has_more: false });
   client.setQueryData([...key, 'workers', ''], {
     items: [{ id: 'worker_sender', project_id: 'project_one', name: 'Builder' }],
     has_more: false,
@@ -41,8 +50,6 @@ function render(message: Message, inbox = false, writes = true, flags = { seen: 
   const api = {
     browserCapabilities: { allow_writes: writes, can_edit_presentation: false },
     sendMessage: vi.fn(),
-    markMessageSeen: vi.fn(),
-    acknowledgeMessage: vi.fn(),
   };
   const session = {
     project: { id: 'project_one' },
@@ -69,23 +76,25 @@ function render(message: Message, inbox = false, writes = true, flags = { seen: 
   }
 }
 describe('Controller notifications in existing message views', () => {
-  it('labels the inbox author Controller and retains ordinary seen/ack controls without a fake worker identity', () => {
+  it('labels the inbox author Controller without a fake worker identity, and only the agent clears its messages', () => {
     const { html, api } = render(controller, true);
     expect(html).toContain('<strong>Controller</strong>');
     expect(html).toContain('aria-label="Read conversation from Controller"');
     expect(html).toContain('>Report</span>');
-    expect(html).toContain('Mark seen');
-    expect(html).toContain('Acknowledge');
+    expect(html).toContain('>Unread</span>');
+    expect(html).not.toMatch(/Mark seen|>Acknowledge</u);
     expect(html).toContain('**Review ready** &lt;script&gt;literal&lt;/script&gt;');
     expect(html).not.toContain('title=""');
     expect(html).not.toContain('>Reply</button>');
     expect(api.sendMessage).not.toHaveBeenCalled();
-    expect(api.markMessageSeen).not.toHaveBeenCalled();
-    expect(api.acknowledgeMessage).not.toHaveBeenCalled();
     const settled = render(controller, true, true, { seen: true, acknowledged: true }).html;
     expect(settled).toContain('Acknowledged');
-    expect(settled).not.toContain('Mark seen');
-    expect(settled).not.toContain('>Acknowledge</button>');
+  });
+  it('lists waiting messages first, and each message once', () => {
+    const { html } = render(controller, true);
+    expect(html.match(/inbox\/conversation_one"/g)).toHaveLength(1);
+    expect(html.indexOf('conversation_one')).toBeLessThan(html.indexOf('Other messages, newest first'));
+    expect(html.indexOf('Handled long ago')).toBeGreaterThan(html.indexOf('Other messages, newest first'));
   });
   it('shows how long ago a message was sent, with the exact time on hover', () => {
     vi.useFakeTimers({ now: Date.parse(at) + 3 * 3600000 });
@@ -134,10 +143,8 @@ describe('Controller notifications in existing message views', () => {
     expect(render(worker, false, false).html).not.toContain('>Reply</button>');
     const readOnly = render(controller, true, false).html;
     expect(readOnly).toContain('Read conversation from Controller');
-    expect(readOnly).not.toContain('Mark seen');
-    expect(readOnly).not.toContain('>Acknowledge</button>');
   });
-  it.each(['open', 'answered', 'closed'] as const)('shows question state %s without a generic ack action', (state) => {
+  it.each(['open', 'answered', 'closed'] as const)('shows question state %s', (state) => {
     const question: Message = {
       ...controller,
       origin_kind: undefined,
@@ -152,11 +159,8 @@ describe('Controller notifications in existing message views', () => {
       expect(html).toContain(
         `Question<span class="review-detail-gap">, </span>${state[0].toUpperCase()}${state.slice(1)}`,
       );
-      expect(html).not.toContain('>Acknowledge</button>');
       if (state === 'closed' && !inbox) expect(html).toContain('Superseded by &lt;later work&gt;');
       if (!inbox) expect(html).toContain('>Reply</button>');
-      else if (open) expect(html).toContain('Mark seen');
-      else expect(html).not.toContain('Mark seen');
     }
   });
 });

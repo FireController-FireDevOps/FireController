@@ -932,12 +932,12 @@ describe('truthful stored review presentation', () => {
       merge_status: { state: 'blocked' as const, reason: 'github_blocked' },
     };
     const label = (selected: ReviewPullSummary, reviewClosed = false) =>
-      />((?:Auto-m|M)erge: [^<]+)<\/span>/u.exec(
+      />((?:Auto-M|M)erge: [^<]+)<\/span>/u.exec(
         markup(<ReviewPullFacts pull={selected} reviewClosed={reviewClosed} />),
       )?.[1];
     expect(label(held)).toBe('Merge: After reviews');
     const auto_merge = { method: 'merge' as const, enabled_by: 'fixture' };
-    expect(label({ ...held, merge_status: { ...held.merge_status, auto_merge } })).toBe('Auto-merge: After reviews');
+    expect(label({ ...held, merge_status: { ...held.merge_status, auto_merge } })).toBe('Auto-Merge: After Reviews');
     // Anything else holding it keeps its own label.
     expect(label({ ...held, observation: { ...observation, ci_review_check: 'required' } })).toBe('Merge: Blocked');
     expect(label({ ...held, observation })).toBe('Merge: Blocked');

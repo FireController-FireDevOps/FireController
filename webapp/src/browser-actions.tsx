@@ -5,7 +5,7 @@ import { Link } from 'react-router';
 import { ApiError } from './api';
 import { newSessionID } from './browser-session';
 import { signalFor, useWorkspace } from './workspace';
-import type { InboxItem, Message } from './types';
+import type { Message } from './types';
 import './browser-actions.css';
 
 export type RetainedAction<T> = {
@@ -212,7 +212,7 @@ export function actionErrorText(error: unknown): string {
     if (error.outcomeUnknown)
       return 'The result is unknown. Retry this exact action using the retained key and content.';
     if (error.status === 403)
-      return 'This action is not permitted for this connection or selected worker. Your readable connection remains open.';
+      return 'This login isn’t allowed to do that, so nothing changed. Sign in with one that is, or ask someone who manages the project.';
     if (error.code === 'no_role_holder')
       return 'This role has no active holder. Choose a worker directly or assign the role before sending.';
     if (error.code === 'job_unassigned') return 'This job has no assigned worker. Choose a worker or role instead.';
@@ -417,52 +417,5 @@ export function MessageComposer({ reply }: { reply?: Message }) {
         </form>
       )}
     </section>
-  );
-}
-
-export function RecipientActions({ item }: { item: InboxItem }) {
-  const { session, key } = useWorkspace();
-  const queryClient = useQueryClient();
-  const worker = session.worker?.id ?? '';
-  const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
-  };
-  const seen = useBrowserAction<{ worker: string; id: string }, unknown>(
-    JSON.stringify([worker, 'seen', item.id]),
-    (input, actionKey, signal) => session.api.markMessageSeen(input.worker, input.id, actionKey, signal),
-    refresh,
-  );
-  const ack = useBrowserAction<{ worker: string; id: string }, unknown>(
-    JSON.stringify([worker, 'ack', item.id]),
-    (input, actionKey, signal) => session.api.acknowledgeMessage(input.worker, input.id, actionKey, signal),
-    refresh,
-  );
-  if (!worker || !session.api.browserCapabilities.allow_writes || item.recipient_worker_id !== worker) return null;
-  return (
-    <div className="recipient-actions">
-      {(!item.seen || seen.locked) && (
-        <button type="button" disabled={seen.busy || seen.done} onClick={() => void seen.run({ worker, id: item.id })}>
-          {seen.busy ? 'Recording…' : seen.locked ? 'Retry exact seen' : 'Mark seen'}
-        </button>
-      )}
-      {item.kind !== 'question' && (!item.acknowledged || ack.locked) && (
-        <button type="button" disabled={ack.busy || ack.done} onClick={() => void ack.run({ worker, id: item.id })}>
-          {ack.busy ? 'Recording…' : ack.locked ? 'Retry exact acknowledgement' : 'Acknowledge'}
-        </button>
-      )}
-      <ActionNotice error={seen.error || ack.error} done={seen.done || ack.done}>
-        Message state recorded.
-      </ActionNotice>
-      {seen.retained?.uncertain && (
-        <p className="field-note">
-          Seen recovery key: <code>{seen.retained.key}</code>
-        </p>
-      )}
-      {ack.retained?.uncertain && (
-        <p className="field-note">
-          Acknowledgement recovery key: <code>{ack.retained.key}</code>
-        </p>
-      )}
-    </div>
   );
 }

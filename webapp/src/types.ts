@@ -56,6 +56,7 @@ export interface JobOptions extends PageOptions {
 export interface InboxOptions extends PageOptions {
   unread?: boolean;
   unacknowledged?: boolean;
+  newest?: boolean;
 }
 export type LiveStatus = 'connecting' | 'live' | 'reconnecting' | 'closed';
 export interface WatchCallbacks {

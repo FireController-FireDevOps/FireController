@@ -25,15 +25,8 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	}
 	for _, domain := range executionDomains {
 		var steps [][]string
-		switch domain {
-		case "review_execution":
+		if domain == "review_execution" {
 			steps = [][]string{core.AttemptStartedAheadStep}
-		case "review_scheduling":
-			steps = [][]string{core.AutoEnrollStep}
-		case "review_route_policy":
-			steps = [][]string{core.RouteEntriesStep}
-		case "review_execution_indexes":
-			steps = [][]string{core.PlanningIndexesStep, core.FindingRouteBasisIndexesStep, core.DeferredFindingIndexStep}
 		}
 		if err := store.EnsureSchema(ctx, domain, steps...); err != nil {
 			return err

@@ -704,21 +704,6 @@
   color: var(--fc-hero_muted, #f7d9d5);
   margin: 18px 0 0;
 }
-.project-identity .project-introduction-link {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  margin: 24px 0 0 auto;
-  text-align: right;
-  font-family: ui-sans-serif, system-ui, sans-serif;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: var(--fc-hero_text, #fff);
-  text-decoration: underline;
-}
-.project-identity .project-introduction-link:hover {
-  color: var(--fc-hero_text, #fff);
-}
 @media (max-width: 650px) {
   .delivery-hero > .project-introduction .hero-project {
     padding: 24px;
@@ -739,10 +724,6 @@
 }
 .skeleton-hero .project-introduction-text .skeleton-ink:last-child {
   width: 80%;
-}
-.skeleton-hero .project-introduction-link .skeleton-ink {
-  width: 9em;
-  height: 1.6em;
 }
 
 /* One soft status badge occupies the header corner without adding a line. */

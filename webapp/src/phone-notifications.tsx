@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from './api';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { useBrowserAction } from './browser-actions';
+import { QuestionNotice } from './question-zones';
 import type { MyQuestions } from './types';
 import { newSessionID } from './browser-session';
 import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
@@ -23,6 +23,30 @@ export function showIconNumber(count: number): void {
   void (count ? badge.setAppBadge?.(count) : badge.clearAppBadge?.())?.catch(() => {});
 }
 
+/**
+ * Takes this phone's notifications for settled questions away, also ones that
+ * were settled on another device. Only when the app is open: Apple allows no
+ * message that shows nothing. Notifications arrive the same whether this works
+ * or not.
+ */
+export async function clearSettledNotifications(
+  questions: Pick<MyQuestions, 'waiting_for_agent' | 'closed'>,
+): Promise<void> {
+  try {
+    if (!(await pushManager()?.getSubscription())) return;
+    const registration = await navigator.serviceWorker.register('/notifications.js', {
+      scope: '/',
+      updateViaCache: 'none',
+    });
+    // A question that isn't listed may be newer than this list, so it stays.
+    const settled = new Set([...questions.waiting_for_agent, ...questions.closed].map((question) => question.id));
+    for (const notification of await registration.getNotifications())
+      if (settled.has(notification.tag)) notification.close();
+  } catch {
+    // The notification stays until the user clears it.
+  }
+}
+
 /** Stops this device's notifications before its user signs out. */
 export async function forgetDevice(
   api: Pick<WorkspaceValue['session']['api'], 'questionDevices' | 'changeQuestionDevice'>,
@@ -37,20 +61,27 @@ export async function forgetDevice(
 }
 
 const refusals: Record<string, string> = {
-  too_many_devices: 'Ten devices already show your questions. Turn one off first.',
-  unsupported_device:
-    'This browser can’t show questions as notifications. On an iPhone, open the site from its Home Screen icon.',
+  too_many_devices: 'Ten icons already get your questions. Turn one off first.',
+  unsupported_device: 'This browser can’t notify you. On an iPhone, open the site from its Home Screen icon.',
 };
 
-/** The switch for this phone or computer, in the user's own inbox. */
-export function PhoneNotifications({ user }: { user: NonNullable<MyQuestions['user']> }) {
+type Choice = 'sound' | 'quiet' | 'off';
+// Apple shows every notification, so there is no choice for the number alone.
+const choices: [Choice, string][] = [
+  ['sound', 'Notification with sound'],
+  ['quiet', 'Notification without sound'],
+  ['off', 'No notification'],
+];
+
+/** What this Home Screen icon does about new questions, in the user's own inbox. */
+export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
   const manager = pushManager();
   const [endpoint, setEndpoint] = useState<string>();
   const [problem, setProblem] = useState('');
   const query = useQuery({
-    queryKey: [...key, 'question-devices', user.id],
+    queryKey: [...key, 'question-devices', user?.id ?? ''],
     queryFn: ({ signal }) => session.api.questionDevices(signalFor(session, signal)),
     enabled: Boolean(manager),
   });
@@ -73,8 +104,8 @@ export function PhoneNotifications({ user }: { user: NonNullable<MyQuestions['us
   if (!manager)
     return isPhone() ? (
       <p className="question-meta">
-        To see the number of questions on your phone’s icon, add this site to your Home Screen and open it from there.
-        This needs iOS 26 or later.
+        To get agents’ questions on this phone, add this site to your Home Screen and open it from there. This needs iOS
+        26 or later.
       </p>
     ) : null;
   const device = query.data?.devices.find((item) => item.endpoint === endpoint);
@@ -83,7 +114,7 @@ export function PhoneNotifications({ user }: { user: NonNullable<MyQuestions['us
     try {
       // The phone only asks for permission straight after a tap.
       if ((await Notification.requestPermission()) !== 'granted') {
-        setProblem('Notifications are blocked for this site. Allow them in the device’s settings, then try again.');
+        setProblem('Notifications are blocked for this site. Allow them in your phone’s settings, then try again.');
         return;
       }
       let subscription = await manager.getSubscription();
@@ -97,7 +128,7 @@ export function PhoneNotifications({ user }: { user: NonNullable<MyQuestions['us
       setEndpoint(subscription.endpoint);
       await action.run({ endpoint: subscription.endpoint, p256dh, auth, silent });
     } catch {
-      setProblem('This device could not turn on notifications. Try again.');
+      setProblem('Notifications couldn’t be turned on. Try again.');
     }
   };
   const turnOff = async (id: string) => {
@@ -106,35 +137,39 @@ export function PhoneNotifications({ user }: { user: NonNullable<MyQuestions['us
     await action.run({ remove: id });
   };
   const retained = action.retained?.input;
-  const refusal =
-    action.error instanceof ApiError && !action.error.outcomeUnknown ? refusals[action.error.code] : undefined;
+  const now: Choice = !device ? 'off' : device.silent ? 'quiet' : 'sound';
+  const asked: Choice | undefined = retained && ('remove' in retained ? 'off' : retained.silent ? 'quiet' : 'sound');
+  const choose = (choice: Choice) => {
+    if (choice === 'off') return device && turnOff(device.id);
+    return save(choice === 'quiet');
+  };
   return (
-    <section className="panel question-setup" aria-label="Notifications on this device">
+    <section className="panel question-setup" aria-label="Notifications on this icon">
       <ReadState error={query.error} loading={false} empty={false} retained>
         {query.data && endpoint !== undefined && (
           <>
-            <p>
-              {device
-                ? 'This device shows how many questions need your answer, and tells you about each new one.'
-                : 'This device can show how many questions need your answer on the app’s icon, and tell you about each new one.'}
+            <fieldset disabled={action.locked}>
+              <legend>When an agent asks you something</legend>
+              {choices.map(([choice, label]) => (
+                <label key={choice}>
+                  <input
+                    type="radio"
+                    name="question-notifications"
+                    checked={(asked ?? now) === choice}
+                    onChange={() => void choose(choice)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </fieldset>
+            <p className="question-meta">
+              With either kind of notification, the app’s icon also shows how many questions need your answer. This icon
+              covers all your projects, so you don’t need to turn on another one on this phone.
             </p>
-            {device?.failed_at && <p>The last notification to this device could not be sent.</p>}
-            {retained && !action.busy ? (
+            {device?.failed_at && <p>The last notification couldn’t be sent here.</p>}
+            {retained && !action.busy && (
               <button type="button" className="primary" onClick={() => void action.run(retained)}>
-                Retry exact change
-              </button>
-            ) : device ? (
-              <div className="question-options">
-                <button type="button" disabled={action.locked} onClick={() => void save(!device.silent)}>
-                  {device.silent ? 'Buzz for new questions' : 'Stop buzzing, keep the number'}
-                </button>
-                <button type="button" disabled={action.locked} onClick={() => void turnOff(device.id)}>
-                  Turn off on this device
-                </button>
-              </div>
-            ) : (
-              <button type="button" className="primary" disabled={action.locked} onClick={() => void save(false)}>
-                Turn on for this device
+                Try again
               </button>
             )}
             {problem && (
@@ -142,13 +177,7 @@ export function PhoneNotifications({ user }: { user: NonNullable<MyQuestions['us
                 {problem}
               </p>
             )}
-            {refusal ? (
-              <p className="notice" role="alert">
-                {refusal}
-              </p>
-            ) : (
-              <ActionNotice error={action.error} />
-            )}
+            <QuestionNotice error={action.error} texts={refusals} />
           </>
         )}
       </ReadState>
