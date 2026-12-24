@@ -1707,6 +1707,8 @@ export function Workspace({
     <WorkspaceContext.Provider value={value}>
       <RestoringReadingPosition.Provider value={restoringPosition}>
         <main ref={readingRoot} className="workspace">
+          {/* Above the queue, which fills a phone's first screens. */}
+          {!publicPreview && pathname === home && !legacyQueueLink && <MissingContactsNotice />}
           {!publicPreview &&
             (ownInboxOpen(pathname, location.search) ? (
               <FoldedHero name={projectName} label={reviewsHeading}>
@@ -1743,7 +1745,6 @@ export function Workspace({
             <NavLink to={`${home}/settings`}>Settings</NavLink>
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
-          {pathname === home && !legacyQueueLink && <MissingContactsNotice />}
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
             <section className="notice" role="status">
