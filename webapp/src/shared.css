@@ -48,3 +48,54 @@
   padding: 4px 9px;
   font-size: 0.84rem;
 }
+
+/* One closed bar that opens in place: a `details`, or a section whose button
+   swaps it for the open version. */
+.fold {
+  border: 1px solid var(--fc-surface_border, #c8c7c4);
+  background: var(--fc-surface_background, #f7f6f3);
+}
+.fold > :is(summary, button) {
+  display: flex;
+  position: relative;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 36px 8px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fc-surface_text, #242832);
+  font-size: 0.9rem;
+  font-weight: 700;
+  list-style: none;
+  text-align: left;
+  white-space: nowrap;
+}
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+.fold > :is(summary, button)::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 17px;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.fold[open] > summary::after {
+  top: calc(50% - 2px);
+  rotate: 225deg;
+}
+
+/* A line inside a card that opens in place. */
+summary {
+  cursor: pointer;
+  font-weight: 650;
+}

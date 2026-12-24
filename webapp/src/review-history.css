@@ -194,9 +194,6 @@
   font-size: 0.8rem;
   margin-top: 10px;
 }
-.review-comparison-details summary {
-  cursor: pointer;
-}
 .review-finding-compact {
   list-style: none;
   padding: 12px 0;
@@ -246,10 +243,6 @@
   font-size: 0.8rem;
   margin-top: 8px;
   min-width: 0;
-}
-.review-finding-disclosure > summary {
-  cursor: pointer;
-  font-weight: 650;
 }
 .review-finding-disclosure[open] > summary {
   margin-bottom: 8px;
@@ -420,10 +413,6 @@
 }
 .review-detail-technical > details {
   flex: 1 1 260px;
-}
-.review-detail-technical summary {
-  cursor: pointer;
-  font-weight: 650;
 }
 .review-detail-technical .review-ref-grid {
   margin-top: 12px;

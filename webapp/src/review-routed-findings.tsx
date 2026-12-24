@@ -517,7 +517,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   if (folded && page && !query.error)
     return (
       <section
-        className={`review-routed-folded${major ? ' review-routed-folded-major' : ''}`}
+        className={`fold review-routed-folded${major ? ' review-routed-folded-major' : ''}`}
         aria-label="Routed findings requiring attention"
       >
         <button ref={unfold} type="button" aria-expanded={false} onClick={() => fold(true)}>

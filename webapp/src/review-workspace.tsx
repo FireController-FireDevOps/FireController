@@ -178,7 +178,7 @@ function reviewAttemptReason(attempt: ReviewAttemptSummary): string | undefined 
 function ReviewNotice({ history = false }: { history?: boolean }) {
   const { home } = useWorkspace();
   return (
-    <details className="review-guide review-guide-folded">
+    <details className="review-guide fold">
       {/* Opens in place: the page must not follow the queue below it. */}
       <summary onClick={notifyReadingNavigation}>Review states</summary>
       <dl>
@@ -4021,7 +4021,7 @@ function ReviewRunRecord({ value, head }: { value: ReviewRunDetail; head?: strin
     ],
   ];
   return (
-    <details className="review-guide review-guide-folded review-run-record">
+    <details className="review-guide fold review-run-record">
       <summary onClick={notifyReadingNavigation}>Run details</summary>
       {!!value.started_ahead_of?.length && <p>{startedAheadText(value.started_ahead_of)}</p>}
       <dl>

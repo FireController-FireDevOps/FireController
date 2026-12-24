@@ -2266,10 +2266,6 @@ select {
   background: #fde7e7;
   color: #5a0c0c;
 }
-.health-banner > summary {
-  cursor: pointer;
-  font-weight: 650;
-}
 .health-banner ul {
   margin: 6px 0 0;
   padding-left: 20px;
