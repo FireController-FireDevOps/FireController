@@ -207,7 +207,7 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 }
 
 func (x *Index) findRanked(ctx context.Context, project, expression, kind string, offset, requested, limit int64, counts *Counts, indexing *bool, page *rankPage) ([]hit, error) {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	ctx, cancel := context.WithTimeout(ctx, x.limit)
 	defer cancel()
 	// Two at a time, so searching cannot take the server over.
 	select {
