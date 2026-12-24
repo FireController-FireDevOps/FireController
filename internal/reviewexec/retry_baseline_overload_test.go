@@ -21,14 +21,40 @@ func TestRetryBaselineRetriesReaderSaturation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	released := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		_ = conn.Close()
+		<-done
+	})
+	before := f.store.DB().Stats().WaitCount
+	var anchor *Anchor
 	go func() {
-		time.Sleep(2500 * time.Millisecond)
-		conn.Close()
-		close(released)
+		defer close(done)
+		anchor, err = f.e.RetryBaseline(ctx, attemptProject, receipt.ID)
 	}()
-	anchor, err := f.e.RetryBaseline(t.Context(), attemptProject, receipt.ID)
-	<-released
+	// Keep the sole reader checked out until the integration call actually
+	// starts its second acquisition wait. A delayed first call cannot pass.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for f.store.DB().Stats().WaitCount < before+2 {
+		select {
+		case <-done:
+			t.Fatal("retry baseline returned before a second reader wait", anchor, err)
+		case <-ctx.Done():
+			t.Fatal("retry baseline did not start a second reader wait", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if closeErr := conn.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("retry baseline did not finish after releasing the reader", ctx.Err())
+	}
 	if err != nil || anchor != nil {
 		t.Fatal("retry baseline did not survive reader saturation", anchor, err)
 	}
