@@ -71,7 +71,21 @@ describe('read-only coordination rendering', () => {
     const views = (worker_id: string) => [
       render(<NoteContent value={{ ...note, worker_id }} home={home} />),
       render(<NoteSummaryRows rows={[{ ...summary, worker_id }]} home={home} />),
-      render(<NoteHistoryRows rows={[{ ...summary, worker_id, actor_id: recorded.actor_id, actor_worker_id: recorded.actor_worker_id, recorded_at: recorded.recorded_at }]} home={home} noteId={note.id} />),
+      render(
+        <NoteHistoryRows
+          rows={[
+            {
+              ...summary,
+              worker_id,
+              actor_id: recorded.actor_id,
+              actor_worker_id: recorded.actor_worker_id,
+              recorded_at: recorded.recorded_at,
+            },
+          ]}
+          home={home}
+          noteId={note.id}
+        />,
+      ),
       render(<NoteRevisionContent value={{ ...recorded, worker_id }} home={home} />),
     ];
     for (const selector of ['legacy:worker', 'legacy.worker', '工作', '_worker', '-worker']) {
@@ -86,7 +100,6 @@ describe('read-only coordination rendering', () => {
       }
     }
   });
-
 
   it('keeps compact previews distinct from complete content, even when not truncated', () => {
     const html = render(
