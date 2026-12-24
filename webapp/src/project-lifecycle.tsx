@@ -131,7 +131,7 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
         <code>{item.id}</code>
       </div>
       <span className={`credential-level credential-level-${level.value}`}>{level.label}</span>
-      <div className="credential-actions">
+      <div className="credential-actions small-buttons">
         <CredentialLabelEditor item={item} />
         {!item.yours && <CredentialAccessEditor item={item} />}
         {!item.yours &&

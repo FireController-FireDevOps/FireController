@@ -2,7 +2,7 @@
   margin-top: 28px;
 }
 .phone-alerts .section-heading h3 {
-  font-size: 1rem;
+  font-size: var(--text-xl);
   margin: 0;
 }
 .phone-alerts > details > summary {

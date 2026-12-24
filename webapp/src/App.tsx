@@ -1776,7 +1776,7 @@ function JobWorkerFilter({ selected, select }: { selected: string; select(worker
         </button>
       )}
       {(paging.number > 1 || query.data?.has_more) && (
-        <div className="worker-option-pages">
+        <div className="worker-option-pages small-buttons">
           <span>Workers page {paging.number}</span>
           <button type="button" disabled={paging.number === 1 || query.isFetching} onClick={paging.previous}>
             Previous workers

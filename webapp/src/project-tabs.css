@@ -26,7 +26,7 @@
 @media (min-width: 1200px) {
   .tab-group + .tab-group:not(:last-child) {
     padding-left: 9px;
-    border-left: 1px solid var(--fc-surface_border, #cccbc8);
+    border-left: 1px solid var(--fc-surface_border, #cfccc7);
   }
   .tab-group:last-child {
     margin-left: auto;
@@ -85,7 +85,7 @@
     height: 51px;
     padding: 0 3px;
     border-radius: 8px;
-    color: var(--fc-surface_muted, #63636c);
+    color: var(--fc-surface_muted, #666874);
     font-size: 0.68rem;
     font-weight: 700;
     line-height: 1.3;

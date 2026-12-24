@@ -28,11 +28,11 @@
 }
 .job-result-done {
   border-color: transparent;
-  background: var(--fc-completed_background, #dfe8dc);
+  background: var(--fc-completed_background, #e1e7db);
 }
 .job-dropped {
   border-color: transparent;
-  background: var(--fc-parked_background, #e9e4da);
+  background: var(--fc-parked_background, #e5e0d4);
 }
 .job-result > h3 + * {
   margin-bottom: 7px;

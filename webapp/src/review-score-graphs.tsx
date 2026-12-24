@@ -262,7 +262,7 @@ function ScoreGraph({
           pick={(index) => (index === picked ? setOpen(undefined) : pick(index))}
         />
       ) : (
-        <p className="review-empty">No completed rounds.</p>
+        <p className="empty-line">No completed rounds.</p>
       )}
       {shown && (
         <div className="review-score-detail">
