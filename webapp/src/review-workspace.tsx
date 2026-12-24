@@ -125,6 +125,7 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
+import { notifyReadingNavigation } from './reading-position';
 import { acceptedSeverityForDisplay, ReviewLevelledOffLine, ReviewScoreGraphs } from './review-score-graphs';
 import { refreshEvery, retryOverloaded } from './read-retry';
 
@@ -174,8 +175,9 @@ function reviewAttemptReason(attempt: ReviewAttemptSummary): string | undefined 
 function ReviewNotice({ history = false }: { history?: boolean }) {
   const { home } = useWorkspace();
   return (
-    <aside className="review-guide" aria-label="Reading the review queue">
-      <h3>Review states</h3>
+    <details className="review-guide review-guide-folded">
+      {/* Opens in place: the page must not follow the queue below it. */}
+      <summary onClick={notifyReadingNavigation}>Review states</summary>
       <dl>
         <div>
           <dt>Checking limits</dt>
@@ -236,7 +238,7 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
           </>
         )}
       </p>
-    </aside>
+    </details>
   );
 }
 function ReviewProvenance({ value }: { value: ReviewSnapshot }) {

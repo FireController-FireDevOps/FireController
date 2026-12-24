@@ -894,7 +894,7 @@ export const gallery: DemoProject = {
       project_id: own.id,
       view: 'attention',
       pull_number: 0,
-      counts: { open: 3, fixed: 1, rejected: 1, deferred: 1, resolved: 1 },
+      counts: { open: 3, open_major: 1, fixed: 1, rejected: 1, deferred: 1, resolved: 1 },
       items: routes,
       has_more: false,
     },

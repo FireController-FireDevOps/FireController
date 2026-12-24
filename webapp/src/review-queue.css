@@ -7,13 +7,6 @@
   font-size: 0.72rem;
   line-height: 1.45;
 }
-.review-guide h3 {
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  margin: 0 0 6px;
-  color: var(--fc-surface_text, #242832);
-}
 .review-guide dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
@@ -700,4 +693,47 @@
 /* A new commit keeps the previous head's lane box, dimmed, until its own progress loads. */
 .review-lane-state-stale {
   opacity: 0.5;
+}
+
+/* One line, like the folded routed findings above it. */
+.review-guide-folded {
+  padding: 0;
+  border: 1px solid var(--fc-surface_border, #c8c7c4);
+  background: var(--fc-surface_background, #f7f6f3);
+}
+.review-guide-folded > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 14px;
+  color: var(--fc-surface_text, #242832);
+  font-size: 0.9rem;
+  font-weight: 700;
+  list-style: none;
+  cursor: pointer;
+}
+.review-guide-folded > summary::-webkit-details-marker {
+  display: none;
+}
+.review-guide-folded > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin: -4px 3px 0 auto;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.review-guide-folded[open] > summary::after {
+  margin-top: 4px;
+  rotate: 225deg;
+}
+.review-guide-folded > :not(summary) {
+  margin-inline: 14px;
+}
+.review-guide-folded > :last-child {
+  margin-bottom: 14px;
+}
+.review-routed-folded + .review-guide-folded {
+  margin-top: -8px;
 }
