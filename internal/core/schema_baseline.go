@@ -1012,6 +1012,7 @@ var baselineSchema = []string{
 	`CREATE TABLE review_automatic_selections(selection_id TEXT PRIMARY KEY REFERENCES review_selections(id),project_id TEXT NOT NULL REFERENCES projects(id),scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),basis_sha256 TEXT NOT NULL CHECK(length(basis_sha256)=64),settled_basis_sha256 TEXT NOT NULL DEFAULT '',pull_number INTEGER NOT NULL DEFAULT 0 CHECK(pull_number BETWEEN 0 AND 2147483647),pull_basis_sha256 TEXT NOT NULL DEFAULT '',actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,credential_id TEXT NOT NULL,UNIQUE(project_id,basis_sha256))`,
 	reviewAutoEnrollTableSQL,
 	reviewMergeCIPassesTableSQL,
+	reviewCIGateOnlyFailuresTableSQL,
 	`CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`,
 	`CREATE TABLE review_intent_rebindings(successor_operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),predecessor_operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),root_operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),intent_created_at TEXT NOT NULL,not_before TEXT NOT NULL,cli_exhaustions INTEGER NOT NULL CHECK(cli_exhaustions BETWEEN 0 AND 3),source_retries INTEGER NOT NULL CHECK(source_retries BETWEEN 0 AND 3),depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 1000),rebound_at TEXT NOT NULL,source_json TEXT NOT NULL CHECK(length(CAST(source_json AS BLOB))<=4096),CHECK(successor_operation_id<>predecessor_operation_id))`,
 	`CREATE TABLE review_hosted_continuations(root_attempt TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),project_id TEXT NOT NULL REFERENCES projects(id),root_operation TEXT NOT NULL UNIQUE REFERENCES review_operations(id),release_revision INTEGER NOT NULL CHECK(release_revision>2),capture_sha256 TEXT NOT NULL,anchor_json TEXT NOT NULL,scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),configuration_revision INTEGER NOT NULL CHECK(configuration_revision>0),policy_revision INTEGER NOT NULL CHECK(policy_revision>0),accepted_sequence INTEGER NOT NULL CHECK(accepted_sequence>0),not_before TEXT NOT NULL,child_selection TEXT UNIQUE REFERENCES review_selections(id),child_operation TEXT UNIQUE REFERENCES review_operations(id),CHECK(child_operation IS NULL OR child_selection IS NOT NULL))`,
@@ -1417,7 +1418,7 @@ var baselineDomainVersions = map[string]int{
 	"review_round_adoption":             1,
 	"review_rounds":                     6,
 	"review_route_policy":               3,
-	"review_scheduling":                 4,
+	"review_scheduling":                 5,
 	"review_selection":                  1,
 	"review_selection_decision_history": 1,
 	"review_source_refresh":             3,
@@ -1497,6 +1498,14 @@ const reviewMergeCIPassesTableSQL = `CREATE TABLE review_merge_ci_passes(project
 // MergeCIPassStep upgrades review_scheduling v3 to v4. Remove it after it is
 // live.
 var MergeCIPassStep = []string{reviewMergeCIPassesTableSQL}
+
+// review_ci_gate_only_failures names the PR heads whose stored CI failure is
+// only FireController's own review gate, so the head's real CI is not red.
+const reviewCIGateOnlyFailuresTableSQL = `CREATE TABLE review_ci_gate_only_failures(project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),head_sha TEXT NOT NULL CHECK(length(head_sha)=40),PRIMARY KEY(project_id,pull_number))`
+
+// CIGateOnlyFailureStep upgrades review_scheduling v4 to v5. Remove it after it
+// is live.
+var CIGateOnlyFailureStep = []string{reviewCIGateOnlyFailuresTableSQL}
 
 // started_ahead_json lists the PRs ahead in the queue that a review started
 // before because their check took longer than the two-minute limit.
