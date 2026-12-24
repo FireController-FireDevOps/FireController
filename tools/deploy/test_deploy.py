@@ -1725,6 +1725,8 @@ class RestoreProofInstall(unittest.TestCase):
             key = (root / "restore-proof" / deploy.BACKUP_KEY[1]).read_text()
             # The dash keeps a failed key copy from failing the batch.
             self.assertRegex(key, "(?m)^ExecStartPost=-.* /custom/operator-offsite-v1/backup_key.py --tries 3$")
+            # The batch's sandbox is read-only elsewhere, so statuses need this.
+            self.assertRegex(key, "(?m)^ReadWritePaths=-/custom/operator-health$")
             timeout = (root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT).read_text()
             self.assertEqual(timeout, "[Service]\nTimeoutStartSec=93900s\n")
             policy = (root / "restore-proof" / deploy.NEEDRESTART).read_text()
