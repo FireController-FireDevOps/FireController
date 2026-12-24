@@ -78,6 +78,7 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 	stage := "authority"
 	defer func() {
 		out.ObservedAt = time.Now().UTC()
+		recordCIRead(target, stage, err, out.ObservedAt)
 		if err != nil {
 			err = &ciCollectionError{stage: stage, cause: err}
 		}

@@ -239,7 +239,7 @@ func TestFairSelectionRecentProjectDoesNotReclaimBeforeContender(t *testing.T) {
 	err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		var project, id string
 		var revision int64
-		if err := nextFairSelection(ctx, tx).Scan(&project, &id, &revision); err != nil {
+		if err := nextFairSelection(ctx, tx, nil).Scan(&project, &id, &revision); err != nil {
 			return err
 		}
 		if project != "fair-contender" || id != receipt.ID {
@@ -315,7 +315,7 @@ func TestFairSelectionManualKeepsOriginalFIFO(t *testing.T) {
 	err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		var p, id string
 		var rev int64
-		if err := nextFairSelection(ctx, tx).Scan(&p, &id, &rev); err != nil {
+		if err := nextFairSelection(ctx, tx, nil).Scan(&p, &id, &rev); err != nil {
 			return err
 		}
 		if id != first.ID {

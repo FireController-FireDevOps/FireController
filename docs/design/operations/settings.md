@@ -14,11 +14,11 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 
 | Where it lives | Count | How to change it |
 | --- | --- | --- |
-| [Settings registry](#settings-registry) | 43 | Settings page, `fc settings`, MCP `setting_*`. Live. |
+| [Settings registry](#settings-registry) | 44 | Settings page, `fc settings`, MCP `setting_*`. Live. |
 | [Per-PR, worker and role records](#per-pr-worker-and-role-records) | 8 | Each has its own page, CLI command and MCP tool. Live. Not settings of a project or instance; see why below. |
 | [Startup and host](#startup-and-host) | 18 | `fcd` flags, private config files, `deploy.py` options, host units. Restart or redeploy. |
 | [Fixed in code](#fixed-in-code) | 24 | Not changeable. The 8 rows proposed for exposure became registry rows R8 to R27. F33 is shown only as a removal record and is not counted. |
-| **Total** | **93** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 12 rows marked NEW. |
+| **Total** | **94** | The 8 proposed fixed rows became 20 registry keys. The 8 old live controls L1–L5 and L7–L9 became 14 registry keys (R28–R41); 4 of them left a per-PR or setup part behind (K1–K3, K5). 13 rows marked NEW. |
 
 "Proposal" is the verdict from 13 Dec (rank in brackets) unless the row is NEW. "Expose live" means a live setting, which per the invariant above belongs in the registry.
 
@@ -40,7 +40,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R12 | `settings.review.plan_rescan_seconds` (was F1, instance) | 15 | Built 18 Dec | Planning passes dominate idle CPU; a quiet instance can plan less often. |
 | R13 | `settings.review.cli_prepare_seconds` (was F6) | 120 | Built 18 Dec | Large repos on slow links need longer CLI preparation. |
 | R14 | `settings.review.hosted_prepare_seconds` (was F6) | 300 | Built 18 Dec | Same for Hosted preparation. |
-| R15 | `settings.review.dispatch_seconds` (was F6) | 1200 | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
+| R15 | `settings.review.dispatch_seconds` (was F6) | 2400 (1200 until 24 Dec) | Built 18 Dec | A slow provider or large PR can need a longer dispatch phase. |
 | R16 | `settings.review.git_fetch_seconds` (was F6) | 60 | Built 18 Dec | A large repo's first fetch can take longer than a minute. |
 | R17 | `settings.review.cli_slots` (was F7, instance) | 4 | Built 18 Dec | A small host may need 2; four fit the 1536 MiB container. Gates starts live. |
 | R18 | `settings.retention.capture_days` (was F5, instance) | 30 | Built 18 Dec | A slow audit can need longer custody of review captures. |
@@ -69,6 +69,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R41 | `settings.health.operators` (was L9, instance) | none | Moved 18 Dec | Workers there who receive them. Store `health`. |
 | R42 | `settings.review.auto_enroll_authors` **NEW** | none | Live 22 Dec | Queues open PRs by their author's GitHub account id with given rounds, usually closed, and opens the rounds once anyone else commits ([review execution](../../review-execution.md#queueing-prs-by-author)). Records the writer and worker as authorizer. Store `review_auto_enroll`. |
 | R43 | `settings.inbox.friction_review_days` **NEW** | 7 | Keep live | Projects differ in how often their coordinator should review the [mistakes log](../../notes.md#mistakes-log). 0 turns the reminder off. |
+| R44 | `settings.workers.computer_steps` **NEW** | `report` | Live 24 Dec | The steps for a computer short of memory start as report only; the user turns them on per project. |
 
 Rows R28 to R41 keep their value in the feature's own revisioned record, named by the store. All keys of one store share its revision, which running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`), so a write is never half seen. They have project scope only (R40 and R41 instance only), and their history is the feature's own events rather than `setting_history`. R28 to R39 need project write; other project settings need a project manager.
 

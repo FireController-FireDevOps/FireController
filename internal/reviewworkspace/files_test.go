@@ -507,3 +507,88 @@ func TestReviewFileCountAndCoverageIncludeTypeChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestChangedGitlinkIsPartOfOrdinaryReviewComparison(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.git, f.source, "switch", "candidate")
+	const module = "modules/fixture"
+	commit := func() {
+		git(t, f.git, f.source, "commit", "-m", "ordinary gitlink change")
+		f.candidate = git(t, f.git, f.source, "rev-parse", "HEAD")
+		git(t, f.git, f.cache, "fetch", "--no-tags", "--", f.source, "refs/heads/candidate:refs/heads/candidate")
+	}
+	git(t, f.git, f.source, "update-index", "--add", "--cacheinfo", "160000,"+f.ancestor+","+module)
+	commit()
+	base := f.candidate
+	git(t, f.git, f.source, "update-index", "--add", "--cacheinfo", "160000,"+base+","+module)
+	write(t, filepath.Join(f.source, "source.txt"), "ordinary accompanying edit\n", 0600)
+	git(t, f.git, f.source, "add", "--", "source.txt")
+	commit()
+	w, err := f.manager.Prepare(t.Context(), 42, "gitlink_comparison", f.candidate, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.git, w.Directory, "config", "diff.ignoreSubmodules", "all")
+	git(t, f.git, w.Directory, "config", "diff.submodule", "log")
+	if err := f.manager.Verify(t.Context(), w); err != nil {
+		t.Fatalf("verify canonical comparison after local config changes: %v", err)
+	}
+	if count, err := f.manager.ReviewFileCount(t.Context(), w); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+	if coverage, err := f.manager.QualifyChangedFileCoverage(t.Context(), w, []string{"source.txt"}); err != nil || coverage != reviewworkspace.ChangedFileCoveragePartial {
+		t.Fatal(coverage, err)
+	}
+	if covered, err := f.manager.CoversChangedFiles(t.Context(), w, []string{"source.txt", module}); err != nil || !covered {
+		t.Fatal(covered, err)
+	}
+}
+
+// A reviewed commit's own .gitmodules must not hide its submodule pointer
+// change, and a workspace kept from before this rule still verifies.
+func TestGitmodulesIgnoreCannotHideGitlinkFromReview(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.git, f.source, "switch", "candidate")
+	const module = "modules/fixture"
+	write(t, filepath.Join(f.source, ".gitmodules"), "[submodule \"fixture\"]\n\tpath = "+module+"\n\turl = https://example.invalid/fixture\n\tignore = all\n", 0600)
+	git(t, f.git, f.source, "add", "--", ".gitmodules")
+	git(t, f.git, f.source, "update-index", "--add", "--cacheinfo", "160000,"+f.ancestor+","+module)
+	git(t, f.git, f.source, "commit", "-m", "ignored gitlink")
+	base := git(t, f.git, f.source, "rev-parse", "HEAD")
+	git(t, f.git, f.source, "update-index", "--add", "--cacheinfo", "160000,"+base+","+module)
+	git(t, f.git, f.source, "commit", "-m", "move the ignored gitlink")
+	f.candidate = git(t, f.git, f.source, "rev-parse", "HEAD")
+	git(t, f.git, f.cache, "fetch", "--no-tags", "--", f.source, "refs/heads/candidate:refs/heads/candidate")
+	w, err := f.manager.Prepare(t.Context(), 42, "gitmodules_ignore", f.candidate, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := f.manager.ReviewFileCount(t.Context(), w); err != nil || count != 1 {
+		t.Fatal("the moved gitlink is not in the review", count, err)
+	}
+	if covered, err := f.manager.CoversChangedFiles(t.Context(), w, []string{module}); err != nil || !covered {
+		t.Fatal(covered, err)
+	}
+
+	// The digest an older controller stored left the gitlink out.
+	command := exec.Command(f.git, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--full-index", "--no-renames", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/", w.MergeBaseSHA, w.CandidateSHA, "--")
+	command.Dir = w.Directory
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	old, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(old)
+	legacy := w
+	legacy.PatchSHA256 = hex.EncodeToString(digest[:])
+	if legacy.PatchSHA256 == w.PatchSHA256 {
+		t.Fatal("the stored digest already left the gitlink out")
+	}
+	if err := f.manager.Verify(t.Context(), legacy); err != nil {
+		t.Fatalf("a workspace kept from before the gitlink rule no longer verifies: %v", err)
+	}
+	legacy.PatchSHA256 = strings.Repeat("0", 64)
+	if err := f.manager.Verify(t.Context(), legacy); err == nil {
+		t.Fatal("an unrelated digest verified")
+	}
+}

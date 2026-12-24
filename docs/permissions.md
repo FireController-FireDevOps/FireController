@@ -43,6 +43,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/coordination/imports` | private | manager | |
 | `GET /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `GET /api/v1/projects/{project_id}/delivery` | client | read | |
+| `GET /api/v1/projects/{project_id}/health/computers` | client | read | |
 | `GET /api/v1/projects/{project_id}/health/issues` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
@@ -156,6 +157,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/attention` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
+| `GET /api/v1/projects/{project_id}/wake/commands` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
@@ -275,6 +277,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/transfer/preview` | client | write | |
 | `POST /api/v1/projects/{project_id}/tracking/batch` | client | write | |
 | `POST /api/v1/projects/{project_id}/tracking/items/{key}/links` | client | write | |
+| `POST /api/v1/projects/{project_id}/wake/commands/{blocker_id}/ended` | client | manager | Native bearer only. |
+| `POST /api/v1/projects/{project_id}/wake/computer` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-existing` | private | manager | Native bearer only; exact existing active assignment. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-verified` | private | manager | Native bearer only. |
@@ -299,7 +303,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/publication` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
@@ -328,6 +332,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `coordination_import_read` | manager | |
 | `doctor` | read | |
 | `fleet_wake_report` | read | |
+| `health_computers_list` | read | |
 | `health_issue_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_issue_report` | write | |
 | `health_issue_resolve` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
@@ -512,8 +517,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `setting_history` | read | |
 | `setting_list` | read | |
 | `setting_read` | read | |
-| `setting_reset` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
-| `setting_set` | write | An instance-scope write requires an instance administrator credential in the mutation and during receipt replay. |
+| `setting_reset` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
+| `setting_set` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `tracking_batch` | write | |
 | `tracking_history` | read | |
 | `tracking_revision_read` | read | |

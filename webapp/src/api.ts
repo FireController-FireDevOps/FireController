@@ -83,6 +83,7 @@ import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
+import type { Computers } from './generated/api-types';
 import type { ReviewScheduling, PullScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import type {
   ReviewRoutedFindingsOptions,
@@ -164,6 +165,12 @@ const serverErrorCodes = new Set([
   'last_operator',
   'worker_retired',
   'no_role_holder',
+  'job_unassigned',
+  'role_limit',
+  'role_revision_conflict',
+  'role_brief_revision_conflict',
+  'setting_key_collision',
+  'worker_name_changed',
   'review_conflict',
   'pull_scheduling_paused',
   'no_project_user',
@@ -2485,6 +2492,13 @@ export class Api {
     return value;
   }
 
+  async computers(signal?: AbortSignal): Promise<Computers> {
+    const value = await this.finiteGet(this.projectRoute('health/computers'), signal);
+    if (!conforms(value, 'Computers') || value.project_id !== this.projectId)
+      throw new ApiError('invalid_response', 'Computer readings are unavailable.');
+    return value;
+  }
+
   async workers(options: WorkerOptions = {}, signal?: AbortSignal): Promise<Page<Worker>> {
     if (options.include_retired !== undefined && typeof options.include_retired !== 'boolean')
       throw new ApiError('invalid_request', 'The worker filter is invalid.');
@@ -3751,6 +3765,7 @@ export class Api {
             value.observed_at !== first.observed_at ||
             value.recorded_at !== first.recorded_at ||
             value.pull_number !== first.pull_number ||
+            String(value.started_ahead_of) !== String(first.started_ahead_of) ||
             !sameRetainedRun(value.run, first.run) ||
             value.run.found !== first.run.found ||
             value.run.complete !== first.run.complete ||

@@ -606,6 +606,11 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 		if _, err := notifyIssue(ctx, tx, ops, issue, key, now); err != nil {
 			return err
 		}
+		if issue.Reminders == 0 {
+			if err = copyStuckReviewToCoordinator(ctx, tx, issue, now); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET reminders=?,last_reminder_at=? WHERE id=?`, n, at, issue.ID); err != nil {
 			return err
 		}

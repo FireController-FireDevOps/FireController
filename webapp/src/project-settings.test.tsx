@@ -80,11 +80,15 @@ describe('browser connection and appearance input', () => {
       const sorting = section('queue-sorting');
       expect(sorting.includes('>Save queue sorting</button>')).toBe(writes);
       expect(sorting).not.toContain('>Save appearance</button>');
-      expect(sorting.includes('Settings unavailable')).toBe(!writes);
+      // A view-only visitor sees the value, and why there is nothing to save.
+      expect(sorting).toContain('Project queue order');
+      expect(sorting.includes('your sign-in can only read this project')).toBe(!writes);
       expect(section('appearance').includes('>Save appearance</button>')).toBe(appearance);
       // Only a manager's menu lists the manager sections, and an unknown one opens the first.
       expect(sorting.includes('Archive or delete')).toBe(appearance);
-      if (writes) expect(section('unknown')).toMatch(/aria-current="page"[^>]*>How you work</u);
+      for (const name of ['Access', 'Add a worker', 'Appearance'])
+        expect(sorting.includes(`>${name}</`)).toBe(appearance);
+      expect(section('unknown')).toMatch(/aria-current="page"[^>]*>How you work</u);
     } finally {
       client.clear();
     }

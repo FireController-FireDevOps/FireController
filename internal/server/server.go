@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 )
@@ -30,6 +31,8 @@ type api struct {
 	backupHealthFiles      []string
 	backupHealthReader     BackupHealthReader
 	backupRestoreProofFile string
+	backupMirrorReads      *backuphealth.Reads[backuphealth.Mirror]
+	backupProofReads       *backuphealth.Reads[backuphealth.RestoreProof]
 }
 
 func WithRepositoryResolver(resolver RepositoryResolver) Option {

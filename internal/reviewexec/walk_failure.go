@@ -42,7 +42,10 @@ func readWalkFailure(ctx context.Context, tx *sql.Tx, project, channel string) (
 		return f, err
 	}
 	if json.Unmarshal([]byte(raw), &f) != nil {
-		return walkFailure{}, nil // Only delays and an alert depend on it.
+		// Only delays and an alert depend on it. Unreadable, it reads as no
+		// run of failures: no alert, and the next failed walk starts a fresh
+		// run, which alerts once it outlasts its retries again.
+		return walkFailure{}, nil
 	}
 	return f, nil
 }
@@ -107,20 +110,22 @@ func (e *Engine) clearIdleWalkFailure(ctx context.Context, project, channel stri
 	})
 }
 
-// laneIdle reports whether no review is under way in the lane and every queued
-// PR is closed, merged, a Draft, paused or finished with its rounds there. A PR
-// whose state is not stored, or that only waits for something, is still work.
+// laneIdle reports whether the lane cannot start a review at all (its project's
+// reviews are paused or the channel was removed), or no review is under way in
+// it and every queued PR is closed, merged, a Draft, paused or finished with its
+// rounds there. A pause wins over a queued review, which cannot start either.
+// A PR whose state is not stored, or that only waits for something, is still work.
 func laneIdle(ctx context.Context, tx *sql.Tx, project, channel string) (bool, error) {
-	var busy bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain'))`, project, channel).Scan(&busy); err != nil || busy {
-		return false, err
-	}
 	c, _, err := readConfiguration(ctx, tx, project)
 	if err != nil {
 		return false, err
 	}
 	if c.Paused || !slices.Contains(c.Channels, channel) {
 		return true, nil
+	}
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN ('queued','preparing','posting','active','uncertain'))`, project, channel).Scan(&busy); err != nil || busy {
+		return false, err
 	}
 	facts, err := readTurnFacts(ctx, tx, project, c.Queue)
 	if err != nil {

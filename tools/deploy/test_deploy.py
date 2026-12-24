@@ -1701,6 +1701,36 @@ class RestoreProofInstall(unittest.TestCase):
         self.assertLess(install.index(proof_dropin), install.index("systemctl daemon-reload"))
         self.assertIn(str(root / "restore-proof" / deploy.NEEDRESTART), scp)
         self.assertIn("/etc/needrestart/conf.d/" + deploy.NEEDRESTART, install)
+        self.assertIn(str(root / "restore-proof" / deploy.DATABASE_COPIES), scp)
+        self.assertIn("/etc/tmpfiles.d/" + deploy.DATABASE_COPIES, install)
+        made = next(step for step in install.split(" && ") if step.startswith("install -d -m 0700 "))
+        self.assertIn("/custom/database-copies", made.split())
+
+    def test_database_copies_clear_after_two_days(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copies = Path(tmp) / "database-copies"
+            copies.mkdir()
+            policy = deploy.database_copies_policy(tmp)
+            self.assertEqual(policy.splitlines()[-1], f"e {copies} - - - 2d")
+            if not shutil.which("systemd-tmpfiles"):
+                self.skipTest("systemd-tmpfiles is not installed")
+            (copies / "today").mkdir()
+            (copies / "today" / "firecontroller.db").write_text("copy")
+            (Path(tmp) / "live.db").write_text("live")
+            conf = Path(tmp) / deploy.DATABASE_COPIES
+
+            def clean(text):
+                conf.write_text(text)
+                subprocess.run(["systemd-tmpfiles", "--clean", str(conf)], check=True, capture_output=True)
+
+            clean(policy)
+            self.assertTrue((copies / "today" / "firecontroller.db").exists())
+            # File ages cannot be faked, so let a one-second limit pass instead.
+            time.sleep(2.1)
+            clean(policy.replace(" 2d", " 1s"))
+            self.assertFalse((copies / "today" / "firecontroller.db").exists())
+            self.assertTrue(copies.is_dir())
+            self.assertTrue((Path(tmp) / "live.db").exists())
 
 
 class DeployQueue(unittest.TestCase):

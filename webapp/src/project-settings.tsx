@@ -82,19 +82,10 @@ type PresentationAction = { worker: string; config: BrowserPresentationConfig; r
 
 type Section = { slug: string; title: string; body: ReactNode };
 
+/** Everyone who can read the project can look; each section says what this sign-in may change. */
 export function ProjectSettings() {
   const { session } = useWorkspace();
-  if (!session.api.browserCapabilities.allow_writes)
-    return (
-      <section className="panel panel-padded">
-        <h2>Settings unavailable</h2>
-        <p>This connection does not permit project settings changes.</p>
-      </section>
-    );
-  return <SettingsSections manager={session.api.browserCapabilities.can_edit_presentation} />;
-}
-
-function SettingsSections({ manager }: { manager: boolean }) {
+  const manager = session.api.browserCapabilities.can_edit_presentation;
   const [params, setParams] = useSearchParams();
   const catalog = useSettingsCatalog();
   const sections: Section[] = [

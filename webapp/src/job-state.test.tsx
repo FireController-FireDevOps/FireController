@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { Api } from './api';
-import { JobDetail, JobProgressContent, jobLogQuery } from './App';
+import { JobBlockersContent, JobDetail, JobProgressContent, jobLogQuery } from './App';
 import { contextualNotesQuery } from './contextual-notes';
 import { WorkspaceContext, type Session } from './workspace';
 import type { Job, JobLogEntry, NoteSummary } from './types';
@@ -258,6 +258,28 @@ describe('unified default job context', () => {
 });
 
 describe('job history, read only when opened', () => {
+  it('says a worker sleeps until a command ends, on which machine and for how long', () => {
+    const until = new Date(Date.now() + 90 * 60_000).toISOString();
+    const html = renderToStaticMarkup(
+      <JobBlockersContent
+        blockers={[
+          {
+            id: 'job_blocker_one',
+            kind: 'command',
+            command_id: 'run-7',
+            host: 'workshop',
+            until,
+            text: 'Full test run',
+          },
+        ]}
+      />,
+    );
+    expect(html.replaceAll(/<[^>]+>/gu, '')).toContain(
+      'Asleep until command run-7 on workshop ends, in 1h 30m at the latest',
+    );
+    expect(html).toContain('Full test run');
+  });
+
   it('retains the blocker label when rendering progress without a job status', () => {
     const html = renderToStaticMarkup(<JobProgressContent progress={progress} />);
     expect(html).toContain('<strong>Blocker:</strong>');

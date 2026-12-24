@@ -353,6 +353,11 @@ func TestReviewTurnStuckCheckGivesUpVisibly(t *testing.T) {
 	if decision.Outcome != "started_unchecked" || decision.Reason != "queue_check_timed_out" || len(decision.Candidates) != 3 || decision.Candidates[0].PullNumber != 4 || decision.Candidates[2].PullNumber != 6 {
 		t.Fatalf("fallback is not visible: %+v", decision)
 	}
+	// The review keeps the reason itself, since the decision history is pruned.
+	var kept string
+	if err := f.store.DB().QueryRow(`SELECT started_ahead_json FROM review_execution_attempts WHERE id=?`, a.ID).Scan(&kept); err != nil || kept != "[4,2]" {
+		t.Fatalf("the review does not say what it started before: %q %v", kept, err)
+	}
 }
 
 // The limit never lets a request pass a known, ready one.
@@ -700,6 +705,28 @@ func TestReviewTurnReleaseAfterAllowanceQuestion(t *testing.T) {
 	}
 	if _, err := f.e.ReadHostedAllowanceQuery(t.Context(), attemptProject, b.ID); err == nil {
 		t.Fatal("the old allowance answer was reused")
+	}
+}
+
+// A CLI request can be released after its login's remaining reviews were saved.
+// That answer stays valid history: on 24 Dec 2026 it stopped every CLI review.
+func TestReviewTurnReleaseAfterCLIAllowance(t *testing.T) {
+	f := newTurnFixture(t, "cli", 2, 4)
+	request := f.ask(t, 2)
+	a := f.claim(t, request)
+	f.ask(t, 4)
+	f.promote(t, 4)
+	f.release(t, a, admitWithAllowance(t, f.attemptFixture, a, attemptProject, 2, 2))
+	if err := ValidateAllowanceSnapshot(t.Context(), f.store.DB()); err != nil {
+		t.Fatal("the saved answer is not valid history", err)
+	}
+	remaining, at, err := latestCLICapacityAllowance(t.Context(), f.store.DB(), a.Provider, a.Account)
+	if err != nil || remaining != 2 || at.IsZero() {
+		t.Fatal("the login lost its newest answer", remaining, at, err)
+	}
+	moved, _ := f.queued(t, 4)
+	if b := f.claim(t, moved); b.ID == "" {
+		t.Fatal("the moved PR did not get the slot")
 	}
 }
 

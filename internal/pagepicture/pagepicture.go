@@ -92,15 +92,15 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	query, err := core.QueryKeys(r, "validation_failed", "page", "id", "size")
+	query, err := core.QueryKeys(r, "validation_failed", "page", "size", "scroll_to")
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	request := pagepicturemodel.Request{Page: query.Get("page"), ID: query.Get("id"), Size: query.Get("size")}
+	request := pagepicturemodel.Request{Page: query.Get("page"), Size: query.Get("size"), ScrollTo: query.Get("scroll_to")}
 	path, ok := request.Path(scope.ProjectID)
 	if !ok {
-		core.WriteError(w, core.Fail("validation_failed", "Name one supported page, its ID when it shows one item, and a size of desktop or phone.", 400))
+		core.WriteError(w, core.Fail("validation_failed", "Give a page address below the project, such as jobs/JOB_ID or settings?section=reviews, and a size of desktop or phone.", 400))
 		return
 	}
 	if !Enabled(r.Context(), h.store) {
@@ -195,7 +195,7 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 	if err != nil {
 		return pagepicturemodel.Picture{}, err
 	}
-	body, _ := json.Marshal(map[string]string{"origin": h.config.Origin, "path": path, "size": request.Size, "cookie_name": session.CookieName, "cookie_value": session.CookieValue})
+	body, _ := json.Marshal(map[string]string{"origin": h.config.Origin, "path": path, "size": request.Size, "scroll_to": request.ScrollTo, "cookie_name": session.CookieName, "cookie_value": session.CookieValue})
 	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.Service+"/capture", bytes.NewReader(body))
 	if err != nil {
 		return pagepicturemodel.Picture{}, failed
@@ -206,6 +206,9 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 		return pagepicturemodel.Picture{}, failed
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeNoPage, "There is no page at that address.", 404)
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, pagepicturemodel.MaxResponseBytes+1))
 	var picture pagepicturemodel.Picture
 	if err != nil || response.StatusCode != http.StatusOK || len(data) > pagepicturemodel.MaxResponseBytes || json.Unmarshal(data, &picture) != nil ||

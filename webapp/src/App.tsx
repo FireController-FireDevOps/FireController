@@ -1,4 +1,4 @@
-import { RelativeTime } from './relative-time';
+import { RelativeTime, exactTime } from './relative-time';
 import { JobTitle, WorkerName } from './record-names';
 import { DetailGap } from './detail-separator';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
@@ -94,6 +94,7 @@ import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
 import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
+import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './review-operator-settings';
 import type {
   ChecklistItem,
@@ -1707,7 +1708,7 @@ export function Workspace({
             <NavLink to={`${home}/changes`}>What changed</NavLink>
             <NavLink to={`${home}/search`}>Search</NavLink>
             {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
-            {session.api.browserCapabilities.allow_writes && <NavLink to={`${home}/settings`}>Settings</NavLink>}
+            <NavLink to={`${home}/settings`}>Settings</NavLink>
           </nav>
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
@@ -2430,6 +2431,15 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
             {blocker.kind === 'ci' && (
               <>
                 Required CI for <BlockingPull number={blocker.pull_number} />
+              </>
+            )}
+            {blocker.kind === 'command' && (
+              <>
+                Asleep until command <code>{blocker.command_id}</code> on {blocker.host} ends,{' '}
+                <time dateTime={blocker.until} title={exactTime(Date.parse(blocker.until ?? ''))}>
+                  {relativeWhen(blocker.until ?? '')}
+                </time>{' '}
+                at the latest
               </>
             )}
             {blocker.kind === 'person' && (

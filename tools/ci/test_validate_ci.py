@@ -140,6 +140,12 @@ class ValidateCiTests(unittest.TestCase):
         self.assert_rejected(**{**reuse, "CONTAINER_RESULT": "success"})
 
 
+    def test_macos_without_a_runner_holds_nothing_up(self):
+        for result in ("failure", "cancelled"):
+            self.assertEqual(self.gate(NATIVE_RESULT=result, NATIVE_MACOS_LOST="true").returncode, 0)
+            self.assert_rejected(NATIVE_RESULT=result, NATIVE_MACOS_LOST="false")
+            self.assert_rejected(NATIVE_RESULT=result, NATIVE_MACOS_LOST="")
+
     def test_develop_push_runs_windows_only_and_main_keeps_macos(self):
         push = dict(EVENT_NAME="push", SAME_REPOSITORY="false", BASE_REF="", SOURCE_REF="refs/heads/develop", DEVELOPMENT="true")
         self.assertEqual(self.gate(NATIVE_OS='["windows-latest"]', **push).returncode, 0)

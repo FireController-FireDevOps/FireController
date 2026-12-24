@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueueSorting, QueueSortingReceipt } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
+import { readOnlyRefusal } from './review-operator-settings';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
 type Input = { worker: string; revision: number; mode: 'auto' | 'manual' };
@@ -39,6 +40,7 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const worker = session.worker?.id ?? '';
+  const writer = session.api.browserCapabilities.allow_writes;
   const slot = JSON.stringify([worker, 'queue-sorting']);
   const prior = session.actions.get<Input>(slot)?.input;
   const [mode, setMode] = useState<'auto' | 'manual'>(prior?.mode ?? initial.mode);
@@ -64,7 +66,7 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
         <select
           aria-label="Project queue order"
           value={mode}
-          disabled={action.locked || !initial.writable}
+          disabled={action.locked || !initial.writable || !writer}
           onChange={(event) => {
             setMode(event.target.value as 'auto' | 'manual');
             action.clearNotice();
@@ -88,9 +90,13 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
         Manual uses saved queue order. Switching modes never rewrites it. Both modes retain all review eligibility and
         dependency checks.
       </p>
-      <button type="submit" disabled={!worker || action.busy || !initial.writable}>
-        {action.busy ? 'Saving…' : action.locked ? 'Retry exact sorting save' : 'Save queue sorting'}
-      </button>
+      {writer ? (
+        <button type="submit" disabled={!worker || action.busy || !initial.writable}>
+          {action.busy ? 'Saving…' : action.locked ? 'Retry exact sorting save' : 'Save queue sorting'}
+        </button>
+      ) : (
+        <p className="field-note">{readOnlyRefusal}</p>
+      )}
       <button
         type="button"
         disabled={action.locked}

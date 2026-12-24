@@ -34,6 +34,7 @@ const (
 	workStyle     = "'jobs'|'simple'|'stacked'|'develop'"
 	workAmount    = "'light'|'standard'|'thorough'"
 	messageOrigin = "'controller'"
+	computerState = "'ok'|'tight'|'worse'|'quiet'"
 	questionState = "'open'|'replied'|'answered'|'withdrawn'"
 )
 
@@ -199,6 +200,12 @@ var roots = []root{
 	{TS: "ReviewSize", Pkg: "internal/reviewsize", Go: "Assessment"},
 	{TS: "BackupHealthRow", Pkg: "internal/backuphealth", Go: "Row", Fields: map[string]string{"state": "import('../backup-health-model').BackupState"}},
 	{TS: "BackupHealth", Pkg: "internal/backuphealth", Go: "Snapshot"},
+	{TS: "ComputerUser", Pkg: "internal/computers", Go: "User"},
+	{TS: "ComputerGroup", Pkg: "internal/computers", Go: "Group"},
+	{TS: "ComputerReading", Pkg: "internal/computers", Go: "Reading"},
+	{TS: "ComputerEvent", Pkg: "internal/computers", Go: "Event", Fields: map[string]string{"state": computerState}},
+	{TS: "Computer", Pkg: "internal/computers", Go: "Computer", Fields: map[string]string{"state": computerState + "|'off'"}},
+	{TS: "Computers", Pkg: "internal/computers", Go: "List"},
 	{TS: "WorkerContact", Pkg: "internal/core", Go: "WorkerPresenceItem"},
 	{TS: "WorkerPresence", Pkg: "internal/core", Go: "WorkerPresence"},
 	{TS: "NextReviews", Pkg: "internal/reviewexec", Go: "NextReviews"},

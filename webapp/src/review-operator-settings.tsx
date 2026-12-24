@@ -37,6 +37,7 @@ export const settingLabels: Record<string, string> = {
   'settings.inbox.friction_review_days': 'Mistakes log review',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
+  'settings.workers.computer_steps': 'When a computer is tight',
   'settings.coordinator.feed': 'Coordinator feed',
   'settings.pages.pictures': 'Page pictures for agents',
   'settings.review.paused': 'Pause reviews',
@@ -87,7 +88,7 @@ function collision(error: unknown) {
 }
 
 export function DispatchHoldNotice() {
-  const { home, session } = useWorkspace();
+  const { home } = useWorkspace();
   const hosted = useReviewSetting(hostedDispatch);
   const cli = useReviewSetting(cliDispatch);
   const held = [
@@ -104,9 +105,7 @@ export function DispatchHoldNotice() {
             : `${label} dispatch on hold (${query.data?.scope}).`,
         )
         .join(' ')}{' '}
-      {session.api.browserCapabilities.allow_writes && (
-        <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
-      )}
+      <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
     </p>
   );
 }
@@ -188,12 +187,18 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
   );
 }
 
+export const readOnlyRefusal = "You can't change this: your sign-in can only read this project.";
+
 // editRefusal says why this sign-in cannot change the project value, using the
 // write authority the descriptor names; undefined means it can.
 export function editRefusal(descriptor: SettingDescriptor, capabilities: BrowserCapabilities): string | undefined {
   if (!descriptor.scopes.includes('project'))
-    return `Instance-wide: an instance administrator changes it with fc settings set ${descriptor.key}.`;
-  if (!capabilities.allow_writes) return "You can't change this: your sign-in can only read this project.";
+    return `Instance-wide: ${
+      descriptor.write_authority?.instance === 'operations_manager'
+        ? 'a manager of the operations home project'
+        : 'an instance administrator'
+    } changes it with fc settings set ${descriptor.key}.`;
+  if (!capabilities.allow_writes) return readOnlyRefusal;
   if (
     (descriptor.write_authority?.project ?? 'project_admin') !== 'project_write' &&
     !capabilities.can_edit_presentation

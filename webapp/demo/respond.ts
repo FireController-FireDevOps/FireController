@@ -52,7 +52,7 @@ const readOnly: DemoAnswer = {
 };
 
 const handleOf = (at: DemoProject) => at.project.handle!;
-const jobID = (at: DemoProject, key: string) => id('job', `${handleOf(at)}/${key}`);
+export const jobID = (at: DemoProject, key: string) => id('job', `${handleOf(at)}/${key}`);
 const noteID = (at: DemoProject, key: string) => id('note', `${handleOf(at)}/${key}`);
 const messageID = (at: DemoProject, key: string) => id('message', `${handleOf(at)}/${key}`);
 const threadID = (at: DemoProject, key: string) => id('conversation', `${handleOf(at)}/${key}`);
@@ -1322,6 +1322,7 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
         },
       );
     case 'health': {
+      if (path === 'health/computers') return ok(at.reads[path] ?? { project_id: at.project.id, items: [] });
       const list = quietHealth(at);
       const issues = list.issues as Listed[];
       if (rest[1]) {
