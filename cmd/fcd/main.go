@@ -836,11 +836,12 @@ func newHTTPServer(signalContext context.Context, handler http.Handler) *http.Se
 	// deadline for example, and every later request on it starts canceled. A
 	// proxy reuses its connections, so close such a one after its response.
 	var canceled sync.Map
+	replies := wholeReplies(handler)
 	srv.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
 		return context.WithValue(ctx, connectionKey{}, conn)
 	}
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r)
+		replies.ServeHTTP(w, r)
 		if r.Context().Err() != nil {
 			canceled.Store(r.Context().Value(connectionKey{}), nil)
 		}

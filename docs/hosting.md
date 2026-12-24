@@ -50,6 +50,8 @@ Replace the example hostname with the operator's configured hostname. Existing i
 
 Everything that can reach the address can try to sign in, and traffic to it isn't encrypted. Only a private network may reach it, and the public must only ever get the proxy's HTTPS address. The proxy must keep the public Host header, not buffer responses, and allow 935 seconds for a quiet response. The Nginx locations below are only for a proxy that uses the loopback listener.
 
+A proxy written in Go, such as Traefik, can close its connection to the daemon while a quick reply is still arriving ([Go issue 40747](https://golang.org/issue/40747)). So the daemon sends a reply to a request with a body in one piece when it is finished within 20 ms of its first flush. A slower one, or one over 1 MiB, streams as usual.
+
 ## Persistence, streams and updates
 
 Use an owner-private persistent data directory and one controller writer. A deployment update must stop the predecessor before starting its replacement; a one-replica rolling deployment can still overlap writers, so use a replacement strategy that prevents that overlap. Readiness checks use `/readyz`; provider outages do not make local coordination unready.
