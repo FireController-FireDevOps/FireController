@@ -78,11 +78,13 @@ type Index struct {
 	store *core.Store
 	path  string
 
-	mu     sync.RWMutex // guards reader against close
-	reader *sql.DB
-	writer *sql.DB
-	built  atomic.Bool
-	slots  chan struct{}
+	mu             sync.RWMutex // guards reader against close
+	reader         *sql.DB
+	writer         *sql.DB
+	built          atomic.Bool
+	startupPending atomic.Bool // this opened generation has not completed its first comparison
+	readerDamaged  atomic.Bool
+	slots          chan struct{}
 }
 
 // New prepares an index stored under dir. Run opens and fills it.
@@ -129,6 +131,18 @@ func (x *Index) Run(ctx context.Context) <-chan struct{} {
 }
 
 func (x *Index) step(ctx context.Context, mark *core.ChangeMark, compared *time.Time) error {
+	// A reader can discover damage while the writer and main database are
+	// idle. Closing under the write lock drains that generation's readers
+	// before clearing their signal; no reader can flag a replacement file.
+	if x.readerDamaged.Load() {
+		x.close()
+		*compared = time.Time{}
+		if err := x.remove(); err != nil {
+			return err
+		}
+		x.readerDamaged.Store(false)
+	}
+
 	if x.writer == nil {
 		if err := x.open(ctx); err != nil {
 			return err
@@ -167,9 +181,10 @@ func (x *Index) open(ctx context.Context) error {
 			if err != nil {
 				return errors.Join(err, reader.Close(), writer.Close())
 			}
-			x.built.Store(built == "1")
-			x.writer = writer
 			x.mu.Lock()
+			x.built.Store(built == "1")
+			x.startupPending.Store(true)
+			x.writer = writer
 			x.reader = reader
 			x.mu.Unlock()
 			return nil
@@ -217,6 +232,7 @@ func (x *Index) close() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.built.Store(false)
+	x.startupPending.Store(false)
 	if x.reader != nil {
 		_ = x.reader.Close()
 		x.reader = nil
@@ -421,6 +437,7 @@ func (x *Index) compare(ctx context.Context) error {
 		return err
 	}
 	x.built.Store(true)
+	x.startupPending.Store(false)
 	return nil
 }
 

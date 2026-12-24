@@ -29,9 +29,12 @@ const MAX_TEXT = 64 << 10;
 
 // Nothing but the site resolves, so the browser cannot look up another host.
 const sitePort = site.port || (site.protocol === 'https:' ? '443' : '80');
+// Chromium EXCLUDE matches the hostname without IPv6 URL brackets, whereas
+// an explicit port-specific MAP matches the bracketed host:port spelling.
+const excludeHost = site.hostname.startsWith('[') ? site.hostname.slice(1, -1) : site.hostname;
 const rules = connectTo
   ? `MAP ${site.hostname}:${sitePort} ${connectTo}, MAP * ~NOTFOUND`
-  : `MAP * ~NOTFOUND, EXCLUDE ${site.hostname}`;
+  : `MAP * ~NOTFOUND, EXCLUDE ${excludeHost}`;
 
 let browser = null;
 // The startup lease includes custody of a late browser until it actually closes.

@@ -132,7 +132,20 @@ describe('search retained job owners', () => {
   it('keeps the stricter finding and resource ID grammar', async () => {
     await expect(search({...findingItem, worker_id: 'legacy:worker'}, 'finding')).rejects.toMatchObject({code: 'invalid_response'});
     await expect(search({...noteItem, id: 'legacy:note', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
-    await expect(search({...noteItem, job_id: 'legacy:job', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...jobItem, job_id: 'legacy:job'})).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it.each(['legacy:job', 'legacy.job', '工作', '.retained', '😀'.repeat(32)])('accepts exact retained job identities in job and linked note results: %s', async job_id => {
+    const job = {...jobItem, id: job_id};
+    const note = {...noteItem, job_id, worker_id: 'legacy:worker'};
+    await expect(search(job)).resolves.toMatchObject({items: [job]});
+    await expect(search(note, 'note')).resolves.toMatchObject({items: [note]});
+  });
+
+  it.each(['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb',
+    '\ud800', '😀'.repeat(33), 'a'.repeat(129), null])('rejects unsafe retained job selectors in both result kinds: %s', async job_id => {
+    await expect(search({...jobItem, id: job_id})).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...noteItem, job_id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
   });
 
   it.each(['note', 'finding'] as const)('retains strict worker ID checks on %s items', async kind => {
@@ -149,6 +162,29 @@ describe('search retained job owners', () => {
     {...jobItem, job_id: 'legacy/job', worker_id: 'legacy/worker'},
   ])('refuses over-budget owners and still validates resource identifiers', async item => {
     await expect(search(item)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+});
+
+describe('retained note worker filters', () => {
+  it.each(['legacy:worker', 'legacy.worker', '工作', '_worker', '😀'.repeat(32)])('reads the exact retained worker scope %s', async worker_id => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const note = {id:'note_one',project_id:'project_one',revision:1,worker_id,job_id:'',phase:'',kind:'source',status:'pending',created_at:job.created_at,updated_at:job.updated_at,body_preview:'Retained history',body_truncated:false};
+    const response = {items:[note],has_more:false};
+    const fetched = vi.fn(async (input: RequestInfo | URL) => {
+      const request = new URL(String(input));
+      expect(request.pathname).toBe('/api/v1/projects/project_one/notes');
+      expect(request.searchParams.get('worker_id')).toBe(worker_id);
+      return json(response);
+    });
+    vi.stubGlobal('fetch',fetched);
+    await expect(client.notes({worker_id})).resolves.toEqual(response);
+    expect(fetched).toHaveBeenCalledTimes(1);
+    for (const unsafe of ['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb', '\ud800', '😀'.repeat(33), 'a'.repeat(129)]) {
+      await expect(client.notes({worker_id:unsafe})).rejects.toMatchObject({code:'invalid_request'});
+    }
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 });
 

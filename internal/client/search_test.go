@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -105,5 +106,36 @@ func TestSearchRetainsUnobservedFindingTimes(t *testing.T) {
 		if _, err := c.Search(t.Context(), client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}); err == nil {
 			t.Fatal("accepted malformed finding")
 		}
+	}
+}
+
+func TestSearchRefusalsHaveDistinctSafeAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+		action string
+	}{
+		{"search_too_broad", http.StatusBadRequest, "Narrow the query or reduce the page size"},
+		{"search_unavailable", http.StatusServiceUnavailable, "Try the search again in a minute"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				write(w, tc.status, map[string]any{"error": map[string]any{"code": tc.code, "message": "private upstream location", "details": map[string]any{"untrusted": "private upstream location"}}, "request_id": "request-search"})
+			}))
+			defer s.Close()
+			c, err := client.New(t.Context(), binding(t, s.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Search(t.Context(), client.SearchOptions{Query: "word", Kind: "job"})
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Code != tc.code || failure.Status != tc.status || !strings.Contains(failure.Action, tc.action) || failure.Details != nil || strings.Contains(failure.Message, "private upstream location") {
+				t.Fatalf("wrong safe advice: %#v (%v)", failure, err)
+			}
+		})
 	}
 }

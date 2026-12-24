@@ -10,6 +10,7 @@ import { WorkspaceContext } from './workspace';
 
 const fixture = vi.hoisted(() => ({
   draft: undefined as string | undefined,
+  paging: undefined as { trail: string[]; index: number } | undefined,
   query: { data: undefined as unknown, error: null as unknown, isPending: false, isFetching: false, refetch: vi.fn() },
 }));
 vi.mock('@tanstack/react-query', async (load) => ({
@@ -24,7 +25,8 @@ vi.mock('react', async (load) => {
   return {
     ...react,
     useState: <T,>(initial: T) => react.useState(
-      fixture.draft !== undefined && typeof initial === 'string' ? fixture.draft as T : initial,
+      fixture.draft !== undefined && typeof initial === 'string' ? fixture.draft as T :
+      fixture.paging && typeof initial === 'object' && initial !== null && 'trail' in initial ? fixture.paging as T : initial,
     ),
   };
 });
@@ -141,6 +143,45 @@ describe('search page', () => {
     const words = page('/projects/project_one/search?q=' + encodeURIComponent('a b c d e f g h i j k l m'));
     expect(words).toContain('Search for 1 to 12 words.');
     expect(words).not.toContain('UTF-8 bytes');
+  });
+
+  it('offers the previous cursor when a later search page cannot be loaded', () => {
+    const path = '/projects/project_one/search?q=backup&kind=job';
+    const button = (html: string, name: string) => new RegExp(`<button[^>]*aria-label="${name}"[^>]*>`).exec(html)?.[0];
+    try {
+      fixture.paging = { trail: ['', 'next'], index: 1 };
+      fixture.query.error = new ApiError('search_unavailable', 'later', 503);
+      const failed = page(path);
+      expect(failed).toContain('>Retry</button>');
+      expect(failed).toContain('Page 2');
+      expect(failed).toContain('data-browser-window-unsafe="true"');
+      expect(button(failed, 'Previous matches')).toBeDefined();
+      expect(button(failed, 'Previous matches')).not.toContain('disabled');
+      expect(button(failed, 'Next matches')).toContain('disabled');
+      fixture.query.isFetching = true;
+      const retrying = page(path);
+      expect(button(retrying, 'Previous matches')).toContain('disabled');
+      fixture.query.isFetching = false;
+      fixture.query.error = new ApiError('unauthorized', 'expired', 401);
+      const terminal = page(path);
+      expect(terminal).not.toContain('Previous matches');
+      expect(terminal).not.toContain('>Retry</button>');
+      fixture.paging = { trail: [''], index: 0 };
+      fixture.query.error = new ApiError('search_unavailable', 'later', 503);
+      const first = page(path);
+      expect(first).toContain('>Retry</button>');
+      expect(first).not.toContain('Previous matches');
+    } finally {
+      fixture.paging = undefined;
+    }
+  });
+
+  it('tells the reader to narrow a broad query instead of retrying', () => {
+    fixture.query.error = new ApiError('search_too_broad', 'private upstream location', 400);
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain('Too many matching documents. Narrow the query.');
+    expect(html).not.toContain('>Retry</button>');
+    expect(html).not.toContain('private upstream location');
   });
 
   it('offers a retry while search starts up', () => {
