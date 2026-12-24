@@ -69,6 +69,11 @@ func TestRetryBaselineLocalBudgetPreservesOverload(t *testing.T) {
 			if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(start.Add(30*time.Second)) {
 				t.Fatal("retry changed its aggregate deadline", deadline)
 			}
+			// Slow reads reach the deadline before the retry count runs out.
+			select {
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+			}
 			return core.Fail("overloaded", "Synthetic local contention.", 503)
 		})
 		var failure *core.Error
