@@ -600,6 +600,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	commandsDone := jobs.NewCommandDeadlines(store, refreshJobPublication, func(err error) { diagnosticError(stderr, err) }).Run(reviewCtx)
+	defer func() {
+		defer shutdown.phase("command_deadlines")()
+		cancelReviews()
+		select {
+		case <-commandsDone:
+		case <-time.After(12 * time.Second):
+			diagnostic(stderr, "shutdown_failed", "The command time limits did not settle within the shutdown budget.")
+			exitCode = 3
+		}
+	}()
 	indexDone := index.Run(reviewCtx)
 	defer func() {
 		defer shutdown.phase("search_index")()

@@ -135,6 +135,22 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 	return gateHold{message: fmt.Sprintf("PR #%d — %s", number, text), failed: failed}
 }
 
+// mergeContentProver is optional: a source without it keeps the strict hold.
+type mergeContentProver interface {
+	SameMergeContent(context.Context, reviewprovider.CICandidate) (bool, error)
+}
+
+// sameMergeContent reports whether GitHub's older test merge is provably the
+// same comparison as one on the live base (see reviewprovider.SameMergeContent).
+func sameMergeContent(ctx context.Context, source Source, candidate reviewprovider.CICandidate) bool {
+	prover, ok := source.(mergeContentProver)
+	if !ok {
+		return false
+	}
+	same, err := prover.SameMergeContent(ctx, candidate)
+	return err == nil && same
+}
+
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
 	d := pullDecision{number: pull.Number, head: pull.HeadSHA, basis: inv.bases[pull.Number]}
 	target := targetFor(inv.repo, pull)
@@ -145,11 +161,13 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	// The candidate verifies the real base with independent branch reads.
 	target.BaseSHA = candidate.MergeBaseParentSHA
 	previousBase := false
-	if mismatch := candidate.MergeBaseMismatch; config.AcceptPreviousBase && matches && candidate.State == "unproven" &&
-		candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil {
+	if mismatch := candidate.MergeBaseMismatch; matches && candidate.State == "unproven" &&
+		candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil && (config.AcceptPreviousBase || sameMergeContent(ctx, inv.source, candidate)) {
 		// GitHub still offers its test merge on an earlier base and says the
 		// PR has no conflicts. Judge that exact merge instead of waiting for
-		// a regeneration that only a push reliably triggers.
+		// a regeneration that only a push reliably triggers. Without the
+		// project's switch, only when that merge provably has the content a
+		// merge on the live base would have.
 		candidate = reviewprovider.PreviousBaseMerge(candidate)
 		target.BaseSHA, previousBase = candidate.MergeBaseParentSHA, true
 	}

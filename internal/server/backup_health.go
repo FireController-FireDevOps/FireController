@@ -15,7 +15,9 @@ import (
 // WithBackupHealthFiles selects only operator-published redacted projections.
 // It never grants the daemon access to offsite configuration or credentials.
 func WithBackupHealthFiles(paths []string) Option {
-	return func(a *api) { a.backupHealthFiles = append([]string(nil), paths...) }
+	return func(a *api) {
+		a.backupHealthFiles, a.backupMirrorReads = append([]string(nil), paths...), backuphealth.NewReads(backuphealth.ReadMirror)
+	}
 }
 
 // BackupHealthReader projects retained managed status inside an authorized SQL
@@ -29,7 +31,9 @@ func WithBackupHealthReader(reader BackupHealthReader) Option {
 // WithBackupRestoreProofFile selects the existing redacted, read-only host
 // receipt, never an archive or restore operation.
 func WithBackupRestoreProofFile(path string) Option {
-	return func(a *api) { a.backupRestoreProofFile = path }
+	return func(a *api) {
+		a.backupRestoreProofFile, a.backupProofReads = path, backuphealth.NewReads(backuphealth.ReadRestoreProof)
+	}
 }
 
 // BackupHealthFiles is a bounded repeatable daemon flag. Missing files remain a
@@ -72,11 +76,23 @@ func (a *api) backupHealth(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	// Every file starts at once and shares one budget, so a stalled disk shows
+	// as an unavailable report instead of a page that never loads.
+	readCtx, cancel := context.WithTimeout(r.Context(), backuphealth.ReadBudget)
+	defer cancel()
+	var proofRead *backuphealth.Read[backuphealth.RestoreProof]
+	if path := a.backupRestoreProofFile; path != "" && backuphealth.ValidateFiles([]string{path}) == nil {
+		proofRead = a.backupProofReads.Start(path)
+	}
 	if backuphealth.ValidateFiles(a.backupHealthFiles) != nil {
 		result.Offsite = append(result.Offsite, backuphealth.Unknown())
 	} else {
+		reads := make([]*backuphealth.Read[backuphealth.Mirror], 0, len(a.backupHealthFiles))
 		for _, path := range a.backupHealthFiles {
-			mirror, err := backuphealth.ReadMirror(path)
+			reads = append(reads, a.backupMirrorReads.Start(path))
+		}
+		for _, read := range reads {
+			mirror, err := read.Wait(readCtx)
 			if err != nil {
 				result.Offsite = append(result.Offsite, backuphealth.Unknown())
 				continue
@@ -87,8 +103,8 @@ func (a *api) backupHealth(w http.ResponseWriter, r *http.Request) {
 	// Authorization and project locking have already passed. Never expose the
 	// raw receipt or inspect a caller-selected path.
 	restore := backuphealth.Restore(backuphealth.RestoreProof{}, a.store.InstanceID(), now)
-	if path := a.backupRestoreProofFile; path != "" && backuphealth.ValidateFiles([]string{path}) == nil {
-		if proof, err := backuphealth.ReadRestoreProof(path); err == nil {
+	if proofRead != nil {
+		if proof, err := proofRead.Wait(readCtx); err == nil {
 			restore = backuphealth.Restore(proof, a.store.InstanceID(), now)
 		}
 	}

@@ -348,6 +348,9 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		return reviewexec.Result{State: state, Reason: failureReason}, nil
 	}
 	if executionErr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && capture.Started && capture.Exited && !(retained.Complete && retained.Outcome == "completed") {
+			return failed(reviewexec.CLITimeLimitReason)
+		}
 		if ctx.Err() != nil && capture.Started && capture.Exited {
 			// The daemon cancelled its own dispatch (shutdown or a fatal worker)
 			// and the runner proved the owned process group ended. Mark it as

@@ -105,6 +105,9 @@ export interface JobBlocker {
   pull_number?: number;
   worker_id?: string;
   text?: string;
+  command_id?: string;
+  host?: string;
+  until?: string;
 }
 
 export interface JobProgress {
@@ -1033,6 +1036,7 @@ export interface ReviewRunDetail {
   run: ReviewRunSummary;
   findings: ReviewFinding[];
   cursor?: string;
+  started_ahead_of?: number[];
 }
 
 export interface ReviewQueuePrioritySettings {
@@ -1177,6 +1181,55 @@ export interface BackupHealth {
   local: BackupHealthRow;
   offsite: BackupHealthRow[];
   restore?: BackupHealthRow;
+}
+
+export interface ComputerUser {
+  program: string;
+  memory_mb: number;
+  chat_kind?: string;
+  chat_id?: string;
+}
+
+export interface ComputerGroup {
+  name: string;
+  memory_mb: number;
+  limit_mb: number;
+  stall_percent: number;
+  limit_hits: number;
+}
+
+export interface ComputerReading {
+  name: string;
+  memory_total_mb: number;
+  memory_free_mb: number;
+  stall_percent?: number;
+  disk_total_mb: number;
+  disk_free_mb: number;
+  users: ComputerUser[];
+  groups: ComputerGroup[];
+}
+
+export interface ComputerEvent {
+  at: string;
+  state: 'ok'|'tight'|'worse'|'quiet';
+  saw: string;
+  did: string;
+}
+
+export interface Computer {
+  host: string;
+  name: string;
+  state: 'ok'|'tight'|'worse'|'quiet'|'off';
+  since: string;
+  seen_at: string;
+  steps_on: boolean;
+  reading: ComputerReading;
+  events: ComputerEvent[];
+}
+
+export interface Computers {
+  project_id: string;
+  items: Computer[];
 }
 
 export interface WorkerContact {
@@ -1529,6 +1582,12 @@ export const apiShapes = {
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
   ChecklistItem: { id: 's', text: 's', done: 'b' },
   Checkpoint: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', done: 's', next: 's', blocker: 's', evidence: '[]s', created_at: 's' },
+  Computer: { host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
+  ComputerEvent: { at: 's', state: 's', saw: 's', did: 's' },
+  ComputerGroup: { name: 's', memory_mb: 'i', limit_mb: 'i', stall_percent: 'n', limit_hits: 'i' },
+  ComputerReading: { name: 's', memory_total_mb: 'i', memory_free_mb: 'i', stall_percent: '?n', disk_total_mb: 'i', disk_free_mb: 'i', users: '[]@ComputerUser', groups: '[]@ComputerGroup' },
+  ComputerUser: { program: 's', memory_mb: 'i', chat_kind: '?s', chat_id: '?s' },
+  Computers: { project_id: 's', items: '[]@Computer' },
   ConversationPage: { conversation_id: 's', root_message_id: 's', items: '[]@Message', cursor: '?s', has_more: 'b' },
   DeliveryChecklist: { revision: 'i', job_revision: 'i', total: 'i', done: 'i', created_at: 's' },
   DeliveryJob: { id: 's', title: 's', worker_id: 's', worker_name: 's', status: 's', revision: 'i', updated_at: 's', progress: '@DeliveryProgress', summary: '?@JobPublicSummary', brief_preview: '?s', brief_preview_truncated: '?b', checklist: '?~@DeliveryChecklist' },
@@ -1543,7 +1602,7 @@ export const apiShapes = {
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
   Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork' },
-  JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
+  JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
   JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },
@@ -1645,7 +1704,7 @@ export const apiShapes = {
   ReviewReplyWait: { operation_id: 's', attempt_id: 's', state: 's', checks: 'i', next_check_at: '?s', deadline_at: 's', replacement_operation_id: '?s', outcome: '?s' },
   ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', abandoned_hosted_activity: '?[]@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', wait_chat_limit: '?b', queue: '?@ReviewQueuedPosition', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
   ReviewRunCounts: { hosted: 'i', cli: 'i', subagent: 'i', manual: 'i' },
-  ReviewRunDetail: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull_number: 'i', run: '@ReviewRunSummary', findings: '[]@ReviewFinding', cursor: '?s' },
+  ReviewRunDetail: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull_number: 'i', run: '@ReviewRunSummary', findings: '[]@ReviewFinding', cursor: '?s', started_ahead_of: '?[]i' },
   ReviewRunLines: { additions: 'i', deletions: 'i' },
   ReviewRunSummary: { current_accepted: '?i', current_pending_fixes: '?i', current_routed: '?i', current_accepted_severity: '?@ReviewAcceptedSeverity', display_start_at: '?s', display_request_at: '?s', retained_undecided: '?i', missing_findings: '?b', files: '?i', lines: '?@ReviewRunLines', accepted_severity: '?@ReviewAcceptedSeverity', source: 's', id: 's', pull_number: 'i', source_run_id: 's', channel: 's', head_sha: 's', reviewer: 's', scope: 's', outcome: 's', attributable: 'b', complete: 'b', started_at: 's', finished_at: 's', found: 'i', accepted: 'i', routed: 'i', finalized: 'b', fixed: 'i', coverage_limits: '[]s' },
   ReviewRuns: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', items: '[]@ReviewRunSummary', cursor: '?s', has_more: 'b' },
@@ -1687,6 +1746,12 @@ export interface ApiShapeTypes {
   ChecklistHistoryEntry: ChecklistHistoryEntry;
   ChecklistItem: ChecklistItem;
   Checkpoint: Checkpoint;
+  Computer: Computer;
+  ComputerEvent: ComputerEvent;
+  ComputerGroup: ComputerGroup;
+  ComputerReading: ComputerReading;
+  ComputerUser: ComputerUser;
+  Computers: Computers;
   ConversationPage: ConversationPage;
   DeliveryChecklist: DeliveryChecklist;
   DeliveryJob: DeliveryJob;

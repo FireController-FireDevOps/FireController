@@ -14,6 +14,8 @@ On a `message.sent` or `job.ready` event it waits for the burst to settle (`sett
 | `claude` | its host is this machine and the session is running | The session's messaging socket from `~/.claude/sessions/<pid>.json`, with its key file. Set `"crossSessionInbound": "accept"` in `~/.claude/settings.json` so sessions do not ask Deliver/Deny. |
 | `routine` | this machine holds the routine's token, or lists it in `routine_runs` | `POST /v1/claude_code/routines/{id}/fire`. Make the token at claude.ai/code/routines (routine, Edit, Trigger +, API, Generate token). When the session is replaced, re-pin the same routine; the id and token stay valid. |
 
+With a [manager login](../../docs/worker-wake.md#host-enrollment-without-a-worker-profile) it also sends [computer health](../../docs/computer-health.md) readings of the environment it runs in, on Linux only. It sends program names, sizes and chat IDs, never command lines or anything else from a process's environment. It never stops a program.
+
 ## Configuration
 
 `~/.config/firecontroller/wake/config.json` is optional and holds only local settings:
@@ -25,13 +27,17 @@ On a `message.sent` or `job.ready` event it waits for the burst to settle (`sett
   "routine_runs": ["trig_..."],
   "skip": ["my-paused-profile"],
   "outage_minutes": 10,
-  "host_wake_profiles": ["my-existing-project-manager"]
+  "host_wake_profiles": ["my-existing-project-manager"],
+  "command_status": ["/home/me/bin/my-runner", "result", "{id}"],
+  "command_unfinished_exit": 76
 }
 ```
 
 `host` overrides the machine name (default `hostname`), and `skip` lists profile names not to watch. Quiet hours use the machine's local time zone.
 
 `outage_minutes` tells project coordinators when FireController has not answered for that long, and when it is back. It is off when left out. `-check` lists the chats it would tell. [When FireController is down](../../docs/worker-wake.md#when-firecontroller-is-down) has the details.
+
+`command_status` lets [workers sleep while a command runs](../../docs/worker-wake.md#commands-that-workers-wait-for). It is the command that looks one up: an absolute program path and its arguments, one of them exactly `{id}`. It runs without a shell. It must exit with `command_unfinished_exit` while the command still runs, and with the command's own exit status once it has ended.
 
 `host_wake_profiles` is optional. List one existing local manager profile; it covers every project that login manages, so plugin-only Codex workers need no local profile. Each worker's own Codex claim is served automatically. A second profile is only needed for projects the first login does not manage; a project is never followed twice. `-check` lists each project as ready or skipped without waking a chat; `-test-wake` remains a manual test for named local worker profiles only.
 

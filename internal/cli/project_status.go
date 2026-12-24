@@ -15,6 +15,7 @@ import (
 //	reviews progress PR [PR...]
 //	health stuck
 //	health backups
+//	health computers
 //	jobs changes [--days N]
 //	workers wake-location [WORKER_ID]
 type statusInvocation struct {
@@ -25,7 +26,7 @@ type statusInvocation struct {
 
 func projectStatusOperation(operation string) bool {
 	switch operation {
-	case "reviews next", "reviews progress", "health stuck", "health backups", "jobs changes", "workers wake-location":
+	case "reviews next", "reviews progress", "health stuck", "health backups", "health computers", "jobs changes", "workers wake-location":
 		return true
 	}
 	return false
@@ -80,6 +81,8 @@ func executeProjectStatus(ctx, parent context.Context, c *client.Client, in *sta
 		value, err = c.StuckWork(ctx)
 	case "health backups":
 		value, err = c.BackupHealth(ctx)
+	case "health computers":
+		value, err = c.Computers(ctx)
 	case "jobs changes":
 		value, err = c.JobChanges(ctx, in.days)
 	case "workers wake-location":
@@ -113,6 +116,9 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "health backups":
 		out.Semantics = []string{"The recorded state of the local backup, each offsite copy and the last restore test, as in the website's footer. Starts no backup and contacts no storage provider."}
 		out.Documentation = "docs/backups.md"
+	case "health computers":
+		out.Semantics = []string{"The computers this project's agents run on, as on the website's Health page: state (ok, tight, worse, quiet, off), the latest memory, stall and disk reading, the biggest users, and what FireController recently saw and did.", "While steps_on is false, FireController only reports and did says what it would have done. Turn the steps on with settings set settings.workers.computer_steps act."}
+		out.Documentation = "docs/computer-health.md"
 	case "jobs changes":
 		out.Usage += " [--days N]"
 		out.Optional = []string{"--days N (1-30, default 14)"}

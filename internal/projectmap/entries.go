@@ -84,6 +84,12 @@ func readEntry(ctx context.Context, tx *sql.Tx, project, id string) (Entry, erro
 	if err != nil {
 		return Entry{}, err
 	}
+	return checkEntryRow(project, id, summary, raw)
+}
+
+// checkEntryRow decodes one project_map_entries row and checks it matches
+// its columns and the entry asked for.
+func checkEntryRow(project, id string, summary Summary, raw sql.NullString) (Entry, error) {
 	if !raw.Valid {
 		return Entry{}, unavailable()
 	}
@@ -367,9 +373,16 @@ func ReadRevision(ctx context.Context, tx *sql.Tx, project, id string, rev int64
 	if err != nil {
 		return Revision{}, err
 	}
+	return checkRevisionRow(project, id, rev, value, raw)
+}
+
+// checkRevisionRow decodes one project_map_entry_history row and checks it
+// is the exact revision asked for.
+func checkRevisionRow(project, id string, rev int64, value Revision, raw sql.NullString) (Revision, error) {
 	if !raw.Valid {
 		return Revision{}, unavailable()
 	}
+	var err error
 	value.State, err = decodeEntry(raw.String)
 	if err != nil {
 		return Revision{}, err

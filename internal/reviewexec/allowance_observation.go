@@ -78,8 +78,13 @@ func readCLIAllowanceRecord(ctx context.Context, q EvidenceQuery, o Operation, a
 	if o.AttemptID != a.ID {
 		historical, busy, err := historicalCLICapacityBusyOperation(ctx, q, o, a)
 		historicalBusy = busy
-		if err == nil && !busy {
-			historical, err = historicalCooldownOperation(ctx, q, o, a)
+		unused := busy
+		if err == nil && !unused {
+			// A request released after its allowance answer keeps that answer.
+			historical, unused, err = historicalUnusedPreparationOperation(ctx, q, o, a, true)
+		}
+		if err == nil && !unused {
+			historical, err = historicalCLIExhaustionOperation(ctx, q, o, a)
 		}
 		if err != nil {
 			return record, allowanceDependencyError(err)

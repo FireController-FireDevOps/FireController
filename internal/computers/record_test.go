@@ -1,0 +1,210 @@
+package computers
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+var start = time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+
+var team = []Chat{
+	{WorkerID: "worker_a", Name: "Builder", Kind: "claude", Target: "chat-a"},
+	{WorkerID: "worker_b", Name: "Tester", Kind: "codex", Target: "chat-b"},
+}
+
+func reading(stall float64, freeMB int64) Report {
+	return Report{Host: "desk", Answers: []Answer{}, Reading: Reading{
+		Name: "WSL on desk", MemoryTotalMB: 10000, MemoryFreeMB: freeMB, StallPercent: &stall, DiskTotalMB: 1000, DiskFreeMB: 500,
+		Users: []User{{Program: "java", MemoryMB: 3000, ChatKind: "claude", ChatID: "chat-a"}}, Groups: []Group{},
+	}}
+}
+
+// step stores and reloads the record, as the server does between readings.
+func step(t *testing.T, r *Record, minute int, report Report, steps bool) []Notice {
+	t.Helper()
+	if !report.Valid() {
+		t.Fatalf("invalid report %+v", report)
+	}
+	notices := r.Apply(start.Add(time.Duration(minute)*time.Minute), report, steps, team)
+	body, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*r = Record{}
+	if err := json.Unmarshal(body, r); err != nil {
+		t.Fatal(err)
+	}
+	return notices
+}
+
+func want(t *testing.T, notices []Notice, parts ...string) {
+	t.Helper()
+	if len(notices) != 1 || notices[0].WorkerID != "" {
+		t.Fatalf("want one coordinator notice, got %+v", notices)
+	}
+	for _, part := range parts {
+		if !strings.Contains(notices[0].Body, part) {
+			t.Fatalf("notice lacks %q: %s", part, notices[0].Body)
+		}
+	}
+}
+
+func silent(t *testing.T, notices []Notice) {
+	t.Helper()
+	if len(notices) != 0 {
+		t.Fatalf("unexpected notices %+v", notices)
+	}
+}
+
+func TestLevel(t *testing.T) {
+	disk := reading(0, 5000)
+	disk.Reading.DiskFreeMB = 40
+	group := reading(0, 5000)
+	group.Reading.Groups = []Group{{Name: "chats.service", MemoryMB: 3000, LimitMB: 3000, StallPercent: 45}}
+	unmeasured := reading(0, 300)
+	unmeasured.Reading.StallPercent = nil
+	for name, test := range map[string]struct {
+		report Report
+		want   string
+	}{
+		"fine": {reading(9, 1000), OK}, "stalled": {reading(10, 5000), Tight}, "little memory": {reading(0, 999), Tight},
+		"very stalled": {reading(40, 5000), Worse}, "almost none": {reading(0, 399), Worse}, "disk": {disk, Tight},
+		"a group at its own limit": {group, Worse}, "stall not measured": {unmeasured, Worse},
+	} {
+		if got := test.report.Reading.Level(); got != test.want {
+			t.Errorf("%s: %s, want %s", name, got, test.want)
+		}
+	}
+	if saw := group.Reading.Saw(team); !strings.Contains(saw, "chats.service is stalled 45%, using 2.9 GB of its 2.9 GB limit") || !strings.Contains(saw, "java, 2.9 GB, worker Builder") {
+		t.Fatal(saw)
+	}
+}
+
+func TestReportOnlySaysWhatItWouldDoAndAsksNobody(t *testing.T) {
+	var r Record
+	silent(t, step(t, &r, 0, reading(0, 5000), false))
+	want(t, step(t, &r, 1, reading(20, 2000), false), "getting tight", "Nothing was done", "would have held back new workers there and asked 2 workers")
+	silent(t, step(t, &r, 2, reading(20, 2000), false))
+	want(t, step(t, &r, 3, reading(50, 500), false), "getting worse", "Nothing was done", "would have asked worker Builder")
+	if r.Held() || len(r.Pending) != 0 {
+		t.Fatalf("report-only acted: %+v", r)
+	}
+	silent(t, step(t, &r, 4, reading(0, 5000), false))
+	want(t, step(t, &r, 7, reading(0, 5000), false), "recovered, 3 minutes after", "without FireController")
+	if r.State != OK || len(r.Pending) != 0 || len(r.Events) != 3 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestStepsHoldAskAndCarryOn(t *testing.T) {
+	var r Record
+	want(t, step(t, &r, 0, reading(20, 2000), true), "New workers for it now wait")
+	if !r.Held() || len(r.Pending) != 2 {
+		t.Fatalf("%+v", r)
+	}
+	// One chat was working and one was not; an unanswered ask stays.
+	answered := reading(50, 300)
+	answered.Answers = []Answer{{ID: r.Pending[0].ID, Told: true}, {ID: r.Pending[1].ID}, {ID: "unknown", Told: true}}
+	want(t, step(t, &r, 1, answered, true), "Worker Builder")
+	if len(r.Pending) != 1 || r.Pending[0].ChatID != "chat-a" || !strings.Contains(r.Pending[0].Text, "java in your chat") {
+		t.Fatalf("%+v", r.Pending)
+	}
+	if order := (Order{State: r.State, Asks: r.Pending}); !order.Valid() {
+		t.Fatalf("invalid order %+v", order)
+	}
+	silent(t, step(t, &r, 2, reading(20, 2000), true))
+	want(t, step(t, &r, 16, reading(20, 2000), true), "has now been short for 16 minutes", "not helped; 1 worker had been reached")
+	silent(t, step(t, &r, 40, reading(20, 2000), true))
+	silent(t, step(t, &r, 41, reading(0, 5000), true))
+	// A bad reading in between starts the calm again.
+	silent(t, step(t, &r, 42, reading(12, 5000), true))
+	silent(t, step(t, &r, 43, reading(0, 5000), true))
+	silent(t, step(t, &r, 45, reading(0, 5000), true))
+	notices := step(t, &r, 46, reading(0, 5000), true)
+	if len(notices) != 2 || notices[0].WorkerID != "worker_a" {
+		t.Fatalf("%+v", notices)
+	}
+	want(t, notices[1:], "New workers can start there again", "1 worker had been reached")
+	if r.Held() || len(r.Pending) != 1 || r.Pending[0].ChatID != "chat-b" || !strings.Contains(r.Pending[0].Text, "recovered") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestStraightToWorseIsOneNotice(t *testing.T) {
+	var r Record
+	want(t, step(t, &r, 0, reading(60, 300), true), "very short of memory", "New workers for it now wait", "Worker Builder")
+	r = Record{}
+	stranger := reading(60, 300)
+	stranger.Reading.Users[0].ChatID = "somebody-else"
+	want(t, step(t, &r, 0, stranger, true), "in Claude chat somebody-else", "cannot ask it to stop")
+}
+
+func TestTurningStepsOnOrOffDuringTrouble(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), false)
+	want(t, step(t, &r, 1, reading(20, 2000), true), "New workers for it now wait")
+	silent(t, step(t, &r, 2, reading(20, 2000), false))
+	if r.Held() || len(r.Pending) != 0 {
+		t.Fatalf("steps off still acts: %+v", r)
+	}
+	// Those already asked still hear that it is over.
+	step(t, &r, 3, reading(0, 5000), false)
+	want(t, step(t, &r, 6, reading(0, 5000), false), "told to carry on")
+	if len(r.Pending) != 2 {
+		t.Fatalf("%+v", r.Pending)
+	}
+}
+
+func TestQuietBackAndStopping(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	notice := r.GoQuiet(start.Add(6 * time.Minute))
+	if r.State != Quiet || !strings.Contains(notice.Body, "no reading for 6 minutes. It was already tight.") {
+		t.Fatalf("%s %+v", notice.Body, r)
+	}
+	want(t, step(t, &r, 20, reading(0, 5000), true), "is back after 20 minutes")
+	step(t, &r, 23, reading(0, 5000), true)
+	if r.State != OK || len(r.Pending) != 2 {
+		t.Fatalf("those asked were not told: %+v", r)
+	}
+	bye := reading(0, 5000)
+	bye.Stopping = true
+	silent(t, step(t, &r, 24, bye, true))
+	if r.State != Off {
+		t.Fatal(r.State)
+	}
+	silent(t, step(t, &r, 90, reading(0, 5000), true))
+	if r.State != OK {
+		t.Fatal(r.State)
+	}
+}
+
+func TestEventsAreBounded(t *testing.T) {
+	var r Record
+	for minute := 0; minute < 400; minute += 10 {
+		step(t, &r, minute, reading(20, 2000), false)
+		step(t, &r, minute+4, reading(0, 5000), false)
+		step(t, &r, minute+8, reading(0, 5000), false)
+	}
+	if len(r.Events) != maxEvents || r.Events[0].State != OK {
+		t.Fatalf("%d events, newest %+v", len(r.Events), r.Events[0])
+	}
+}
+
+func TestInvalidReports(t *testing.T) {
+	for name, change := range map[string]func(*Report){
+		"host": func(r *Report) { r.Host = "a b" }, "name": func(r *Report) { r.Reading.Name = "a\nb" },
+		"free above total": func(r *Report) { r.Reading.MemoryFreeMB = 10001 }, "no memory": func(r *Report) { r.Reading.MemoryTotalMB, r.Reading.MemoryFreeMB = 0, 0 },
+		"stall": func(r *Report) { *r.Reading.StallPercent = 101 }, "command line": func(r *Report) { r.Reading.Users[0].Program = strings.Repeat("x", 65) },
+		"half a chat": func(r *Report) { r.Reading.Users[0].ChatKind = "" }, "missing users": func(r *Report) { r.Reading.Users = nil },
+		"group": func(r *Report) { r.Reading.Groups = []Group{{Name: "g"}} }, "answer": func(r *Report) { r.Answers = []Answer{{}} },
+	} {
+		report := reading(0, 5000)
+		change(&report)
+		if report.Valid() {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

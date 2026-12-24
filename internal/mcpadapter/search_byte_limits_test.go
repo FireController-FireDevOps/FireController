@@ -79,4 +79,12 @@ func TestSearchAcceptsEscapedMaxCursor(t *testing.T) {
 	if _, err := searchArguments(oversize); err == nil {
 		t.Fatal("decoded oversize cursor accepted")
 	}
+	oversizeQuery := json.RawMessage(`{"query":"` + strings.Repeat(`\u0061`, 201) + `"}`)
+	if _, err := searchArguments(oversizeQuery); err == nil {
+		t.Fatal("decoded oversize query accepted")
+	}
+	oversizeWire := append(json.RawMessage(strings.Repeat(" ", 32768)), raw...)
+	if _, err := searchArguments(oversizeWire); err == nil {
+		t.Fatal("oversize raw JSON accepted")
+	}
 }

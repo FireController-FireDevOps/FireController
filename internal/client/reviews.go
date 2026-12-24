@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -81,6 +82,9 @@ type ReviewRunDetail struct {
 	Run        ReviewRunSummary `json:"run"`
 	Findings   []ReviewFinding  `json:"findings"`
 	Cursor     string           `json:"cursor,omitempty"`
+	// StartedAheadOf lists PRs that were ahead in the queue but could not be
+	// checked within two minutes, so this review started before them.
+	StartedAheadOf []int64 `json:"started_ahead_of,omitempty"`
 }
 
 // ReviewMergeStatus is GitHub's observed merge state, not a review verdict or
@@ -361,6 +365,7 @@ func (c *Client) ReviewRun(ctx context.Context, id, snapshot string) (ReviewRunD
 		if !c.validReviewMeta(page.ProjectID, page.Revision, page.SnapshotID, page.Source, page.ObservedAt, page.RecordedAt, true) ||
 			snapshot != "" && page.SnapshotID != snapshot || !validPullNumber(page.PullNumber) ||
 			!validReviewRunSummary(page.Run) || page.Run.PullNumber != page.PullNumber || page.Run.ID != id || page.Findings == nil ||
+			len(page.StartedAheadOf) > 20 || slices.ContainsFunc(page.StartedAheadOf, func(n int64) bool { return !validPullNumber(n) }) ||
 			len(seen)+len(page.Findings) > maxReviewFindings || int64(len(seen)+len(page.Findings)) > page.Run.Found {
 			return ReviewRunDetail{}, invalidResponse()
 		}
@@ -370,7 +375,7 @@ func (c *Client) ReviewRun(ctx context.Context, id, snapshot string) (ReviewRunD
 			result.Cursor = ""
 		} else if page.Revision != result.Revision || page.Source != result.Source ||
 			page.ObservedAt != result.ObservedAt || page.RecordedAt != result.RecordedAt ||
-			!reflect.DeepEqual(page.Run, result.Run) || len(page.Findings) == 0 {
+			!reflect.DeepEqual(page.Run, result.Run) || !slices.Equal(page.StartedAheadOf, result.StartedAheadOf) || len(page.Findings) == 0 {
 			return ReviewRunDetail{}, invalidResponse()
 		}
 		for _, finding := range page.Findings {

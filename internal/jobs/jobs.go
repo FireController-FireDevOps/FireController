@@ -96,6 +96,8 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/report", getFleetWakeReport(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/attention", getHostWakeAttention(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/backlog", getHostWakeBacklog(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/commands", getCommandWaits(store))
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/wake/commands/{blocker_id}/ended", reportCommandEnded(store, config))
 	store.SetHostWakeStream(func(ctx context.Context, scope core.Scope, host, cursor string, limit int, includeJobIDs bool, deliver func(string, []byte) error, heartbeat func() error) error {
 		return streamHostWakeAttention(ctx, store, scope, host, cursor, limit, includeJobIDs, deliver, heartbeat)
 	})
@@ -742,6 +744,10 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	}
 	if finalClear && next.Status == "active" && !told {
 		if err := recordUnblockMessage(ctx, tx, scope, next, resolution); err != nil {
+			return receipt{}, err
+		}
+	} else if resolution != nil && next.Status == "blocked" {
+		if err := recordCommandEnded(ctx, tx, scope, next, resolution); err != nil {
 			return receipt{}, err
 		}
 	}

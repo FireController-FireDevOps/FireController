@@ -21,7 +21,7 @@ var discoveryGroups = map[string]string{
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list set history",
-	"health":                    "list read stuck backups resolve settings test-push report",
+	"health":                    "list read stuck backups computers resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
@@ -228,7 +228,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		}
 	case "settings list", "settings get", "settings set", "settings reset", "settings history":
 		out.Documentation = "docs/settings.md"
-		semantics = "Discover live operator settings and read effective values, scope revisions and history. Writes require administrator permission (project write for settings marked project_write), the current scope revision and an explicit idempotency key."
+		semantics = "Discover live operator settings and read effective values, scope revisions and history. A project setting needs a project manager (project write for settings marked project_write). A site-wide setting needs a manager of the operations home project, acting in it, or an instance administrator. Writes also need the current scope revision and an explicit idempotency key."
 		switch strings.TrimPrefix(operation, "settings ") {
 		case "get":
 			args = "SETTING_KEY"
@@ -264,7 +264,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		}
 	case "health list", "health read", "health resolve", "health settings", "health test-push", "health report":
 		out.Documentation = "docs/instance-health.md"
-		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home and settings.health.operators (instance administrator). Writes generate a key when omitted."
+		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home (instance administrator) and settings.health.operators (also the home project's managers). Writes generate a key when omitted."
 		switch strings.TrimPrefix(operation, "health ") {
 		case "list":
 			args = "[--all] [--limit N]"

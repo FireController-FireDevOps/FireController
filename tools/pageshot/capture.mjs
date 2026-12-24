@@ -12,6 +12,7 @@ export const SIZES = {
 // A Stop's message is safe to print. Never print another error: browser
 // messages can quote request headers.
 export class Stop extends Error {}
+export class NoPage extends Stop {}
 export const stop = (message) => {
   throw new Stop(message);
 };
@@ -84,9 +85,36 @@ async function settle(page, budget, refused) {
   return 'still-loading';
 }
 
+// Brings a pixel position, or the first place that shows the given words, to the
+// top. Headings win over other text, so a section's name finds the section.
+const scrollPage = (page, to) =>
+  page.evaluate((wanted) => {
+    const go = (top) => window.scrollTo({ top, behavior: 'instant' });
+    if (/^\d+$/u.test(wanted)) {
+      go(Number(wanted));
+      return true;
+    }
+    const plain = (value) => value.replace(/\s+/gu, ' ').trim().toLowerCase();
+    const words = plain(wanted);
+    const shown = (node) => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && plain(node.innerText ?? '').includes(words);
+    };
+    let found = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6, legend, summary')].find(shown);
+    if (!found) {
+      found = document.querySelector('main') ?? document.body;
+      if (!shown(found)) return false;
+      for (let next = found; next; next = [...found.children].find(shown)) found = next;
+    }
+    // The page's header stays at the top of the screen, so stop below it.
+    const header = document.querySelector('.mast')?.offsetHeight ?? 0;
+    go(found.getBoundingClientRect().top + window.scrollY - header - 24);
+    return true;
+  }, to);
+
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over to the next one. Requests to any other site are refused.
-export async function capture(browser, { origin, target, size, full = false, cookie, scale, settleBudget = 25000 }) {
+export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000 }) {
   const context = await browser.newContext({
     ...SIZES[size],
     ...(scale ? { deviceScaleFactor: scale } : {}),
@@ -118,11 +146,25 @@ export async function capture(browser, { origin, target, size, full = false, coo
     const response = await page
       .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
       .catch(() => null);
+    if (response?.status() === 404) throw new NoPage('There is no page at that address.');
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    const state = await settle(page, settleBudget, () => signInRefused);
+    const deadline = Date.now() + settleBudget;
+    let state = await settle(page, settleBudget, () => signInRefused);
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    let sectionFound = true;
+    if (scrollTo) {
+      sectionFound = await scrollPage(page, scrollTo);
+      // Parts further down can load once they are on screen and move the rest.
+      if (sectionFound && state === 'ready') {
+        state = await settle(page, Math.max(0, deadline - Date.now()), () => signInRefused);
+        await scrollPage(page, scrollTo);
+      }
+    }
+    const { height, scrolled } = await page.evaluate(() => ({
+      height: document.documentElement.scrollHeight,
+      scrolled: Math.round(window.scrollY),
+    }));
     const { viewport } = SIZES[size];
     const image = await page.screenshot(
       full
@@ -135,7 +177,9 @@ export async function capture(browser, { origin, target, size, full = false, coo
       page: new URL(page.url()).pathname,
       state,
       page_height: height,
-      cut_off: height > (full ? MAX_FULL_HEIGHT : viewport.height),
+      scrolled_to: full ? 0 : scrolled,
+      section_found: sectionFound,
+      cut_off: height > (full ? MAX_FULL_HEIGHT : scrolled + viewport.height),
       failed_requests: [...failed].slice(0, 10),
     };
   } finally {

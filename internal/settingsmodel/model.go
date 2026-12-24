@@ -30,6 +30,9 @@ const (
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
+	ComputerSteps        = Prefix + "workers.computer_steps"
+	ReportOnly           = "report"
+	Act                  = "act"
 
 	// Review provider writes and cadence.
 	SummaryPosts     = Prefix + "review.summary_posts"
@@ -89,6 +92,10 @@ const (
 	// variables with a settings. prefix therefore cannot become settings.
 	storagePrefix = Prefix + ":"
 )
+
+// InstanceAdministrator is the write authority of a setting that only an
+// instance administrator may change.
+const InstanceAdministrator = "instance_admin"
 
 type Descriptor struct {
 	Key               string            `json:"key"`
@@ -156,7 +163,7 @@ var registry = []spec{
 	{key: PlanRescan, description: "Seconds between idle review planning passes. State changes still wake planning at once.", boundary: "next_idle_planning_pass", def: "15", scopes: instanceScope, min: 1, max: 300, unit: "seconds"},
 	{key: CLIPrepare, description: "Seconds a CLI review may spend preparing its source before it is retried.", boundary: "before_cli_preparation", def: "120", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
 	{key: HostedPrepare, description: "Seconds a Hosted review may spend preparing its source before it is retried.", boundary: "before_hosted_preparation", def: "300", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
-	{key: DispatchBudget, description: "Seconds the dispatch phase of one review may run.", boundary: "before_review_dispatch", def: "1200", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
+	{key: DispatchBudget, description: "Seconds one review may run once it is dispatched. A CLI review still running then is stopped. A Hosted dispatch gets at most 1200.", boundary: "before_review_dispatch", def: "2400", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
 	{key: GitFetchBudget, description: "Seconds one review workspace Git fetch may take.", boundary: "before_workspace_fetch", def: "60", scopes: bothScopes, min: 10, max: 1800, unit: "seconds"},
 	{key: CLISlots, description: "Most CLI reviews the instance runs at once, across all logins.", boundary: "before_cli_admission", def: "4", scopes: instanceScope, min: 1, max: 16, unit: "count"},
 	// Backups refuse a capture released before 30 days, so the setting can only keep them longer.
@@ -173,6 +180,7 @@ var registry = []spec{
 	{key: FrictionDays, description: "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "7", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "14400", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: ComputerSteps, description: "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.", boundary: "next_computer_reading", def: ReportOnly, values: []string{ReportOnly, Act}, scopes: projectScope},
 	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewMode, description: "Review PRs one at a time in stack order (stacked) or each on its own (independent).", boundary: "before_review_selection", def: "independent", values: []string{"independent", "stacked"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewQueueSort, description: "Order the review queue automatically or keep the saved order.", boundary: "before_review_selection", def: "auto", values: []string{"auto", "manual"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
@@ -196,8 +204,11 @@ func (s spec) descriptor() Descriptor {
 	write := map[string]string{}
 	for _, scope := range s.scopes {
 		switch {
+		case s.key == OperationsHome:
+			// It decides which project's managers may change the rest.
+			write[scope] = InstanceAdministrator
 		case scope == "instance":
-			write[scope] = "instance_admin"
+			write[scope] = "operations_manager"
 		case s.write != "":
 			write[scope] = s.write
 		default:

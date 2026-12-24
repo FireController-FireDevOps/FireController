@@ -1,27 +1,31 @@
 package pagepicturemodel
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestPathOnlyBuildsKnownPagesOfTheProject(t *testing.T) {
-	for _, tc := range []struct{ page, id, want string }{
-		{"delivery", "", "/projects/p"}, {"job", "job_1", "/projects/p/jobs/job_1"}, {"pull_request", "12", "/projects/p/reviews/pulls/12"},
-		{"job", "", ""}, {"jobs", "job_1", ""}, {"job", "../../other", ""}, {"job", "a/b", ""}, {"job", "a?x=1", ""}, {"job", "%2e%2e", ""},
-		{"pull_request", "012", ""}, {"pull_request", "x", ""}, {"https://example.invalid", "", ""}, {"", "", ""},
+func TestPathTakesAnyPageOfTheProjectAndNothingElse(t *testing.T) {
+	for page, want := range map[string]string{
+		"delivery": "/projects/p", "delivery#queue": "/projects/p#queue", "jobs": "/projects/p/jobs", "jobs/job_1": "/projects/p/jobs/job_1",
+		"reviews/pulls/12": "/projects/p/reviews/pulls/12", "settings?section=how-you-work": "/projects/p/settings?section=how-you-work",
+		"search?q=two words&kind=job": "/projects/p/search?kind=job&q=two+words", "search?q=%2F..%2Fx": "/projects/p/search?q=%2F..%2Fx",
+		"a-page-added-later/x": "/projects/p/a-page-added-later/x",
+		"":                     "", "/projects/other": "", "/oauth/apps": "", "../other": "", "jobs/../../other": "", "jobs/%2e%2e": "", "jobs//x": "", "jobs/": "",
+		"https://example.invalid": "", "//example.invalid": "", "jobs\\x": "", "jobs?": "", "jobs?a;b": "", "jobs?q=%zz": "", "jobs#a/b": "", "jobs#": "",
+		"search?q=" + strings.Repeat("a", MaxPageBytes): "",
 	} {
-		if got, ok := (Request{Page: tc.page, ID: tc.id, Size: "desktop"}).Path("p"); got != tc.want || ok != (tc.want != "") {
-			t.Errorf("%s %s: %q %v", tc.page, tc.id, got, ok)
+		if got, ok := (Request{Page: page, Size: "desktop"}).Path("p"); got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", page, got, ok, want)
 		}
 	}
-	for _, page := range Pages() {
-		if _, ok := pages[page]; !ok {
-			t.Error("unlisted page", page)
+	for _, refused := range []Request{
+		{Page: "jobs", Size: "wide"}, {Page: "jobs", Size: "phone", ScrollTo: strings.Repeat("a", MaxScrollBytes+1)},
+		{Page: "jobs", Size: "phone", ScrollTo: " "}, {Page: "jobs", Size: "phone", ScrollTo: "\xff"},
+	} {
+		if _, ok := refused.Path("p"); ok {
+			t.Errorf("accepted %+v", refused)
 		}
-	}
-	if len(Pages()) != len(pages) {
-		t.Error("a page is missing from the list")
-	}
-	if _, ok := (Request{Page: "jobs", Size: "wide"}).Path("p"); ok {
-		t.Error("unknown size accepted")
 	}
 	if _, ok := (Request{Page: "jobs", Size: "phone"}).Path("../p"); ok {
 		t.Error("unsafe project accepted")

@@ -317,13 +317,13 @@ function ReviewQueueTechnicalDetails({ value }: { value: ReviewSnapshot }) {
             Snapshot origin timestamp
           </dt>
           <dd>
-            <code>{value.observed_at}</code>
+            <RelativeTime value={value.observed_at} />
           </dd>
         </div>
         <div>
           <dt title="When this source observation was retained by FireController.">Saved locally</dt>
           <dd>
-            <code>{value.recorded_at}</code>
+            <RelativeTime value={value.recorded_at} />
           </dd>
         </div>
         <div>
@@ -3930,6 +3930,12 @@ export function CapturedComparisonResult({ evidenceId }: { evidenceId: string })
     </ReadState>
   );
 }
+export function startedAheadText(pulls: number[]): string {
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(pulls.map((number) => `#${number}`));
+  return `This review started before ${names}, ahead of it in the queue. ${
+    pulls.length === 1 ? 'That PR' : 'Those PRs'
+  } could not be checked within two minutes, so the free review slot went to this one.`;
+}
 export function ReviewRunView() {
   const { runId = '' } = useParams();
   const snapshot = useReviewSnapshot();
@@ -3981,6 +3987,7 @@ export function ReviewRunView() {
               </p>
             </div>
             <ReviewProvenance value={value} />
+            {!!value.started_ahead_of?.length && <p>{startedAheadText(value.started_ahead_of)}</p>}
             <section className="panel review-run-summary">
               <RunPill
                 run={

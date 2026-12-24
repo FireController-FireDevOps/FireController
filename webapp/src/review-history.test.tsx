@@ -12,6 +12,7 @@ import {
   ReviewAcceptedCounts,
   ReviewRunView,
   reviewDuration,
+  startedAheadText,
 } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewRunDetail, ReviewRunSummary } from './types';
@@ -603,4 +604,11 @@ describe('per-PR inline retained review history', () => {
       expect(unknown).toContain('Adjudication status unknown');
     },
   );
+});
+
+it('says on the review itself which PRs it started before', () => {
+  expect(startedAheadText([4])).toBe(
+    'This review started before #4, ahead of it in the queue. That PR could not be checked within two minutes, so the free review slot went to this one.',
+  );
+  expect(startedAheadText([4, 7, 9])).toContain('before #4, #7, and #9, ahead of it in the queue. Those PRs could');
 });

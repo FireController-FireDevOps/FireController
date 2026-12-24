@@ -118,7 +118,7 @@ The same binary passed the six cases over installed trusted HTTPS with no domain
 
 ## Explicit changes and uncertain results
 
-Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send/reply and recipient **Mark seen** and **Acknowledge** controls. Reading alone changes neither state. Administrator-enabled sessions also show **Settings** for the full project presentation. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
+Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send/reply and recipient **Mark seen** and **Acknowledge** controls. Reading alone changes neither state. Everyone who can read the project can open **Settings** and see its values; what a sign-in can change depends on its access, and only a manager sees Appearance, Add a worker, Access, and Archive or delete. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
 
 Inbox and conversation headers show known worker names, with exact identities available in tooltips and accessible text. Names reuse the selected worker and the existing project-scoped worker page without additional lookups; an unknown or unloaded worker keeps its ID.
 

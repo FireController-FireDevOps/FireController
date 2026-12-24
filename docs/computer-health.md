@@ -1,0 +1,54 @@
+# Computer health
+
+**In short:** the [wake helper](worker-wake.md) on each computer sends FireController a small reading of its memory and disk. FireController shows it, and tells the project's coordinator each time the computer gets short, before chats there freeze. It can also hold back new workers and ask chats to slow down, once a project turns that on. It never stops or kills anything.
+
+## What a reading holds
+
+A helper reports only on the environment it runs in. In WSL that is WSL, named "WSL on HOST", not Windows. Only Linux gives readings; elsewhere the helper logs that once and sends none.
+
+- **Memory:** total, free, and the stall: the share of the last minute in which everything waited for memory. Stall is what freezes a computer, and it shows before free memory runs out.
+- **Memory groups:** up to three groups with their own limit that hold agent chats, such as a systemd service. Such a group can freeze every chat at its own limit while the computer still has gigabytes free, so it is judged on its own. A job in a small group of its own is left out, because holding it back is what its limit is for.
+- **Disk:** total and free where the home directory lives.
+- **Biggest users:** the top three. An agent chat counts with everything it started. A user is a program name, a size and, for a chat, its ID.
+
+Command lines are never read. The helper reads a process's environment only to find which chat started it, and sends nothing else from it, because both can hold secrets.
+
+A reading goes out every minute, and every 15 seconds while the computer is short. In between, the helper looks at the stall alone every 5 seconds, and when it starts rising the next reading goes out early. It can then get through before the computer freezes; if it does not, the computer counts as gone quiet. One helper reports to every project its manager login follows, and each project's settings and workers apply to that project alone.
+
+## Levels
+
+The levels are constants in [`internal/computers/record.go`](../internal/computers/record.go). They are starting values from one PC on 24 Dec 2026: stall over a minute stayed under 5% in 110 normal builds and tests, and went from 1% to 13% in 20 seconds and to 98% within 9 minutes when the PC froze, with over 5 GB of memory still free.
+
+| State | When |
+| --- | --- |
+| Tight | Stall of 10% or more, for the computer or a chat group; or under 10% memory free; or under 5% disk free |
+| Very tight (`worse`) | Stall of 40% or more, or under 4% memory free. It stays until it recovers |
+| Fine again (`ok`) | Three minutes with stall under 5%, at least 15% memory free and at least 7% disk free |
+| Gone quiet (`quiet`) | No reading for 5 minutes, found by the next [health check](instance-health.md#detectors). Time in which FireController itself was down does not count |
+| Off (`off`) | The helper said it was stopping, such as at a normal shutdown. Nobody is alerted |
+
+How often a group met its limit is shown as an explanation only: without stall it is harmless.
+
+## What FireController does
+
+`settings.workers.computer_steps` decides, per project. The default, `report`, only tells the coordinator what it saw and what it would have done. With `act` it also takes the steps:
+
+1. **Tight:** new workers for that computer wait, and working chats there are asked not to start anything heavy. A waiting launch still ends after its usual hour.
+2. **Very tight:** the worker whose chat uses the most is asked to finish up or stop it. If the biggest user is not a claimed worker's chat, the coordinator is told what it is instead.
+3. **Fine again:** new workers can start, and those who were asked are told to carry on.
+
+The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
+
+FireController's own CLI reviews run on its server, not on the workers' computers, so there are none to hold back. The request covers the reviews and tests that workers run themselves.
+
+## Who hears
+
+The project's coordinator gets a message every time: at each step, when it recovers, and once if 15 minutes after a step it has not helped. Each says what was seen, what was done or would have been done, and how many chats were reached. Without a coordinator the operators get it.
+
+A computer that goes quiet also opens a critical [`computer_quiet`](instance-health.md#detectors) issue, which reaches the user's phone, because the coordinator may be on the computer that froze. FireController cannot tell a freeze from a computer that sleeps or loses its connection, so those alert too. One computer is one issue, whatever the number of projects, and there is none while any project still hears from it.
+
+## Where to see it
+
+The **Computers** section of the Health page, `fc health computers` and MCP `health_computers_list` show the same: the latest reading and the last 20 things FireController saw and did. Anyone who can read the project may read it. A computer that is off or quiet is dropped after 7 days.
+
+Readings are not kept as history. Only the latest one and the events are stored, in the `computers` table of the `instance_health` domain.

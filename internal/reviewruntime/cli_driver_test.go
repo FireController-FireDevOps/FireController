@@ -655,7 +655,7 @@ func TestCLIDriverStackAcceptsActualNativePredecessorCoverage(t *testing.T) {
 }
 
 func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T) {
-	for _, mode := range []string{"partial", "cancelled", "cancelled-exited", "no-start", "rate-limit"} {
+	for _, mode := range []string{"partial", "cancelled", "cancelled-exited", "timed-out", "no-start", "rate-limit"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCLIDriverFixture(t)
 			op, a := f.prepareAdmit(t, 2, 1, "retained-driver")
@@ -672,7 +672,7 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 					<-ctx.Done()
 					return capture, &reviewprocess.Error{Code: "process_failed", OutcomeUnknown: true}
 				}
-				if mode == "cancelled-exited" {
+				if mode == "cancelled-exited" || mode == "timed-out" {
 					<-ctx.Done()
 					capture.ExitCode, capture.Exited = -1, true
 					return capture, &reviewprocess.Error{Code: "process_failed", OutcomeUnknown: true}
@@ -683,6 +683,9 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 				return capture, nil
 			}
 			ctx, cancel := context.WithCancel(context.Background())
+			if mode == "timed-out" {
+				ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+			}
 			defer cancel()
 			type outcome struct {
 				result reviewexec.Result
@@ -705,7 +708,7 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 				t.Fatal("detached local retention exceeded bound")
 			}
 			want := "uncertain"
-			if mode == "no-start" {
+			if mode == "no-start" || mode == "timed-out" {
 				want = "failed"
 			}
 			if mode == "rate-limit" {
@@ -715,8 +718,9 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 				t.Fatal("execution outcome was overclaimed", mode, got)
 			}
 			// Only a self-cancelled run with a proven process exit may take the
-			// automatic supervisor-interrupted settlement path.
-			wantReason := map[string]string{"cancelled": "execution_interrupted", "cancelled-exited": "supervisor_interrupted"}[mode]
+			// automatic supervisor-interrupted settlement path. One that ran out
+			// of time says so (FireController #230, 23 Dec 2026).
+			wantReason := map[string]string{"cancelled": "execution_interrupted", "cancelled-exited": "supervisor_interrupted", "timed-out": "cli_time_limit"}[mode]
 			if wantReason != "" && got.result.Reason != wantReason {
 				t.Fatal("interrupted run took the wrong recovery class", mode, got)
 			}

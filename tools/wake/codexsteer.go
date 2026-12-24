@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -124,6 +125,7 @@ type appServerRPC struct {
 	conn   net.Conn
 	reader *bufio.Reader
 	next   int
+	stop   func() bool
 }
 
 // checkPeer refuses a socket served by another user, who could otherwise read
@@ -157,41 +159,52 @@ func dialAppServer(ctx context.Context, socket string) (*appServerRPC, error) {
 		conn.Close()
 		return nil, fmt.Errorf("%w: shared Codex app-server: %v", errNotSteered, err)
 	}
+	// A deadline alone does not end a blocked read when the caller cancels.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	rpc := &appServerRPC{conn: conn, reader: bufio.NewReader(conn), stop: stop}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = rpc.Close()
+		}
+	}()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
 	key := make([]byte, 16)
 	_, _ = rand.Read(key)
+	requestKey := base64.StdEncoding.EncodeToString(key)
+	accept := sha1.Sum([]byte(requestKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	request := "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-		"Sec-WebSocket-Key: " + base64.StdEncoding.EncodeToString(key) + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
+		"Sec-WebSocket-Key: " + requestKey + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
 	if _, err := io.WriteString(conn, request); err != nil {
-		conn.Close()
 		return nil, err
 	}
-	reader := bufio.NewReader(conn)
-	response, err := http.ReadResponse(reader, nil)
+	response, err := http.ReadResponse(rpc.reader, nil)
 	if err != nil {
-		conn.Close()
 		return nil, err
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusSwitchingProtocols {
-		conn.Close()
+	// Only a WebSocket server that read this request's key can answer it.
+	if response.StatusCode != http.StatusSwitchingProtocols || response.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(accept[:]) {
 		return nil, fmt.Errorf("app-server upgrade: %s", response.Status)
 	}
-	rpc := &appServerRPC{conn: conn, reader: reader}
 	if err := rpc.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "fc-wake", "version": "1"}}, nil); err != nil {
-		conn.Close()
 		return nil, err
 	}
 	if err := rpc.write(map[string]any{"method": "initialized"}); err != nil {
-		conn.Close()
 		return nil, err
 	}
+	ready = true
 	return rpc, nil
 }
 
-func (r *appServerRPC) Close() error { return r.conn.Close() }
+func (r *appServerRPC) Close() error {
+	if r.stop != nil {
+		r.stop()
+	}
+	return r.conn.Close()
+}
 
 // call sends one request and reads until its reply, skipping notifications.
 func (r *appServerRPC) call(method string, params any, result any) error {
@@ -262,6 +275,7 @@ func (r *appServerRPC) read() ([]byte, error) {
 
 func (r *appServerRPC) readMessage(limit uint64) ([]byte, error) {
 	var message []byte
+	fragmented := false
 	for {
 		head := make([]byte, 2)
 		if _, err := io.ReadFull(r.reader, head); err != nil {
@@ -285,6 +299,25 @@ func (r *appServerRPC) readMessage(limit uint64) ([]byte, error) {
 		}
 		if length > maxAppServerMessageBytes {
 			return nil, fmt.Errorf("app-server frame too large (%d bytes)", length)
+		}
+		switch opcode {
+		case 0x0:
+			if !fragmented {
+				return nil, fmt.Errorf("app-server continuation without a fragmented text message")
+			}
+		case 0x1:
+			if fragmented {
+				return nil, fmt.Errorf("app-server text frame interrupted a fragmented text message")
+			}
+			fragmented = !final
+		case 0x8, 0x9, 0xA:
+			// Control frames are never fragmented and carry at most 125
+			// bytes; a longer ping could not be answered in one frame.
+			if !final || length > 125 {
+				return nil, fmt.Errorf("invalid app-server control frame")
+			}
+		default:
+			return nil, fmt.Errorf("unsupported app-server frame opcode")
 		}
 		// Control frames handled below do not contribute to the message.
 		// Check accumulated data before allocating or reading the next payload.

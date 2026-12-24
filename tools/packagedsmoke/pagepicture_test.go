@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,16 +164,21 @@ func TestPackagedPagePictures(t *testing.T) {
 	for _, tc := range []struct {
 		query, words  string
 		width, height int
+		scrolled      bool
 	}{
-		{"delivery&size=desktop", "packaged smoke", 1440, 900},
-		{"reviews&size=phone", "review", 780, 1688},
-		{"worker&id=" + worker + "&size=desktop", "worker", 1440, 900},
+		{"delivery&size=desktop", "packaged smoke", 1440, 900, false},
+		{"reviews&size=phone", "review", 780, 1688, false},
+		{"workers/" + worker + "&size=desktop", "worker", 1440, 900, false},
+		{url.QueryEscape("search?q=packaged") + "&size=desktop", "search", 1440, 900, false},
+		{url.QueryEscape("settings?section=reviews") + "&size=desktop&scroll_to=git+fetch+budget", "git fetch budget", 1440, 900, true},
 	} {
 		started := time.Now()
 		status, data := call("GET", picture+tc.query, key, "")
 		var got struct {
 			State, Text, Image string
 			Failed             []string `json:"failed_requests"`
+			ScrolledTo         int      `json:"scrolled_to"`
+			SectionFound       bool     `json:"section_found"`
 		}
 		if status != 200 || json.Unmarshal(data, &got) != nil {
 			t.Fatalf("%s: %d %.300s", tc.query, status, data)
@@ -182,10 +188,16 @@ func TestPackagedPagePictures(t *testing.T) {
 		if err != nil || size.Width != tc.width || size.Height != tc.height || got.State != "ready" || len(got.Failed) != 0 || !strings.Contains(strings.ToLower(got.Text), tc.words) {
 			t.Fatalf("%s: %dx%d state=%s failed=%v text=%.200q (%v)", tc.query, size.Width, size.Height, got.State, got.Failed, got.Text, err)
 		}
+		if !got.SectionFound || got.ScrolledTo > 0 != tc.scrolled || strings.Contains(got.Text, "Archive or delete") {
+			t.Fatalf("%s: scrolled to %d, found %v, text %.300q", tc.query, got.ScrolledTo, got.SectionFound, got.Text)
+		}
 		t.Logf("%s took %s, %d bytes", tc.query, time.Since(started).Round(time.Millisecond), len(image))
 		if proof := browserProofDirectory(t); proof != "" {
-			_ = os.WriteFile(filepath.Join(proof, "page-picture-"+strings.SplitN(tc.query, "&", 2)[0]+".png"), image, 0600)
+			_ = os.WriteFile(filepath.Join(proof, "page-picture-"+strings.FieldsFunc(tc.query, func(r rune) bool { return !(r >= 'a' && r <= 'z') })[0]+".png"), image, 0600)
 		}
+	}
+	if status, data := call("GET", picture+"no-such-page&size=desktop", key, ""); status != 404 {
+		t.Fatalf("a missing page: %d %s", status, data)
 	}
 	for deadline := time.Now().Add(8 * time.Second); browserRunning(t, pid); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -220,7 +232,7 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	service, _ := startPictureService(t, in.ctx, in.node, site.URL, env, "FC_PAGE_PICTURE_LIMIT_MS=6000")
 	ask := func(origin, path, id string) (int, string) {
 		t.Helper()
-		body, _ := json.Marshal(map[string]string{"origin": origin, "path": path, "size": "desktop", "cookie_name": "fc-local-browser-" + strings.Repeat(id, 32), "cookie_value": "value" + id})
+		body, _ := json.Marshal(map[string]string{"origin": origin, "path": path, "size": "desktop", "scroll_to": "", "cookie_name": "fc-local-browser-" + strings.Repeat(id, 32), "cookie_value": "value" + id})
 		response, err := http.Post(service+"/capture", "application/json", bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
@@ -246,7 +258,7 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	if status, _ := ask(site.URL, "/projects/p", "d"); status != 200 {
 		t.Fatalf("the picture after a stuck page: %d", status)
 	}
-	for _, refused := range [][2]string{{elsewhere.URL, "/projects/p"}, {site.URL, "/api/v1/instance"}, {site.URL, "/projects/../x"}, {site.URL, "//example.invalid"}} {
+	for _, refused := range [][2]string{{elsewhere.URL, "/projects/p"}, {site.URL, "/api/v1/instance"}, {site.URL, "/projects/../x"}, {site.URL, "/oauth/apps"}, {site.URL, "/projects/p?x=<"}, {site.URL, "//example.invalid"}} {
 		if status, _ := ask(refused[0], refused[1], "e"); status != 400 {
 			t.Fatalf("%v was not refused: %d", refused, status)
 		}
@@ -299,7 +311,7 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	ask := func(path string, status int, within time.Duration) {
 		t.Helper()
 		started := time.Now()
-		body, _ := json.Marshal(map[string]string{"origin": site.URL, "path": path, "size": "desktop", "cookie_name": "fc-local-browser-" + strings.Repeat("a", 32), "cookie_value": "value"})
+		body, _ := json.Marshal(map[string]string{"origin": site.URL, "path": path, "size": "desktop", "scroll_to": "", "cookie_name": "fc-local-browser-" + strings.Repeat("a", 32), "cookie_value": "value"})
 		response, err := http.Post(service+"/capture", "application/json", bytes.NewReader(body))
 		if err != nil {
 			t.Error(err)
