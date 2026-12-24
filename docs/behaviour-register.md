@@ -479,6 +479,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026.
 - **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
 
+### The phone only gets alerts FireController knows about
+
+- **Rule.** FireController sends every health alert to the operators' phone itself, records it, and [shows it](instance-health.md#phone-alerts) on the Health page and to agents. The one exception is the outside monitor's "site down", because FireController can't report that. The [signal that it is alive](instance-health.md#heartbeats) comes from the controller, after a full round of its own checks, and no other script alerts the phone.
+- **Origin.** The user, 24 Dec 2026 (about ten alerts a day, most of them false, from a separate backup check that no agent could see). Asked for fewer separate pieces.
+- **Pinned by.** `internal/instancehealth/phone_alerts_test.go`; `internal/instancehealth/instancehealth_test.go`: `TestBackupKeyCopyFailureOrSilenceOpensAnIssue`; `tools/recovery/test_backup_key.py`.
+
 ### The backup key is stored beside the backups
 
 - **Rule.** Offsite backups stay encrypted, and [their key and a restore note](offsite-backups.md#the-key-beside-the-backups) are kept beside them in every cloud, so one cloud account is enough to restore. The server's set-up files without secrets are kept there too. Its other secrets are not.

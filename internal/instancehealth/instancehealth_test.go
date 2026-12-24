@@ -172,18 +172,18 @@ func TestDeployWaitHealthLifecycle(t *testing.T) {
 	}
 }
 
-func TestOutsideBackupCheckStuckOnFailedOpensAnIssue(t *testing.T) {
+func TestBackupKeyCopyFailureOrSilenceOpensAnIssue(t *testing.T) {
 	f := setup(t)
 	now := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
-	path := filepath.Join(f.dir, "heartbeat.json")
+	path := filepath.Join(f.dir, "backup-key.json")
 	monitor := instancehealth.New(f.store, instancehealth.Config{
-		DataDir: f.dir, OutsideCheckFile: path, Now: func() time.Time { return now },
+		DataDir: f.dir, KeyCopyFile: path, Now: func() time.Time { return now },
 	})
-	check := func(failingFor time.Duration, problem string) string {
+	check := func(age time.Duration, problem string) string {
 		t.Helper()
-		value := backuphealth.OutsideCheck{Version: 1, ObservedAt: now.Format(time.RFC3339), Problem: problem}
+		value := backuphealth.KeyCopy{Version: 1, ObservedAt: now.Add(-age).Format(time.RFC3339), Problem: problem}
 		if problem != "" {
-			value.FailingSince = now.Add(-failingFor).Format(time.RFC3339)
+			value.FailingSince = now.Add(-age).Format(time.RFC3339)
 		}
 		body, err := json.Marshal(value)
 		if err != nil {
@@ -196,21 +196,23 @@ func TestOutsideBackupCheckStuckOnFailedOpensAnIssue(t *testing.T) {
 			t.Fatal(err)
 		}
 		var detail string
-		err = f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='backup_offsite' AND subject='outside check' AND state='open'`).Scan(&detail)
+		err = f.store.DB().QueryRow(`SELECT detail FROM instance_health_issues WHERE kind='backup_offsite' AND subject='backup key copy' AND state='open'`).Scan(&detail)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			t.Fatal(err)
 		}
 		return detail
 	}
-	const problem = "backup instance not configured or invalid"
-	if detail := check(59*time.Minute, problem); detail != "" {
-		t.Fatalf("a short failure opened an issue: %q", detail)
+	if detail := check(12*time.Hour, ""); detail != "" {
+		t.Fatalf("a copy that still runs opened an issue: %q", detail)
 	}
-	if detail := check(2*time.Hour, problem); !strings.Contains(detail, problem) {
-		t.Fatalf("a stuck check opened no issue naming its problem: %q", detail)
+	if detail := check(time.Minute, "onedrive, set-up files"); !strings.Contains(detail, "onedrive, set-up files") {
+		t.Fatalf("a failed copy opened no issue naming what failed: %q", detail)
 	}
 	if detail := check(0, ""); detail != "" {
-		t.Fatalf("a passing check left the issue open: %q", detail)
+		t.Fatalf("a good copy left the issue open: %q", detail)
+	}
+	if detail := check(14*time.Hour, ""); !strings.Contains(detail, "last ran") {
+		t.Fatalf("a copy that stopped running opened no issue: %q", detail)
 	}
 }
 

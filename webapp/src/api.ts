@@ -83,7 +83,7 @@ import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
-import type { Computers } from './generated/api-types';
+import type { Computers, PhoneAlertList } from './generated/api-types';
 import type { ReviewScheduling, PullScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import type {
   ReviewRoutedFindingsOptions,
@@ -2547,6 +2547,12 @@ export class Api {
   async backupHealth(signal?: AbortSignal): Promise<BackupHealth> {
     const value = await this.finiteGet(this.projectRoute('backup-health'), signal, undefined, 16384, assessmentJSON);
     if (!validBackupHealth(value)) throw new ApiError('invalid_response', 'Backup status is unavailable.');
+    return value;
+  }
+
+  async phoneAlerts(signal?: AbortSignal): Promise<PhoneAlertList> {
+    const value = await this.finiteGet(this.projectRoute('health/phone-alerts'), signal);
+    if (!conforms(value, 'PhoneAlertList')) throw new ApiError('invalid_response', 'Phone alerts are unavailable.');
     return value;
   }
 

@@ -1272,6 +1272,19 @@ export interface Computers {
   items: Computer[];
 }
 
+export interface PhoneAlert {
+  id: number;
+  sent_at: string;
+  title: string;
+  priority: string;
+  body: string;
+  issue_id?: string;
+}
+
+export interface PhoneAlertList {
+  items: PhoneAlert[];
+}
+
 export interface WorkerContact {
   worker_id: string;
   attached: boolean;
@@ -1683,6 +1696,8 @@ export const apiShapes = {
   PageRecipient: { kind: 's', worker_name: '?s' },
   PageReply: { id: 's', worker_id: 's', worker_name: 's', body: 's', created_at: 's', unread: '?b', late: '?b' },
   PersonReply: { project_id: 's', project_handle: 's', project_name: 's', page: 's', page_id: 's', job_title: '?s', conversation_id: 's', to: '@PageRecipient', questions: '[]@PageQuestion' },
+  PhoneAlert: { id: 'i', sent_at: 's', title: 's', priority: 's', body: 's', issue_id: '?s' },
+  PhoneAlertList: { items: '[]@PhoneAlert' },
   Presentation: { project_id: 's', revision: 'i', name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s', updated_at: 's' },
   PresentationModelConfig: { name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s' },
   PresentationRevision: { revision: 'i', actor_id: 's', created_at: 's', state: '@Presentation' },
@@ -1850,6 +1865,8 @@ export interface ApiShapeTypes {
   PageRecipient: PageRecipient;
   PageReply: PageReply;
   PersonReply: PersonReply;
+  PhoneAlert: PhoneAlert;
+  PhoneAlertList: PhoneAlertList;
   Presentation: Presentation;
   PresentationModelConfig: PresentationModelConfig;
   PresentationRevision: PresentationRevision;

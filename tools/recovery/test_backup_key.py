@@ -1,10 +1,8 @@
-import http.server
 import io
 import json
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -57,6 +55,8 @@ class BackupKey(unittest.TestCase):
         self.put("var/lib/firecontroller/operator-hosted-v1/merge-gate.json", '{"private_key_file": "/operator/merge-gate.pem"}')
         self.put("var/lib/firecontroller/operator-hosted-v1/github.token", TOKEN)
         self.put("var/lib/firecontroller/operator-offsite-v1/s3/offsite.json", "{}")
+        self.result = self.host / "var/lib/firecontroller/operator-health/backup-key.json"
+        self.result.parent.mkdir()
         self.kubectl = self.root / "kubectl"
         self.kubectl.write_text(KUBECTL % (sys.executable, str(self.root / "cluster-down")))
         self.kubectl.chmod(0o700)
@@ -152,28 +152,24 @@ class BackupKey(unittest.TestCase):
         self.assertIn("key written", said)
         self.assertEqual(self.setup_files(), before)
 
-    def test_alert_is_sent_and_its_address_is_never_shown(self):
-        got = []
-
-        class Receiver(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                got.append((self.path, self.headers["Title"], self.rfile.read(int(self.headers["Content-Length"])).decode()))
-                self.send_response(200)
-                self.end_headers()
-
-            def log_message(self, *_):
-                pass
-
-        server = http.server.HTTPServer(("127.0.0.1", 0), Receiver)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.handle_request, daemon=True).start()
-        address = self.root / "push"
-        address.write_text("http://127.0.0.1:%d/secret-topic\n" % server.server_port)
-        self.assertIn("alert sent", self.run_tool("--alert", str(address), "--alert-note", "Test."))
-        self.assertEqual(got[0][:2], ("/secret-topic", "FireController: backup key copy failed"))
-        self.assertTrue(got[0][2].startswith("Test. "))
-        address.write_text("http://127.0.0.1:1/secret-topic")
-        self.assertIn("could not be sent", self.run_tool("--alert", str(address), code=1))
+    def test_each_run_tells_firecontroller_what_failed_and_since_when(self):
+        told = lambda: json.loads(self.result.read_text())
+        self.run_tool()
+        self.assertEqual(set(told()), {"version", "observed_at"})
+        self.assertEqual(self.result.stat().st_mode & 0o777, 0o600)
+        (self.root / "down").touch()
+        (self.root / "cluster-down").touch()
+        self.run_tool(code=1)
+        self.assertEqual(told()["problem"], "set-up files, " + self.root.name.lower())
+        self.assertEqual(told()["failing_since"], told()["observed_at"])
+        self.result.write_text(json.dumps({**told(), "failing_since": "2026-12-01T00:00:00Z"}))
+        self.run_tool(code=1)
+        self.assertEqual(told()["failing_since"], "2026-12-01T00:00:00Z")
+        (self.root / "down").unlink()
+        (self.root / "cluster-down").unlink()
+        self.run_tool()
+        self.assertEqual(set(told()), {"version", "observed_at"})
+        self.assertEqual([p.name for p in self.result.parent.iterdir()], ["backup-key.json"])
 
     def test_plain_backups_have_no_key(self):
         self.key("unused", kind="alias")
