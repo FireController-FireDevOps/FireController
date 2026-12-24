@@ -39,7 +39,7 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 		}
 		return out
 	}
-	update := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "what-changed", "--what-changed", "--profile", "--what-changed-detail", "Literal summary"}
+	update := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "what-changed", "--what-changed", "--profile", "--what-changed-detail", "Literal summary", "--change-size", "big"}
 	first := invoke(update...)
 	if first != invoke(update...) || strings.Contains(first, "Literal summary") {
 		t.Fatal("update replay or echo")

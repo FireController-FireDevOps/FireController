@@ -76,7 +76,7 @@ func TestPendingPagesRemainCompleteWhileHandlingWork(t *testing.T) {
 					}
 					seenJobs[job.ID] = true
 					var receipt client.JobReceipt
-					decodeResult(t, call(t, worker, "job_update", map[string]any{"job_id": job.ID, "idempotency_key": "paging-complete-" + job.ID, "expected_revision": job.Revision, "status": "completed"}), &receipt)
+					decodeResult(t, call(t, worker, "job_update", map[string]any{"job_id": job.ID, "idempotency_key": "paging-complete-" + job.ID, "expected_revision": job.Revision, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), &receipt)
 				}
 				cursor, hasMore = page.Cursor, page.HasMore
 			} else {

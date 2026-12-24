@@ -33,7 +33,7 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		}
 		return out.Items
 	}
-	note := map[string]any{"title": "Backups finish sooner", "body": "They take 5 minutes instead of 50."}
+	note := map[string]any{"title": "Backups finish sooner", "body": "They take 5 minutes instead of 50.", "size": "big"}
 
 	if got := edit("first", 1, map[string]any{"what_changed": note}); got.Revision != 2 || got.Outcome != "updated" {
 		t.Fatalf("note-only edit = %+v", got)
@@ -61,7 +61,7 @@ func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {
 		t.Fatalf("stale new key = %d %s", r.Code, r.Body)
 	}
 	// A new title is a further change from the same job; the first one stays.
-	edit("second", 3, map[string]any{"status": "completed", "what_changed": map[string]any{"title": "Backups retry", "body": "A failed one runs again."}})
+	edit("second", 3, map[string]any{"status": "completed", "result": map[string]any{"delivered": "Faster backups"}, "what_changed": map[string]any{"title": "Backups retry", "body": "A failed one runs again.", "size": "big"}})
 	if items := read(); len(items) != 2 || items[0].Title != "Backups retry" || items[1].Body != fixed["body"] {
 		t.Fatalf("second = %+v", items)
 	}
@@ -152,12 +152,15 @@ func TestChangesReconstructsManyDistinctTitlesAndResetsIndex(t *testing.T) {
 	if got := items[len(items)-1]; got.JobID != firstJob || got.Title != "Note 20000" || got.Body != "original body" || got.At != original || got.AtIsLatestPossibleStart {
 		t.Fatalf("equal-time ordering changed: %+v", got)
 	}
-	// The public response remains bounded after reconstruction.
+	// The public response remains bounded after reconstruction. Sizes are only
+	// for clients that ask.
+	first, last := items[0], items[299]
+	first.Size, last.Size = "", ""
 	r := a.call("GET", "/api/v1/projects/"+project+"/changes", token, "", nil)
 	progressOK(t, r, 200)
 	var out jobs.Changes
 	decodeResponse(t, r, &out)
-	if len(out.Items) != 300 || !out.Truncated || out.Items[0] != items[0] || out.Items[299] != items[299] {
+	if len(out.Items) != 300 || !out.Truncated || out.Items[0] != first || out.Items[299] != last {
 		t.Fatalf("unexpected bounded response: %d changes, truncated=%v", len(out.Items), out.Truncated)
 	}
 	// Clearing a large set must also reset the map so a formerly used title
@@ -226,12 +229,21 @@ func TestChangesRetainedRevisionGapCannotJoinClearedTitle(t *testing.T) {
 	}
 }
 
+// These take jobs v24's columns off again. A column goes before the ones its own
+// check reads.
+const (
+	dropFinishClosing = `ALTER TABLE job_finish DROP COLUMN no_change; ALTER TABLE job_finish DROP COLUMN dropped_at; ALTER TABLE job_finish DROP COLUMN dropped_by;
+	ALTER TABLE job_finish DROP COLUMN replaced_by; ALTER TABLE job_finish DROP COLUMN drop_note; ALTER TABLE job_finish DROP COLUMN drop_reason; ALTER TABLE job_finish DROP COLUMN closed_as`
+	dropChangeSize = `ALTER TABLE job_change_entries DROP COLUMN size`
+)
+
 // Seed an actual v20 database shape, then invoke the actual exclusive upgrade.
 // This is test fixture setup only; runtime changes never reconstruct history.
 func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
 	t.Helper()
 	if _, err := a.store.DB().Exec(core.JobQuestionsStep[2]+`;
 	DROP TABLE job_requesters;
+	`+dropFinishClosing+`;
 	DROP TABLE job_change_entries;
 	DELETE FROM job_summaries WHERE project_id=?;
 	INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)

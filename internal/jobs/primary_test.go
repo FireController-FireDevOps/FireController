@@ -145,7 +145,7 @@ func TestPrimaryFocusIndependentLifecycleAndAssignment(t *testing.T) {
 	}
 	primaryError(t, a.callWorker("PUT", path, token, other, "select-first", primaryRequest(0, j2)), 409, "idempotency_conflict")
 	jobPath := "/api/v1/projects/" + p + "/jobs/" + j2
-	progressOK(t, a.call("PATCH", jobPath, token, "complete", map[string]any{"expected_revision": 1, "status": "completed"}), 200)
+	progressOK(t, a.call("PATCH", jobPath, token, "complete", map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), 200)
 	if v := primaryRead(t, a, path, token); v.JobID != j2 || v.Revision != 2 {
 		t.Fatal("status silently cleared focus", v)
 	}
@@ -412,7 +412,11 @@ func TestPrimaryFocusDoesNotDependOnJobStatus(t *testing.T) {
 			a, p, token, w, _, j1, j2 := primaryFixture(t)
 			path := primaryPath(p, w)
 			job := "/api/v1/projects/" + p + "/jobs/" + j1
-			progressOK(t, a.call("PATCH", job, token, "set-status", map[string]any{"expected_revision": 1, "status": status}), 200)
+			edit := map[string]any{"expected_revision": 1, "status": status}
+			if status == "completed" {
+				edit["result"], edit["what_changed"] = map[string]any{"delivered": "Done"}, map[string]any{"size": "none"}
+			}
+			progressOK(t, a.call("PATCH", job, token, "set-status", edit), 200)
 			before := a.call("GET", job, token, "", nil).Body.String()
 			progressOK(t, a.call("PUT", path, token, "focus-status", primaryRequest(0, j1)), 200)
 			if a.call("GET", job, token, "", nil).Body.String() != before {

@@ -500,9 +500,14 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		r.Header.Set("X-FC-Job-People", "1")
 		r.Header.Set("X-FC-Job-Finish", "1")
 		r.Header.Set("X-FC-Job-Summary-Revision", "1")
+		r.Header.Set("X-FC-Job-Closing", "1")
 	}
 	if method == http.MethodGet && len(segments) == 5 && segments[4] == "jobs" {
 		r.Header.Set("X-FC-Job-Finish", "1")
+		r.Header.Set("X-FC-Job-Closing", "1")
+	}
+	if method == http.MethodGet && len(segments) == 5 && segments[4] == "changes" {
+		r.Header.Set("X-FC-Job-Closing", "1")
 	}
 	if method == http.MethodGet && wakeDigestPath(segments) {
 		r.Header.Set("X-FC-Wake-Branches", "1")
@@ -874,6 +879,27 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "approved_work_left":
 			result.Message = "This job still has work the user approved, so it can't finish. Nothing was changed."
 			result.Action = "Read approved_work on the job (job_read, CLI: jobs read) and finish that work. If it is already done, or the user no longer wants it, empty approved_work in the edit that finishes the job. If you are only checking the result, ask the builder about it; don't empty the field just to get the check through."
+		case "closing_incomplete":
+			result.Message = "A job can't finish without its result and a pick for the What changed page. Nothing was changed."
+			result.Action = "Send whichever is missing together with status completed: result with delivered (CLI: --result), and what_changed with size big (with title and body), small (with a title) or none (nothing to see) (CLI: --change-size). If the job needs_check, send both without the status. If the work won't be done, send only dropped with a reason: redundant, replaced (with replaced_by), not_worth_it, not_needed or other (with note) (CLI: --drop)."
+		case "change_size_required":
+			result.Message = "A new What changed entry has to say how big it is. Nothing was changed."
+			result.Action = "Add size to what_changed (CLI: --change-size): big if people will use or notice it, small for a one-liner under Smaller changes. If there is nothing to see, send size none without a title."
+		case "change_body_required":
+			result.Message = "A big change is shown in full, so it needs a body. Nothing was changed."
+			result.Action = "Say what is different for people in what_changed.body (CLI: --what-changed-detail), or make it small."
+		case "change_listed":
+			result.Message = "This job has entries on What changed, so it can't be dropped. Nothing was changed."
+			result.Action = "Close it as done with a result. If the entries are wrong, withdraw them first with what_changed size none, then drop the job."
+		case "job_closed":
+			result.Message = "This job is already closed. Nothing was changed."
+			result.Action = "Read the job to see how it closed. To close it another way, reopen it first with status active."
+		case "job_dropped":
+			result.Message = "This job was dropped, so it can't be listed on What changed."
+			result.Action = "If the work was done after all, reopen the job with status active and close it as done."
+		case "replacement_not_found":
+			result.Message = "dropped.replaced_by isn't a job in this project. Nothing was changed."
+			result.Action = "Send the ID of the job that takes over (jobs_list, CLI: jobs list), or pick another reason."
 		case "check_required":
 			result.Message = "This job needs a check before it can finish. Nothing was changed."
 			result.Action = "Record the result without completing the job, then ask a chat that didn't build it to compare it with done_when and record check with job_update. If the check no longer makes sense, set needs_check false with a check_off_reason."

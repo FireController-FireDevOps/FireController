@@ -111,6 +111,8 @@ const jobRow = (at: DemoProject, job: DemoJob): JobSummary => ({
   progress_truncated: false,
   blocker_truncated: false,
   ...(workOf(at, job) && { work: workOf(at, job) }),
+  ...(job.closed && { closed_as: job.closed.as }),
+  ...(job.closed?.as === 'dropped' && { drop_reason: job.closed.reason }),
 });
 const publishedOf = (at: DemoProject, job: DemoJob) => ({
   job_id: jobID(at, job.key),
@@ -144,6 +146,17 @@ const finishOf = (at: DemoProject, job: DemoJob): NonNullable<Job['finish']> => 
       },
     }),
     done_when_versions: versions,
+    ...(job.closed && { closed_as: job.closed.as }),
+    ...(job.closed?.as === 'done' && { what_changed: job.closed.pick }),
+    ...(job.closed?.as === 'dropped' && {
+      dropped: {
+        reason: job.closed.reason,
+        note: job.closed.note ?? '',
+        replaced_by: job.closed.replacedBy ? jobID(at, job.closed.replacedBy) : '',
+        worker_id: workerRef(at, job.worker),
+        created_at: ago(job.updated),
+      },
+    }),
   };
 };
 function workOf(at: DemoProject, job: DemoJob): NonNullable<Job['work']> | undefined {
@@ -193,6 +206,10 @@ function logOf(at: DemoProject, job: DemoJob): JobLogEntry[] {
         ]
       : []),
     ...(job.key === 'offline' ? [entry(22 * hours, 'quiet'), entry(18 * hours, 'no_answer')] : []),
+    ...(job.closed?.as === 'dropped'
+      ? [entry(job.updated, 'dropped', { body: job.closed.note ?? '', detail: job.closed.reason })]
+      : []),
+    ...(job.closed?.as === 'done' ? [entry(job.updated, 'status', { body: 'completed' })] : []),
     ...(job.status === 'parked' ? [entry(job.updated, 'status', { body: 'parked' })] : []),
     entry(job.created, 'created', { worker_id: '' }),
   ]

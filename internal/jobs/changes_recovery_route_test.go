@@ -12,7 +12,7 @@ func TestCombinedWhatChangedReceiptDoesNotReplayThroughSummaryRoute(t *testing.T
 	const key = "combined-change-original"
 	body := map[string]any{
 		"expected_revision": 1, "title": "New job title",
-		"what_changed": map[string]any{"title": "Faster backups", "body": "They finish sooner."},
+		"what_changed": map[string]any{"title": "Faster backups", "body": "They finish sooner.", "size": "small"},
 	}
 	original := a.callWorker("PATCH", base, token, worker, key, body)
 	progressOK(t, original, 200)
@@ -75,17 +75,17 @@ func TestCombinedWhatChangedOptionalSummaryRevision(t *testing.T) {
 		w := a.callWorker("PATCH", base, token, worker, key, map[string]any{"expected_revision": jobRevision, "what_changed": summary})
 		return w.Code, w.Body.String()
 	}
-	if code, body := edit(1, map[string]any{"title": "First", "body": "One.", "expected_revision": 0}, "guarded-first"); code != 200 {
+	if code, body := edit(1, map[string]any{"title": "First", "body": "One.", "size": "small", "expected_revision": 0}, "guarded-first"); code != 200 {
 		t.Fatalf("matching summary revision refused: %d %s", code, body)
 	}
-	code, body := edit(2, map[string]any{"title": "Second", "body": "Two.", "expected_revision": 0}, "guarded-stale")
+	code, body := edit(2, map[string]any{"title": "Second", "body": "Two.", "size": "small", "expected_revision": 0}, "guarded-stale")
 	if code != 409 || !strings.Contains(body, "summary_revision_conflict") || !strings.Contains(body, `"current_revision":1`) {
 		t.Fatalf("stale summary revision = %d %s", code, body)
 	}
-	if code, body := edit(2, map[string]any{"title": "Second", "body": "Two."}, "unguarded"); code != 200 {
+	if code, body := edit(2, map[string]any{"title": "Second", "body": "Two.", "size": "small"}, "unguarded"); code != 200 {
 		t.Fatalf("omitted summary revision refused: %d %s", code, body)
 	}
-	if code, _ := edit(3, map[string]any{"title": "Third", "body": "Three.", "expected_revision": -1}, "negative"); code != 400 {
+	if code, _ := edit(3, map[string]any{"title": "Third", "body": "Three.", "size": "small", "expected_revision": -1}, "negative"); code != 400 {
 		t.Fatalf("negative summary revision accepted: %d", code)
 	}
 }

@@ -16,7 +16,7 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 	open := createBlockedTestJob(t, a, base, "Open prerequisite", "")
 	done := createBlockedTestJob(t, a, base, "Completed prerequisite", "")
 	dependent := createBlockedTestJob(t, a, base, "Dependent job", "")
-	progressOK(t, a.call("PATCH", base+"/"+done, a.admin, "complete", map[string]any{"expected_revision": 1, "status": "completed"}), 200)
+	progressOK(t, a.call("PATCH", base+"/"+done, a.admin, "complete", map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), 200)
 	questionTables := []string{
 		`DROP TABLE job_finish`, `DROP TABLE job_log`, `DROP TABLE job_change_entries`,
 		`DROP TABLE question_pushes`, `DROP TABLE user_devices`,

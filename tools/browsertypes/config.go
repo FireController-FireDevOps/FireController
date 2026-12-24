@@ -35,6 +35,7 @@ const (
 	workAmount    = "'light'|'standard'|'thorough'"
 	messageOrigin = "'controller'"
 	computerState = "'ok'|'tight'|'worse'|'quiet'"
+	dropReason    = "'redundant'|'replaced'|'not_worth_it'|'not_needed'|'other'"
 	questionState = "'open'|'replied'|'answered'|'withdrawn'"
 )
 
@@ -53,7 +54,7 @@ var roots = []root{
 	{TS: "ProjectRole", Pkg: "internal/inbox", Go: "Role", Fields: map[string]string{"state": "'held'|'vacant'|'vacant_holder_retired'"}},
 
 	// Jobs.
-	{TS: "JobSummary", Pkg: "internal/jobs", Go: "compactJob", Fields: map[string]string{"status": "JobStatus"}},
+	{TS: "JobSummary", Pkg: "internal/jobs", Go: "compactJob", Fields: map[string]string{"status": "JobStatus", "closed_as": "'done'|'dropped'", "drop_reason": dropReason}},
 	{TS: "JobBlocker", Pkg: "internal/jobblocker", Go: "Entry"},
 	{TS: "JobProgress", Pkg: "internal/jobs", Go: "progress"},
 	{TS: "JobChecklistSummary", Pkg: "internal/jobs", Go: "remainingChecklist"},
@@ -72,7 +73,8 @@ var roots = []root{
 	{TS: "JobResult", Pkg: "internal/jobs", Go: "jobResult"},
 	{TS: "JobCheck", Pkg: "internal/jobs", Go: "jobCheck"},
 	{TS: "JobDoneWhenVersion", Pkg: "internal/jobs", Go: "doneWhenVersion"},
-	{TS: "JobFinish", Pkg: "internal/jobs", Go: "jobFinish"},
+	{TS: "JobDrop", Pkg: "internal/jobs", Go: "jobDrop", Fields: map[string]string{"reason": dropReason}},
+	{TS: "JobFinish", Pkg: "internal/jobs", Go: "jobFinish", Fields: map[string]string{"closed_as": "'done'|'dropped'", "what_changed": "'big'|'small'|'none'"}},
 	{TS: "Job", Pkg: "internal/jobs", Go: "currentJob", Fields: map[string]string{"status": "JobStatus"}},
 	{TS: "JobPublicSummary", Pkg: "internal/jobs", Go: "Summary"},
 	{TS: "Checkpoint", Pkg: "internal/jobs", Go: "fullCheckpoint"},
@@ -193,7 +195,7 @@ var roots = []root{
 	{TS: "ReviewPolicyAssessmentChannel", Pkg: "internal/reviewexec", Go: "PolicyAssessmentChannel", Fields: map[string]string{"channel": "'cli'|'hosted'"}},
 	{TS: "ReviewPolicyAssessment", Pkg: "internal/reviewexec", Go: "PolicyAssessment", Fields: map[string]string{"source": "'captured_comparison'", "state": "'sufficient'|'held'|'unconfigured'"}},
 	// What changed.
-	{TS: "JobChange", Pkg: "internal/jobs", Go: "Change"},
+	{TS: "JobChange", Pkg: "internal/jobs", Go: "Change", Fields: map[string]string{"size": "'big'|'small'"}},
 	{TS: "JobChanges", Pkg: "internal/jobs", Go: "Changes"},
 	// Search.
 	{TS: "SearchCounts", Pkg: "internal/search", Go: "Counts"},

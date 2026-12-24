@@ -19,7 +19,7 @@ func manifestForContent(content Content) Manifest {
 }
 
 func canonicalJobStatus(value string) bool {
-	return value == "active" || value == "parked" || value == "blocked" || value == "completed"
+	return value == "active" || value == "parked" || value == "blocked" || value == "completed" || value == "dropped"
 }
 
 // Match the historical headline and status to one retained progress card.
