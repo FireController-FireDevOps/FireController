@@ -199,7 +199,7 @@ async function main() {
     const base = path.join(directory, `${stamp}-${slug}-${values.size}-${randomBytes(3).toString('hex')}`);
     await writeFile(`${base}.png`, image, { mode: 0o600, flag: 'wx' });
     await writeFile(`${base}.txt`, text, { mode: 0o600, flag: 'wx' });
-    await prune(directory);
+    await prune(directory, path.basename(base));
     console.log(
       JSON.stringify({
         image: `${base}.png`,
