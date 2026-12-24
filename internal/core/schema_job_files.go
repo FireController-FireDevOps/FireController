@@ -23,5 +23,5 @@ const jobFilesTableSQL = `CREATE TABLE job_files (
  FOREIGN KEY(project_id,question_id) REFERENCES job_questions(project_id,id) ON DELETE CASCADE
 )`
 
-// JobFilesStep upgrades jobs v24 to v25. Remove it after it is live.
+// JobFilesStep upgrades jobs v25 to v26. Remove it after it is live.
 var JobFilesStep = []string{jobFilesTableSQL}

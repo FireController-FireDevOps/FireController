@@ -58,8 +58,12 @@ ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revis
 	return err
 }
 
-const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start,size FROM job_change_entries
-WHERE project_id=?1 AND (unixepoch(original_at) IS NULL OR unixepoch(original_at)>=unixepoch(?2)-1)
+// The two parts let SQLite seek job_change_entries_recent for each. Unreadable
+// dates come too, so that the reader refuses them.
+const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start,size FROM (
+SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at) IS NULL
+UNION ALL
+SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at)>=unixepoch(?2)-1)
 ORDER BY job_id,first_revision`
 
 // datedChange retains the original row order to break exact-time ties the
