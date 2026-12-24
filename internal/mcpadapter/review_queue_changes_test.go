@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -144,6 +145,41 @@ func TestQueueChangeMCPOrdinaryWriterAndLostResponse(t *testing.T) {
 		t.Fatal("restore/reorder dispatch did not publish selected order", config)
 	}
 }
+
+func TestQueuePriorityMCPSetsAndRemovesTheMark(t *testing.T) {
+	f, handler, _ := reviewControlsFixture(t, true)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	session := reviewControlsStdio(t, reviewControlsProfile(t, f, server.URL), "chosen")
+	decodeResult(t, call(t, session, "review_queue_add", map[string]any{"expected_configuration_revision": 1, "pull_number": 3, "idempotency_key": "mark-enrol"}), new(client.ReviewRequestReceipt))
+	set := func(key string, revision int64, priority bool, pulls ...int64) map[string]any {
+		return map[string]any{"pull_numbers": pulls, "priority": priority, "expected_revision": revision, "idempotency_key": key}
+	}
+	var got client.ReviewQueuePriority
+	check := func(revision int64, pulls ...int64) {
+		t.Helper()
+		if got.ProjectID != f.project || got.Revision != revision || !slices.Equal(got.PriorityPulls, pulls) {
+			t.Fatalf("marks %+v, want revision %d on %v", got, revision, pulls)
+		}
+	}
+	decodeResult(t, call(t, session, "review_queue_priority_read", nil), &got)
+	check(0)
+	refused := diagnosticResult(t, call(t, session, "review_queue_priority_set", set("mark-unknown", 0, true, 99)), "queue_priority_unenrolled", false)
+	if !strings.Contains(refused.Action, "review_queue_add") {
+		t.Fatal("refusal lost its next step", refused)
+	}
+	decodeResult(t, call(t, session, "review_queue_priority_set", set("mark-both", 0, true, 3, 2)), &got)
+	check(1, 2, 3)
+	stale := diagnosticResult(t, call(t, session, "review_queue_priority_set", set("mark-stale", 0, false, 3)), "review_conflict", false)
+	if !strings.Contains(stale.Action, "review_queue_priority_read") {
+		t.Fatal("conflict does not name the read that has the revision", stale)
+	}
+	decodeResult(t, call(t, session, "review_queue_priority_set", set("unmark-one", 1, false, 3)), &got)
+	check(2, 2)
+	decodeResult(t, call(t, session, "review_queue_priority_read", nil), &got)
+	check(2, 2)
+}
+
 func TestQueueAddMCPSettings(t *testing.T) {
 	f, handler, _ := reviewControlsFixture(t, true)
 	server := httptest.NewServer(handler)
@@ -198,6 +234,14 @@ func TestQueueChangeMCPInvalidArgumentsBeforeCredentials(t *testing.T) {
 		{"review_queue_remove", `{"expected_configuration_revision":1,"pull_number":3,"reason":"defunct","before":2,"idempotency_key":"k"}`},
 		{"review_queue_remove", `{"expected_configuration_revision":1,"pull_number":3,"reason":null,"idempotency_key":"k"}`},
 		{"review_queue_add", `{}`},
+		{"review_queue_priority_read", `{"pull_number":3}`},
+		{"review_queue_priority_set", `{}`},
+		{"review_queue_priority_set", `{"pull_numbers":[],"priority":true,"expected_revision":0,"idempotency_key":"k"}`},
+		{"review_queue_priority_set", `{"pull_numbers":[3,3],"priority":true,"expected_revision":0,"idempotency_key":"k"}`},
+		{"review_queue_priority_set", `{"pull_numbers":[0],"priority":true,"expected_revision":0,"idempotency_key":"k"}`},
+		{"review_queue_priority_set", `{"pull_numbers":[3],"expected_revision":0,"idempotency_key":"k"}`},
+		{"review_queue_priority_set", `{"pull_numbers":[3],"priority":true,"idempotency_key":"k"}`},
+		{"review_queue_priority_set", `{"pull_numbers":[3],"priority":true,"expected_revision":0}`},
 		{"review_queue_move", `{"expected_configuration_revision":1,"pull_number":3,"position":"first","review_closed":true,"idempotency_key":"k"}`},
 		{"review_queue_add", `{"expected_configuration_revision":1,"pull_number":3,"rounds":{"cli":{"minimum":1}},"idempotency_key":"k"}`},
 		{"review_queue_add", `{"expected_configuration_revision":1,"pull_number":3,"rounds":{"web":{"closed":true}},"idempotency_key":"k"}`},

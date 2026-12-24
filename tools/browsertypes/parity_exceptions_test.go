@@ -259,8 +259,6 @@ var agentOnlyRoutes = map[string]string{
 
 // oneSidedOperations are on only one of the CLI and MCP.
 var oneSidedOperations = map[string]string{
-	"ReadReviewQueuePriority": "gap: MCP has no priority tool",
-	"SetReviewQueuePriority":  "gap: MCP has no priority tool",
 	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
 	"SetOperatorVariable":     "by design: MCP has no variable write (docs/operator-variables.md)",
 	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
