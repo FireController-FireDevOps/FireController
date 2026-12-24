@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func readProgress(t *testing.T, f *attemptFixture, channel string, strict bool) (ComparisonState, error) {
+func unreadableProgress(t *testing.T, f *attemptFixture, channel string, strict bool) (ComparisonState, error) {
 	t.Helper()
 	var state ComparisonState
 	err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) (err error) {
@@ -24,7 +24,7 @@ func readProgress(t *testing.T, f *attemptFixture, channel string, strict bool) 
 // requireStrictProgressRefusal proves the merge check does not pass the PR.
 func requireStrictProgressRefusal(t *testing.T, f *attemptFixture, channel string) {
 	t.Helper()
-	if state, err := readProgress(t, f, channel, true); err == nil && state.Covered && !state.Pending {
+	if state, err := unreadableProgress(t, f, channel, true); err == nil && state.Covered && !state.Pending {
 		t.Fatal("an unreadable result passed the merge check", state)
 	}
 }
@@ -39,14 +39,14 @@ func TestUnreadableResultLetsNextReviewRun(t *testing.T) {
 			f, a, id, _ := coverageFixture(t, 1, false)
 			adjudicationDecide(t, f, id, "decide", 0, 0, "accepted")
 			adjudicationComplete(t, f, a)
-			if state, err := readProgress(t, f, "cli", false); err != nil || !state.Pending {
+			if state, err := unreadableProgress(t, f, "cli", false); err != nil || !state.Pending {
 				t.Fatal("a readable unfinished result did not hold", state, err)
 			}
 			admissionSQL(t, f, statement)
 			// The same damage without the trigger that notices it.
 			for _, proof := range []string{"dirty", "pending"} {
 				admissionSQL(t, f, `UPDATE review_comparison_proofs SET state='`+proof+`'`)
-				if state, err := readProgress(t, f, "cli", false); err != nil || state.Pending || state.Covered {
+				if state, err := unreadableProgress(t, f, "cli", false); err != nil || state.Pending || state.Covered {
 					t.Fatal(proof, "an unreadable result held the next review", state, err)
 				}
 				requireStrictProgressRefusal(t, f, "cli")
@@ -66,14 +66,14 @@ func TestUnreadablePartialResultLetsNextReviewRun(t *testing.T) {
 	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "failed", "coverage_incomplete", ""); err != nil {
 		t.Fatal(err)
 	}
-	if state, err := readProgress(t, f, "cli", false); err != nil || !state.Pending {
+	if state, err := unreadableProgress(t, f, "cli", false); err != nil || !state.Pending {
 		t.Fatal("undecided partial findings did not hold", state, err)
 	}
 	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json=substr(body_json,1,40)`)
-	if state, err := readProgress(t, f, "cli", false); err != nil || state.Pending {
+	if state, err := unreadableProgress(t, f, "cli", false); err != nil || state.Pending {
 		t.Fatal("an unreadable partial result held the next review", state, err)
 	}
-	if _, err := readProgress(t, f, "cli", true); err == nil {
+	if _, err := unreadableProgress(t, f, "cli", true); err == nil {
 		t.Fatal("the merge check passed over an unreadable partial result")
 	}
 }
@@ -83,12 +83,12 @@ func TestUnreadableRoundCountsAsUsed(t *testing.T) {
 	roundGrant(t, f, 2, "cli", 0, 0, 2, "first")
 	_, evidence := roundCapture(t, f, 0, true)
 	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json='{}' WHERE id=?`, evidence)
-	if state, err := readProgress(t, f, "cli", false); err != nil || state.Pending || state.RoundsComplete {
+	if state, err := unreadableProgress(t, f, "cli", false); err != nil || state.Pending || state.RoundsComplete {
 		t.Fatal("one unreadable round of two held or ended the lane", state, err)
 	}
 	_, evidence = roundCapture(t, f, 1, true)
 	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json='{}' WHERE id=?`, evidence)
-	if state, err := readProgress(t, f, "cli", false); err != nil || state.Pending || !state.RoundsComplete {
+	if state, err := unreadableProgress(t, f, "cli", false); err != nil || state.Pending || !state.RoundsComplete {
 		t.Fatal("two unreadable rounds left the limit open", state, err)
 	}
 	requireStrictProgressRefusal(t, f, "cli")
@@ -100,22 +100,22 @@ func TestNewerReviewReplacesUnreadableResult(t *testing.T) {
 	roundGrant(t, f, 2, "cli", 0, 0, 2, "first")
 	_, lost := roundCapture(t, f, 0, true)
 	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json='{}' WHERE id=?`, lost)
-	if _, err := readProgress(t, f, "cli", true); err == nil {
+	if _, err := unreadableProgress(t, f, "cli", true); err == nil {
 		t.Fatal("an unreadable result alone passed the merge check")
 	}
 	a, evidence := roundCapture(t, f, 1, true)
-	if state, err := readProgress(t, f, "cli", true); err == nil && !state.Pending {
+	if state, err := unreadableProgress(t, f, "cli", true); err == nil && !state.Pending {
 		t.Fatal("a newer review with undecided findings replaced it", state)
 	}
 	roundRejectAndFinalize(t, f, a, evidence, 0)
-	state, err := readProgress(t, f, "cli", true)
+	state, err := unreadableProgress(t, f, "cli", true)
 	if err != nil || state.Pending || !state.Covered || !state.RoundsComplete {
 		t.Fatal("a newer decided review did not replace the lost one", state, err)
 	}
 	// An older review never makes up for a newer lost one.
 	admissionSQL(t, f, `UPDATE review_operations SET created_at='2020-01-01T00:00:00Z' WHERE id=?`, a.OperationID)
 	admissionSQL(t, f, `UPDATE review_comparison_proofs SET state='ready' WHERE operation_id=?`, a.OperationID)
-	if _, err := readProgress(t, f, "cli", true); err == nil {
+	if _, err := unreadableProgress(t, f, "cli", true); err == nil {
 		t.Fatal("an older review replaced a newer lost one")
 	}
 }
