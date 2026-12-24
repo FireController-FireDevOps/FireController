@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { ReviewFindingView } from './review-workspace';
-import { CompactReviewFinding, findingSourceAnchor, resolveFindingLink } from './review-finding-display';
+import {
+  CompactReviewFinding,
+  findingSourceAnchor,
+  resolveFindingLink,
+  scrollFindingNavigation,
+} from './review-finding-display';
 import { reviewProviderText } from './review-provider-text';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
@@ -324,4 +329,40 @@ describe('stable retained finding anchors', () => {
     expect(resolveFindingLink(hash, [b])).toEqual({ missing: true });
     expect(resolveFindingLink('#finding-source-invalid', [b])).toEqual({ missing: true });
   });
+});
+
+it('scrolls once per navigation when a finding becomes available, not on refresh', () => {
+  const state = { navigation: '', scrolled: false };
+  const first = findingSourceAnchor('a');
+  const second = findingSourceAnchor('b');
+  const scroll = vi.fn();
+  const target = {} as HTMLElement;
+  let available = false;
+  const lookup = vi.fn((_id: string) => (available ? target : null));
+  const navigation = (scope: string, location: string, run: string, hash: string) =>
+    JSON.stringify([[scope], location, run, hash]);
+  const a = navigation('scope-a', 'location-a', 'run-a', '#' + first);
+  const check = (nav: string, id?: string) => scrollFindingNavigation(state, nav, id, lookup, scroll);
+  check(a);
+  check(a, first);
+  expect(scroll).not.toHaveBeenCalled();
+  available = true;
+  check(a, first);
+  expect(scroll).toHaveBeenCalledWith(target);
+  check(a, first);
+  check(a);
+  check(a, first);
+  expect(scroll).toHaveBeenCalledTimes(1);
+  check(navigation('scope-a', 'location-b', 'run-a', '#' + second), second);
+  expect(lookup).toHaveBeenLastCalledWith(second);
+  expect(scroll).toHaveBeenCalledTimes(2);
+  for (const next of [
+    a,
+    navigation('scope-b', 'location-a', 'run-a', '#' + first),
+    navigation('scope-b', 'location-a', 'run-b', '#' + first),
+    navigation('scope-b', 'location-c', 'run-b', '#' + first),
+  ]) {
+    check(next, first);
+  }
+  expect(scroll).toHaveBeenCalledTimes(6);
 });

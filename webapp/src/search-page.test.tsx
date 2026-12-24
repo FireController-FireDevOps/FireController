@@ -9,12 +9,24 @@ import type { SearchItem, SearchResults } from './types';
 import { WorkspaceContext } from './workspace';
 
 const fixture = vi.hoisted(() => ({
+  draft: undefined as string | undefined,
   query: { data: undefined as unknown, error: null as unknown, isPending: false, isFetching: false, refetch: vi.fn() },
 }));
 vi.mock('@tanstack/react-query', async (load) => ({
   ...(await load<typeof import('@tanstack/react-query')>()),
   useQuery: () => fixture.query,
 }));
+
+// Simulate the controlled draft state in the actual SearchPage markup. The
+// route remains the applied source during editing.
+vi.mock('react', async (load) => {
+  const react = await load<typeof import('react')>();
+  return {
+    ...react,
+    useState: <T,>(initial: T) =>
+      react.useState(fixture.draft !== undefined && typeof initial === 'string' ? (fixture.draft as T) : initial),
+  };
+});
 
 const at = '2026-12-20T00:00:00Z';
 const runID = `review_run_${'a'.repeat(32)}`;
@@ -71,6 +83,28 @@ const page = (path: string) =>
 
 describe('search page', () => {
   beforeEach(() => Object.assign(fixture.query, { data: results(), error: null, isPending: false, isFetching: false }));
+
+  it('marks search as a canonical draft editor and guards only unapplied text when blurred', () => {
+    const path = '/projects/project_one/search?q=backup';
+    const form = (html: string) => /<form[^>]*class="search-form"[^>]*>/.exec(html)?.[0];
+    try {
+      for (const [route, draft, dirty] of [
+        ['/projects/project_one/search', '', false],
+        [path, 'backup', false],
+        [path, 'backup later', true],
+        [path, '', true],
+        [path, ' backup ', true],
+      ] as const) {
+        fixture.draft = draft;
+        const html = page(route);
+        expect(form(html)).toContain('data-browser-draft="true"');
+        expect(form(html)).toContain(`data-browser-dirty="${dirty}"`);
+        expect(html).toContain(`value="${draft}"`);
+      }
+    } finally {
+      fixture.draft = undefined;
+    }
+  });
 
   it('groups the best matches by kind, links each record and offers the rest', () => {
     const html = page('/projects/project_one/search?q=backup');
@@ -263,6 +297,59 @@ describe('search words', () => {
       expect(marked(source, source)).toEqual([source]);
       const lower = source.toLowerCase();
       if (lower !== source) expect(marked(source, lower)).toEqual([]);
+    }
+  });
+
+  it('keeps Unicode 17 token additions searchable on a Unicode 16 engine', () => {
+    // Simulate the supported Node 22.22/ICU 77 property table even when CI
+    // uses Unicode 17. The fallback must not depend on native \p classes.
+    const added = [
+      '\u{088f}',
+      '\u{0c5c}',
+      '\u{0cdc}',
+      '\u{a7ce}',
+      '\u{a7d2}',
+      '\u{a7d4}',
+      '\u{a7f1}',
+      '\u{10940}',
+      '\u{10ec5}',
+      '\u{11db0}',
+      '\u{11de0}',
+      '\u{16ea0}',
+      '\u{16eb8}',
+      '\u{16ebb}',
+      '\u{16ed3}',
+      '\u{16ff2}',
+      '\u{187f8}',
+      '\u{18d09}',
+      '\u{18d80}',
+      '\u{1e6c0}',
+      '\u{1e6e0}',
+      '\u{1e6e4}',
+      '\u{1e6e7}',
+      '\u{1e6f0}',
+      '\u{1e6fe}',
+      '\u{2b73a}',
+      '\u{2cea2}',
+      '\u{323b0}',
+      '\u{33479}',
+    ];
+    const missing = new Set(added);
+    const nativeTest = RegExp.prototype.test;
+    const unicode16 = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, value: string) {
+      if (this.source === '[\\p{L}\\p{N}\\p{Co}]' && missing.has(value)) return false;
+      return nativeTest.call(this, value);
+    });
+    try {
+      for (const letter of added) {
+        expect(searchTerms(letter)).toEqual([{ words: [letter], phrase: false }]);
+        expect(marked(`a ${letter} b`, letter)).toEqual([letter]);
+      }
+      expect(searchTerms('\u{16eb9}\u{16eba}🤔retry')).toEqual([{ words: ['retry'], phrase: false }]);
+      expect(searchTerms('\u{16ea0}\u{16ebb}')).toEqual([{ words: ['\u{16ea0}\u{16ebb}'], phrase: false }]);
+      expect(marked('\u{16ea0}', '\u{16ebb}')).toEqual([]);
+    } finally {
+      unicode16.mockRestore();
     }
   });
 

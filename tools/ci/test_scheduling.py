@@ -187,7 +187,7 @@ class SchedulingTests(unittest.TestCase):
             with self.subTest(event=event, base=base, same=same):
                 self.assertEqual(policy(event, base, same), 'policy=full')
 
-    def test_develop_pushes_skip_macos_and_main_bound_runs_keep_it(self):
+    def test_develop_pushes_skip_macos_and_other_full_runs_keep_it(self):
         def native(event, ref, mode='full', reuse='false'):
             with tempfile.NamedTemporaryFile('r') as out:
                 env = {**os.environ, 'EVENT_NAME': event, 'SOURCE_REF': ref, 'RACE_MODE': mode,
@@ -197,6 +197,7 @@ class SchedulingTests(unittest.TestCase):
                 return out.read().strip()
         windows, both = 'os=["windows-latest"]', 'os=["windows-latest","macos-latest"]'
         self.assertEqual(native('push', 'refs/heads/develop'), windows)
+        self.assertEqual(native('push', 'refs/heads/claude/batch-test-7'), both)
         self.assertEqual(native('push', 'refs/heads/main'), both)
         self.assertEqual(native('pull_request', 'refs/pull/7/merge'), both)
         self.assertEqual(native('pull_request', 'refs/pull/7/merge', mode='light'), windows)
@@ -224,6 +225,7 @@ class SchedulingTests(unittest.TestCase):
             self.assertEqual('native-macos' in run.jobs, branch == 'main')
         self.assertIn('- main', self.text)
         self.assertIn('- develop', self.text)
+        self.assertIn("- 'claude/batch-test-*'", self.text)
 
     def test_develop_website_and_docs_gate_exceptions(self):
         website = DevelopmentDag(event='push', base='develop', website=True)

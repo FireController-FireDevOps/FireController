@@ -61,6 +61,10 @@ type batchPreparation struct {
 }
 
 func (p *batchPreparation) selectSource(ctx context.Context, c Config) (_ backup.Summary, _ bool, err error) {
+	// A cancelled destination must not report its source as unchanged.
+	if ctx.Err() != nil {
+		return backup.Summary{}, false, failure("offsite_cancelled")
+	}
 	if p.selected != nil {
 		return *p.selected, false, nil
 	}
@@ -520,7 +524,11 @@ func validateBatchConfiguration(b BatchConfig, configs []Config) error {
 // A credential-file alias must not create a second ownership ledger for the
 // same selector. Keep the persisted binding keyed by its original path.
 func sameRemoteCredential(a, b Config) bool {
-	if a.Remote != b.Remote {
+	// Providers can fold path case, so case-variant paths on the same named
+	// remote count as one destination rather than two ledgers for one place.
+	an, ap, aok := strings.Cut(a.Remote, ":")
+	bn, bp, bok := strings.Cut(b.Remote, ":")
+	if !aok || !bok || an != bn || !strings.EqualFold(ap, bp) {
 		return false
 	}
 	ai, ae := os.Stat(a.RcloneConfig)

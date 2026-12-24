@@ -166,13 +166,35 @@ LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
-	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries e
- LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
- WHERE c.job_id IS NULL OR e.last_revision>c.revision
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.first_revision AND (h.title<>e.title OR h.created_at<>e.original_at))
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision=e.last_revision AND (h.title<>e.title OR h.body<>e.body))
- OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=e.project_id AND h.job_id=e.job_id AND h.revision>=e.first_revision AND h.revision<=c.revision AND h.title='')
- LIMIT 1`).Scan(&bad)
+	// The contiguous terminal history suffix (after any retained clear) proves
+	// every distinct active title in that suffix. Older retained rows across
+	// a gap might have been withdrawn, while durable entries whose history
+	// was pruned may still legitimately be active. Require the proven subset,
+	// never reconstruct or compare the entire projection to pruned history.
+	err = db.QueryRowContext(ctx, `WITH ordered AS (
+ SELECT project_id,job_id,revision,title,lag(revision,1,0) OVER(PARTITION BY project_id,job_id ORDER BY revision) AS previous
+ FROM job_summary_history
+), frontier AS (
+ SELECT project_id,job_id,
+ max(CASE WHEN revision<>previous+1 THEN revision ELSE 1 END) AS start_revision,
+ max(CASE WHEN title='' THEN revision ELSE 0 END) AS clear_revision
+ FROM ordered GROUP BY project_id,job_id
+), active AS (
+ SELECT h.project_id,h.job_id,h.title,min(h.revision) AS first_proven,max(h.revision) AS last_proven
+ FROM job_summary_history h JOIN frontier f USING(project_id,job_id)
+ WHERE h.revision>=f.start_revision AND h.revision>f.clear_revision AND h.title<>''
+ GROUP BY h.project_id,h.job_id,h.title
+)
+SELECT 1 FROM active a JOIN job_summary_history h
+ ON h.project_id=a.project_id AND h.job_id=a.job_id AND h.revision=a.last_proven
+ WHERE NOT EXISTS(SELECT 1 FROM job_change_entries e
+ WHERE e.project_id=a.project_id AND e.job_id=a.job_id AND e.title=a.title
+ AND e.first_revision<=a.first_proven AND e.last_revision=a.last_proven AND e.body=h.body)
+LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
+	err = db.QueryRowContext(ctx, jobChangeEntryHistoryConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
@@ -210,3 +232,26 @@ LIMIT 1`).Scan(&bad)
 	}
 	return nil
 }
+
+// The exact endpoint checks use the history primary key. Aggregate the
+// latest retained title and clear revisions once rather than rescanning
+// each job's history range for every durable change entry.
+const jobChangeEntryHistoryConsistency = `WITH latest AS MATERIALIZED (
+ SELECT h.project_id,h.job_id,h.title,max(h.revision) AS revision
+ FROM job_summary_history h
+ LEFT JOIN job_summaries c ON c.project_id=h.project_id AND c.job_id=h.job_id
+ WHERE h.title<>'' OR h.revision<=c.revision
+ GROUP BY h.project_id,h.job_id,h.title
+)
+SELECT 1 FROM job_change_entries e
+ LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
+ LEFT JOIN job_summary_history first ON first.project_id=e.project_id AND first.job_id=e.job_id AND first.revision=e.first_revision
+ LEFT JOIN job_summary_history last ON last.project_id=e.project_id AND last.job_id=e.job_id AND last.revision=e.last_revision
+ LEFT JOIN latest corrected ON corrected.project_id=e.project_id AND corrected.job_id=e.job_id AND corrected.title=e.title
+ LEFT JOIN latest cleared ON cleared.project_id=e.project_id AND cleared.job_id=e.job_id AND cleared.title=''
+ WHERE c.job_id IS NULL OR e.last_revision>c.revision
+ OR first.title<>e.title OR first.created_at<>e.original_at
+ OR last.title<>e.title OR last.body<>e.body
+ OR corrected.revision>e.last_revision
+ OR cleared.revision>=e.first_revision
+ LIMIT 1`

@@ -25,6 +25,8 @@ HOSTED_POLLING_SCALE_TEST := TestHostedCompletionUnchangedPollingSurvivesJournal
 REVIEW_REAL_SIZE_TEST := TestRepeatedReviewReadsStaySmallAtRealSize
 SEARCH_REAL_SIZE_TEST := TestSearchStaysSmallAtRealSize
 MCP_HISTORY_BUDGET_TEST := TestJobHistoryEncodedPagesAcrossCLIAndSDK
+# Runs raced on a smaller history as well, so it stays out of ORDINARY_BUDGET_TESTS.
+BACKFILL_REAL_SIZE_TEST := TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect
 ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(ADOPTION_OBLIGATIONS_BUDGET_TEST)|$(EXTERNAL_HOSTED_BUDGET_TEST)|$(EXECUTION_QUEUE_BUDGET_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)|$(MCP_HISTORY_BUDGET_TEST)|$(REVIEW_REAL_SIZE_TEST)|$(SEARCH_REAL_SIZE_TEST)
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -80,6 +82,8 @@ ci-selection-check:
 	umask 022 && python3 -B -m unittest discover -s tools/restore-proof -p 'test_*.py'
 	python3 -m unittest discover -s tools/recovery -p 'test_*.py'
 	python3 tools/ci/test-coverage.py
+# Page-picture helper tests: no browser, plain Node.
+	node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs tools/pageshot/retention-and-failures.test.mjs
 
 # One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
 hooks:
@@ -108,6 +112,7 @@ test-budgets-steps:
 	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
 		case "$$package" in \
+			github.com/FireController-FireDevOps/FireController/internal/core) budget_tests='$(BACKFILL_REAL_SIZE_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/coordimport) budget_tests='$(COORDINATION_IMPORT_BUDGET_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/reviews) budget_tests='$(REVIEW_TRANSFER_BUDGET_TEST) $(REVIEW_OBSERVATION_BUDGET_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/adoptionholds) budget_tests='$(ADOPTION_OBLIGATIONS_BUDGET_TEST)' ;; \
@@ -214,10 +219,12 @@ browser-smoke:
 browser-smoke-steps:
 	@test "$$($(GO) env GOOS)" = linux || { printf '%s\n' 'browser-smoke requires Linux' >&2; exit 1; }
 	node webapp/scripts/pill-label-fit.mjs
+	node webapp/scripts/fact-strip-align.mjs
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedBrowserSmoke$$' -count=1 -timeout=70s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPublicBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedSessionFailureBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedBusyMergedHeadBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedSubagentReportsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedReviewArchiveSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPageShot$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^(TestPackagedPagePictures|TestPagePictureServiceIsolation|TestPagePictureServiceRecoversFromAStuckBrowser)$$' -count=1 -timeout=180s ./tools/packagedsmoke

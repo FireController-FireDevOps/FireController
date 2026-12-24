@@ -13,6 +13,7 @@ import (
 // rolesInvocation is the project roles surface:
 //
 //	roles list
+//	roles people
 //	roles set NAME WORKER_ID --expect-revision N [--key KEY]
 //	roles set NAME --vacate --expect-revision N [--key KEY]
 //	roles history NAME [--limit N] [--cursor CURSOR]
@@ -26,7 +27,7 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 	in := &rolesInvocation{operation: operation, expected: -1}
 	allowed := map[string]bool{}
 	switch operation {
-	case "list":
+	case "list", "people":
 	case "set":
 		allowed["--expect-revision"], allowed["--key"], allowed["--vacate"] = true, true, true
 	case "history":
@@ -65,7 +66,7 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 		values[flag] = value
 	}
 	_, vacate := values["--vacate"]
-	if operation == "list" {
+	if operation == "list" || operation == "people" {
 		return in, len(positional) == 0
 	}
 	if operation == "history" {
@@ -115,6 +116,8 @@ func executeRoles(ctx, parent context.Context, c *client.Client, in *rolesInvoca
 	switch in.operation {
 	case "list":
 		value, err = c.ProjectRoles(ctx)
+	case "people":
+		value, err = c.People(ctx)
 	case "history":
 		value, err = c.ProjectRoleHistory(ctx, in.role, in.page)
 	case "set":

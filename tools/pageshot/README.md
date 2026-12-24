@@ -4,6 +4,7 @@
 
 ```sh
 npm --prefix webapp ci   # once per checkout
+(cd webapp && npx --no-install playwright install chromium)
 node tools/pageshot/pageshot.mjs reviews --size phone
 node tools/pageshot/pageshot.mjs jobs/JOB_ID --full
 node tools/pageshot/pageshot.mjs 'settings?section=reviews' --scroll-to 'Git fetch budget'

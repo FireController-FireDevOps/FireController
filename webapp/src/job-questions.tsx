@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
-import { DetailJoin } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
+import { ReplyCard } from './page-questions';
 import { PhoneNotifications, showIconNumber } from './phone-notifications';
+import { JobBar, Message } from './question-zones';
 import { RelativeTime } from './relative-time';
-import type { Job, JobQuestion, MyQuestion, MyQuestions, QuestionReceipt, QuestionUser } from './types';
+import type { AgentProblem, Job, JobQuestion, MyQuestion, QuestionReceipt, QuestionUser } from './types';
 import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
 import './job-questions.css';
 
@@ -19,10 +19,10 @@ export type AnswerInput = {
   option?: string;
   reply?: string;
 };
-export type QuestionUserInput = { name: string } | { same_person: true } | Record<string, never>;
+export type ProfileInput = { name: string };
 
 /**
- * The user's questions in every project this login can open. Only the open
+ * The user's questions in every project this login can change. Only the open
  * project has a live feed, so the others are read once a minute.
  */
 export function myQuestionsQuery({ session, key }: Pick<WorkspaceValue, 'session' | 'key'>) {
@@ -39,7 +39,7 @@ export function myQuestionsQuery({ session, key }: Pick<WorkspaceValue, 'session
 /** How many questions need the user's answer, shown on the inbox tab. */
 export function QuestionCount() {
   const query = useQuery(myQuestionsQuery(useWorkspace()));
-  const count = query.data ? query.data.needs_answer.length + query.data.elsewhere : undefined;
+  const count = query.data?.needs_answer_count;
   useEffect(() => {
     if (count !== undefined) showIconNumber(count);
   }, [count, query.dataUpdatedAt]);
@@ -67,8 +67,8 @@ const refusals: Record<string, string> = {
   not_your_question: 'This question is for someone else.',
   too_many_replies: 'This question has no room for more replies. Pick an option, or message the agent instead.',
   job_completed: 'This job is finished, so its questions are closed.',
-  login_already_linked: 'This login already belongs to someone else.',
-  no_project_user: 'This project has no user yet. Give your name instead.',
+  no_login_user: 'Sign in again to answer.',
+  name_taken: 'Someone else already has this name. Pick another.',
 };
 function QuestionNotice({ error }: { error: unknown }) {
   const refusal = error instanceof ApiError && !error.outcomeUnknown ? refusals[error.code] : undefined;
@@ -89,7 +89,7 @@ function strip(question: JobQuestion): { tone: string; label: ReactNode } {
   if (question.state !== 'open' && undelivered(question))
     return { tone: 'wait', label: 'Saved for whoever takes this job next' };
   if (question.state === 'answered') return { tone: 'done', label: 'Answered' };
-  if (question.state === 'replied') return { tone: 'step', label: 'Waiting for the agent' };
+  if (question.state === 'replied') return { tone: 'agent', label: 'Waiting for the agent' };
   return question.held_step
     ? { tone: 'step', label: `One step held up: ${question.held_step}` }
     : { tone: 'whole', label: 'Whole job held up' };
@@ -209,58 +209,74 @@ export function QuestionCard({
   answered?: (receipt: QuestionReceipt) => void;
 }) {
   const { session } = useWorkspace();
+  // Someone else may have answered before the question came to this person.
+  const me = useQuery(myQuestionsQuery(useWorkspace())).data?.user?.id;
   const { tone, label } = strip(question);
   const unconfirmed = Boolean(session.actions.get(answerSlot(question)));
+  const open = question.state === 'open';
+  const answerable = unsettled(question) && mine && session.api.browserCapabilities.allow_writes;
+  const form = (unconfirmed || answerable) && (
+    <AnswerForm question={question} projectId={projectId} answered={answered} />
+  );
+  const addressee = !question.user_name
+    ? 'For everyone on the project'
+    : mine
+      ? 'For you'
+      : `For ${question.user_name}`;
   return (
     <article className="question-card" aria-label={question.question}>
-      <p className={`question-strip question-${tone}`}>{label}</p>
-      {job && (
-        <h3 className="question-job">
-          <Link to={job.href}>{job.title}</Link>
-        </h3>
+      <p className={`question-strip question-${tone}`}>
+        <span>{label}</span>{' '}
+        <span className="question-when">
+          {open && 'asked '}
+          <RelativeTime value={open ? question.created_at : question.updated_at} />
+        </span>
+      </p>
+      {job && <JobBar {...job} />}
+      {open ? (
+        <div className="question-ask">
+          <p className="question-text">{question.question}</p>
+          {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
+        </div>
+      ) : (
+        <Message name={question.worker_name} at={question.created_at}>
+          <p className="question-text">{question.question}</p>
+          {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
+        </Message>
       )}
-      <p className="question-text">{question.question}</p>
-      {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
       {question.earlier_replies > 0 && (
-        <p className="question-meta">
+        <p className="question-meta question-earlier">
           {question.earlier_replies === 1 ? '1 earlier reply' : `${question.earlier_replies} earlier replies`} not shown
         </p>
       )}
-      {question.replies.length > 0 && (
-        <ul className="question-replies">
-          {question.replies.map((reply, index) => (
-            <li key={`${reply.created_at}-${index}`}>
-              <p className="question-meta">
-                <DetailJoin
-                  parts={[
-                    <strong>{reply.writer === 'user' && mine ? 'You' : reply.name}</strong>,
-                    <RelativeTime value={reply.created_at} />,
-                  ]}
-                />
-              </p>
-              <EditorialMarkdown>{reply.body}</EditorialMarkdown>
-            </li>
-          ))}
-        </ul>
+      {question.replies.map((reply, index) => {
+        const user = reply.writer === 'user';
+        return (
+          <Message
+            key={`${reply.created_at}-${index}`}
+            name={user && me && reply.user_id === me ? 'You' : reply.name}
+            at={reply.created_at}
+            own={user}
+          >
+            <EditorialMarkdown>{reply.body}</EditorialMarkdown>
+          </Message>
+        );
+      })}
+      {question.withdraw_reason && <p className="question-message question-withdrawn">{question.withdraw_reason}</p>}
+      {/* Nothing needs doing while the agent has the answer, so the form stays folded. */}
+      {form && question.state === 'replied' ? (
+        <details className="question-add" open={unconfirmed || undefined}>
+          <summary>Add to your answer</summary>
+          {form}
+        </details>
+      ) : (
+        form
       )}
-      {question.withdraw_reason && <p className="question-withdrawn">{question.withdraw_reason}</p>}
-      {(unconfirmed || (unsettled(question) && mine && session.api.browserCapabilities.allow_writes)) && (
-        <AnswerForm question={question} projectId={projectId} answered={answered} />
+      {unsettled(question) && (open || !mine) && (
+        <p className="question-meta question-foot">
+          <span>{question.worker_name}</span> {mine !== undefined && <strong>{addressee}</strong>}
+        </p>
       )}
-      {unsettled(question) && mine === false && (
-        <p className="question-recommended">This question is for {question.user_name}.</p>
-      )}
-      <p className="question-meta">
-        <DetailJoin
-          parts={[
-            question.worker_name,
-            ...(job?.project ? [job.project] : []),
-            <>
-              asked <RelativeTime value={question.created_at} />
-            </>,
-          ]}
-        />
-      </p>
     </article>
   );
 }
@@ -305,57 +321,64 @@ export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions'> }) {
   );
 }
 
-function QuestionUserSetup({ value }: { value: MyQuestions }) {
+/** The name agents see for whoever is signed in. */
+function OwnName({ user }: { user: QuestionUser }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
-  const [name, setName] = useState('');
-  const action = useBrowserAction<QuestionUserInput, QuestionUser>(
-    JSON.stringify(['question-user']),
-    (input, actionKey, signal) => session.api.setQuestionUser(input, actionKey, signal),
+  const [name, setName] = useState<string>();
+  const action = useBrowserAction<ProfileInput, QuestionUser>(
+    JSON.stringify(['my-profile']),
+    (input, actionKey, signal) => session.api.changeName(input, actionKey, signal),
     async () => {
-      setName('');
+      setName(undefined);
       await queryClient.invalidateQueries({ queryKey: [...key, 'my-questions'] });
     },
   );
-  const { user, project_user: current } = value;
-  const manager = session.api.browserCapabilities.can_edit_presentation;
   const retained = action.retained?.input;
-  if (user && user.id === current?.id && !retained) return null;
+  const editing = !retained && name !== undefined;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void action.run({ name: name.trim() });
+    if (name?.trim()) void action.run({ name: name.trim() });
   };
   return (
-    <section className="panel question-setup" aria-label="Who answers questions">
-      <p>
-        {current
-          ? `Agents’ questions in this project go to ${current.name}.`
-          : 'Agents can’t ask questions in this project until someone is set to answer them.'}
-      </p>
-      {!manager && !current && <p>A manager of this project can set this.</p>}
-      {manager && retained && !action.busy && (
+    <section className="question-name" aria-label="Your name">
+      {!editing && (
+        <p className="question-meta">
+          <span>
+            Signed in as <strong>{user.name}</strong>
+          </span>{' '}
+          {!retained && session.api.browserCapabilities.allow_writes && (
+            <button type="button" className="question-link" onClick={() => setName(user.name)}>
+              Change name
+            </button>
+          )}
+        </p>
+      )}
+      {retained && !action.busy && (
         <button type="button" className="primary" onClick={() => void action.run(retained)}>
           Retry exact change
         </button>
       )}
-      {manager && !retained && !user && current && (
-        <button type="button" className="primary" onClick={() => void action.run({ same_person: true })}>
-          I’m {current.name}
-        </button>
-      )}
-      {manager && !retained && user && (
-        <button type="button" onClick={() => void action.run({})}>
-          Send them to me
-        </button>
-      )}
-      {manager && !retained && !user && !current && (
-        <form className="browser-action-form" data-browser-draft data-browser-dirty={Boolean(name)} onSubmit={submit}>
+      {editing && (
+        <form
+          className="browser-action-form"
+          data-browser-draft
+          data-browser-dirty={name !== user.name}
+          onSubmit={submit}
+        >
           <label>
             Your name, as agents should see it
             <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={40} />
           </label>
-          <button className="primary" type="submit" disabled={!name.trim()}>
-            Send questions to me
+          <button
+            className="primary"
+            type="submit"
+            disabled={!name.trim() || name.trim() === user.name || action.locked}
+          >
+            Save
+          </button>
+          <button type="button" onClick={() => setName(undefined)}>
+            Cancel
           </button>
         </form>
       )}
@@ -396,6 +419,34 @@ function QuestionSection({
   );
 }
 
+/** Jobs whose agent FireController asked for news in vain, until the job moves. */
+function AgentProblems({ items }: { items: AgentProblem[] }) {
+  const { session } = useWorkspace();
+  return items.map((item) => {
+    const label =
+      item.reason === 'unreachable'
+        ? `FireController couldn’t reach ${item.worker_name}`
+        : `No answer from ${item.worker_name}`;
+    return (
+      <article key={`${item.project_id}/${item.job_id}`} className="question-card" aria-label={label}>
+        <p className="question-strip question-wait">
+          <span>{label}</span>
+        </p>
+        <JobBar
+          title={item.job_title}
+          href={`/projects/${encodeURIComponent(item.project_handle)}/jobs/${encodeURIComponent(item.job_id)}`}
+          project={item.project_id === session.project.id ? '' : item.project_name}
+        />
+        <p className="question-meta question-message">
+          <span>
+            last moved <RelativeTime value={item.last_moved_at} />
+          </span>
+        </p>
+      </article>
+    );
+  });
+}
+
 /** The user's own inbox: every question waiting for them, whichever agent asked. */
 export function UserInbox() {
   const workspace = useWorkspace();
@@ -409,27 +460,39 @@ export function UserInbox() {
   const answered = (receipt: QuestionReceipt, question: MyQuestion) =>
     setSent(
       receipt.outcome === 'delivered'
-        ? `Sent to ${question.worker_name}.`
+        ? `Sent to ${receipt.sent_to ?? question.worker_name}.`
         : 'Saved. Whoever takes this job next will get it.',
     );
   const value = query.data;
+  const replied = (notice: string) => setSent(`Message sent. ${notice}`.trim());
   return (
     <ReadState error={query.error} loading={query.isPending} empty={false} retained>
       {value && (
         <div className="user-inbox">
-          <QuestionUserSetup value={value} />
+          {value.user && <OwnName user={value.user} />}
           <p className="action-success" role="status" hidden={!sent}>
             {sent}
           </p>
-          {value.user && !value.needs_answer.length && !value.elsewhere && (
-            <p className="empty">Nothing needs your answer.</p>
-          )}
+          {!value.user && <p className="notice">Sign in again to see your questions.</p>}
+          {value.user && !value.needs_answer.length && <p className="empty">Nothing needs your answer.</p>}
           <QuestionSection title="Needs your answer" items={value.needs_answer} answered={answered} />
-          {value.elsewhere > 0 && (
-            <p className="notice">
-              {value.elsewhere === 1 ? '1 more question needs' : `${value.elsewhere} more questions need`} your answer
-              in projects this sign-in doesn’t list. Sign in to those projects to answer.
-            </p>
+          {value.needs_answer_count > value.needs_answer.length && (
+            <p className="notice">Showing the oldest {value.needs_answer.length}. Answer some to see the rest.</p>
+          )}
+          {value.replies.length > 0 && (
+            <section className="question-section" aria-label="Replies to you">
+              <h3>Replies to you</h3>
+              {value.replies.map((reply) => (
+                <ReplyCard key={reply.conversation_id} value={reply} onSent={replied} />
+              ))}
+              {value.replies_more && <p className="notice">Showing the newest {value.replies.length} replies.</p>}
+            </section>
+          )}
+          {value.agent_problems.length > 0 && (
+            <section className="question-section" aria-label="Agents not answering">
+              <h3>Agents not answering</h3>
+              <AgentProblems items={value.agent_problems} />
+            </section>
           )}
           <QuestionSection title="Waiting for the agent" items={value.waiting_for_agent} answered={answered} />
           {value.user && <PhoneNotifications user={value.user} />}

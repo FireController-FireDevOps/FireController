@@ -56,9 +56,9 @@ func TestBrowserSessionMutationAllowlistDoesNotGrowWithOtherHandlers(t *testing.
 		method, tail string
 		allowed      bool
 	}{
-		{"POST", "messages", true}, {"POST", "page-questions", true}, {"PUT", "page-questions", false},
+		{"POST", "messages", true}, {"POST", "page-questions", true}, {"PUT", "page-questions", false}, {"POST", "page-questions/read", true}, {"POST", "page-questions/conv_123", false},
 		{"POST", "my-questions/question_123/answers", true}, {"POST", "my-questions/question_123", false}, {"PUT", "my-questions/question_123/answers", false},
-		{"POST", "question-devices", true}, {"POST", "question-devices/device_123/remove", true}, {"POST", "question-devices/device_123", false}, {"PUT", "question-devices", false},
+		{"POST", "my-profile", true}, {"PUT", "my-profile", false}, {"POST", "people", false}, {"POST", "question-devices", true}, {"POST", "question-devices/device_123/remove", true}, {"POST", "question-devices/device_123", false}, {"PUT", "question-devices", false},
 		{"POST", "jobs/job_123/questions", false}, {"PATCH", "jobs/job_123/questions/question_123", false}, {"POST", "messages/msg_123/seen", true}, {"POST", "messages/msg_123/ack", true}, {"PUT", "presentation", true},
 		{"POST", "jobs", false}, {"PUT", "jobs/job_123", false}, {"POST", "workers", false},
 		{"POST", "credentials", false}, {"POST", "publication", false}, {"POST", "review-source/refresh", false},

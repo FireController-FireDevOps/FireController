@@ -20,7 +20,7 @@ const (
 )
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	err := store.EnsureSchema(ctx, "inbox")
+	err := store.EnsureSchema(ctx, "inbox", core.InboxPageRepliesStep)
 	if err != nil {
 		return err
 	}
